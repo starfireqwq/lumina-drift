@@ -67,7 +67,7 @@ import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { dockActions } from './dockStore';
 import { RulerManager } from '../../engine/RulerManager';
 import { AtelierSwitch } from '../AtelierSwitch';
-import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings } from '../../engine/vectorEditing';
+import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings, type VectorPointDensity } from '../../engine/vectorEditing';
 
 const TransparentEraseToggleChip: React.FC = () => {
   const { t } = useI18n();
@@ -347,6 +347,24 @@ const StepNumberField: React.FC<{
   );
 };
 
+/** Points of the picked line: follows the drag at once, one undo step when it is let go */
+const VectorPointsField: React.FC<{ label: string; count: number; min: number; max: number; disabled: boolean; onChange: (n: number) => void; onDone: () => void }> = ({ label, count, min, max, disabled, onChange, onDone }) => {
+  const [value, setValue] = useState(count);
+  useEffect(() => setValue(count), [count]);
+  const set = (n: number) => {
+    setValue(n);
+    onChange(n);
+  };
+  return (
+    <div inert={disabled} className={`flex shrink-0 items-center gap-1.5 transition-opacity ${disabled ? 'opacity-40' : ''}`}>
+      <span className="whitespace-nowrap text-[11px] text-neutral-400">{label}</span>
+      <input type="range" data-testid="vector-point-count" min={min} max={Math.max(min + 1, max)} step={1} value={value} aria-label={label}
+        onChange={(e) => set(Number(e.target.value))} onPointerUp={onDone} onBlur={onDone} className="h-1.5 w-28 cursor-pointer" />
+      <NumberBox label={label} value={value} min={min} max={max} onCommit={set} width="w-10" />
+    </div>
+  );
+};
+
 const SliderField: React.FC<{
   label: string;
   value: number; // 0..100
@@ -500,6 +518,16 @@ export interface ToolOptionsBarProps {
   /** 線條簡化・自動接線: this painter's settings and the two actions */
   vectorCleanup?: VectorCleanupSettings;
   onVectorCleanupChange?: (patch: Partial<VectorCleanupSettings>) => void;
+  /** The tool in hand draws freehand vector lines (the vector pen, or a brush on a vector layer) */
+  drawsVectorLine?: boolean;
+  /** Set while one line is picked with 節點編輯 */
+  vectorPoints?: { strokeId: string; count: number; min: number; max: number } | null;
+  onVectorPointCount?: (count: number) => void;
+  onVectorPointCountDone?: () => void;
+  onVectorAddPoint?: () => void;
+  onVectorEvenWidth?: () => void;
+  vectorSplitHandles?: boolean;
+  onVectorSplitHandles?: (on: boolean) => void;
   onVectorSimplify?: () => void;
   onVectorConnect?: () => void;
   // transform
@@ -751,13 +779,14 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <TransparentEraseToggleChip />
         </>
       )}
-      {t === 'brush' && !p.compact && (
+      {/* Hardness, edges and stabilizer do nothing to a vector line */}
+      {t === 'brush' && !p.compact && !p.drawsVectorLine && (
         <>
           <Sep />
           <SliderField label={tr.toolOptions.hardness} value={Math.round(p.brushProps.hardness * 100)} onChange={(v) => p.onBrushProps({ hardness: v / 100 })} />
         </>
       )}
-      {(t === 'brush' || t === 'pencil' || t === 'eraser') && !p.compact && (
+      {(t === 'brush' || t === 'pencil' || t === 'eraser') && !p.compact && !p.drawsVectorLine && (
         <>
           <Sep />
           <div className="flex shrink-0 items-center gap-1">
@@ -766,7 +795,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           </div>
         </>
       )}
-      {(t === 'brush' || t === 'pencil') && !p.compact && (
+      {(t === 'brush' || t === 'pencil') && !p.compact && !p.drawsVectorLine && (
         <>
           <Sep />
           <SliderField label={tr.toolOptions.stabilizer} value={p.brushProps.stabilizerLevel}
@@ -1372,11 +1401,39 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           )}
         </>
       )}
-      {t === 'vector_edit' && p.vectorAnchorSelected && (
+      {p.drawsVectorLine && p.vectorCleanup && (
         <>
           <Sep />
-          <button type="button" onClick={p.onVectorToggleCorner} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">{tr.toolOptions.vectorToggleCorner}</button>
-          <button type="button" onClick={p.onVectorDeleteAnchor} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40">{tr.toolOptions.vectorDeleteAnchor}</button>
+          <span className="flex shrink-0 items-center gap-1.5" data-vector-line-options>
+            <AtelierSwitch checked={p.vectorCleanup.pressure} label={tr.animPro.vector.pressure} title={tr.animPro.vector.pressureTooltip} showLabel
+              testId="vector-pressure" onChange={(pressure) => p.onVectorCleanupChange?.({ pressure })} />
+            <span className="ml-1 whitespace-nowrap text-[11px] text-neutral-400" title={tr.animPro.vector.pointsTooltip}>{tr.animPro.vector.points}</span>
+            <Segmented<VectorPointDensity> label={tr.animPro.vector.points} value={p.vectorCleanup.points} onChange={(points) => p.onVectorCleanupChange?.({ points })}
+              options={[
+                { id: 'few', label: tr.animPro.vector.pointsFew, title: tr.animPro.vector.pointsTooltip },
+                { id: 'normal', label: tr.animPro.vector.pointsNormal, title: tr.animPro.vector.pointsTooltip },
+                { id: 'many', label: tr.animPro.vector.pointsMany, title: tr.animPro.vector.pointsTooltip },
+              ]} />
+          </span>
+        </>
+      )}
+      {/* Shown greyed out before a line is picked: a bar that grew a row on the first tap would move the canvas under it */}
+      {t === 'vector_edit' && (
+        <>
+          <Sep />
+          <VectorPointsField key={p.vectorPoints?.strokeId ?? ''} label={tr.animPro.vector.points} disabled={!p.vectorPoints}
+            count={p.vectorPoints?.count ?? 0} min={p.vectorPoints?.min ?? 0} max={p.vectorPoints?.max ?? 1}
+            onChange={(n) => p.onVectorPointCount?.(n)} onDone={() => p.onVectorPointCountDone?.()} />
+          <button type="button" data-testid="vector-add-point" disabled={!p.vectorPoints} title={tr.animPro.vector.addPointTooltip} onClick={p.onVectorAddPoint} className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 transition hover:bg-neutral-800 disabled:opacity-40">{tr.animPro.vector.addPoint}</button>
+        </>
+      )}
+      {t === 'vector_edit' && (
+        <>
+          <Sep />
+          <AtelierSwitch disabled={!p.vectorAnchorSelected} checked={Boolean(p.vectorSplitHandles)} label={tr.animPro.vector.splitHandles} title={tr.animPro.vector.splitHandlesTooltip} showLabel
+            testId="vector-split-handles" onChange={(on) => p.onVectorSplitHandles?.(on)} />
+          <button type="button" disabled={!p.vectorAnchorSelected} onClick={p.onVectorToggleCorner} className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 transition hover:bg-neutral-800 disabled:opacity-40">{tr.toolOptions.vectorToggleCorner}</button>
+          <button type="button" disabled={!p.vectorAnchorSelected} onClick={p.onVectorDeleteAnchor} className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-rose-300 transition hover:bg-rose-950/40 disabled:opacity-40">{tr.toolOptions.vectorDeleteAnchor}</button>
         </>
       )}
       {t === 'vector_edit' && p.vectorCleanup && (
@@ -1391,6 +1448,9 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
               ]} />
             <button type="button" data-testid="vector-simplify" title={tr.animPro.vector.simplifyTooltip} onClick={p.onVectorSimplify} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
               {tr.animPro.vector.simplify}
+            </button>
+            <button type="button" data-testid="vector-even-width" title={tr.animPro.vector.evenWidthTooltip} onClick={p.onVectorEvenWidth} className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
+              {tr.animPro.vector.evenWidth}
             </button>
             <button type="button" data-testid="vector-connect" title={tr.animPro.vector.connectTooltip} onClick={p.onVectorConnect} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
               {tr.animPro.vector.connect}

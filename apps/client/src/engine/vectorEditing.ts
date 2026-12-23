@@ -1,4 +1,4 @@
-import { computeStrokeBounds, VectorAnchor, VectorStroke, type VectorSimplifyStrength } from '@atelier/shared';
+import { computeStrokeBounds, sampleBezierSegment, VectorAnchor, VectorStroke, type VectorSimplifyStrength } from '@atelier/shared';
 
 /**
  * Node-level vector editing (pen tool / direct selection), kept free of rendering so it is
@@ -45,23 +45,53 @@ export const isCornerAnchor = (a: VectorAnchor): boolean => {
   return cos < 0.985; // more than ~10° off a straight line
 };
 
-/** Handles of `selectedId` first (they sit on top), then every anchor. */
+/**
+ * The handles on show: both of the selected anchor and the two facing it from its neighbours, i.e.
+ * everything that bends the line on either side of it. Handles shorter than `minLength` are put
+ * that far out, so they never hide under their anchor.
+ */
+export const shownHandles = (stroke: VectorStroke, index: number, minLength = 0): Array<Pt & { index: number; handle: 'cp1' | 'cp2' }> => {
+  const out: Array<Pt & { index: number; handle: 'cp1' | 'cp2' }> = [];
+  const add = (i: number, handle: 'cp1' | 'cp2') => {
+    const a = stroke.anchors[i];
+    // The ends have nothing to bend on their far side
+    if (!a || (handle === 'cp1' ? i === 0 : i === stroke.anchors.length - 1)) return;
+    const c = handle === 'cp1' ? cp1Of(a) : cp2Of(a);
+    const l = dist(c, a);
+    if (l < 0.5) return;
+    const k = Math.max(1, minLength / l);
+    out.push({ x: a.x + (c.x - a.x) * k, y: a.y + (c.y - a.y) * k, index: i, handle });
+  };
+  if (index < 0) return out;
+  add(index - 1, 'cp2');
+  add(index + 1, 'cp1');
+  add(index, 'cp1');
+  add(index, 'cp2');
+  return out;
+};
+
+/** The shown handles, then every anchor: whichever is nearest. */
 export const hitTestNodes = (
   strokes: VectorStroke[],
   p: Pt,
   radius: number,
   selectedId: string | null,
+  selectedIndex = -1,
+  minHandle = 0,
 ): VectorHit | null => {
   const selected = strokes.find((s) => s.id === selectedId);
-  if (selected) {
-    for (let i = 0; i < selected.anchors.length; i++) {
-      const a = selected.anchors[i];
-      if (a.cp1x !== undefined && dist(cp1Of(a), a) > 0.5 && dist(cp1Of(a), p) <= radius) return { strokeId: selected.id, index: i, handle: 'cp1' };
-      if (a.cp2x !== undefined && dist(cp2Of(a), a) > 0.5 && dist(cp2Of(a), p) <= radius) return { strokeId: selected.id, index: i, handle: 'cp2' };
-    }
-  }
   let best: VectorHit | null = null;
   let bestD = radius;
+  if (selected) {
+    for (const h of shownHandles(selected, selectedIndex, minHandle)) {
+      const d = dist(h, p);
+      if (d > bestD) continue;
+      bestD = d;
+      best = { strokeId: selected.id, index: h.index, handle: h.handle };
+    }
+    // Clearly on the handle: an anchor of a crowded line next to it does not take the tap
+    if (best) bestD = Math.min(bestD, radius * 0.5);
+  }
   for (const s of strokes) {
     s.anchors.forEach((a, i) => {
       const d = dist(a, p);
@@ -126,6 +156,103 @@ export const moveHandle = (stroke: VectorStroke, index: number, handle: 'cp1' | 
     }
     return next;
   });
+
+/** Where on the stroke p is: the segment, how far along it (0..1) and the distance */
+export const nearestOnStroke = (stroke: VectorStroke, p: Pt): { seg: number; t: number; distance: number } => {
+  let best = { seg: 0, t: 0, distance: Infinity };
+  for (let i = 0; i < stroke.anchors.length - 1; i++) {
+    const a = stroke.anchors[i];
+    const b = stroke.anchors[i + 1];
+    const line = sampleBezierSegment(a, cp2Of(a), cp1Of(b), b, 24);
+    for (let k = 0; k < line.length - 1; k++) {
+      const q = line[k];
+      const dx = line[k + 1].x - q.x;
+      const dy = line[k + 1].y - q.y;
+      const l2 = dx * dx + dy * dy;
+      const u = l2 > 0 ? Math.max(0, Math.min(1, ((p.x - q.x) * dx + (p.y - q.y) * dy) / l2)) : 0;
+      const d = Math.hypot(p.x - q.x - u * dx, p.y - q.y - u * dy);
+      if (d < best.distance) best = { seg: i, t: (k + u) / (line.length - 1), distance: d };
+    }
+  }
+  return best;
+};
+
+/** Drags the line itself: segment `seg` bends so the point at t moves by (dx, dy). Smooth joins stay smooth. */
+export const bendSegment = (stroke: VectorStroke, seg: number, t: number, dx: number, dy: number): VectorStroke => {
+  const a = stroke.anchors[seg];
+  const b = stroke.anchors[seg + 1];
+  if (!a || !b) return stroke;
+  // Near an anchor the handles would have to fly off to follow the pointer
+  const u = Math.max(0.2, Math.min(0.8, t));
+  const w1 = 1 - u;
+  const w2 = u;
+  const k = 1 / (3 * (1 - u) * (1 - u) * u * w1 + 3 * (1 - u) * u * u * w2);
+  const c1 = cp2Of(a);
+  const c2 = cp1Of(b);
+  const bent = moveHandle(stroke, seg, 'cp2', { x: c1.x + dx * k * w1, y: c1.y + dy * k * w1 }, false);
+  return moveHandle(bent, seg + 1, 'cp1', { x: c2.x + dx * k * w2, y: c2.y + dy * k * w2 }, false);
+};
+
+/** A closed line repeats its first anchor at the end: after one of the two moved, the other follows */
+export const keepClosed = (before: VectorStroke, after: VectorStroke, index: number): VectorStroke => {
+  const last = before.anchors.length - 1;
+  if (last < 2 || (index !== 0 && index !== last) || after.anchors.length !== before.anchors.length) return after;
+  if (!before.closed || dist(before.anchors[0], before.anchors[last]) > 0.01) return after;
+  const moved = after.anchors[index];
+  const other = index === 0 ? last : 0;
+  return mapAnchor(after, other, (a) => {
+    const dx = moved.x - a.x;
+    const dy = moved.y - a.y;
+    return {
+      ...a, x: moved.x, y: moved.y,
+      cp1x: a.cp1x !== undefined ? a.cp1x + dx : undefined, cp1y: a.cp1y !== undefined ? a.cp1y + dy : undefined,
+      cp2x: a.cp2x !== undefined ? a.cp2x + dx : undefined, cp2y: a.cp2y !== undefined ? a.cp2y + dy : undefined,
+    };
+  });
+};
+
+const sameAnchor = (a: VectorAnchor, b: VectorAnchor) => a === b || (a.x === b.x && a.y === b.y && a.width === b.width
+  && a.cp1x === b.cp1x && a.cp1y === b.cp1y && a.cp2x === b.cp2x && a.cp2y === b.cp2y);
+
+/** The part of each version that differs (whole strokes when the look changed), null when nothing does */
+export const changedParts = (before: VectorStroke, after: VectorStroke): [VectorStroke, VectorStroke] | null => {
+  if (before.color !== after.color || before.opacity !== after.opacity) return [before, after];
+  const a = before.anchors;
+  const b = after.anchors;
+  const n = Math.min(a.length, b.length);
+  let head = 0;
+  while (head < n && sameAnchor(a[head], b[head])) head++;
+  if (head === a.length && head === b.length) return null;
+  let tail = 0;
+  while (tail < n - head && sameAnchor(a[a.length - 1 - tail], b[b.length - 1 - tail])) tail++;
+  // One anchor further on each side: its segment to the changed one is different too
+  const cut = (s: VectorStroke) => withBounds({ ...s, anchors: s.anchors.slice(Math.max(0, head - 1), s.anchors.length - Math.max(0, tail - 1)) });
+  return [cut(before), cut(after)];
+};
+
+/** Every anchor at the stroke's own width: a line drawn with pressure becomes even */
+export const evenWidth = (stroke: VectorStroke): VectorStroke =>
+  stroke.anchors.every((a) => a.width === stroke.baseWidth) ? stroke
+    : withBounds({ ...stroke, anchors: stroke.anchors.map((a) => ({ ...a, width: stroke.baseWidth, pressure: 1 })) });
+
+/** The guide line of the drag or pen path in progress; only the overlay follows it, not the whole workspace */
+export const createPreviewStore = () => {
+  let value: VectorStroke | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next: VectorStroke | null) => {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((cb) => cb());
+    },
+    subscribe: (cb: () => void) => {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
+  };
+};
+export type VectorPreviewStore = ReturnType<typeof createPreviewStore>;
 
 /** Corner -> smooth handles along the neighbours' direction; smooth -> collapsed (sharp) corner. */
 export const toggleCorner = (stroke: VectorStroke, index: number): VectorStroke => {
@@ -218,11 +345,17 @@ export interface VectorCleanupSettings {
   autoConnect: boolean;
   /** Ends this close (canvas px) are joined */
   connectTolerance: number;
+  /** The vector pen's line gets thicker and thinner with pressure */
+  pressure: boolean;
+  /** How many anchors a freshly drawn line gets */
+  points: VectorPointDensity;
 }
+
+export type VectorPointDensity = 'few' | 'normal' | 'many';
 
 export const VECTOR_CLEANUP_KEY = 'atelier_vector_cleanup_v1';
 export const VECTOR_CONNECT_TOLERANCE = { min: 2, max: 40, default: 8 } as const;
-export const DEFAULT_VECTOR_CLEANUP: VectorCleanupSettings = { strength: 'medium', autoConnect: false, connectTolerance: VECTOR_CONNECT_TOLERANCE.default };
+export const DEFAULT_VECTOR_CLEANUP: VectorCleanupSettings = { strength: 'medium', autoConnect: false, connectTolerance: VECTOR_CONNECT_TOLERANCE.default, pressure: true, points: 'normal' };
 
 export function cleanVectorCleanup(v: unknown): VectorCleanupSettings {
   const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -234,6 +367,8 @@ export function cleanVectorCleanup(v: unknown): VectorCleanupSettings {
     connectTolerance: Number.isFinite(tol)
       ? Math.max(VECTOR_CONNECT_TOLERANCE.min, Math.min(VECTOR_CONNECT_TOLERANCE.max, Math.round(tol)))
       : DEFAULT_VECTOR_CLEANUP.connectTolerance,
+    pressure: o.pressure !== false,
+    points: o.points === 'few' || o.points === 'many' ? o.points : DEFAULT_VECTOR_CLEANUP.points,
   };
 }
 

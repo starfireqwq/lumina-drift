@@ -845,6 +845,8 @@ export interface SimplifyVectorOptions {
   /** Max change of the drawn width (px) anywhere along it: pressure swells are kept */
   widthTolerance?: number;
   cornerAngleDeg?: number;
+  /** Stop as soon as this few anchors are left (least visible ones go first) */
+  maxAnchors?: number;
 }
 
 interface WSample { x: number; y: number; w: number }
@@ -998,7 +1000,7 @@ export function simplifyVectorStroke(stroke: VectorStroke, opts: SimplifyVectorO
   const wTol = Math.max(0.05, opts.widthTolerance ?? Math.max(0.5, tol * 0.75));
   const cornerDeg = opts.cornerAngleDeg ?? VECTOR_CORNER_ANGLE_DEG;
   // Original samples per original segment (the reference every merge is measured against)
-  const STEPS = 10;
+  const STEPS = opts.maxAnchors === undefined ? 10 : Math.max(3, Math.min(10, Math.round(600 / src.length)));
   const segSamples: WSample[][] = [];
   for (let i = 0; i < src.length - 1; i++) segSamples.push(sampleSegmentWidths(src[i], src[i + 1], STEPS));
   const samplesBetween = (from: number, to: number): WSample[] => {
@@ -1072,7 +1074,9 @@ export function simplifyVectorStroke(stroke: VectorStroke, opts: SimplifyVectorO
     else cost.delete(i);
   };
   for (let i = 1; i < src.length - 1; i++) refresh(i);
-  while (cost.size) {
+  let left = src.length;
+  while (cost.size && left > (opts.maxAnchors ?? 0)) {
+    left--;
     let best = -1;
     let bestErr = Infinity;
     for (const [i, fit] of cost) {
@@ -1096,6 +1100,54 @@ export function simplifyVectorStroke(stroke: VectorStroke, opts: SimplifyVectorO
   const kept = anchors.filter((_, i) => alive[i]);
   if (kept.length === src.length) return stroke;
   return { ...stroke, anchors: kept, bounds: computeStrokeBounds(kept) };
+}
+
+/** Adds an anchor on segment `seg` (between anchors seg and seg + 1) at t; the line keeps its shape */
+export function insertVectorAnchor(stroke: VectorStroke, seg: number, t = 0.5): VectorStroke {
+  const a0 = stroke.anchors[seg];
+  const a1 = stroke.anchors[seg + 1];
+  if (!a0 || !a1) return stroke;
+  const [p0, p1, p2, p3] = segmentOf(a0, a1);
+  const mix = (a: Point2D, b: Point2D): Point2D => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const p01 = mix(p0, p1);
+  const p12 = mix(p1, p2);
+  const p23 = mix(p2, p3);
+  const l = mix(p01, p12);
+  const r = mix(p12, p23);
+  const m = mix(l, r);
+  const anchors = stroke.anchors.slice();
+  anchors.splice(seg, 2,
+    { ...a0, cp2x: p01.x, cp2y: p01.y },
+    { x: m.x, y: m.y, cp1x: l.x, cp1y: l.y, cp2x: r.x, cp2y: r.y, pressure: a0.pressure + (a1.pressure - a0.pressure) * t, width: a0.width + (a1.width - a0.width) * t },
+    { ...a1, cp1x: p23.x, cp1y: p23.y });
+  return { ...stroke, anchors };
+}
+
+/** Rough length of segment `seg` */
+export function vectorSegmentLength(stroke: VectorStroke, seg: number): number {
+  const a0 = stroke.anchors[seg];
+  const a1 = stroke.anchors[seg + 1];
+  if (!a0 || !a1) return 0;
+  const [p0, p1, p2, p3] = segmentOf(a0, a1);
+  return (Math.hypot(p3.x - p0.x, p3.y - p0.y) + Math.hypot(p1.x - p0.x, p1.y - p0.y) + Math.hypot(p2.x - p1.x, p2.y - p1.y) + Math.hypot(p3.x - p2.x, p3.y - p2.y)) / 2;
+}
+
+/**
+ * The line with (about) `count` anchors. Fewer: the ones that shape it least go first, corners and
+ * ends always stay. More: the longest stretches are divided, which leaves the shape as it is.
+ */
+export function setVectorAnchorCount(stroke: VectorStroke, count: number): VectorStroke {
+  const n = stroke.anchors.length;
+  if (count === n || n < 2) return stroke;
+  if (count < n) return simplifyVectorStroke(stroke, { tolerance: 1e6, widthTolerance: 1e6, maxAnchors: Math.max(2, count) });
+  let out = stroke;
+  const lengths = stroke.anchors.slice(1).map((_, i) => vectorSegmentLength(stroke, i));
+  while (out.anchors.length < count) {
+    const seg = lengths.indexOf(Math.max(...lengths));
+    out = insertVectorAnchor(out, seg, 0.5);
+    lengths.splice(seg, 1, vectorSegmentLength(out, seg), vectorSegmentLength(out, seg + 1));
+  }
+  return out;
 }
 
 export interface ConnectVectorOptions {

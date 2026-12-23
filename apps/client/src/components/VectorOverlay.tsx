@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { VectorStroke, ToolType } from '@atelier/shared';
 import { CanvasViewport } from '../engine/Viewport';
-import { isCornerAnchor, PenPoint } from '../engine/vectorEditing';
+import { isCornerAnchor, PenPoint, shownHandles, type VectorPreviewStore } from '../engine/vectorEditing';
+import { MIN_HANDLE_PX } from './workspace/tools/useVectorTools';
 
 interface VectorOverlayProps {
   viewport: CanvasViewport | null;
@@ -15,7 +16,7 @@ interface VectorOverlayProps {
   selectedStrokeIds?: readonly string[];
   selectedAnchorIndex?: number;
   /** Stroke being dragged (node edit) or the pen path in progress, drawn as a guide line */
-  previewStroke?: VectorStroke | null;
+  preview: VectorPreviewStore;
   /** vector_bezier: the points placed so far */
   penPoints?: PenPoint[];
 }
@@ -32,10 +33,11 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
   selectedStrokeId = null,
   selectedStrokeIds = [],
   selectedAnchorIndex = -1,
-  previewStroke = null,
+  preview,
   penPoints = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewStroke = useSyncExternalStore(preview.subscribe, preview.get);
 
   const show = isVectorLayer && NODE_TOOLS.includes(currentTool);
 
@@ -46,11 +48,15 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
     if (!ctx) return;
 
     const { clientWidth, clientHeight } = canvas;
-    if (canvas.width !== clientWidth || canvas.height !== clientHeight) {
-      canvas.width = clientWidth;
-      canvas.height = clientHeight;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const pixelWidth = Math.round(clientWidth * ratio);
+    const pixelHeight = Math.round(clientHeight * ratio);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
     }
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, clientWidth, clientHeight);
     const S = (x: number, y: number) => viewport.canvasToScreen(x, y);
 
     const tracePath = (s: VectorStroke) => {
@@ -88,7 +94,7 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
 
     const drawAnchor = (x: number, y: number, corner: boolean, selected: boolean, size = 7) => {
       const p = S(x, y);
-      if (p.x < -20 || p.y < -20 || p.x > canvas.width + 20 || p.y > canvas.height + 20) return;
+      if (p.x < -20 || p.y < -20 || p.x > clientWidth + 20 || p.y > clientHeight + 20) return;
       ctx.beginPath();
       if (corner) ctx.rect(p.x - size / 2, p.y - size / 2, size, size);
       else ctx.arc(p.x, p.y, size / 2 + 0.5, 0, Math.PI * 2);
@@ -142,12 +148,15 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
         const isSel = s.id === selectedStrokeId;
         const isMulti = multiSelected.has(s.id);
         if (currentTool === 'vector_edit' && isSel) {
-          s.anchors.forEach((a) => {
-            drawHandle(a.x, a.y, a.cp1x, a.cp1y);
-            drawHandle(a.x, a.y, a.cp2x, a.cp2y);
-          });
+          const zoom = viewport.getState().zoom || 1;
+          for (const h of shownHandles(s, selectedAnchorIndex, MIN_HANDLE_PX / zoom)) {
+            drawHandle(s.anchors[h.index].x, s.anchors[h.index].y, h.x, h.y);
+          }
         }
-        s.anchors.forEach((a, i) => drawAnchor(a.x, a.y, isCornerAnchor(a), isSel && i === selectedAnchorIndex, isMulti ? 8 : 6));
+        s.anchors.forEach((a, i) => {
+          const picked = isSel && i === selectedAnchorIndex;
+          drawAnchor(a.x, a.y, isCornerAnchor(a), picked, picked ? 11 : isMulti ? 8 : 5);
+        });
       }
     }
     ctx.restore();

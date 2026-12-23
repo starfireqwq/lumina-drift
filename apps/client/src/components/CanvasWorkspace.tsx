@@ -2448,7 +2448,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const vector = useVectorTools(toolCtx);
   const {
     vectorEraserMode, setVectorEraserMode, vectorIntersectOtherLayers, setVectorIntersectOtherLayers, vectorWidthMode, setVectorWidthMode, vectorStrokesList, setVectorStrokesList,
-    bezierMode, setBezierMode, penPoints, vectorSel, selectedStrokeIds, selectedStrokeIdsRef, setSelectedStrokeIds, vectorPreview, penPreview, selectedAnchorExists,
+    bezierMode, setBezierMode, penPoints, vectorSel, selectedStrokeIds, selectedStrokeIdsRef, setSelectedStrokeIds, selectedAnchorExists,
     applyVectorPayload, finishPenPath, toggleSelectedAnchorCorner, deleteSelectedAnchor, handleVectorKey,
   } = vector;
   const brush = useBrushTool(toolCtx);
@@ -6041,15 +6041,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     await settle3DChanges();
     await new Promise<void>(whenToolCommitsDone);
   };
+  /** A vector line still being adjusted: the point count counts as done, a held node lets go */
+  const settleVectorEdit = () => {
+    vector.commitPointCount();
+    vector.cancelLiveEdit();
+  };
   const handleScopedUndo = () => {
+    settleVectorEdit();
     if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await undoNow(); }, 'undo');
   };
   const handleScopedRedo = () => {
+    settleVectorEdit();
     if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await redoNow(); }, 'redo');
   };
   /** 歷史紀錄: undo / redo step by step up to the clicked row (each step checked, see runHistoryJump) */
   const handleHistoryJump = (plan: HistoryJumpPlan) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || plan.direction === 'none' || plan.steps <= 0) return;
+    settleVectorEdit();
     const userId = userRef.current?.id || user?.id || 'guest';
     void queueHistoryAction(async () => {
       await runHistoryJump(plan, () => scopedUndoRef.current.getHistorySnapshot(userId),
@@ -6917,6 +6925,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         setPermissionWarning('其他裝置更新了此圖層，已取消變形。');
         setTimeout(() => setPermissionWarning(null), 3000);
       }
+      vector.cancelLiveEdit(latestBroadcastOp.layerId); // before its pixels land
       const hasVectorDelta = Boolean(
         payload && (Array.isArray(payload.vectorAdded) || Array.isArray(payload.vectorRemovedIds) || payload.vectorStroke)
       );
@@ -11173,6 +11182,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onVectorDeleteAnchor={deleteSelectedAnchor}
         vectorCleanup={vectorCleanup}
         onVectorCleanupChange={setVectorCleanup}
+        drawsVectorLine={currentTool === 'vector_pen' || (activeLayer?.layerType === 'vector' && (currentTool === 'brush' || currentTool === 'pencil'))}
+        vectorPoints={vector.vectorPoints}
+        onVectorPointCount={vector.changePointCount}
+        onVectorPointCountDone={vector.commitPointCount}
+        onVectorAddPoint={vector.addVectorPoint}
+        onVectorEvenWidth={vector.evenVectorWidth}
+        vectorSplitHandles={vector.splitHandles}
+        onVectorSplitHandles={vector.setSplitHandles}
         onVectorSimplify={() => void runVectorSimplify()}
         onVectorConnect={runVectorConnect}
         onStartTransform={() => startTransformMode()}
@@ -12041,7 +12058,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   selectedStrokeId={vectorSel?.strokeId ?? null}
                   selectedStrokeIds={selectedStrokeIds}
                   selectedAnchorIndex={vectorSel?.index ?? -1}
-                  previewStroke={vectorPreview ?? penPreview}
+                  preview={vector.preview}
                   penPoints={currentTool === 'vector_bezier' ? penPoints : []}
                 />
               )}

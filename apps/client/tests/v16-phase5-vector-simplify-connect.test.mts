@@ -206,13 +206,13 @@ test('cleanup settings: stored per device, cleaned, ids in the app format', () =
   };
   try {
     assert.deepEqual(cleanVectorCleanup(null), DEFAULT_VECTOR_CLEANUP);
-    assert.deepEqual(cleanVectorCleanup({ strength: 'huge', autoConnect: 1, connectTolerance: 999 }), { strength: 'medium', autoConnect: true, connectTolerance: 40 });
+    assert.deepEqual(cleanVectorCleanup({ strength: 'huge', autoConnect: 1, connectTolerance: 999 }), { strength: 'medium', autoConnect: true, connectTolerance: 40, pressure: true, points: 'normal' });
     let calls = 0;
     const off = subscribeVectorCleanup(() => calls++);
     const next = setVectorCleanup({ autoConnect: true, connectTolerance: 12, strength: 'high' });
     off();
     assert.equal(calls, 1);
-    assert.deepEqual(next, { strength: 'high', autoConnect: true, connectTolerance: 12 });
+    assert.deepEqual(next, { strength: 'high', autoConnect: true, connectTolerance: 12, pressure: true, points: 'normal' });
     assert.equal(getVectorCleanup(), next, 'same object until it changes (useSyncExternalStore)');
     assert.deepEqual(JSON.parse(store.get(VECTOR_CLEANUP_KEY)!), next);
     assert.match(newVectorStrokeId(), /^vec_\d+_[a-z0-9]{1,5}$/);
@@ -224,7 +224,7 @@ test('cleanup settings: stored per device, cleaned, ids in the app format', () =
 test('four languages: vector cleanup strings and help topic', () => {
   for (const t of [zhTW, zhCN, enUS, jaJP]) {
     const v = t.animPro.vector;
-    for (const s of [v.simplify, v.simplifyTooltip, v.strength, v.low, v.medium, v.high, v.connect, v.connectTooltip, v.tolerance, v.autoConnect, v.autoConnectTooltip, v.nothingToSimplify, v.nothingToConnect, v.noLines]) {
+    for (const s of [v.simplify, v.simplifyTooltip, v.strength, v.low, v.medium, v.high, v.connect, v.connectTooltip, v.tolerance, v.autoConnect, v.autoConnectTooltip, v.pressure, v.pressureTooltip, v.points, v.pointsTooltip, v.pointsFew, v.pointsNormal, v.pointsMany, v.addPoint, v.addPointTooltip, v.splitHandles, v.splitHandlesTooltip, v.evenWidth, v.evenWidthTooltip, v.nothingToSimplify, v.nothingToConnect, v.noLines]) {
       assert.ok(s.trim());
     }
     for (const k of ['{lines}', '{before}', '{after}', '{percent}']) assert.ok(v.simplified.includes(k));
@@ -232,6 +232,6 @@ test('four languages: vector cleanup strings and help topic', () => {
     const topic = getHelpTopics(t).find((x) => x.id === 'vector-simplify-connect');
     assert.ok(topic);
     assert.equal(topic!.category, 'vector');
-    assert.equal(topic!.steps?.length, 3);
+    assert.equal(topic!.steps?.length, 5);
   }
 });

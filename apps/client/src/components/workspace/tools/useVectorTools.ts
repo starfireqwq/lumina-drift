@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, LayerModel, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorSimplifyStrength } from '@atelier/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, insertVectorAnchor, LayerModel, setVectorAnchorCount, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSegmentLength, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorSimplifyStrength } from '@atelier/shared';
 import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import { useRasterIntersectEraser } from './useRasterIntersectEraser';
-import { VectorEditResult } from '../../../engine/VectorEngine';
+import { VectorEditResult, type VectorLiveEdit } from '../../../engine/VectorEngine';
 import { RulerManager } from '../../../engine/RulerManager';
 import { startTabletStroke, type TabletStroke } from '../../../engine/tabletInput';
-import { buildPenStroke, deleteAnchor, getVectorCleanup, hitTestNodes, moveAnchor, moveHandle, newVectorStrokeId, PenPoint, toggleCorner, VectorHit } from '../../../engine/vectorEditing';
+import { bendSegment, buildPenStroke, createPreviewStore, deleteAnchor, evenWidth, getVectorCleanup, hitTestNodes, keepClosed, moveAnchor, moveHandle, nearestOnStroke, newVectorStrokeId, PenPoint, shownHandles, toggleCorner } from '../../../engine/vectorEditing';
 import type { BezierMode } from '../ToolOptionsBar';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, tilesAsync } from './asyncTiles';
@@ -13,6 +13,28 @@ import { recordUsedColor } from '../../../services/colorHistoryStore';
 
 type PenPointer = { pressure: number; pointerType: string; altKey: boolean };
 type StrokePoint = Point & { pressure?: number };
+
+/** How near (screen px) a press has to be to take a node or handle: fingers need more room */
+const grabRadius = (pointerType?: string) => (pointerType === 'touch' ? 22 : pointerType === 'pen' ? 13 : 9);
+/** Handles are shown and grabbed at least this far from their anchor (screen px) */
+export const MIN_HANDLE_PX = 26;
+
+/** What the press took hold of, and how the line follows the pointer from there */
+interface NodeDrag {
+  original: VectorStroke;
+  next: VectorStroke | null;
+  from: Point;
+  /** A press that has not moved this far (canvas px) is a tap */
+  slack: number;
+  move: (dx: number, dy: number, altKey: boolean) => VectorStroke;
+}
+
+/** Fewer or more points on one line, still being adjusted */
+interface PointCountEdit {
+  layerId: string;
+  original: VectorStroke;
+  next: VectorStroke;
+}
 
 /** Mirrored copies of a path when the symmetry ruler is on (the path itself first) */
 const symmetryTrajectories = (pts: StrokePoint[]): StrokePoint[][] => {
@@ -56,22 +78,34 @@ export function useVectorTools(ctx: ToolContext) {
   const [penPoints, setPenPoints] = useState<PenPoint[]>([]);
   const penPointsRef = useRef<PenPoint[]>([]);
   penPointsRef.current = penPoints;
-  const penDragRef = useRef<{ index: number; startX: number; startY: number } | null>(null);
+  const penDragRef = useRef<{ index: number; startX: number; startY: number; part: 'new' | 'point' | 'out' | 'in' } | null>(null);
   const lastPenClickRef = useRef<{ t: number; x: number; y: number } | null>(null);
-  const [penHover, setPenHover] = useState<Point | null>(null);
+  const penHoverRef = useRef<Point | null>(null);
   const [vectorSel, setVectorSel] = useState<{ strokeId: string; index: number } | null>(null);
   const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
   const selectedStrokeIdsRef = useRef<string[]>([]);
   selectedStrokeIdsRef.current = selectedStrokeIds;
-  const vectorDragRef = useRef<{ hit: VectorHit; original: VectorStroke; moved: boolean } | null>(null);
-  const [vectorPreview, setVectorPreview] = useState<VectorStroke | null>(null);
+  const vectorDragRef = useRef<NodeDrag | null>(null);
+  /** The line on the layer while a node, handle or the point count is being changed */
+  const liveEditRef = useRef<VectorLiveEdit | null>(null);
+  const liveFrameRef = useRef(0);
+  const pointCountRef = useRef<PointCountEdit | null>(null);
+  const pointCountTimerRef = useRef(0);
+  /** The line the point count last changed, before the change: more points later bring its own ones back */
+  const pointCountBaseRef = useRef<{ original: VectorStroke; result: VectorStroke } | null>(null);
+  /** A handle moves on its own instead of turning the one across the anchor (Alt does the same) */
+  const [splitHandles, setSplitHandles] = useState(false);
+  const [preview] = useState(createPreviewStore);
   const lastVectorClickRef = useRef<{ t: number; strokeId: string; index: number } | null>(null);
 
   useEffect(() => {
     setVectorSel(null);
     setSelectedStrokeIds([]);
-    setVectorPreview(null);
+    commitPointCount();
+    cancelNodeDrag();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.activeLayer?.id]);
+  useEffect(() => () => { clearTimeout(pointCountTimerRef.current); cancelAnimationFrame(liveFrameRef.current); }, []);
   // One undo step per vector-editing drag (the eraser / reshape commit on every move)
   const vectorGestureRef = useRef<{
     layerId: string;
@@ -90,6 +124,7 @@ export function useVectorTools(ctx: ToolContext) {
     const added = Array.isArray(payload.vectorAdded) ? payload.vectorAdded : payload.vectorStroke ? [payload.vectorStroke] : undefined;
     const removed = Array.isArray(payload.vectorRemovedIds) ? payload.vectorRemovedIds : undefined;
     if (!added && !removed) return;
+    cancelLiveEdit(layerId);
     engine.applyDelta(layerId, removed, added);
     if (activeLayerRef.current?.id === layerId) {
       const nextList = engine.getStrokes(layerId);
@@ -126,7 +161,7 @@ export function useVectorTools(ctx: ToolContext) {
       else if (!g.removed.has(s.id)) g.removed.set(s.id, s);
     }
     for (const s of res.added) g.added.set(s.id, s);
-    setVectorStrokesList(vectorEngineRef.current?.getStrokes(layerId) ?? []);
+    if (activeLayerRef.current?.id === layerId) setVectorStrokesList(vectorEngineRef.current?.getStrokes(layerId) ?? []);
   };
 
   const finishVectorGesture = () => {
@@ -223,7 +258,8 @@ export function useVectorTools(ctx: ToolContext) {
     const points = penPointsRef.current;
     setPenPoints([]);
     penPointsRef.current = [];
-    setPenHover(null);
+    penHoverRef.current = null;
+    preview.set(null);
     penDragRef.current = null;
     const layer = activeLayerRef.current;
     const item = editableVectorTarget(layer);
@@ -251,6 +287,21 @@ export function useVectorTools(ctx: ToolContext) {
     if (!closed) autoConnectNew(layer.id, [stroke]);
   };
 
+  /** The path so far plus the rubber band to the pointer */
+  const showPenPath = () => {
+    const points = penPointsRef.current;
+    const hover = penHoverRef.current;
+    preview.set(points.length > 0
+      ? buildPenStroke(activeLayerRef.current?.id ?? '', hover ? [...points, { x: hover.x, y: hover.y }] : points, bezierMode,
+          { color: brushProps.color, width: brushProps.size, opacity: brushProps.opacity }, false)
+      : null);
+  };
+  const setPenPath = (points: PenPoint[]) => {
+    setPenPoints(points);
+    penPointsRef.current = points;
+    showPenPath();
+  };
+
   const penPointerDown = (local: { x: number; y: number }, e: PointerEvent, layer: LayerModel) => {
     if (!editableVectorTarget(layer)) return;
     const zoom = viewportRef.current?.getState().zoom || 1;
@@ -263,29 +314,47 @@ export function useVectorTools(ctx: ToolContext) {
       finishPenPath(false);
       return;
     }
-    if (points.length >= 3 && Math.hypot(local.x - points[0].x, local.y - points[0].y) < 9 / zoom) {
+    const reach = grabRadius(e.pointerType) / zoom;
+    if (points.length >= 3 && Math.hypot(local.x - points[0].x, local.y - points[0].y) < reach) {
       finishPenPath(true);
       return;
     }
+    penHoverRef.current = null;
+    // A point or handle already placed can still be moved
+    for (let index = points.length - 1; index >= 0; index--) {
+      const p = points[index];
+      const near = (x: number, y: number) => Math.hypot(local.x - x, local.y - y) < reach;
+      const bent = bezierMode === 'pen' && !p.corner && p.hx !== undefined && p.hy !== undefined;
+      const part = bent && near(p.hx!, p.hy!) ? 'out' : bent && near(2 * p.x - p.hx!, 2 * p.y - p.hy!) ? 'in' : near(p.x, p.y) ? 'point' : null;
+      if (!part) continue;
+      penDragRef.current = { index, startX: local.x, startY: local.y, part };
+      return;
+    }
     const next = [...points, { x: local.x, y: local.y, corner: bezierMode === 'curve' && e.altKey }];
-    setPenPoints(next);
-    penPointsRef.current = next;
-    penDragRef.current = { index: next.length - 1, startX: local.x, startY: local.y };
+    setPenPath(next);
+    penDragRef.current = { index: next.length - 1, startX: local.x, startY: local.y, part: 'new' };
   };
 
   const penPointerMove = (local: { x: number; y: number }) => {
     const drag = penDragRef.current;
     if (!drag) {
-      if (penPointsRef.current.length > 0) setPenHover(local);
+      if (penPointsRef.current.length > 0) {
+        penHoverRef.current = local;
+        showPenPath();
+      }
       return;
     }
-    if (bezierMode !== 'pen') return;
+    if (drag.part === 'new' && bezierMode !== 'pen') return;
     const zoom = viewportRef.current?.getState().zoom || 1;
     if (Math.hypot(local.x - drag.startX, local.y - drag.startY) < 3 / zoom) return;
     // Dragging from a new point pulls out its handle: a smooth curve through it
-    const next = penPointsRef.current.map((p, i) => (i === drag.index ? { ...p, hx: local.x, hy: local.y, corner: false } : p));
-    setPenPoints(next);
-    penPointsRef.current = next;
+    setPenPath(penPointsRef.current.map((p, i) => {
+      if (i !== drag.index) return p;
+      if (drag.part === 'point') {
+        return { ...p, x: local.x, y: local.y, hx: p.hx === undefined ? undefined : p.hx + local.x - p.x, hy: p.hy === undefined ? undefined : p.hy + local.y - p.y };
+      }
+      return drag.part === 'in' ? { ...p, hx: 2 * p.x - local.x, hy: 2 * p.y - local.y } : { ...p, hx: local.x, hy: local.y, corner: false };
+    }));
   };
 
   /* ---------- Node editing (vector_edit) ---------- */
@@ -301,74 +370,209 @@ export function useVectorTools(ctx: ToolContext) {
     finishVectorGesture();
   };
 
-  const vectorEditPointerDown = (local: { x: number; y: number }, layer: LayerModel, additive = false) => {
+  const showOnLayer = (layerId: string, original: VectorStroke, next: VectorStroke) => {
+    const engine = vectorEngineRef.current;
+    const lm = layerManagerRef.current;
+    if (!engine || !lm?.getLayerItem(layerId)) return;
+    liveEditRef.current ??= engine.startLiveEdit(lm, layerId, original);
+    liveEditRef.current.update(next);
+    ctx.requestRender();
+  };
+
+  /** Puts the finished change into one op and one undo step */
+  const finishOnLayer = (desc: string) => {
+    const live = liveEditRef.current;
+    liveEditRef.current = null;
+    cancelAnimationFrame(liveFrameRef.current);
+    if (!live) return;
+    commitVectorEditResult(live.layerId, live.finish(), desc);
+    finishVectorGesture();
+  };
+
+  /** Drops what is being dragged; the line goes back to where it was */
+  const cancelNodeDrag = () => {
+    cancelAnimationFrame(liveFrameRef.current);
+    clearTimeout(pointCountTimerRef.current);
+    vectorDragRef.current = null;
+    pointCountRef.current = null;
+    if (penPointsRef.current.length === 0) preview.set(null);
+    const live = liveEditRef.current;
+    liveEditRef.current = null;
+    if (!live) return;
+    live.cancel();
+    ctx.requestRender();
+  };
+
+  /** Another painter's change to this layer, or an undo, is about to land: it must meet the pixels as they were */
+  const cancelLiveEdit = (layerId?: string) => {
+    if (liveEditRef.current && (!layerId || liveEditRef.current.layerId === layerId)) cancelNodeDrag();
+  };
+
+  /* ---------- Point count of one line ---------- */
+
+  const pointCountBase = (stroke: VectorStroke) => (pointCountBaseRef.current?.result === stroke ? pointCountBaseRef.current.original : stroke);
+
+  /** Follows the slider on the canvas; the undo step comes when it is let go or rests */
+  const changePointCount = (count: number) => {
+    const layer = activeLayerRef.current;
+    if (!layer || !vectorSel || vectorDragRef.current || !editableVectorTarget(layer)) return;
+    let edit = pointCountRef.current;
+    if (!edit) {
+      const original = strokeById(layer.id, vectorSel.strokeId);
+      if (!original) return;
+      edit = pointCountRef.current = { layerId: layer.id, original, next: original };
+      setVectorSel({ strokeId: original.id, index: -1 });
+    }
+    edit.next = setVectorAnchorCount(pointCountBase(edit.original), count);
+    preview.set(edit.next);
+    cancelAnimationFrame(liveFrameRef.current);
+    liveFrameRef.current = requestAnimationFrame(() => {
+      const cur = pointCountRef.current;
+      if (cur) showOnLayer(cur.layerId, cur.original, cur.next);
+    });
+    clearTimeout(pointCountTimerRef.current);
+    pointCountTimerRef.current = window.setTimeout(commitPointCount, 700);
+  };
+
+  const commitPointCount = () => {
+    clearTimeout(pointCountTimerRef.current);
+    const edit = pointCountRef.current;
+    pointCountRef.current = null;
+    if (!edit) return;
+    preview.set(null);
+    if (edit.next === edit.original) return cancelNodeDrag();
+    const base = pointCountBase(edit.original);
+    showOnLayer(edit.layerId, edit.original, edit.next);
+    pointCountBaseRef.current = { original: base, result: edit.next };
+    finishOnLayer('調整向量點數');
+  };
+
+  /** One more point: next to the selected one, or on the longest stretch of the line. The shape stays. */
+  const addVectorPoint = () => {
+    commitPointCount();
+    const layer = activeLayerRef.current;
+    const stroke = layer && vectorSel ? strokeById(layer.id, vectorSel.strokeId) : null;
+    if (!layer || !stroke || !vectorSel) return;
+    const segs = stroke.anchors.slice(1).map((_, i) => i).filter((i) => vectorSel.index < 0 || i === vectorSel.index || i === vectorSel.index - 1);
+    if (segs.length === 0) return;
+    const seg = segs.reduce((a, b) => (vectorSegmentLength(stroke, b) > vectorSegmentLength(stroke, a) ? b : a));
+    replaceVectorStroke(layer, stroke.id, insertVectorAnchor(stroke, seg), '新增向量節點');
+    setVectorSel({ strokeId: stroke.id, index: seg + 1 });
+  };
+
+  /** Takes the pressure out of lines already drawn: the selected ones become even in width */
+  const evenVectorWidth = () => {
+    commitPointCount();
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    if (!layer || !engine || !editableVectorTarget(layer)) return;
+    const { targets } = cleanupTargets(layer.id);
+    const next = targets.map((s) => [s, evenWidth(s)] as const).filter(([s, n]) => s !== n);
+    if (next.length === 0) return;
+    const res = engine.replaceStrokes(engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, next.map(([s]) => s.id), next.map(([, n]) => n));
+    commitVectorEditResult(layer.id, res, '統一向量線粗細');
+    finishVectorGesture();
+  };
+
+  const vectorEditPointerDown = (local: { x: number; y: number }, layer: LayerModel, additive = false, pointerType?: string) => {
+    commitPointCount();
     const engine = vectorEngineRef.current;
     if (!engine || !editableVectorTarget(layer)) return;
     const zoom = viewportRef.current?.getState().zoom || 1;
     const strokes = engine.getStrokes(layer.id);
-    const hit = hitTestNodes(strokes, local, 9 / zoom, vectorSel?.strokeId ?? null);
-    if (hit) {
-      if (additive) {
-        const prev = selectedStrokeIdsRef.current;
-        const exists = prev.includes(hit.strokeId);
-        const next = exists ? prev.filter((id) => id !== hit.strokeId) : [...prev, hit.strokeId];
-        setSelectedStrokeIds(next);
-        setVectorSel(exists ? (next.length > 0 ? { strokeId: next[next.length - 1], index: -1 } : null) : { strokeId: hit.strokeId, index: hit.index });
-        setVectorPreview(null);
-        return;
-      }
-      const now = Date.now();
-      const last = lastVectorClickRef.current;
-      lastVectorClickRef.current = { t: now, strokeId: hit.strokeId, index: hit.index };
-      const stroke = strokeById(layer.id, hit.strokeId);
-      if (!stroke) return;
-      if (hit.handle === 'anchor' && last && now - last.t < 350 && last.strokeId === hit.strokeId && last.index === hit.index) {
-        replaceVectorStroke(layer, stroke.id, toggleCorner(stroke, hit.index), '切換尖角／平滑');
-        return;
-      }
-      setSelectedStrokeIds([hit.strokeId]);
-      setVectorSel({ strokeId: hit.strokeId, index: hit.index });
-      vectorDragRef.current = { hit, original: stroke, moved: false };
+    const minHandle = MIN_HANDLE_PX / zoom;
+    const hit = hitTestNodes(strokes, local, grabRadius(pointerType) / zoom, vectorSel?.strokeId ?? null, vectorSel?.index ?? -1, minHandle);
+    const onLine = hit ? null : strokes.find((s) => hitTestVectorStrokeAt(s, local, (pointerType === 'touch' ? 14 : 6) / zoom));
+    const strokeId = hit?.strokeId ?? onLine?.id;
+    if (additive) {
+      // Shift toggles a line in and out of the selection
+      if (!strokeId) return;
+      const prev = selectedStrokeIdsRef.current;
+      const exists = prev.includes(strokeId);
+      const next = exists ? prev.filter((id) => id !== strokeId) : [...prev, strokeId];
+      setSelectedStrokeIds(next);
+      setVectorSel(exists ? (next.length > 0 ? { strokeId: next[next.length - 1], index: -1 } : null) : { strokeId, index: hit?.index ?? -1 });
       return;
     }
-    // Clicking a line selects it (Shift toggles multi-selection); empty space clears selection
-    const onLine = strokes.find((s) => hitTestVectorStrokeAt(s, local, 6 / zoom));
-    if (onLine) {
-      if (additive) {
-        const prev = selectedStrokeIdsRef.current;
-        const exists = prev.includes(onLine.id);
-        const next = exists ? prev.filter((id) => id !== onLine.id) : [...prev, onLine.id];
-        setSelectedStrokeIds(next);
-        setVectorSel(next.length > 0 ? { strokeId: next[next.length - 1], index: -1 } : null);
-      } else {
-        setSelectedStrokeIds([onLine.id]);
-        setVectorSel({ strokeId: onLine.id, index: -1 });
-      }
-    } else if (!additive) {
+    const stroke = strokeId ? strokeById(layer.id, strokeId) : null;
+    if (!stroke) {
       setSelectedStrokeIds([]);
       setVectorSel(null);
+      return;
     }
-    setVectorPreview(null);
+    const now = Date.now();
+    const last = lastVectorClickRef.current;
+    const index = hit?.index ?? -1;
+    const again = Boolean(last && now - last.t < 350 && last.strokeId === stroke.id && last.index === index);
+    lastVectorClickRef.current = { t: now, strokeId: stroke.id, index };
+    if (hit?.handle === 'anchor' && again) {
+      replaceVectorStroke(layer, stroke.id, toggleCorner(stroke, hit.index), '切換尖角／平滑');
+      return;
+    }
+    const drag = (move: NodeDrag['move']) => {
+      vectorDragRef.current = { original: stroke, next: null, from: { x: local.x, y: local.y }, slack: (pointerType === 'touch' ? 5 : 2) / zoom, move };
+    };
+    setSelectedStrokeIds([stroke.id]);
+    if (!hit) {
+      const at = nearestOnStroke(stroke, local);
+      if (again) {
+        replaceVectorStroke(layer, stroke.id, insertVectorAnchor(stroke, at.seg, Math.max(0.05, Math.min(0.95, at.t))), '新增向量節點');
+        setVectorSel({ strokeId: stroke.id, index: at.seg + 1 });
+        lastVectorClickRef.current = null;
+        return;
+      }
+      setVectorSel({ strokeId: stroke.id, index: -1 });
+      // The line itself bends under the pointer
+      drag((dx, dy) => bendSegment(stroke, at.seg, at.t, dx, dy));
+      return;
+    }
+    // A handle facing the selected anchor from a neighbour is moved without moving the selection
+    if (hit.handle === 'anchor' || vectorSel?.strokeId !== stroke.id) setVectorSel({ strokeId: stroke.id, index: hit.index });
+    const a = stroke.anchors[hit.index];
+    const { index: i, handle } = hit;
+    if (handle === 'anchor') {
+      drag((dx, dy) => keepClosed(stroke, moveAnchor(stroke, i, { x: a.x + dx, y: a.y + dy }), i));
+      return;
+    }
+    const start = shownHandles(stroke, vectorSel?.index ?? -1, minHandle).find((h) => h.index === i && h.handle === handle) ?? local;
+    const real = handle === 'cp1' ? { x: a.cp1x!, y: a.cp1y! } : { x: a.cp2x!, y: a.cp2y! };
+    const shownLength = Math.hypot(start.x - a.x, start.y - a.y);
+    const realLength = Math.hypot(real.x - a.x, real.y - a.y);
+    drag((dx, dy, altKey) => {
+      // A short handle is shown further out than it is; the difference fades as it is pulled longer
+      const x = start.x + dx - a.x;
+      const y = start.y + dy - a.y;
+      const length = Math.hypot(x, y) || 1;
+      const k = length >= shownLength * 2 ? 1 : (realLength / shownLength) + (1 - realLength / shownLength) * Math.max(0, (length - shownLength) / shownLength);
+      return moveHandle(stroke, i, handle, { x: a.x + x * k, y: a.y + y * k }, altKey || splitHandles);
+    });
   };
 
   const vectorEditPointerMove = (local: { x: number; y: number }, altKey: boolean) => {
     const drag = vectorDragRef.current;
-    if (!drag) return;
-    drag.moved = true;
-    const { hit, original } = drag;
-    setVectorPreview(hit.handle === 'anchor'
-      ? moveAnchor(original, hit.index, local)
-      : moveHandle(original, hit.index, hit.handle, local, altKey));
+    const layer = activeLayerRef.current;
+    if (!drag || !layer) return;
+    const dx = local.x - drag.from.x;
+    const dy = local.y - drag.from.y;
+    if (!drag.next && Math.hypot(dx, dy) < drag.slack) return;
+    lastVectorClickRef.current = null;
+    drag.next = drag.move(dx, dy, altKey);
+    preview.set(drag.next);
+    cancelAnimationFrame(liveFrameRef.current);
+    liveFrameRef.current = requestAnimationFrame(() => {
+      const cur = vectorDragRef.current;
+      if (cur?.next) showOnLayer(layer.id, cur.original, cur.next);
+    });
   };
 
   const vectorEditPointerUp = () => {
     const drag = vectorDragRef.current;
-    vectorDragRef.current = null;
     const layer = activeLayerRef.current;
-    const preview = vectorPreview;
-    setVectorPreview(null);
-    if (!drag || !drag.moved || !preview || !layer) return;
-    replaceVectorStroke(layer, drag.original.id, preview, '節點編輯');
+    vectorDragRef.current = null;
+    preview.set(null);
+    if (!drag?.next || !layer) return cancelNodeDrag();
+    showOnLayer(layer.id, drag.original, drag.next);
+    finishOnLayer('節點編輯');
   };
 
   const selectedVectorAnchor = () => {
@@ -379,11 +583,13 @@ export function useVectorTools(ctx: ToolContext) {
   };
 
   const toggleSelectedAnchorCorner = () => {
+    commitPointCount();
     const sel = selectedVectorAnchor();
     if (sel) replaceVectorStroke(sel.layer, sel.stroke.id, toggleCorner(sel.stroke, sel.index), '切換尖角／平滑');
   };
 
   const deleteSelectedAnchor = () => {
+    commitPointCount();
     const sel = selectedVectorAnchor();
     if (!sel) return;
     replaceVectorStroke(sel.layer, sel.stroke.id, deleteAnchor(sel.stroke, sel.index), '刪除向量節點');
@@ -395,13 +601,8 @@ export function useVectorTools(ctx: ToolContext) {
     const tool = currentToolRef.current;
     if (tool === 'vector_bezier' && penPointsRef.current.length > 0) {
       if (ev.key === 'Enter') { finishPenPath(false); return true; }
-      if (ev.key === 'Escape') { setPenPoints([]); penPointsRef.current = []; setPenHover(null); return true; }
-      if (ev.key === 'Backspace') {
-        const next = penPointsRef.current.slice(0, -1);
-        setPenPoints(next);
-        penPointsRef.current = next;
-        return true;
-      }
+      if (ev.key === 'Escape') { cancelPenPath(); return true; }
+      if (ev.key === 'Backspace') { setPenPath(penPointsRef.current.slice(0, -1)); return true; }
     }
     if (tool === 'vector_edit' && (ev.key === 'Delete' || ev.key === 'Backspace') && selectedVectorAnchor()) {
       deleteSelectedAnchor();
@@ -416,17 +617,17 @@ export function useVectorTools(ctx: ToolContext) {
   };
 
   const cancelPenPath = () => {
-    setPenPoints([]);
-    penPointsRef.current = [];
-    setPenHover(null);
+    penHoverRef.current = null;
+    setPenPath([]);
   };
 
   /** Called before the tool changes: a pen path in progress is kept (finished), not thrown away */
   const onToolChange = (tool: ToolType) => {
     if (currentToolRef.current === 'vector_bezier' && tool !== 'vector_bezier') finishPenPath(false);
     if (tool !== 'vector_edit') {
+      commitPointCount();
+      cancelNodeDrag();
       setVectorSel(null);
-      setVectorPreview(null);
     }
   };
 
@@ -485,8 +686,14 @@ export function useVectorTools(ctx: ToolContext) {
       tabletStrokeRef.current?.finish();
       const tablet = startTabletStroke(e, false);
       tabletStrokeRef.current = tablet;
-      currentVectorPointsRef.current = [{ x: local.x, y: local.y, pressure: evaluatePressureCurve(tablet.pressure(e).normalized, tablet.curve) }];
+      currentVectorPointsRef.current = [{ x: local.x, y: local.y, pressure: penPressure(tablet, e) }];
     }
+  };
+
+  /** Full width when pressure is off, or when the device has none (a mouse only ever reports one number) */
+  const penPressure = (tablet: TabletStroke, e: PointerEvent) => {
+    const { normalized } = tablet.pressure(e);
+    return getVectorCleanup().pressure && tablet.sensesPressure ? evaluatePressureCurve(normalized, tablet.curve) : 1;
   };
 
   const drawPenPreview = () => {
@@ -497,12 +704,28 @@ export function useVectorTools(ctx: ToolContext) {
     const hex = (brushProps.color || '#000000').replace('#', '');
     const parsedColor = parseInt(hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex, 16);
     const colorNum = Number.isNaN(parsedColor) ? 0x000000 : parsedColor;
+    const size = brushProps.size || 4;
+    const alpha = Math.max(0.1, brushProps.opacity || 1);
+    const widthAt = (p: StrokePoint) => Math.max(1, size * (p.pressure ?? 1));
+    // One path per stretch of about the same thickness; see-through lines keep one, or the joints would show darker
+    const taper = alpha > 0.98;
     for (const traj of symmetryTrajectories(pts)) {
       if (traj.length < 2) continue;
+      const mean = traj.reduce((sum, p) => sum + widthAt(p), 0) / traj.length;
+      let width = taper ? widthAt(traj[0]) : mean;
+      const stroke = () => g.stroke({ width, color: colorNum, alpha, cap: 'round', join: 'round' });
       g.moveTo(traj[0].x, traj[0].y);
-      for (let i = 1; i < traj.length; i++) g.lineTo(traj[i].x, traj[i].y);
+      for (let i = 1; i < traj.length; i++) {
+        g.lineTo(traj[i].x, traj[i].y);
+        const w = widthAt(traj[i]);
+        if (taper && i < traj.length - 1 && Math.abs(w - width) > Math.max(0.75, width * 0.12)) {
+          stroke();
+          width = w;
+          g.moveTo(traj[i].x, traj[i].y);
+        }
+      }
+      stroke();
     }
-    g.stroke({ width: Math.max(1, brushProps.size || 4), color: colorNum, alpha: Math.max(0.1, brushProps.opacity || 1), cap: 'round', join: 'round' });
     ctx.requestRender();
   };
 
@@ -537,7 +760,7 @@ export function useVectorTools(ctx: ToolContext) {
       const pt = RulerManager.getInstance().snapPoint(local).point;
       const tablet = tabletStrokeRef.current;
       if (tablet && tablet.pointerId === e.pointerId && tablet.isContact(e)) {
-        currentVectorPointsRef.current.push({ x: pt.x, y: pt.y, pressure: evaluatePressureCurve(tablet.pressure(e).normalized, tablet.curve) });
+        currentVectorPointsRef.current.push({ x: pt.x, y: pt.y, pressure: penPressure(tablet, e) });
       }
       drawPenPreview();
     }
@@ -564,7 +787,7 @@ export function useVectorTools(ctx: ToolContext) {
       const allBeforeTilesMap = new Map<string, TileData>();
       const createdStrokes: VectorStroke[] = [];
       for (const traj of symmetryTrajectories(currentVectorPointsRef.current)) {
-        const res = engine.commitVectorStroke(engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, traj, { color: brushProps.color, baseWidth: brushProps.size, opacity: brushProps.opacity });
+        const res = engine.commitVectorStroke(engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, traj, { color: brushProps.color, baseWidth: brushProps.size, opacity: brushProps.opacity, points: getVectorCleanup().points });
         if (res && res.dirtyTiles.length > 0) {
           createdStrokes.push(res.stroke);
           for (const bt of res.beforeTiles) {
@@ -616,6 +839,8 @@ export function useVectorTools(ctx: ToolContext) {
     currentVectorPointsRef.current = [];
     lastVectorPointerPosRef.current = null;
     isVectorDrawingRef.current = false;
+    cancelNodeDrag();
+    penDragRef.current = null;
   };
 
   /** Another canvas (or the engine rebuilt): no strokes, no cursor, no drag */
@@ -623,15 +848,26 @@ export function useVectorTools(ctx: ToolContext) {
     setVectorStrokesList([]);
     setVectorSel(null);
     setSelectedStrokeIds([]);
+    liveEditRef.current = null; // its layer is gone
+    pointCountRef.current = null;
     cancelDrag();
   };
 
   const selectedAnchorExists = Boolean(ctx.currentTool === 'vector_edit' && vectorSel && vectorSel.index >= 0);
-  // Pen path preview: the placed points plus the rubber band to the pointer
-  const penPreview = ctx.currentTool === 'vector_bezier' && ctx.activeLayer && penPoints.length > 0
-    ? buildPenStroke(ctx.activeLayer.id, penHover ? [...penPoints, { x: penHover.x, y: penHover.y }] : penPoints, bezierMode,
-        { color: brushProps.color, width: brushProps.size, opacity: brushProps.opacity }, false)
-    : null;
+  /** One line picked with 節點編輯: how many points it has and how far that can go */
+  const vectorPoints = useMemo(() => {
+    if (ctx.currentTool !== 'vector_edit' || !vectorSel || selectedStrokeIds.length > 1) return null;
+    const stroke = ctx.activeLayer ? strokeById(ctx.activeLayer.id, vectorSel.strokeId) : null;
+    if (!stroke) return null;
+    const base = pointCountBase(stroke);
+    return {
+      strokeId: stroke.id,
+      count: stroke.anchors.length,
+      min: setVectorAnchorCount(base, 2).anchors.length,
+      max: Math.min(400, Math.max(16, base.anchors.length * 2, stroke.anchors.length)),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx.currentTool, vectorSel?.strokeId, selectedStrokeIds.length, vectorStrokesList]);
 
   return {
     vectorEraserMode, setVectorEraserMode,
@@ -644,9 +880,15 @@ export function useVectorTools(ctx: ToolContext) {
     selectedStrokeIds,
     selectedStrokeIdsRef,
     setSelectedStrokeIds,
-    vectorPreview,
-    penPreview,
+    preview,
     selectedAnchorExists,
+    splitHandles, setSplitHandles,
+    vectorPoints,
+    changePointCount,
+    commitPointCount,
+    cancelLiveEdit,
+    addVectorPoint,
+    evenVectorWidth,
     applyVectorPayload,
     simplifyVectorLines,
     connectVectorLines,

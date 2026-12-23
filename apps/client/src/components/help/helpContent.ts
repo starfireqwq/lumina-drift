@@ -1022,8 +1022,8 @@ export function getVectorCleanupHelpTopic(t: Translations): HelpTopic {
     category: 'vector',
     title: h.title,
     summary: h.summary,
-    steps: [h.simplify, h.connect, h.auto],
-    keywords: [h.title, v.simplify, v.connect, v.autoConnect, v.tolerance, 'simplify', 'connect', 'anchor', 'vector', '簡化', '简化', '接線', '接线', '錨點', '锚点', '簡略化', 'アンカー'],
+    steps: [h.line, h.edit, h.simplify, h.connect, h.auto],
+    keywords: [h.title, v.pressure, v.points, v.addPoint, v.splitHandles, v.evenWidth, v.simplify, v.connect, v.autoConnect, v.tolerance, 'simplify', 'connect', 'anchor', 'vector', '簡化', '简化', '接線', '接线', '錨點', '锚点', '簡略化', 'アンカー'],
   };
 }
 
