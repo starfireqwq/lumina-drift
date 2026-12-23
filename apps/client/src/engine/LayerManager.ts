@@ -122,6 +122,8 @@ export interface PixiLayerItem {
   display: Container;
   screentoneFilter?: Filter | null;
   onionFilter?: Filter | null;
+  /** Onion skin / light table: seen on the canvas, but not part of the picture */
+  guideOnly?: boolean;
   /** Layer masks / clipping as MaskFilters, keyed by the sprite they sample */
   maskFilters?: Map<string, MaskFilter>;
 }
@@ -296,6 +298,8 @@ class LayerItem implements PixiLayerItem {
   /** Layer opacity for a layer with effects: they are drawn around its full-strength pixels, then all of it fades */
   effectsOpacity?: AlphaFilter | null;
   onionFilter?: Filter | null;
+  /** Onion skin / light table: seen on the canvas, but not part of the picture */
+  guideOnly?: boolean;
   maskFilters?: Map<string, MaskFilter>;
   /** On a layer with filters, the filter that does its blend mode (see syncLayers) */
   blendFilter: { mode: string; filter: Filter } | null = null;
@@ -802,7 +806,8 @@ export class LayerManager {
       if (item.display.parent !== parent) parent.addChild(item.display);
 
       // Onion skin (display only): the neighbouring frame in one flat colour, or shaded by its own lights and darks
-      const { onionTint, onionMode } = model as LayerModel & { onionTint?: number; onionMode?: 'shade' };
+      const { onionTint, onionMode, guideOnly } = model as LayerModel & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean };
+      item.guideOnly = guideOnly;
       item.onionFilter = onionTint === undefined ? null : this.getOnionFilter(onionTint, onionMode === 'shade');
 
       item.shown = effectiveVisible && model.layerType !== 'mask';
@@ -5860,18 +5865,18 @@ export class LayerManager {
   public readCompositeSampleAsync(rect: Rect, includeBackground: boolean, overrides: EyedropperSampleOverrides): Promise<Uint8Array> {
     const layers = this.lastSyncedLayers;
     const sampled = layers && rect.w <= 2048 && rect.h <= 2048 ? eyedropperSampleLayers(layers, overrides) : null;
-    if (!layers || !sampled) return this.readStackRegions([rect], includeBackground).then(([px]) => px);
+    if (!layers || !sampled) return this.readStackRegions([rect], includeBackground, undefined, true).then(([px]) => px);
     this.syncLayers(sampled);
     let read: Promise<Uint8Array[]>;
     try {
-      read = this.readStackRegions([rect], includeBackground);
+      read = this.readStackRegions([rect], includeBackground, undefined, true);
     } finally {
       this.syncLayers(layers);
     }
     return read.then(([px]) => px);
   }
 
-  private async readStackRegions(rects: readonly Rect[], includeBackground: boolean, groupId?: string): Promise<Uint8Array[]> {
+  private async readStackRegions(rects: readonly Rect[], includeBackground: boolean, groupId?: string, withGuides = false): Promise<Uint8Array[]> {
     if (this.isContextLost()) return rects.map(() => new Uint8Array(0));
     const clipped = rects.map((rect) => this.clipCompositeRect(rect));
     const bytes = clipped.reduce((sum, rect) => sum + rect.w * rect.h * 4, 0);
@@ -5896,7 +5901,14 @@ export class LayerManager {
         for (const part of chunks) {
           if (this.destroyed || this.isContextLost()) return rects.map(() => new Uint8Array(0));
           if (target.width !== part.w || target.height !== part.h) target.resize(part.w, part.h);
-          this.renderCompositeChunk(target, part, includeBackground, groupId);
+          // The neighbouring frames shown as onion skin are not part of the picture
+          const guides = withGuides ? [] : [...this.layersMap.values()].filter((item) => item.guideOnly && item.display.renderable);
+          for (const item of guides) item.display.renderable = false;
+          try {
+            this.renderCompositeChunk(target, part, includeBackground, groupId);
+          } finally {
+            for (const item of guides) item.display.renderable = true;
+          }
           const local = { x: 0, y: 0, w: part.w, h: part.h };
           const pixels = this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, part.w, part.h);
           if (this.isContextLost()) return rects.map(() => new Uint8Array(0));

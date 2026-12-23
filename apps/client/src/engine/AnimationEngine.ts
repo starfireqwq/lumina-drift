@@ -1296,7 +1296,7 @@ export function animationDisplay<T extends AnimLayer>(
   view: AnimationView | null,
   canvasWidth = 0,
   canvasHeight = 0
-): Array<T & { onionTint?: number; onionMode?: 'shade'; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string }> {
+): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string }> {
   const folders = layers.filter(isAnimationFolder);
   let hasKeyframes = false;
   let hasAdjustmentKeys = false;
@@ -1445,6 +1445,14 @@ export function animationDisplay<T extends AnimLayer>(
     if (s.lightTransform) lightTransformTree(id, s.lightTransform);
   }
 
+  // Onion skin and light table are only guides: whoever reads the picture (fills, copies of the visible layers) leaves them out
+  const guides = new Set<string>();
+  const guideTree = (id: string) => {
+    guides.add(id);
+    for (const c of children.get(id) ?? []) guideTree(c.id);
+  };
+  for (const [id, s] of celState) if (s.light !== undefined || s.fade !== undefined) guideTree(id);
+
   // Export scope: layers outside the chosen folders are hidden
   let allowed: Set<string> | null = null;
   if (view?.only) {
@@ -1457,7 +1465,7 @@ export function animationDisplay<T extends AnimLayer>(
   }
 
   const opacity = view?.onion?.opacity ?? 0.35;
-  return layers.map((l) => {
+  const shown = layers.map((l) => {
     const baseM = worldTransforms?.get(l.id);
     const ltM = lightTransformOf.get(l.id);
     const m = ltM ? multiplyAffine(ltM, baseM ?? IDENTITY_AFFINE) : baseM;
@@ -1495,6 +1503,7 @@ export function animationDisplay<T extends AnimLayer>(
     }
     return withKf ? { ...l, ...withKf } : l;
   });
+  return guides.size ? shown.map((l) => (guides.has(l.id) ? { ...l, guideOnly: true } : l)) : shown;
 }
 
 /**
