@@ -86,6 +86,7 @@
 - 素材包更新或移除時，如果空間不足，原本的內容會完整保留並說明原因。
 - GLSL 插件濾鏡能用在很大的畫布上，出錯時會說明是哪個插件。
 - 修正電腦版重開 .lumina 專案檔時，3D 場景與模型可能消失的問題。
+- 修正開啟有大片純色的作品時，同色區塊偶爾會重複出現別處的小塊圖案。
 - **大畫布更順**：8600×6000 畫布新增調整圖層不再停頓，匯出 ORA 與 .kra 時畫面也不會卡住，合併選取的圖層快了好幾倍。
 - 修正合併選取的圖層時，偶爾被誤判為無法合併。
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
@@ -230,6 +231,7 @@
 - 素材包更新或移除时，如果空间不足，原本的内容会完整保留并说明原因。
 - GLSL 插件滤镜能用在很大的画布上，出错时会说明是哪个插件。
 - 修复电脑版重开 .lumina 项目文件时，3D 场景与模型可能消失的问题。
+- 修正打开有大片纯色的作品时，同色区块偶尔会重复出现别处的小块图案。
 - **大画布更流畅**：8600×6000 画布新增调整图层不再停顿，导出 ORA 与 .kra 时画面也不会卡住，合并选取的图层快了好几倍。
 - 修复合并选取的图层时，偶尔被误判为无法合并。
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
@@ -374,6 +376,7 @@
 - If storage runs out while updating or removing an asset pack, everything stays as it was and you are told why.
 - GLSL plugin filters work on very large canvases, and an error names the plugin.
 - Fixed 3D scenes and models that could go missing when the desktop app reopened a .lumina project file.
+- Fixed opening artwork with large areas of one colour sometimes repeating a small piece of another area across them.
 - **Smoother large canvases**: on an 8600×6000 canvas, adding an adjustment layer no longer pauses, ORA and .kra exports no longer hold up the screen, and merging chosen layers is several times faster.
 - Fixed merging chosen layers sometimes being refused by mistake.
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
@@ -518,6 +521,7 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - 素材パックの更新や削除中に容量が足りなくなっても、元の内容はそのまま残り、理由が表示されます。
 - GLSL プラグインのフィルターをとても大きなキャンバスでも使えます。エラー時はプラグイン名を表示します。
 - パソコン版で .lumina プロジェクトファイルを開き直すと、3D シーンやモデルが消えることがある問題を修正しました。
+- 広い単色の範囲がある作品を開くと、別の場所の絵の一部が同じ色の範囲に繰り返し出ることがある問題を修正しました。
 - **大きなキャンバスがより快適に**：8600×6000 で色調補正レイヤーを追加しても止まらず、ORA や .kra の書き出し中も画面が固まりません。選んだレイヤーの結合は数倍速くなりました。
 - 選んだレイヤーの結合が、誤って「結合できない」と判定されることがある問題を修正しました。
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。

@@ -59,6 +59,28 @@ export function isEmpty(px: Uint8Array, stride = 0, x = 0, w = 0, rows = 0): boo
 /** One tile's worth of bytes, reused where a decoded tile is uploaded before the next is decoded */
 export const SCRATCH = new Uint8Array(DEFAULT_TILE_SIZE * DEFAULT_TILE_SIZE * 4);
 
+/**
+ * Pixels of one-colour tiles, filled again only when the colour changes. The buffer belongs to the caller alone:
+ * in SCRATCH, whatever else decoded a tile between two calls would end up in every following tile of that colour.
+ */
+export function createSolidTileFill(): (len: number, color: number) => Uint8Array {
+  let buffer: Uint8Array | null = null;
+  let filled = 0;
+  let last = -1;
+  return (len, color) => {
+    if (!buffer || buffer.length < len) {
+      buffer = new Uint8Array(Math.max(len, SCRATCH.length));
+      filled = 0;
+    }
+    if (last !== color || filled < len) {
+      new Uint32Array(buffer.buffer, 0, len >>> 2).fill(color);
+      last = color;
+      filled = len;
+    }
+    return len === buffer.length ? buffer : buffer.subarray(0, len);
+  };
+}
+
 export function decodeTile(
   normalizeTileBytes: (data: unknown) => Uint8Array,
   t: { data: unknown; compression?: string; width?: number; height?: number; w?: number; h?: number },
