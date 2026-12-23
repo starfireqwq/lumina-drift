@@ -115,6 +115,8 @@
 - 開「漸變」可以讓第一格和最後一格不同，中間自動分配。鎖定的格會略過並列出，重複使用的格只改一次，也能分開處理。
 - **跨格自動上色**：先替一格上色，後面的格會對照線稿自動上色，沒把握的區塊用斜線標出來，可以一個個跳過去確認。
 - 附角色色盤，換一個顏色，整段動畫一起換。顏色放在線稿下方的獨立圖層，你確認過的地方不會被改掉。
+- **自動畫中割**：照兩張原畫的線條，把中間幾張畫出來，快慢和弧線照間距表走。畫布上會疊出兩張原畫和預覽，對不上的地方用紅框標出來，點兩下就能指定哪裡對哪裡。
+- 畫好的是一般的格，向量圖層會得到可以編輯的向量線；自己改過的格重畫時會保留。轉身、互相遮住、手指開合仍要自己畫。
 - 修正重做「一次新增好幾個資料夾或圖層」的步驟後，圖層可能跑出資料夾或順序不對的問題。
 - 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
@@ -233,6 +235,8 @@
 - 开“渐变”可以让第一格和最后一格不同，中间自动分配。锁定的格会跳过并列出，重复使用的格只改一次，也能分开处理。
 - **跨格自动上色**：先给一格上色，后面的格会对照线稿自动上色，没把握的区块用斜线标出来，可以一个个跳过去确认。
 - 附角色色盘，换一个颜色，整段动画一起换。颜色放在线稿下方的独立图层，你确认过的地方不会被改掉。
+- **自动画中割**：照两张原画的线条，把中间几张画出来，快慢和弧线照间距表走。画布上会叠出两张原画和预览，对不上的地方用红框标出来，点两下就能指定哪里对哪里。
+- 画好的是一般的格，矢量图层会得到可以编辑的矢量线；自己改过的格重画时会保留。转身、互相遮住、手指开合仍要自己画。
 - 修正重做“一次新建好几个文件夹或图层”的步骤后，图层可能跑出文件夹或顺序不对的问题。
 - 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
@@ -351,6 +355,8 @@
 - Turn on Gradual to set the first and last frame differently, with the ones between spread out. Locked frames are skipped and listed. Reused frames change once, or you can separate them.
 - **Color across frames**: color one frame, and the frames after it are colored by comparing the line art. Areas it isn't sure about are striped, and you can jump from one to the next to check them.
 - It comes with a character palette: change a color there and it changes in the whole animation. The colors sit on their own layer under the line art, and areas you confirmed are never overwritten.
+- **Auto in-between**: draws the frames between two keys from their lines, following the timing and arc of the spacing chart. The canvas shows both keys with a preview, red boxes mark what doesn't match, and two clicks tell it which part is which.
+- The results are ordinary frames, and vector layers get editable strokes. Frames you changed by hand are kept when you draw again. Turning around, parts passing in front of each other, and opening fingers still need to be drawn by hand.
 - Fixed layers ending up outside their folder or in the wrong order after redoing a step that had made several folders or layers.
 - Fixed: in a direct room, an animation folder you made did not appear on your timeline.
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
@@ -469,6 +475,8 @@
 - 「段階変化」をオンにすると、最初と最後のコマを別の設定にし、間を自動で割り振れます。ロック中のコマはスキップして一覧に表示し、同じ絵を使うコマは1回だけ変更します。別々にすることもできます。
 - **コマ間の自動彩色**：1コマを塗ると、以降のコマを線画と照らし合わせて自動で塗ります。自信のない部分は斜線で示し、順番に移動して確認できます。
 - キャラクターパレット付きで、色を1つ変えるとアニメーション全体の色が変わります。色は線画の下の専用レイヤーに入り、確認済みの部分は上書きしません。
+- **自動中割り**：2枚の原画の線から、あいだの絵を描きます。タイミングと弧はツメ指示に従います。キャンバスに原画2枚とプレビューを重ね、一致しない部分を赤枠で示します。2回クリックすれば、どこがどこに当たるかを指定できます。
+- できあがるのは普通のコマで、ベクターレイヤーには編集できる線が入ります。手で直したコマは、描き直しても残ります。振り向き、重なり、指の開閉は手描きが必要です。
 - 複数のフォルダーやレイヤーを一度に作った操作をやり直すと、レイヤーがフォルダーの外に出たり順番が変わったりする問題を修正しました。
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。

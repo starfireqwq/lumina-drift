@@ -23,7 +23,7 @@ interface CelSpacingDeps {
   canAddCel: (folder: LayerModel | null) => boolean;
   buildNewCelMeta: (folder: LayerModel, sourceLayer: LayerModel | null | undefined, celMeta?: LayerMeta['cel'] | null) => LayerMeta | null;
   mirrorPersonalCelColor: (ids: string[], folder: LayerModel, sourceLayer?: LayerModel | null) => void;
-  createLayerWithUndo: (name: string, blendMode: string, layerType: 'raster', after: string, parentId: string, opts: { meta: LayerMeta | null; select: boolean }) => Promise<LayerModel | null>;
+  createLayerWithUndo: (name: string, blendMode: string, layerType: 'raster' | 'vector', after: string, parentId: string, opts: { meta: LayerMeta | null; select: boolean }) => Promise<LayerModel | null>;
   readonly createCelLike: (template: LayerModel, name: string, after: string, folderId: string, meta: LayerMeta | null) => Promise<LayerModel | null>;
   deleteLayerWithUndo: (layerId: string) => Promise<boolean>;
   asOneStep: ReturnType<typeof useLayerEditHistory>['asOneStep'];
@@ -42,10 +42,17 @@ export interface SpacingSegmentState {
   mayEdit: boolean;
 }
 
+export interface SpacingInspectOptions {
+  /** True for a cel whose content may be drawn over: it counts as empty */
+  mayRedraw?: (celId: string) => Promise<boolean>;
+}
+
 export interface CelSpacingOps {
   open: (folderId: string, entryIds: string[], currentId: string | null) => Promise<void>;
-  inspect: (folderId: string, firstId: string, secondId: string) => Promise<SpacingSegmentState | null>;
+  inspect: (folderId: string, firstId: string, secondId: string, options?: SpacingInspectOptions) => Promise<SpacingSegmentState | null>;
   apply: (folderId: string, firstId: string, secondId: string, spacing: CelSpacing) => Promise<boolean>;
+  /** The work of `apply` as a part of a larger step: the in-betweens in order, or null when it cannot be done */
+  place: (folderId: string, firstId: string, secondId: string, spacing: CelSpacing, options?: SpacingInspectOptions) => Promise<string[] | null>;
 }
 
 export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
@@ -72,7 +79,7 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     return false;
   };
 
-  const inspect: CelSpacingOps['inspect'] = async (folderId, firstId, secondId) => {
+  const inspect: CelSpacingOps['inspect'] = async (folderId, firstId, secondId, options) => {
     const entries = celEntriesOf(deps.layersRef.current, folderId);
     const segment = spacingSegment(entries, firstId, secondId);
     const key = layerOf(firstId);
@@ -80,7 +87,7 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     const blanks = segment.between.filter((e) => e.blank);
     const real = segment.between.filter((e) => !e.blank);
     const cels: SpacingSegmentCel[] = [];
-    for (const e of real) cels.push({ id: e.id, hold: e.hold + (e.gapBefore ?? 0), keep: await isKept(e, entries) });
+    for (const e of real) cels.push({ id: e.id, hold: e.hold + (e.gapBefore ?? 0), keep: await isKept(e, entries) && !(await options?.mayRedraw?.(e.id)) });
     const was = normalizeCelSpacing(key.meta?.cel?.spacing)?.stops;
     return {
       keyHold: segment.first.hold + blanks.reduce((sum, e) => sum + e.hold + (e.gapBefore ?? 0), 0),
@@ -122,24 +129,24 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     });
   };
 
-  const apply = deps.asOneStep(async (folderId: string, firstId: string, secondId: string, raw: CelSpacing): Promise<boolean> => {
+  const place: CelSpacingOps['place'] = async (folderId, firstId, secondId, raw, options) => {
     const { t, warn } = deps;
     const spacing = normalizeCelSpacing(raw);
-    if (!spacing || canvasBusyLock.isLocked()) return false;
+    if (!spacing) return null;
     const folder = layerOf(folderId);
     const key = layerOf(firstId);
-    const segment = await inspect(folderId, firstId, secondId);
-    if (!folder || !key || !segment) return false;
-    if (!segment.mayEdit) { warn(t.spacingChart.notYours, 3500); return false; }
+    const segment = await inspect(folderId, firstId, secondId, options);
+    if (!folder || !key || !segment) return null;
+    if (!segment.mayEdit) { warn(t.spacingChart.notYours, 3500); return null; }
     const plan = planSpacing(segment.keyHold, segment.cels, spacing, segment.was);
-    if (!plan) return false;
+    if (!plan) return null;
     const entries = new Map(celEntriesOf(deps.layersRef.current, folderId).map((e) => [e.id, e]));
-    if (plan.cels.includes(null) && !deps.canAddCel(folder)) { warn(t.spacingChart.notShared, 3500); return false; }
+    if (plan.cels.includes(null) && !deps.canAddCel(folder)) { warn(t.spacingChart.notShared, 3500); return null; }
     const fixed = plan.cels.some((id, i) => {
       const layer = id && layerOf(id);
       return layer && !deps.canManageLayer(layer) && (entries.get(layer.id)?.hold !== plan.holds[i + 1] || Boolean(entries.get(layer.id)?.gapBefore));
     });
-    if (fixed) { warn(t.spacingChart.othersCel, 3500); return false; }
+    if (fixed) { warn(t.spacingChart.othersCel, 3500); return null; }
 
     const used = new Set([...entries.values()].map((e) => e.label));
     let n = [...entries.values()].filter((e) => e.ref === undefined).length + 1;
@@ -150,16 +157,18 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     };
     const like = key.layerType === 'group' && key.meta?.cel?.ref === undefined ? key : null;
     const made: string[] = [];
+    const order: string[] = [];
     let after = firstId;
     for (const [i, id] of plan.cels.entries()) {
-      if (id) { after = id; continue; }
+      if (id) { after = id; order.push(id); continue; }
       const hold = plan.holds[i + 1];
       const meta = deps.buildNewCelMeta(folder, key, { mark: 'inbetween', ...(hold > 1 ? { hold } : null) });
       const created = like
         ? await deps.createCelLike(like, nextName(), after, folderId, meta)
-        : await deps.createLayerWithUndo(nextName(), 'normal', 'raster', after, folderId, { meta, select: false });
-      if (!created) return false;
+        : await deps.createLayerWithUndo(nextName(), 'normal', key.layerType === 'vector' ? 'vector' : 'raster', after, folderId, { meta, select: false });
+      if (!created) return null;
       made.push(created.id);
+      order.push(created.id);
       after = created.id;
     }
     await deps.waitForLayerModels(made);
@@ -177,8 +186,10 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     });
     change(secondId, (cel) => (cel.ref === undefined ? { ...cel, mark: cel.mark ?? 'key' } : cel));
     deps.mirrorPersonalCelColor(made, folder, key);
-    return true;
-  });
+    return order;
+  };
+  const apply = deps.asOneStep(async (folderId: string, firstId: string, secondId: string, spacing: CelSpacing): Promise<boolean> =>
+    !canvasBusyLock.isLocked() && (await place(folderId, firstId, secondId, spacing)) !== null);
 
-  return { open, inspect, apply };
+  return { open, inspect, apply, place };
 }

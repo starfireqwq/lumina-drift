@@ -4658,6 +4658,38 @@ export interface Translations {
     };
   };
 
+  inbetween: {
+    title: string;
+    tooltip: string;
+    make: string;
+    back: string;
+    look: string;
+    play: string;
+    pause: string;
+    previous: string;
+    following: string;
+    finding: string;
+    found: string;
+    tooLittle: string;
+    gaps: string;
+    showGap: string;
+    pins: string;
+    pinFirst: string;
+    pinSecond: string;
+    pinsFull: string;
+    removePin: string;
+    clearPins: string;
+    cancelPin: string;
+    firstKey: string;
+    secondKey: string;
+    empty: string;
+    notLines: string;
+    handKept: string;
+    handRedo: string;
+    redoHand: string;
+    done: string;
+    doneKept: string;
+  };
   spacingChart: {
     title: string;
     tooltip: string;

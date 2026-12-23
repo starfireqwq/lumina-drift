@@ -179,7 +179,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     maxPointers: number;
     hasMoved: boolean;
     toolStarted: boolean;
-    pendingBucketTarget: LayerModel | 'celColor' | null;
+    pendingBucketTarget: LayerModel | 'celColor' | 'pick' | null;
     rapidTriggered: boolean;
     swipeTriggered: boolean;
     quickPinchTriggered: boolean;
@@ -541,6 +541,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const startCanvasTool = (e: PointerEvent, eraserTail = false) => {
     const currentTool = eraserTail ? 'eraser' : ctx.currentTool;
     if (e.pointerType === 'touch' && touchSessionRef.current) touchSessionRef.current.toolStarted = true;
+    if (ctx.canvasPick?.isOpen()) {
+      if (e.pointerType !== 'touch') ctx.canvasPick.pickAt(e.clientX, e.clientY);
+      else if (touchSessionRef.current && activePointersRef.current.size === 1) touchSessionRef.current.pendingBucketTarget = 'pick';
+      return;
+    }
     // Active v2.5 custom plugin tool intercepts single-pointer canvas strokes
     if (!eraserTail && pluginTool?.isActive()) {
       const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
@@ -1145,7 +1150,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         const session = touchSessionRef.current;
         const duration = Date.now() - session.startTime;
         if (!cancelled && !session.hasMoved && duration < 400 && session.pendingBucketTarget) {
-          if (session.pendingBucketTarget === 'celColor') ctx.celColor?.fillAt(session.startPos.x, session.startPos.y);
+          if (session.pendingBucketTarget === 'pick') ctx.canvasPick?.pickAt(session.startPos.x, session.startPos.y);
+          else if (session.pendingBucketTarget === 'celColor') ctx.celColor?.fillAt(session.startPos.x, session.startPos.y);
           else fill.handleBucketFill(session.startPos.x, session.startPos.y, session.pendingBucketTarget);
         }
         touchSessionRef.current = null;

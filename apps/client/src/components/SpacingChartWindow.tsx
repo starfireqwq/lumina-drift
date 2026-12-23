@@ -3,7 +3,7 @@ import {
   MAX_INBETWEENS, moveSpacingStop, planSpacing, resampleSpacing, SPACING_EASES, spacingEaseOf, spacingStops,
   type SpacingEase,
 } from '@atelier/shared';
-import { AlignVerticalSpaceAround, Minus, Plus } from 'lucide-react';
+import { AlignVerticalSpaceAround, Minus, PenLine, Plus } from 'lucide-react';
 import type { AnimationTrack } from '../engine/AnimationEngine';
 import { useI18n } from '../context/I18nContext';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
@@ -16,7 +16,7 @@ const HOLDS = [1, 2, 3, 4] as const;
 const SCALE_H = 208;
 
 /** 間距表: where the in-betweens of two keys lie, how many there are and how long each stays */
-export const SpacingChartWindow: React.FC<{ tracks: AnimationTrack[]; ops: CelSpacingOps }> = ({ tracks, ops }) => {
+export const SpacingChartWindow: React.FC<{ tracks: AnimationTrack[]; ops: CelSpacingOps; onDraw: () => void }> = ({ tracks, ops, onDraw }) => {
   const { t } = useI18n();
   const s = t.spacingChart;
   const { open, showPath } = useSpacingChart();
@@ -69,14 +69,20 @@ export const SpacingChartWindow: React.FC<{ tracks: AnimationTrack[]; ops: CelSp
       bodyClassName="p-3 space-y-3 max-h-[75vh] overflow-y-auto"
       dataAttributes={{ 'data-testid': 'spacing-chart' }}
       footer={(
+        <div className="flex w-full gap-1.5">
+        <button type="button" data-testid="spacing-draw" title={t.inbetween.tooltip} disabled={working || busyLocked || !segment?.mayEdit} onClick={onDraw}
+          className="flex h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border border-neutral-600 px-1.5 text-xs font-semibold text-white transition-colors hover:border-neutral-400 disabled:opacity-45">
+          <PenLine className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{t.inbetween.title}</span>
+        </button>
         <button type="button" data-testid="spacing-apply" disabled={!plan || working || busyLocked || !segment?.mayEdit}
           onClick={() => {
             setWorking(true);
             void ops.apply(open.folderId, open.firstId, open.secondId, draft).finally(() => setWorking(false));
           }}
-          className="h-9 w-full rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-500 disabled:opacity-45">
+          className="h-9 min-w-0 flex-1 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-500 disabled:opacity-45">
           {s.apply}
         </button>
+        </div>
       )}
     >
       <div className="grid grid-cols-2 gap-1.5">

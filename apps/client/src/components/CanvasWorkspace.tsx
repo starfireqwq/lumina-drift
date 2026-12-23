@@ -193,6 +193,9 @@ import { SpacingPathOverlay } from './SpacingPathOverlay';
 import { useCelColor, type CelColorOps } from './workspace/useCelColor';
 import { useCelColorStore } from './workspace/celColorStore';
 import { CelColorOverlay } from './CelColorOverlay';
+import { useInbetween, type InbetweenOps } from './workspace/useInbetween';
+import { useInbetweenStore } from './workspace/inbetweenStore';
+import { InbetweenOverlay } from './InbetweenOverlay';
 import { noteRender } from './workspace/renderProbe';
 import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
 import {
@@ -538,6 +541,7 @@ const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ 
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
 const CelColorWindow = lazy(() => import('./CelColorWindow').then((m) => ({ default: m.CelColorWindow })));
+const InbetweenWindow = lazy(() => import('./InbetweenWindow').then((m) => ({ default: m.InbetweenWindow })));
 const SpacingChartWindow = lazy(() => import('./SpacingChartWindow').then((m) => ({ default: m.SpacingChartWindow })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
@@ -1215,6 +1219,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const spacingOpen = useSpacingChart().open !== null;
   const celColorOpen = useCelColorStore().folderId !== null;
   const celColorRef = useRef<CelColorOps | null>(null);
+  const inbetweenOpen = useInbetweenStore().on;
+  const inbetweenRef = useRef<InbetweenOps | null>(null);
   const [storyboardDoc, setStoryboardDoc] = useState<StoryboardDocument>(() =>
     createEmptyStoryboard(24, canvas?.title || ''),
   );
@@ -2312,6 +2318,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const toolCtx: ToolContext = {
     canvas,
     celScope,
+    canvasPick: { isOpen: () => animTimelineOpenRef.current && Boolean(inbetweenRef.current?.isOpen()), pickAt: (x, y) => inbetweenRef.current?.pickAt(x, y) },
     celColor: { isOpen: () => animTimelineOpenRef.current && Boolean(celColorRef.current?.isOpen()), fillAt: (x, y) => celColorRef.current?.fillAt(x, y) },
     layers,
     layersRef,
@@ -7896,6 +7903,36 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     tileSize: () => tileEngineRef.current?.tileSize ?? 256,
     get canManageLayer() { return canManageLayer; },
   });
+  /** Brings a point of the canvas into the part a window leaves free */
+  const revealBeside = (windowId: string) => (x: number, y: number) => {
+    const at = viewportRef.current?.canvasToScreen(x, y), view = containerRef.current?.getBoundingClientRect();
+    if (!at || !view) return;
+    const win = document.querySelector(`[data-testid="${windowId}"]`)?.getBoundingClientRect();
+    const free = { left: 0, top: 0, right: view.width, bottom: view.height };
+    if (win && isPhone) free.bottom = Math.min(free.bottom, win.top - view.top);
+    else if (win && win.left < view.right && win.right > view.left) {
+      if (win.left - view.left > view.right - win.right) free.right = Math.min(free.right, win.left - view.left);
+      else free.left = Math.max(0, win.right - view.left);
+    }
+    const w = free.right - free.left, h = free.bottom - free.top, room = Math.min(w, h) * 0.15;
+    if (w < 40 || h < 40) return panNavigator(x, y);
+    if (at.x < free.left + room || at.x > free.right - room || at.y < free.top + room || at.y > free.bottom - room) {
+      viewportRef.current?.panBy(free.left + w / 2 - at.x, free.top + h / 2 - at.y);
+    }
+  };
+  const inbetween = useInbetween({
+    canvas, layersRef, layerManagerRef, vectorEngineRef, scopedUndoRef, userRef, t, warn, celScope, canEditPixels, spacing: celSpacing,
+    waitForLayerItem, onUpdateLayerProps, commitTilePatch, commitOp, updateUndoRedoState,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    get canManageLayer() { return canManageLayer; },
+    frameNow: () => animEngineRef.current?.getTime() ?? 0,
+    isPlaying: () => Boolean(animEngineRef.current?.getIsPlaying()),
+    show: (frame, layerId) => { animEngineRef.current?.goTo(frame); onSelectLayer?.(layerId); },
+    reveal: revealBeside('inbetween'),
+    screenToCanvas: (x, y) => viewportRef.current?.screenToCanvas(x, y) ?? null,
+  });
+  inbetweenRef.current = inbetween;
   const celColor = useCelColor({
     canvas, layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn, celScope, canEditPixels, canAddCel, createLayerWithUndo,
     waitForLayerModels, waitForLayerItem, onUpdateLayerProps, onSelectLayer, commitTilePatch, updateUndoRedoState,
@@ -7906,23 +7943,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     frameNow: () => animEngineRef.current?.getTime() ?? 0,
     isPlaying: () => Boolean(animEngineRef.current?.getIsPlaying()),
     show: (frame, layerId) => { animEngineRef.current?.goTo(frame); onSelectLayer?.(layerId); },
-    reveal: (x, y) => {
-      const at = viewportRef.current?.canvasToScreen(x, y), view = containerRef.current?.getBoundingClientRect();
-      if (!at || !view) return;
-      // The part of the canvas the window leaves free
-      const win = document.querySelector('[data-testid="cel-color"]')?.getBoundingClientRect();
-      const free = { left: 0, top: 0, right: view.width, bottom: view.height };
-      if (win && isPhone) free.bottom = Math.min(free.bottom, win.top - view.top);
-      else if (win && win.left < view.right && win.right > view.left) {
-        if (win.left - view.left > view.right - win.right) free.right = Math.min(free.right, win.left - view.left);
-        else free.left = Math.max(0, win.right - view.left);
-      }
-      const w = free.right - free.left, h = free.bottom - free.top, room = Math.min(w, h) * 0.15;
-      if (w < 40 || h < 40) return panNavigator(x, y);
-      if (at.x < free.left + room || at.x > free.right - room || at.y < free.top + room || at.y > free.bottom - room) {
-        viewportRef.current?.panBy(free.left + w / 2 - at.x, free.top + h / 2 - at.y);
-      }
-    },
+    reveal: revealBeside('cel-color'),
     screenToCanvas: (x, y) => viewportRef.current?.screenToCanvas(x, y) ?? null,
     selectBucket: () => { setBucketMode('click'); setCurrentTool('bucket'); },
   });
@@ -11677,7 +11698,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       </WorkspaceAnimRuntimeConsumer>
                     )}
 
-                    {isAnimationTimelineOpen && (spacingOpen || animEntries.some((e) => e.spacing)) && (
+                    {isAnimationTimelineOpen && inbetweenOpen && canvas && (
+                      <WorkspaceAnimRuntimeConsumer>
+                        {({ animPlaying }) => !animPlaying && (
+                          <InbetweenOverlay
+                            canvas={canvas}
+                            setPins={inbetween.setPins}
+                            canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                            screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                          />
+                        )}
+                      </WorkspaceAnimRuntimeConsumer>
+                    )}
+
+                    {isAnimationTimelineOpen && !inbetweenOpen && (spacingOpen || animEntries.some((e) => e.spacing)) && (
                       <WorkspaceAnimRuntimeConsumer>
                         {({ animFrame, animPlaying }) => !animPlaying && (
                           <SpacingPathOverlay
@@ -12411,7 +12445,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           )}
           {isAnimationTimelineOpen && spacingOpen && (
             <Suspense fallback={null}>
-              <SpacingChartWindow tracks={animTracks} ops={celSpacing} />
+              {inbetweenOpen ? <InbetweenWindow ops={inbetween} /> : <SpacingChartWindow tracks={animTracks} ops={celSpacing} onDraw={inbetween.open} />}
             </Suspense>
           )}
           {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen || playbackWindowOpen) && (
