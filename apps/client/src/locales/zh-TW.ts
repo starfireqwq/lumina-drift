@@ -257,7 +257,7 @@ export const zhTW: Translations = {
     clipImportedCameraTracks: '已匯入的 2D 攝影機軌道：',
     clipUnusedCels: '沒有排入時間軸的膠片，已保留在隱藏資料夾：',
     clipSummaryTrack3d: '已略過 3D 軌道（{count} 條）',
-    clipSummaryTrackAudioExternal: '外部音訊軌道（{count} 條）需要重新連結{details}',
+    clipSummaryTrackAudioExternal: '外部音訊或影片（{count} 條）需要重新連結{details}',
     clipSummaryAudioFrameRange: '第 {start}–{end} 影格',
     clipSummaryTrackCamera: '無法匯入的攝影機軌道（{count} 條）',
     clipSummaryTrackOtherAnimation: '未支援的其他動畫軌道（{count} 條）',

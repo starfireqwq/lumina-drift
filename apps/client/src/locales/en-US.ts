@@ -257,7 +257,7 @@ export const enUS: Translations = {
     clipImportedCameraTracks: 'Imported 2D camera tracks:',
     clipUnusedCels: 'Cels not on the timeline, kept in a hidden folder:',
     clipSummaryTrack3d: '3D tracks skipped ({count})',
-    clipSummaryTrackAudioExternal: 'External audio tracks to relink ({count}){details}',
+    clipSummaryTrackAudioExternal: 'External audio or video to relink ({count}){details}',
     clipSummaryAudioFrameRange: 'frames {start}–{end}',
     clipSummaryTrackCamera: 'Camera tracks that could not be imported ({count})',
     clipSummaryTrackOtherAnimation: 'Other unsupported animation tracks ({count})',

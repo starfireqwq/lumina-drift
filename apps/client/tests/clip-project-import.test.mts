@@ -729,10 +729,10 @@ test('CLIP formats and round-trips every structured summary item in the active l
     { code: 'layer_vector_unparsed_no_cache', layerName: 'Ink' },
   ];
   const expectedAudio = [
-    '外部音訊軌道（1 條）需要重新連結 (bgm.wav · 第 0–12 影格)',
-    '外部音频轨道（1 条）需要重新链接 (bgm.wav · 第 0–12 帧)',
-    'External audio tracks to relink (1) (bgm.wav · frames 0–12)',
-    '再リンクが必要な外部オーディオトラック（1 件） (bgm.wav · フレーム 0–12)',
+    '外部音訊或影片（1 條）需要重新連結 (bgm.wav · 第 0–12 影格)',
+    '外部音频或视频（1 条）需要重新链接 (bgm.wav · 第 0–12 帧)',
+    'External audio or video to relink (1) (bgm.wav · frames 0–12)',
+    '再リンクが必要な外部の音声・動画（1 件） (bgm.wav · フレーム 0–12)',
   ];
   for (const [index, locale] of [zhTW, zhCN, enUS, jaJP].entries()) {
     const labels = locale.navbar;

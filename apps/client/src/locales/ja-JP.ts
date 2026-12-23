@@ -257,7 +257,7 @@ export const jaJP: Translations = {
     clipImportedCameraTracks: '読み込んだ 2D カメラトラック：',
     clipUnusedCels: 'タイムラインに配置されていないセル（非表示フォルダーに保存）：',
     clipSummaryTrack3d: '3D トラックをスキップしました（{count} 件）',
-    clipSummaryTrackAudioExternal: '再リンクが必要な外部オーディオトラック（{count} 件）{details}',
+    clipSummaryTrackAudioExternal: '再リンクが必要な外部の音声・動画（{count} 件）{details}',
     clipSummaryAudioFrameRange: 'フレーム {start}–{end}',
     clipSummaryTrackCamera: '読み込めなかったカメラトラック（{count} 件）',
     clipSummaryTrackOtherAnimation: '未対応のその他のアニメーショントラック（{count} 件）',

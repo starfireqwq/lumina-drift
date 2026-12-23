@@ -285,6 +285,16 @@ export async function unpackClipProject(
     db.readTable(table, Number.MAX_SAFE_INTEGER).map(row => [Number(row.MainId), row]),
   );
   const layerByMainId = indexByMainId('Layer');
+  for (const row of layerByMainId.values()) {
+    const uuid = audioTracksByLayerUuid.size ? normalizeClipUuidHex(row.LayerUuid) : null;
+    const audio = uuid ? audioTracksByLayerUuid.get(uuid) : undefined;
+    const layerName = typeof row.LayerName === 'string' ? row.LayerName.trim() : '';
+    if (!audio || audio.fileName || audio.name !== 'Audio' || !layerName) continue;
+    // The track itself has no name: its layer says which clip to look for
+    audio.name = layerName;
+    summary.skipped = summary.skipped.map(item => item.code === 'track_audio_external'
+      ? { ...item, names: [...new Set(timeline.audioTracks.map(track => track.fileName ?? track.name))] } : item);
+  }
   const mipmapByMainId = indexByMainId('Mipmap');
   const mipmapInfoByMainId = indexByMainId('MipmapInfo');
   const offscreenByMainId = indexByMainId('Offscreen');
