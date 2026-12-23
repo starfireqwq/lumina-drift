@@ -42,7 +42,7 @@ import { DEFAULT_LAYER_SUB_COLOR, resolveEffectiveLayerColor, type LayerColorMet
 import { computeLayerEffectsPadding, filterMasksReach, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { AdjustmentFilter } from './adjustmentFilter';
 import { LayerColorFilter } from './layerColorFilter';
-import { LayerEffectsFilter } from './layerEffectsFilter';
+import { LayerEffectsFilter, withTurnedFoil } from './layerEffectsFilter';
 import { LayerHierarchy } from './layerHierarchy';
 import { solveLayerMergePixels, type LayerMergePlan } from '../components/workspace/layerMergePlan';
 import { canvasCompositeOp } from './layerComposite';
@@ -6419,9 +6419,9 @@ export class LayerManager {
 
   private async buildColdPreview(
     tw: number, th: number, scale: number, current: () => boolean, paper: NavigatorPaperMode = 'asIs',
-    forNavigator = false,
+    forNavigator = false, keep?: Map<LayerItem, NavigatorLayerPreview>,
   ): Promise<HTMLCanvasElement | null> {
-    const previews = new Map<LayerItem, NavigatorLayerPreview>();
+    const previews = keep ?? new Map<LayerItem, NavigatorLayerPreview>();
     const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     try {
       let readyToRender = false;
@@ -6475,7 +6475,7 @@ export class LayerManager {
       }
       return null;
     } finally {
-      for (const { canvas } of previews.values()) canvas.width = canvas.height = 0;
+      if (!keep) for (const { canvas } of previews.values()) canvas.width = canvas.height = 0;
     }
   }
 
@@ -6716,6 +6716,32 @@ export class LayerManager {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * The whole picture, small, for looking at its foil from different sides: `draw` gives it as a card
+   * leaning `x` to the right and `y` up (-1 to 1) shows it. null: the picture changed meanwhile.
+   */
+  public async openFoilView(maxSide: number): Promise<{ version: string; draw: (x: number, y: number) => HTMLCanvasElement | null; close: () => void } | null> {
+    if (this.destroyed || this.isContextLost() || this.replaying) return null;
+    const scale = Math.min(1, maxSide / Math.max(this.canvasWidth, this.canvasHeight));
+    const tw = Math.max(1, Math.round(this.canvasWidth * scale)), th = Math.max(1, Math.round(this.canvasHeight * scale));
+    const version = this.getVisibleCompositeVersion(), previews = new Map<LayerItem, NavigatorLayerPreview>();
+    const close = () => {
+      for (const { canvas } of previews.values()) canvas.width = canvas.height = 0;
+      previews.clear();
+    };
+    const usable = () => !this.destroyed && !this.isContextLost() && !this.replaying;
+    const first = await this.buildColdPreview(tw, th, scale, () => usable() && version === this.getVisibleCompositeVersion(), 'asIs', false, previews);
+    if (!first) {
+      close();
+      return null;
+    }
+    first.width = first.height = 0;
+    return {
+      version, close,
+      draw: (x, y) => (usable() ? withTurnedFoil(x, y, () => this.renderNavigatorFrame(tw, th, scale, true, previews)) : null),
+    };
   }
 
   /** Small JPEG of the whole canvas (background + visible layers) for the canvas switcher. */

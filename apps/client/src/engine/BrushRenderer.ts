@@ -12,8 +12,6 @@ import {
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { BrushTarget, Rect } from './LayerManager';
-import { foilOnCanvas, materialBrushStore, materialFoilParams } from './materialBrush';
-import { FoilPass } from './foilPass';
 import {
   applyGradientMapToTipRgba,
   blendPigmentColors,
@@ -398,7 +396,6 @@ export class BrushRenderer {
   private grainRun: { first: boolean; x: number; y: number } | null = null;
   private mixerTileReader: ((col: number, row: number) => Uint8Array | null) | null = null;
   private maskUploadBytes: Uint8Array | null = null;
-  private foilPass: FoilPass | null = null;
 
   // Brush-engine scratch buffers: the batch is drawn here first when texture / dual brush / selection mask shape it
   private scratchRT: RenderTexture | null = null;
@@ -586,8 +583,7 @@ export class BrushRenderer {
 
   public canBatchStrokeDabs(): boolean {
     const props = this.currentProperties;
-    const foilActive = foilOnCanvas(materialBrushStore.get());
-    return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges && !foilActive && !isEngineV3Active(props.engineV3);
+    return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges && !isEngineV3Active(props.engineV3);
   }
 
   private getOrCreateParametricTipTexture(cfg: ParametricTipConfigV3): Texture {
@@ -1281,7 +1277,6 @@ export class BrushRenderer {
     }
     const gradientLength = Math.max(50, Math.min(4000, colorDynamics?.gradientLength ?? 400));
     const wetEdges = localPaint && Boolean(props.wetEdges);
-    const foilActive = localPaint && !this.previewMode && foilOnCanvas(materialBrushStore.get());
     const tipRoundness = engine ? Math.max(0.1, Math.min(1, props.roundness ?? 1)) : 1;
     const roundnessChannel = engine && hasActiveDynamicSource(props.dynamics?.roundness) ? props.dynamics?.roundness : undefined;
     const angleMode = props.angleMode ?? 'direction';
@@ -1289,7 +1284,7 @@ export class BrushRenderer {
     const tiltSize = engine ? props.tiltSize ?? 0 : 0;
     const textureDensity = engine ? props.textureDensity ?? 0 : 0;
     const dual = preserveBrushShape && Boolean(props.dualBrush);
-    const shaped = textureDensity > 0 || dual || wetEdges || foilActive;
+    const shaped = textureDensity > 0 || dual || wetEdges;
     const dualRatio = Math.max(0.1, Math.min(1, props.dualSize ?? 0.4));
     const dualSpacing = Math.max(0.05, Math.min(2, props.dualSpacing ?? 0.35));
     const dualSpread = Math.max(0, Math.min(2, props.dualScatter ?? 0.6));
@@ -2055,7 +2050,7 @@ export class BrushRenderer {
       if (useScratch || precise) {
         const renderRegion = ({ x, y, w, h }: Rect) =>
           this.renderShaped(targetRT, x, y, w, h, batchTextureDensity, dual, isEraser,
-            Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions, foilActive);
+            Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions);
         if (!scratchFits) {
           // Opposite-edge copies can make the combined bounds cover the entire canvas.
           const size = this.scratchLimit;
@@ -2199,7 +2194,6 @@ export class BrushRenderer {
     targetRT: BrushTarget, bx: number, by: number, bw: number, bh: number,
     textureDensity: number, dual: boolean, isEraser: boolean, isAlphaLocked: boolean,
     clipWithSelectionMask = false, precise = false, wetEdges = false, regions?: readonly Rect[],
-    foilActive = false,
   ) {
     const props = this.currentProperties;
     const scratch = precise
@@ -2254,17 +2248,6 @@ export class BrushRenderer {
       holder.addChild(paper);
       this.renderer.render({ container: holder, target: scratch, clear: false });
       holder.destroy({ children: true });
-    }
-
-    if (foilActive && !isEraser) {
-      this.foilPass ??= new FoilPass();
-      const mesh = this.foilPass.prepare(bx, by, bw, bh, this.canvasWidth, this.canvasHeight,
-        materialFoilParams(materialBrushStore.get(), props.color || '#f5c542'));
-      const holder = new Container();
-      holder.addChild(mesh);
-      this.renderer.render({ container: holder, target: scratch, clear: false });
-      holder.removeChildren(); // the pass keeps its mesh for the next batch
-      holder.destroy();
     }
 
     if (clipWithSelectionMask && this.activeSelectionMask) {

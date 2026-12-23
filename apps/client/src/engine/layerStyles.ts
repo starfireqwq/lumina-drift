@@ -3,13 +3,14 @@
  * styles, which can be written to a file and read back (pattern images travel along).
  */
 import {
-  createDefaultLayerEffects, DEFAULT_LAYER_BEVEL_EFFECT, DEFAULT_LAYER_BORDER_EFFECT, DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, DEFAULT_LAYER_DROP_SHADOW_EFFECT,
+  createDefaultLayerEffects, DEFAULT_LAYER_BEVEL_EFFECT, DEFAULT_LAYER_BORDER_EFFECT, DEFAULT_LAYER_COLOR_OVERLAY_EFFECT, DEFAULT_LAYER_DROP_SHADOW_EFFECT, DEFAULT_LAYER_FOIL_EFFECT,
   DEFAULT_LAYER_GRADIENT_OVERLAY_EFFECT, DEFAULT_LAYER_INNER_GLOW_EFFECT, DEFAULT_LAYER_INNER_SHADOW_EFFECT, DEFAULT_LAYER_LIGHT_ANGLE,
   DEFAULT_LAYER_OUTER_GLOW_EFFECT, DEFAULT_LAYER_PATTERN_OVERLAY_EFFECT, layerShadowOffset, normalizeLayerEffectsMeta, type LayerEffectsMeta, type LayerModel,
 } from '@atelier/shared';
 import { layerAttachments } from '../services/layerAttachments';
 
 export const LAYER_STYLE_DEFAULTS = {
+  foil: DEFAULT_LAYER_FOIL_EFFECT,
   border: DEFAULT_LAYER_BORDER_EFFECT,
   dropShadow: DEFAULT_LAYER_DROP_SHADOW_EFFECT,
   innerShadow: DEFAULT_LAYER_INNER_SHADOW_EFFECT,
@@ -188,15 +189,7 @@ const on = <K extends LayerStyleKey>(key: K, patch: Partial<LayerStyleOf<K>>) =>
 const softShadow = { useLight: true, distance: 6, ...(({ x, y }) => ({ offsetX: x, offsetY: y }))(layerShadowOffset(DEFAULT_LAYER_LIGHT_ANGLE, 6)) };
 
 export const BUILT_IN_LAYER_STYLES: ReadonlyArray<{ id: BuiltInLayerStyle; effects: LayerEffectsMeta }> = [
-  { id: 'gold', effects: style({
-    ...on('gradientOverlay', {
-      stops: [
-        { offset: 0, color: '#FFF3B0', opacity: 1 }, { offset: 0.35, color: '#E0A526', opacity: 1 }, { offset: 0.5, color: '#FFF7CF', opacity: 1 },
-        { offset: 0.7, color: '#B8740F', opacity: 1 }, { offset: 1, color: '#FFE08A', opacity: 1 },
-      ],
-    }),
-    ...on('bevel', { depth: 1.5, size: 8, soften: 2, highlightColor: '#FFFBE0', shadowColor: '#5B3300' }), ...on('dropShadow', { ...softShadow, opacity: 0.4 }),
-  }) },
+  { id: 'gold', effects: style({ ...on('foil', { relief: 'up' }), ...on('dropShadow', { ...softShadow, opacity: 0.4 }) }) },
   { id: 'jelly', effects: style({
     ...on('bevel', { depth: 1.8, size: 16, soften: 8, highlightOpacity: 0.95, shadowOpacity: 0.35 }), ...on('innerGlow', { color: '#FFFFFF', opacity: 0.45, radius: 14 }),
     ...on('dropShadow', { ...softShadow, opacity: 0.3 }),
@@ -212,6 +205,18 @@ export const BUILT_IN_LAYER_STYLES: ReadonlyArray<{ id: BuiltInLayerStyle; effec
     stops: [{ offset: 0, color: '#4C2A85', opacity: 1 }, { offset: 0.5, color: '#F0567A', opacity: 1 }, { offset: 1, color: '#FFC46B', opacity: 1 }],
   })) },
   { id: 'fabric', effects: style({ ...on('patternOverlay', { pattern: 'linen', opacity: 0.6, blendMode: 'multiply' }), ...on('innerShadow', { opacity: 0.35, distance: 2, blur: 6 }) }) },
+];
+
+/** Foils to start from; colour, light and relief stay as they are set, except that a foil has its own colour */
+export type FoilKind = 'gold' | 'matte' | 'silver' | 'brushed' | 'holoSilver' | 'holoWhite' | 'holoBlack';
+export const FOIL_KINDS: ReadonlyArray<{ id: FoilKind; foil: Pick<LayerStyleOf<'foil'>, 'color' | 'metallic' | 'roughness' | 'crinkle' | 'grain' | 'iridescence'> }> = [
+  { id: 'gold', foil: { color: '#F5C542', metallic: 0.97, roughness: 0.12, crinkle: 0.3, grain: 0.5, iridescence: 0 } },
+  { id: 'matte', foil: { color: '#E0AC3A', metallic: 0.97, roughness: 0.7, crinkle: 0.3, grain: 0.5, iridescence: 0 } },
+  { id: 'silver', foil: { color: '#E2E8F0', metallic: 0.98, roughness: 0.08, crinkle: 0.24, grain: 0.3, iridescence: 0 } },
+  { id: 'brushed', foil: { color: '#94A3B8', metallic: 0.88, roughness: 0.52, crinkle: 0.35, grain: 0.35, iridescence: 0 } },
+  { id: 'holoSilver', foil: { color: '#DFE5EC', metallic: 0.97, roughness: 0.08, crinkle: 0.28, grain: 0.4, iridescence: 1 } },
+  { id: 'holoWhite', foil: { color: '#FFFFFF', metallic: 0.35, roughness: 0.14, crinkle: 0.25, grain: 0.35, iridescence: 0.9 } },
+  { id: 'holoBlack', foil: { color: '#0A0A0C', metallic: 0.97, roughness: 0.08, crinkle: 0.3, grain: 0.4, iridescence: 1 } },
 ];
 
 /* ---------- Dragging a gradient on the canvas ---------- */

@@ -825,8 +825,7 @@ export function Reference3DOverlay({
     scheduleRender(false);
   };
 
-  const show2DSheen = surfaceMat.brush2D && surfaceMat.preview2D;
-  if (!visible && !isObjectMode && !show2DSheen) return null;
+  if (!visible && !isObjectMode) return null;
 
   const manipBtn = (id: OverlayManipMode, title: string, icon: React.ReactNode) => (
     <button
@@ -871,17 +870,6 @@ export function Reference3DOverlay({
         }
       }}
     >
-      {show2DSheen && (
-        <div
-          className="pointer-events-none absolute inset-0"
-          data-testid="material-2d-sheen-overlay"
-          style={{
-            mixBlendMode: 'overlay',
-            opacity: Math.max(0.18, Math.min(0.75, surfaceMat.metallic * 0.5 + surfaceMat.smoothness * 0.25)),
-            background: `linear-gradient(${Math.round(surfaceMat.lightAngle + 125)}deg, rgba(12,10,8,0.42) ${Math.round(14 + surfaceMat.lightTilt * 22)}%, rgba(255,252,232,0.92) ${Math.round(46 + surfaceMat.lightTilt * 22)}%, rgba(250,204,21,0.28) ${Math.round(58 + surfaceMat.lightTilt * 22)}%, rgba(10,12,20,0.48) ${Math.round(84 + surfaceMat.lightTilt * 22)}%)`,
-          }}
-        />
-      )}
       {showLiveOverlayCanvas && (
         <canvas
           ref={canvasRef}

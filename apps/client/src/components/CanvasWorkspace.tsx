@@ -20,6 +20,7 @@ import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSes
 import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
+import { useFoilLayer, useFoilLook } from './workspace/useFoilLayer';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
 import { useM4ToolsBridge } from './workspace/useM4ToolsBridge';
 import { applyLayerLayout, useCanvasSnapshots } from './workspace/useCanvasSnapshots';
@@ -291,7 +292,6 @@ import { QuickKeysPanel } from './workspace/QuickActions';
 import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
 import { Reference3DPanel } from './reference3d/Reference3DPanel';
 import { Reference3DOverlay } from './reference3d/Reference3DOverlay';
-import { MaterialBrushControls } from './reference3d/MaterialBrushControls';
 import { useWorkspace3DLayers } from './workspace/useWorkspace3DLayers';
 import { MaterialLibraryPanel } from './MaterialLibraryPanel';
 import { scene3dStore } from '../engine/reference3d/scene3dStore';
@@ -302,7 +302,7 @@ import { evaluateScene3DAtFrame } from '../engine/reference3d/scene3dKeyframes';
 import { renderScenePicture } from './reference3d/pictureHost';
 import { applyLensPreset } from './reference3d/scene3dHooks';
 import { VpLockedToast } from './VpLockedNote';
-import { materialBrushStore } from '../engine/materialBrush';
+import { materialLayerFoil } from '../engine/materialBrush';
 import {
   MATERIAL_DRAG_MIME,
   materialLibraryStore,
@@ -541,6 +541,7 @@ const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ 
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
 const CelColorWindow = lazy(() => import('./CelColorWindow').then((m) => ({ default: m.CelColorWindow })));
+const FoilLookWindow = lazy(() => import('./FoilLookWindow').then((m) => ({ default: m.FoilLookWindow })));
 const InbetweenWindow = lazy(() => import('./InbetweenWindow').then((m) => ({ default: m.InbetweenWindow })));
 const SpacingChartWindow = lazy(() => import('./SpacingChartWindow').then((m) => ({ default: m.SpacingChartWindow })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
@@ -1220,6 +1221,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const celColorOpen = useCelColorStore().folderId !== null;
   const celColorRef = useRef<CelColorOps | null>(null);
   const inbetweenOpen = useInbetweenStore().on;
+  const foilLookOpen = useFoilLook();
   const inbetweenRef = useRef<InbetweenOps | null>(null);
   const [storyboardDoc, setStoryboardDoc] = useState<StoryboardDocument>(() =>
     createEmptyStoryboard(24, canvas?.title || ''),
@@ -9209,6 +9211,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
     waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit, asOneStep,
   });
+  const foilLayer = useFoilLayer({
+    layersRef, activeLayerRef, layerManagerRef, scopedUndoRef, userRef, t, warn, onCreateLayer, onSelectLayer, canManageLayer,
+    selectionMask: () => selectionEngineRef.current?.getMaskData() ?? null,
+    updateLayerProps: updateLayerPropsFromPanel, waitForLayerItem, commitTilePatch, updateUndoRedoState, asOneStep, trackAutoActionEdit,
+  });
   const m4Tools = useM4ToolsBridge({
     canvasId: canvas?.id ?? 'default',
     canvasWidth: canvas?.width ?? 1024,
@@ -10162,13 +10169,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return;
     }
     if (p.kind === 'brush') {
-      if (p.materialPreset) {
-        const preset = materialBrushStore.applyPreset(p.materialPreset, true, 'canvas');
-        if (p.suggestedColor ?? preset?.suggestedColor) {
-          handleBrushPropsChange({ color: p.suggestedColor ?? preset!.suggestedColor, isEraser: false });
-        }
-        handleSelectTool('brush');
-      }
+      if (p.suggestedColor) handleBrushPropsChange({ color: p.suggestedColor, isEraser: false });
+      handleSelectTool('brush');
+      // Everything painted on its new layer turns to that foil
+      if (p.materialPreset && p.materialPreset !== 'matte') await foilLayer.add(materialLayerFoil(p.materialPreset, p.suggestedColor));
       return;
     }
     if (p.kind === 'gradient') {
@@ -10277,7 +10281,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const registerCurrentBrushToMaterials = () => {
-    const mat = materialBrushStore.get();
     const colorHex = brushProps.color || '#f5c542';
     const thumb = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#18181b"/><path d="M18 66 C34 26 58 70 78 30" fill="none" stroke="${colorHex}" stroke-width="14" stroke-linecap="round"/></svg>`)}`;
     materialLibraryStore.addItem({
@@ -10288,7 +10291,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       thumbnail: thumb,
       payload: {
         kind: 'brush',
-        materialPreset: mat.presetId === 'custom' ? 'gold_foil' : mat.presetId,
         suggestedColor: colorHex,
       },
     });
@@ -10581,19 +10583,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   {t.studio.brushDetailSettings}
                 </button>
               )}
-              <details className="mt-2 rounded-lg border border-neutral-800/80 bg-neutral-950/40">
-                <summary className="cursor-pointer select-none px-2 py-1.5 text-[11px] font-medium text-amber-200/90 hover:text-amber-100">
-                  {t.materialBrush.sectionTitle}
-                </summary>
-                <div className="p-1.5 pt-0">
-                  <MaterialBrushControls color={brushProps.color}
-                    onApplySuggestedColor={(hex) => {
-                      handleBrushPropsChange({ color: hex, isEraser: false });
-                      recordUsedColor(hex);
-                    }}
-                  />
-                </div>
-              </details>
             </>
           )}
         </div>
@@ -11085,7 +11074,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             onSaveSlot={selection.saveSelectionToSlot} onLoadSlot={selection.loadSelectionFromSlot} onDeleteSlot={selection.removeSelectionSlot}
             onRenameSlot={selection.renameSelectionSlot} onMoveSlot={selection.moveSelectionSlot}
             onMakeBrushTip={() => void handleTipFromSelection()}
-            onMakeColorStamp={() => void handleTipFromSelection(true)} />
+            onMakeColorStamp={() => void handleTipFromSelection(true)}
+            onMakeFoil={() => void foilLayer.fromSelection()} />
         )}
         onColorRange={() => setIsColorRangeOpen(true)}
         quickMaskActive={selection.quickMaskActive}
@@ -12446,6 +12436,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 hasAudioTracks={audioLayers.length > 0}
                 onNotify={(msg) => warn(msg, 2400)}
               />
+            </Suspense>
+          )}
+          {foilLookOpen && canvas && (
+            <Suspense fallback={null}>
+              <FoilLookWindow layers={layers} layerManagerRef={layerManagerRef} canvasWidth={canvas.width} canvasHeight={canvas.height} canKeep={canManageLayer} onKeep={foilLayer.keepLook} />
             </Suspense>
           )}
           {isAnimationTimelineOpen && celColorOpen && (

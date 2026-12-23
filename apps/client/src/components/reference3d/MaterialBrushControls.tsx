@@ -22,8 +22,6 @@ import type { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { useScene3D } from './scene3dHooks';
 
 interface Props {
-  /** Whether we are inside the 3D panel (shows 3D surface paint toggle + clear/undo) */
-  in3DPanel?: boolean;
   paint3DActive?: boolean;
   onTogglePaint3D?: (active: boolean) => void;
   paint3DEraser?: boolean;
@@ -62,7 +60,6 @@ function FoilSwatch({ mat, color }: { mat: SurfaceMaterialConfig; color: string 
 }
 
 export function MaterialBrushControls({
-  in3DPanel = false,
   paint3DActive = false,
   onTogglePaint3D,
   paint3DEraser = false,
@@ -84,9 +81,7 @@ export function MaterialBrushControls({
   const mb = t.materialBrush;
   const mat = useSurfaceMaterial();
   const scene3d = useScene3D();
-  // 3D painting and the 2D brush share one look but switch on separately
-  const turnOn = in3DPanel ? { enabled: true } : { brush2D: true };
-  const on = in3DPanel ? mat.enabled : mat.brush2D;
+  const turnOn = { enabled: true }, on = mat.enabled;
 
   const sliderRow = (label: string, value: number, onChange: (v: number) => void, testId?: string) => (
     <label className="flex items-center gap-2 text-[10px] text-neutral-300">
@@ -107,7 +102,7 @@ export function MaterialBrushControls({
 
   return (
     <div className="space-y-2 rounded-md border border-neutral-800/90 bg-neutral-900/50 p-2 text-[11px]" data-testid="material-brush-controls">
-      {in3DPanel && onTogglePaint3D && (
+      {onTogglePaint3D && (
         <div className="space-y-1.5">
           <div className="flex items-center gap-1">
             <button
@@ -221,34 +216,23 @@ export function MaterialBrushControls({
         </div>
       )}
 
-      {/* Enable toggle + 2D sheen preview */}
+      {/* Enable toggle */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-neutral-800/80 pt-1.5">
         <label className="flex cursor-pointer items-center gap-1.5">
           <input
             type="checkbox"
             data-testid="mat-enable"
             checked={on}
-            onChange={(e) => materialBrushStore.update(in3DPanel ? { enabled: e.target.checked } : { brush2D: e.target.checked })}
+            onChange={(e) => materialBrushStore.update({ enabled: e.target.checked })}
             className="accent-amber-400"
           />
           <span className="font-medium text-neutral-200">{mb.enableMaterialBrush}</span>
         </label>
-        {!in3DPanel && (
-          <label className="flex cursor-pointer items-center gap-1 text-[10px] text-neutral-400">
-            <input
-              type="checkbox"
-              checked={mat.preview2D}
-              onChange={(e) => materialBrushStore.update({ preview2D: e.target.checked })}
-              className="accent-amber-400"
-            />
-            <span>{mb.preview2DSheen}</span>
-          </label>
-        )}
       </div>
 
       {/* Visual one-click material spheres */}
       <div className="grid grid-cols-3 gap-1.5">
-        {MATERIAL_BRUSH_PRESETS.filter((p) => in3DPanel || !p.glass).map((preset) => {
+        {MATERIAL_BRUSH_PRESETS.map((preset) => {
           const active = on && mat.presetId === preset.id;
           return (
             <button
@@ -256,7 +240,7 @@ export function MaterialBrushControls({
               type="button"
               data-testid={`mat-preset-${preset.id}`}
               onClick={() => {
-                materialBrushStore.applyPreset(preset.id, true, in3DPanel ? 'surface' : 'canvas');
+                materialBrushStore.applyPreset(preset.id);
                 onApplySuggestedColor?.(preset.suggestedColor);
               }}
               className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 transition ${
@@ -277,15 +261,15 @@ export function MaterialBrushControls({
 
       {color && on && mat.metallic >= 0.15 && <FoilSwatch mat={mat} color={color} />}
 
-      {/* Plain-language sliders; the 2D brush only has them while it uses the material, so scrolling past cannot switch it on */}
-      {(in3DPanel || on) && <div className="space-y-1 pt-0.5">
+      {/* Plain-language sliders */}
+      <div className="space-y-1 pt-0.5">
         {sliderRow(mb.metallicLabel, mat.metallic, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', metallic: v }))}
         {sliderRow(mb.roughnessLabel, 1 - mat.smoothness, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', smoothness: 1 - v }), 'mat-roughness')}
         {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', bump: v }))}
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', foilGrain: v }))}
         {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', iridescence: v }))}
-        {in3DPanel && sliderRow(mb.glowLabel, mat.glow, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glow: v }))}
-        {in3DPanel && sliderRow(mb.glassLabel, mat.glass, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glass: v }))}
+        {sliderRow(mb.glowLabel, mat.glow, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glow: v }))}
+        {sliderRow(mb.glassLabel, mat.glass, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glass: v }))}
         {on && mat.metallic >= 0.15 && (
           <div className="space-y-1 border-t border-neutral-800/70 pt-1.5">
             {sliderRow(mb.bandsLabel, (mat.bands - 0.5) / 5.5, (v) => materialBrushStore.update({ bands: 0.5 + v * 5.5 }))}
@@ -338,7 +322,7 @@ export function MaterialBrushControls({
             </label>
           </div>
         )}
-      </div>}
+      </div>
     </div>
   );
 }

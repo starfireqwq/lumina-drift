@@ -16,6 +16,7 @@ import type { Translations } from '../locales';
 import { atelierConfirm } from './atelierDialogStore';
 import { FILTER_MASK_KINDS, filterMaskParamLabel } from './filterMaskControls';
 import { LayerStylesSection, MiniSlider } from './LayerStylesSection';
+import { foilLook } from './workspace/useFoilLayer';
 import { fullLayerEffects, savedLayerEffects, withLightAngle, type FullLayerEffects } from '../engine/layerStyles';
 
 type PropertyTab = 'border' | 'screentone' | 'filterMask';
@@ -275,6 +276,7 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
               onChange={applyDraft}
               onCommit={() => { if (previewingRef.current) commitEffects(draftRef.current); }}
               onLight={turnLight}
+              onLookAtFoil={() => foilLook.set(true)}
               onReset={() => applyDraft(fullLayerEffects(null), true)}
               onApplyStyle={(effects) => { flush(); onApplyLayerStyle?.(effects); }} />
           )}

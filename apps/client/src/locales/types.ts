@@ -1101,6 +1101,27 @@ export interface Translations {
       bevel: string;
       gradientOverlay: string;
       patternOverlay: string;
+      foil: string;
+      foilOwnColor: string;
+      foilRelief: string;
+      foilFlat: string;
+      foilUp: string;
+      foilDown: string;
+      foilReliefSize: string;
+      foilCrinkle: string;
+      foilTexture: string;
+      foilMore: string;
+      foilLook: string;
+      foilLookButtonHint: string;
+      foilLookHint: string;
+      foilLookWait: string;
+      foilLookNone: string;
+      foilLookSwing: string;
+      foilLookFlat: string;
+      foilLookKeep: string;
+      foilLookKeepHint: string;
+      foilFromSelection: string;
+      foilFromSelectionHint: string;
       blendMode: string;
       settings: string;
       angle: string;
@@ -1143,7 +1164,7 @@ export interface Translations {
       styleNoTarget: string;
       patterns: Record<'dots' | 'lines' | 'grid' | 'checker' | 'waves' | 'scales' | 'bricks' | 'hatch', string>;
       presetNames: Record<'gold' | 'jelly' | 'neon' | 'sticker' | 'pressed' | 'emboss' | 'sunset' | 'fabric', string>;
-      help: Record<'summary' | 'open' | 'light' | 'gradient' | 'pattern' | 'presets' | 'copy' | 'files' | 'keywords', string>;
+      help: Record<'summary' | 'open' | 'light' | 'gradient' | 'pattern' | 'foil' | 'presets' | 'copy' | 'files' | 'keywords', string>;
     };
     properties: {
       title: string;
@@ -5749,9 +5770,6 @@ export interface Translations {
     brushSize3D: string;
     quickStartFoilCard: string;
     enableMaterialBrush: string;
-    foilOnChip: string;
-    foilOnHint: string;
-    preview2DSheen: string;
     presetMatte: string;
     presetGoldFoil: string;
     presetMatteFoil: string;

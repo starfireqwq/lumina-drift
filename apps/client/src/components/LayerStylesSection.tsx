@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeftRight, ChevronDown, ChevronRight, ClipboardCopy, ClipboardPaste, Download, ImagePlus, Plus, RotateCcw, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ChevronRight, ClipboardCopy, ClipboardPaste, Download, ImagePlus, Plus, Rotate3d, RotateCcw, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import {
-  applyLayerEffectsToRgba, LAYER_EFFECT_BLENDS, LAYER_GRADIENT_EDGES, LAYER_GRADIENT_SHAPES, LAYER_PATTERN_SHAPES, layerPatternTile, layerShadowOffset,
+  applyLayerEffectsToRgba, FOIL_ENV_PRESETS, LAYER_EFFECT_BLENDS, LAYER_GRADIENT_EDGES, LAYER_GRADIENT_SHAPES, LAYER_PATTERN_SHAPES, layerPatternTile, layerShadowOffset,
   MAX_LAYER_GRADIENT_STOPS, normalizeHexColor, onLayerPatternImage, PAPER_TEXTURE_KINDS, scaleLayerEffects,
   type LayerEffectOverlayBlendMode, type LayerEffectsMeta, type LayerGradientStop, type LayerPatternId, type LayerPatternImageRef, type LayerPatternOverlayEffect,
 } from '@atelier/shared';
@@ -9,7 +9,7 @@ import type { Translations } from '../locales';
 import { buildGradientCss, GRADIENT_TOOL_PRESETS, loadCustomToolGradients, type GradientToolStop } from '../engine/gradientTool';
 import { importLayerPattern, loadLayerPattern } from '../engine/layerPatternImages';
 import {
-  BUILT_IN_LAYER_STYLES, copiedLayerStyle, deleteLayerStyle, importLayerStyles, LAYER_STYLE_DEFAULTS, LAYER_STYLE_FILE_EXTENSION, LAYER_STYLE_KEYS,
+  BUILT_IN_LAYER_STYLES, FOIL_KINDS, copiedLayerStyle, deleteLayerStyle, importLayerStyles, LAYER_STYLE_DEFAULTS, LAYER_STYLE_FILE_EXTENSION, LAYER_STYLE_KEYS,
   layerGradientEdit, layerStylePresets, layerStylesFile, lightAngleOf, MAX_LAYER_STYLE_PRESETS, saveLayerStyle, type FullLayerEffects, type LayerStyleKey, type LayerStyleOf,
 } from '../engine/layerStyles';
 
@@ -258,6 +258,14 @@ function StyleSwatch({ effects }: { effects: LayerEffectsMeta }) {
   );
 }
 
+/** One look object per foil, so that its picture is drawn once */
+const foilLooks = new Map<string, LayerEffectsMeta>();
+function foilKindLook(id: string): LayerEffectsMeta {
+  let look = foilLooks.get(id);
+  if (!look) foilLooks.set(id, look = { enabled: true, foil: { ...LAYER_STYLE_DEFAULTS.foil, ...FOIL_KINDS.find((k) => k.id === id)!.foil, enabled: true } });
+  return look;
+}
+
 function downloadText(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const link = document.createElement('a');
@@ -284,12 +292,14 @@ interface LayerStylesSectionProps {
   onCommit: () => void;
   onLight: (angle: number, commit: boolean) => void;
   onReset: () => void;
+  /** Opens the picture as a card to tilt */
+  onLookAtFoil?: () => void;
   /** Puts a whole style on the picked layers */
   onApplyStyle: (effects: LayerEffectsMeta) => void;
 }
 
 /** 圖層樣式: every effect of the layer, its presets, and copying a style to other layers */
-export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCount, onChange, onCommit, onLight, onReset, onApplyStyle }: LayerStylesSectionProps) {
+export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCount, onChange, onCommit, onLight, onReset, onLookAtFoil, onApplyStyle }: LayerStylesSectionProps) {
   const labels = t.layers.effects, prop = t.layers.properties, tool = t.toolOptions;
   const [open, setOpen] = useState<ReadonlySet<LayerStyleKey>>(() => new Set(['border']));
   const [showPresets, setShowPresets] = useState(false);
@@ -364,7 +374,7 @@ export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCo
     <MiniSlider label={label} value={Number((draft[key] as unknown as Record<string, unknown>)[field] ?? 0)} min={min} max={max} step={step} suffix={suffix} disabled={!canEdit}
       testId={`layer-style-${key}-${field}`} onChange={(value) => update(key, { [field]: value } as unknown as Partial<LayerStyleOf<K>>)} onRelease={onCommit} />
   );
-  const color = (key: 'border' | 'dropShadow' | 'innerShadow' | 'outerGlow' | 'innerGlow' | 'colorOverlay') => (
+  const color = (key: 'border' | 'dropShadow' | 'innerShadow' | 'outerGlow' | 'innerGlow' | 'colorOverlay' | 'foil') => (
     <input type="color" disabled={!canEdit} aria-label={`${labels[key]} ${labels.color}`} data-testid={`layer-style-${key}-color`} value={normalizeHexColor(draft[key].color) ?? '#000000'}
       onChange={(e) => update(key, { color: e.target.value, enabled: true })} onBlur={onCommit} className="h-5 w-7 shrink-0 cursor-pointer rounded border border-neutral-600 bg-transparent" />
   );
@@ -384,7 +394,68 @@ export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCo
     );
   };
 
+  const share = (field: 'roughness' | 'crinkle' | 'grain' | 'iridescence', label: string) => (
+    <MiniSlider label={label} value={Math.round(draft.foil[field] * 100)} min={0} max={100} suffix="%" disabled={!canEdit} testId={`layer-style-foil-${field}`}
+      onChange={(value) => update('foil', { [field]: value / 100 })} onRelease={onCommit} />
+  );
+
   const bodies: Record<LayerStyleKey, () => React.ReactNode> = {
+    foil: () => {
+      const { foil } = draft, material = t.materialBrush;
+      const names = {
+        gold: material.presetGoldFoil, matte: material.presetMatteFoil, silver: material.presetSilver, brushed: material.presetBrushedMetal,
+        holoSilver: material.presetHoloSilver, holoWhite: material.presetHoloWhite, holoBlack: material.presetHoloBlack,
+      };
+      return (
+        <>
+          <div role="radiogroup" aria-label={labels.foil} className="flex flex-wrap gap-1">
+            {FOIL_KINDS.map(({ id, foil: kind }) => {
+              const chosen = (Object.keys(kind) as Array<keyof typeof kind>).every((k) => (k === 'color' ? kind.color.toLowerCase() === foil.color.toLowerCase() : kind[k] === foil[k]));
+              return (
+                <button key={id} type="button" role="radio" aria-checked={chosen} disabled={!canEdit} title={names[id]} aria-label={names[id]} data-testid={`layer-foil-${id}`}
+                  onClick={() => update('foil', { ...kind, ownColor: false }, true)} className={`grid h-[38px] w-[38px] place-items-center overflow-hidden rounded border ${chosen ? 'border-indigo-400 ring-1 ring-indigo-400' : 'border-neutral-700'}`}>
+                  <StyleSwatch effects={foilKindLook(id)} />
+                </button>
+              );
+            })}
+          </div>
+          <label className="flex items-center gap-1.5 text-[10px] text-neutral-300">
+            <input type="checkbox" disabled={!canEdit} checked={foil.ownColor} data-testid="layer-style-foil-own" onChange={(e) => update('foil', { ownColor: e.target.checked }, true)} className="accent-indigo-500" />
+            <span className="min-w-0 truncate">{labels.foilOwnColor}</span>
+          </label>
+          {pct('foil', foil.color)}
+          {share('roughness', material.roughnessLabel)}
+          <Choice value={foil.relief} disabled={!canEdit} label={labels.foilRelief} testId="layer-style-foil-relief" onPick={(relief) => update('foil', { relief }, true)}
+            options={[{ id: 'flat', label: labels.foilFlat }, { id: 'up', label: labels.foilUp }, { id: 'down', label: labels.foilDown }]} />
+          {foil.relief !== 'flat' && <>
+            {slider('foil', 'reliefSize', labels.foilReliefSize, 1, 64)}
+            <MiniSlider label={labels.depth} value={Math.round(foil.reliefDepth * 100)} min={5} max={500} suffix="%" disabled={!canEdit} testId="layer-style-foil-reliefDepth" onChange={(value) => update('foil', { reliefDepth: value / 100 })} onRelease={onCommit} />
+          </>}
+          <AngleControl label={material.lightAngleLabel} value={foil.angle > 180 ? foil.angle - 360 : foil.angle} disabled={!canEdit} onChange={(angle) => update('foil', { angle })} onRelease={onCommit} />
+          <MiniSlider label={material.lightTiltLabel} value={Math.round(foil.tilt * 100)} min={-100} max={100} disabled={!canEdit} testId="layer-style-foil-tilt" onChange={(value) => update('foil', { tilt: value / 100 })} onRelease={onCommit} />
+          {onLookAtFoil && (
+            <button type="button" data-testid="layer-style-foil-look" title={labels.foilLookButtonHint} onClick={onLookAtFoil}
+              className="flex min-h-7 w-full items-center justify-center gap-1 rounded bg-neutral-800 px-2 text-[10px] text-amber-200 hover:bg-neutral-700"><Rotate3d className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{labels.foilLook}</span></button>
+          )}
+          <details data-testid="layer-style-foil-more" className="group">
+            <summary className="flex cursor-pointer select-none items-center gap-1 text-[10px] text-neutral-400 hover:text-neutral-200"><ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />{labels.foilMore}</summary>
+            <div className="space-y-1.5 pt-1.5">
+              {share('iridescence', material.iridescenceLabel)}
+              {share('crinkle', labels.foilCrinkle)}
+              {share('grain', material.foilGrainLabel)}
+              <MiniSlider label={labels.foilTexture} value={Math.round(foil.texture * 100)} min={25} max={400} suffix="%" disabled={!canEdit} testId="layer-style-foil-texture" onChange={(value) => update('foil', { texture: value / 100 })} onRelease={onCommit} />
+              <MiniSlider label={material.bandsLabel} value={foil.bands} min={0.5} max={8} step={0.1} disabled={!canEdit} testId="layer-style-foil-bands" onChange={(bands) => update('foil', { bands })} onRelease={onCommit} />
+              <label className="flex items-center gap-1.5 text-[10px] text-neutral-300">
+                <span className="w-[4.5rem] shrink-0 truncate" title={material.envPresetLabel}>{material.envPresetLabel}</span>
+                <select disabled={!canEdit} value={foil.env} data-testid="layer-style-foil-env" onChange={(e) => update('foil', { env: e.target.value as typeof foil.env }, true)} className={selectClass}>
+                  {FOIL_ENV_PRESETS.map((env) => <option key={env} value={env}>{material.envPresets[env]}</option>)}
+                </select>
+              </label>
+            </div>
+          </details>
+        </>
+      );
+    },
     border: () => {
       const { border } = draft;
       return (

@@ -75,7 +75,7 @@ function WandRoughness({ label }: { label: string }) {
 
 /** What the wand's part follows: everything about the material except where the light is */
 const materialKey = () => {
-  const { lightAngle: _angle, lightTilt: _tilt, preview2D: _preview, brush2D: _brush2D, ...rest } = materialBrushStore.get();
+  const { lightAngle: _angle, lightTilt: _tilt, ...rest } = materialBrushStore.get();
   return JSON.stringify(rest);
 };
 
@@ -1154,7 +1154,6 @@ export default function Reference3DEditor({
   const materialSection = (
         <Section title={t.materialBrush.sectionTitle}>
           <MaterialBrushControls color={brushColor}
-            in3DPanel
             paint3DActive={paint3DActive}
             onTogglePaint3D={(active) => {
               setPaint3DActive(active);

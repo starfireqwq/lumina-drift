@@ -271,11 +271,14 @@
 - Hold-to-shape keeps the width you drew, can be undone, and recognises hearts and stars.
 
 ### 5. Foil and rainbow shine
-- Turn any colour into crinkled foil. Silver, white and black can carry a rainbow shine.
+- **Foil layers**: tick Foil in the Style tab of Layer Properties and everything on the layer turns to foil: gold, matte gold, silver, brushed, or silver, white and black with a rainbow shine. Colour, roughness, raised or pressed edges and the light can be changed at any time. Turn it off and your own colours are back.
+- **Tilt preview**: hold the picture like a card, turn it and watch the light run over the foil, then keep the angle you like.
+- **From a selection**: Make Foil Layer in the selection's advanced menu fills the selection with foil on a new layer.
+- The foil switch of the canvas brush is gone: any brush paints foil on a foil layer. Foil painted earlier stays as it is.
 - 3D models can wear foil too, and its shine moves with the view.
 - **Foil mask**: export the foil on your 3D models as a black and white picture, black for foil, ready for a stamping plate.
 - Foil and rainbow shine now show in cel shading as well, as flat patches of light.
-- **Foil as a material**: pick Gold Foil or Matte Foil and tap lettering or a shape on a model with the wand. Everything in that colour turns to foil and keeps its colour. Low Roughness is a mirror, high is frosted metal, and the part you tapped follows the slider. The foil brush on the canvas has the same frosted shine.
+- **Foil as a material**: pick Gold Foil or Matte Foil and tap lettering or a shape on a model with the wand. Everything in that colour turns to foil and keeps its colour. Low Roughness is a mirror, high is frosted metal, and the part you tapped follows the slider.
 - **Turn 3D models into glass**: clear, tinted, crystal or frosted. It bends what is behind it and lets the canvas show through. Paint it on, or change a finished model to glass and keep its colours.
 
 ### 6. 3D

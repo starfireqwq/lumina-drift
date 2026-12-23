@@ -29,7 +29,6 @@ import {
   subscribeBrushExperience,
   toggleBrushEraseMode,
 } from '../../engine/brushExperiencePrefs';
-import { foilOnCanvas, materialBrushStore, useSurfaceMaterial } from '../../engine/materialBrush';
 import { AntiAliasSelector } from '../AntiAliasSelector';
 import { FontPicker } from '../FontPicker';
 import { LiquifyMode } from '../../engine/LiquifyEngine';
@@ -88,23 +87,6 @@ const TransparentEraseToggleChip: React.FC = () => {
     >
       <Eraser className="h-3 w-3" />
       <span>{t.brushM5.transparentErase}</span>
-    </button>
-  );
-};
-/** Shown only while brushes draw with a metal material: says why the line shines, and turns it off */
-const FoilBrushChip: React.FC = () => {
-  const { t } = useI18n();
-  if (!foilOnCanvas(useSurfaceMaterial())) return null;
-  return (
-    <button
-      type="button"
-      data-testid="tool-foil-off"
-      title={t.materialBrush.foilOnHint}
-      onClick={() => materialBrushStore.update({ brush2D: false })}
-      className="flex shrink-0 items-center gap-1 rounded-md border border-amber-400/70 bg-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-amber-500/40"
-    >
-      <span>{t.materialBrush.foilOnChip}</span>
-      <X className="h-3 w-3" />
     </button>
   );
 };
@@ -766,7 +748,6 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       )}
       {(t === 'brush' || t === 'pencil') && (
         <>
-          <FoilBrushChip />
           <TransparentEraseToggleChip />
         </>
       )}

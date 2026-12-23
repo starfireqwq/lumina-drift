@@ -7,6 +7,7 @@
  * - "金箔微粒" (foilGrain 0..1)
  */
 import { useSyncExternalStore } from 'react';
+import type { LayerFoilEffect } from '@atelier/shared';
 import { FOIL_DEFAULT_BANDS, type FoilEnvPresetId, type FoilRenderParams } from './foilEnvReflection';
 
 export type MaterialBrushPresetId =
@@ -28,10 +29,6 @@ export type MaterialBrushPresetId =
 export interface SurfaceMaterialConfig {
   /** Whether painting on 3D objects writes the material (metallic / smoothness / bump) along with the colour */
   enabled: boolean;
-  /** Whether brushes on the 2D canvas draw with the material. Separate from 3D painting, and off again after a restart */
-  brush2D: boolean;
-  /** Whether 2D canvas shows live directional-light metallic sheen preview */
-  preview2D: boolean;
   presetId: MaterialBrushPresetId;
   /** 0..1: 0 = paper/matte, 1 = full metallic foil */
   metallic: number;
@@ -45,7 +42,7 @@ export interface SurfaceMaterialConfig {
   iridescence: number;
   /** 反光密度: how many light bands cross the canvas */
   bands: number;
-  /** Procedural HDRI studio reflection preset used by both 2D foil brush and 3D sheen */
+  /** Procedural HDRI studio reflection preset used by the 3D sheen */
   envPreset: FoilEnvPresetId;
   /** What painting on 3D objects changes */
   parts3D: Record<'color' | 'gloss' | 'metal' | 'rainbow' | 'relief' | 'glow' | 'glass', boolean>;
@@ -53,9 +50,9 @@ export interface SurfaceMaterialConfig {
   glow: number;
   /** 0..1: how much light goes through (3D objects) */
   glass: number;
-  /** 2D foil reflection light azimuth (-180..180 deg) */
+  /** Reflection light azimuth (-180..180 deg) */
   lightAngle: number;
-  /** 2D foil reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
+  /** Reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
   lightTilt: number;
 }
 
@@ -212,8 +209,6 @@ type PresetLabel = (typeof PRESET_LABELS)[MaterialBrushPreset['id']];
 
 export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   enabled: false,
-  brush2D: false,
-  preview2D: false,
   presetId: 'gold_foil',
   metallic: 0.97,
   smoothness: 0.88,
@@ -233,12 +228,21 @@ export function findMaterialPreset(id: MaterialBrushPresetId): MaterialBrushPres
   return MATERIAL_BRUSH_PRESETS.find((p) => p.id === id);
 }
 
-/** The foil a material paints on the canvas in a given colour */
+/** The foil a material shows in a given colour */
 export function materialFoilParams(cfg: SurfaceMaterialConfig, baseHex: string): FoilRenderParams {
   return {
     baseHex, metallic: cfg.metallic, smoothness: cfg.smoothness, bump: cfg.bump, foilGrain: cfg.foilGrain,
     iridescence: cfg.iridescence, bands: cfg.bands,
     envPreset: cfg.envPreset, lightAngleDeg: cfg.lightAngle, lightTilt: cfg.lightTilt,
+  };
+}
+
+/** The foil a layer gets from a material of the library */
+export function materialLayerFoil(id: MaterialBrushPreset['id'], color?: string): Partial<LayerFoilEffect> {
+  const m = findMaterialPreset(id) ?? findMaterialPreset('gold_foil')!, raised = id === 'emboss';
+  return {
+    color: color ?? m.suggestedColor, metallic: m.metallic, roughness: Math.round((1 - m.smoothness) * 100) / 100, iridescence: m.iridescence ?? 0,
+    crinkle: raised ? 0.1 : Math.round(m.bump * 70) / 100, grain: Math.round(m.foilGrain * 65) / 100, relief: raised ? 'up' : 'flat',
   };
 }
 
@@ -271,8 +275,6 @@ function loadInitial(): SurfaceMaterialConfig {
         ...DEFAULT_SURFACE_MATERIAL,
         ...raw,
         parts3D: { ...DEFAULT_SURFACE_MATERIAL.parts3D, ...raw.parts3D },
-        // Up to 1.8.6, 3D painting switched foil on for every 2D brush and it stayed on for good
-        brush2D: false,
       };
     }
   } catch { /* ignore */ }
@@ -298,13 +300,12 @@ export const materialBrushStore = {
     state = { ...state, ...patch };
     emit();
   },
-  /** `target`: which brushes start using it, those on 3D objects or those on the 2D canvas */
-  applyPreset(id: Exclude<MaterialBrushPresetId, 'custom'>, enableNow = true, target: 'surface' | 'canvas' = 'surface') {
+  applyPreset(id: Exclude<MaterialBrushPresetId, 'custom'>, enableNow = true) {
     const preset = findMaterialPreset(id);
     if (!preset) return preset;
     state = {
       ...state,
-      ...(enableNow ? (target === 'canvas' ? { brush2D: true } : { enabled: true }) : null),
+      ...(enableNow ? { enabled: true } : null),
       presetId: id,
       metallic: preset.metallic,
       smoothness: preset.smoothness,
@@ -318,9 +319,6 @@ export const materialBrushStore = {
     return preset;
   },
 };
-
-/** Whether strokes on the 2D canvas reflect like foil */
-export const foilOnCanvas = (mat: Pick<SurfaceMaterialConfig, 'brush2D' | 'metallic'>): boolean => mat.brush2D && mat.metallic >= 0.15;
 
 export function useSurfaceMaterial(): SurfaceMaterialConfig {
   useSyncExternalStore(materialBrushStore.subscribe, materialBrushStore.getRevision, materialBrushStore.getRevision);

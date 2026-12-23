@@ -59,7 +59,8 @@ export const SelectionAdvancedPopover: React.FC<{
   onDeleteSlot: (id: string) => void;
   onMakeBrushTip?: () => void;
   onMakeColorStamp?: () => void;
-}> = ({ hasSelection, brushColor, slots, onStroke, onSmooth, onSaveSlot, onLoadSlot, onRenameSlot, onMoveSlot, onDeleteSlot, onMakeBrushTip, onMakeColorStamp }) => {
+  onMakeFoil?: () => void;
+}> = ({ hasSelection, brushColor, slots, onStroke, onSmooth, onSaveSlot, onLoadSlot, onRenameSlot, onMoveSlot, onDeleteSlot, onMakeBrushTip, onMakeColorStamp, onMakeFoil }) => {
   const { t } = useI18n();
   const tr = t.selectionPlus;
   const [open, setOpen] = useState(false);
@@ -158,6 +159,11 @@ export const SelectionAdvancedPopover: React.FC<{
                   <button type="button" data-testid="selection-smooth-apply" onClick={() => onSmooth(prefs.smooth)} className="atelier-btn shrink-0">{tr.applySmooth}</button>
                 </div>
 
+                {onMakeFoil && (
+                  <button type="button" data-testid="selection-make-foil" title={t.layers.effects.foilFromSelectionHint}
+                    onClick={() => { setOpen(false); onMakeFoil(); }}
+                    className="atelier-btn mb-1.5 w-full justify-center"><Sparkles className="h-3.5 w-3.5 text-amber-300" />{t.layers.effects.foilFromSelection}</button>
+                )}
                 {onMakeBrushTip && (
                   <div className="mb-3 flex gap-1.5">
                     <button type="button" data-testid="selection-make-brush-tip" title={tr.brushTipHint}
