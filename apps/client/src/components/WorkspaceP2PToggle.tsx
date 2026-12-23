@@ -4,7 +4,8 @@ import { Check, Copy, LogOut, Radio, Settings2, Users, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { useSocket } from '../context/SocketContext';
-import { getEffectiveSignalingUrl } from '../engine/p2p/p2pSettings';
+import { signalingFailureText } from './p2pFailureText';
+import { getEffectiveSignalingUrl, OFFICIAL_SIGNALING_URL } from '../engine/p2p/p2pSettings';
 import { buildP2PShareUrl, normalizeRoomCode } from '../engine/p2p/p2pSignalingClient';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 
@@ -70,11 +71,11 @@ export const WorkspaceP2PToggle: React.FC<WorkspaceP2PToggleProps> = ({
   }, [open]);
 
   const effectiveSignalingUrl = getEffectiveSignalingUrl();
+  const signalingFailure = signalingFailureText(p2pRoom.natDiagnosis?.code, t);
   const activeShareUrl = p2pRoom.active && p2pRoom.roomCode
     ? buildP2PShareUrl(
-        typeof window !== 'undefined' ? window.location.origin + window.location.pathname : 'https://starfireqwq.github.io/lumina-drift/',
         p2pRoom.roomCode,
-        p2pRoom.signalingUrl || effectiveSignalingUrl || undefined
+        p2pRoom.signalingUrl && p2pRoom.signalingUrl !== OFFICIAL_SIGNALING_URL ? p2pRoom.signalingUrl : undefined
       )
     : '';
 
@@ -203,7 +204,7 @@ export const WorkspaceP2PToggle: React.FC<WorkspaceP2PToggleProps> = ({
 
           {error && (
             <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-[11px] text-rose-200">
-              {error}
+              {signalingFailure?.title ?? error}
             </div>
           )}
 

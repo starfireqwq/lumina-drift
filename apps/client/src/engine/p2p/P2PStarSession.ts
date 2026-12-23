@@ -49,12 +49,14 @@ import {
   extractIceCandidateType,
   getEffectiveSignalingUrl,
   getP2PNetworkSettings,
+  setPrefersInviteCode,
   type NatDiagnosisResult,
 } from './p2pSettings';
 import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
 import { SHARED_SCENE3D_MAX_CHARS } from '../reference3d/scene3d';
 import {
   generateRoomCode,
+  isRoomMissing,
   normalizeRoomCode,
   WebSocketSignalingTransport,
   type P2PSignalingTransport,
@@ -264,6 +266,11 @@ export class P2PStarSession {
   private transport: P2PSignalingTransport | null = null;
   private unsubTransportMsg: (() => void) | null = null;
   private unsubTransportClose: (() => void) | null = null;
+  /** Opens the host's signalling socket again; set while a room with a code is open */
+  private reopenSignaling: (() => Promise<void>) | null = null;
+  private reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  private reopening = false;
+  private reopenTries = 0;
 
   private authority: HostAuthoritySequencer | null = null;
   /** Goes up when the host changes the canvas size, so strokes drawn on the old size are recognised */
@@ -353,6 +360,7 @@ export class P2PStarSession {
   private handleVisibilityChange = () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
     if (!this.snapshot.active) return;
+    this.scheduleSignalingReopen(true);
     // 手機切回前景時，立即對中斷的 Peer 發起 ICE Restart（Phase 2.5.4）
     for (const link of this.peers.values()) {
       const iceState = link.pc.iceConnectionState;
@@ -431,26 +439,18 @@ export class P2PStarSession {
     if (params.mode === 'signaling') {
       const transport = params.customTransport ?? new WebSocketSignalingTransport(sigUrl);
       this.bindSignalingTransport(transport);
+      const open = () => transport.connect({
+        roomCode,
+        peerId: localPeerId,
+        role: 'host',
+        displayName: this.localDisplayName,
+      });
       try {
-        await transport.connect({
-          roomCode,
-          peerId: localPeerId,
-          role: 'host',
-          displayName: this.localDisplayName,
-        });
+        await open();
+        setPrefersInviteCode(false);
+        if (this.transport === transport) this.reopenSignaling = open;
       } catch (err) {
-        const msg = (err as Error)?.message || 'Failed to connect signaling server';
-        this.emitSnapshot({
-          status: 'failed',
-          errorMessage: msg,
-          natDiagnosis: diagnoseNatFailure({
-            iceConnectionState: 'failed',
-            localCandidateTypes: [],
-            remoteCandidateTypes: [],
-            hasTurnConfigured: getP2PNetworkSettings().turnServers.length > 0,
-            signalingFailed: true,
-          }),
-        });
+        await this.reportSignalingFailure(transport, sigUrl, 'host', err);
         throw err;
       }
     }
@@ -582,19 +582,9 @@ export class P2PStarSession {
         role: 'guest',
         displayName: this.localDisplayName,
       });
+      setPrefersInviteCode(false);
     } catch (err) {
-      const msg = (err as Error)?.message || 'Failed to connect signaling server';
-      this.emitSnapshot({
-        status: 'failed',
-        errorMessage: msg,
-        natDiagnosis: diagnoseNatFailure({
-          iceConnectionState: 'failed',
-          localCandidateTypes: [],
-          remoteCandidateTypes: [],
-          hasTurnConfigured: getP2PNetworkSettings().turnServers.length > 0,
-          signalingFailed: true,
-        }),
-      });
+      await this.reportSignalingFailure(transport, sigUrl, 'guest', err);
       throw err;
     }
   }
@@ -720,6 +710,10 @@ export class P2PStarSession {
     this.unsubTransportMsg = null;
     this.unsubTransportClose?.();
     this.unsubTransportClose = null;
+    this.reopenSignaling = null;
+    this.reopenTries = 0;
+    if (this.reopenTimer) clearTimeout(this.reopenTimer);
+    this.reopenTimer = null;
     this.transport?.close();
     this.transport = null;
 
@@ -989,6 +983,65 @@ export class P2PStarSession {
           errorMessage: '信令連線中斷，無法完成房間握手',
         });
       }
+      this.scheduleSignalingReopen();
+    });
+  }
+
+  /**
+   * The room code only works while the host's socket is open, and phones drop it as soon as the host switches to a
+   * chat app to send the code. Painters already in the room are not affected; this keeps the door open for new ones.
+   */
+  private scheduleSignalingReopen(now = false): void {
+    const open = this.reopenSignaling;
+    const transport = this.transport;
+    if (!open || !transport || transport.isConnected() || this.reopening) return;
+    if (this.reopenTimer) {
+      if (!now) return;
+      clearTimeout(this.reopenTimer);
+    }
+    const wait = now ? 0 : [1_000, 3_000, 10_000, 30_000][Math.min(this.reopenTries, 3)];
+    this.reopenTimer = setTimeout(async () => {
+      this.reopenTimer = null;
+      if (this.transport !== transport || transport.isConnected()) return;
+      this.reopening = true;
+      this.reopenTries += 1;
+      let ok = false;
+      try {
+        await open();
+        ok = true;
+      } catch {
+        // tried again below
+      } finally {
+        this.reopening = false;
+      }
+      if (this.transport !== transport) {
+        // The room was closed meanwhile. Its transport must not keep the code alive
+        transport.close();
+      } else if (ok) this.reopenTries = 0;
+      if (this.transport === transport && !transport.isConnected()) this.scheduleSignalingReopen();
+    }, wait);
+  }
+
+  private async reportSignalingFailure(
+    transport: P2PSignalingTransport,
+    signalingUrl: string,
+    role: 'host' | 'guest',
+    error: unknown
+  ): Promise<void> {
+    const roomMissing = await isRoomMissing(signalingUrl, role, error);
+    if (this.transport !== transport) return; // left, or another room, while asking
+    setPrefersInviteCode(!roomMissing);
+    this.emitSnapshot({
+      status: 'failed',
+      errorMessage: (error as Error)?.message || 'Failed to connect signaling server',
+      natDiagnosis: diagnoseNatFailure({
+        iceConnectionState: 'failed',
+        localCandidateTypes: [],
+        remoteCandidateTypes: [],
+        hasTurnConfigured: getP2PNetworkSettings().turnServers.length > 0,
+        signalingFailed: true,
+        roomMissing,
+      }),
     });
   }
 

@@ -7,6 +7,8 @@
  * - 支援可插拔自訂 Transport（供單元測試與同機雙視窗隔離驗證）
  */
 
+import { DEFAULT_WEB_PORTAL_URL, getWebPortalUrl, isLoopbackServer } from '../../utils/serverLinks';
+
 export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 6;
 export const MAX_SIGNAL_TEXT_BYTES = 32 * 1024;
@@ -94,6 +96,13 @@ export function isValidRoomCode(code: string): boolean {
   return norm.length === ROOM_CODE_LENGTH;
 }
 
+/** The page a friend can open: this one on the web; the web edition for the desktop and Android apps, whose own address works only inside them */
+function shareBase(): string {
+  const here = typeof window !== 'undefined' ? window.location : null;
+  const ownPage = here && /^https?:$/.test(here.protocol) && here.hostname !== 'appassets.androidplatform.net' && !isLoopbackServer(here.origin);
+  return ownPage ? here.origin + here.pathname : getWebPortalUrl() || DEFAULT_WEB_PORTAL_URL;
+}
+
 /**
  * 產生 P2P 房間分享連結（僅帶 6 位房間碼與選用信令網址）
  */
@@ -103,15 +112,9 @@ export function buildP2PShareUrl(
   baseOrigin?: string
 ): string {
   const norm = normalizeRoomCode(roomCode);
-  const origin =
-    baseOrigin ||
-    (typeof window !== 'undefined' &&
-    window.location.origin &&
-    window.location.origin !== 'null' &&
-    !window.location.origin.startsWith('file:')
-      ? window.location.origin
-      : 'https://lumina-drift.local');
-  const url = new URL(origin);
+  const url = new URL(baseOrigin || shareBase());
+  url.search = '';
+  url.hash = '';
   url.searchParams.set('p2p', norm);
   if (signalingUrl && signalingUrl.trim()) {
     url.searchParams.set('sig', signalingUrl.trim());
@@ -239,6 +242,25 @@ export async function probeSignalingServer(
   }
 }
 
+/** Three missed 25 s heartbeats */
+const SIGNALING_SILENCE_MS = 80_000;
+
+/**
+ * Why joining or opening a room by code failed. A browser reports "nobody has this code" and "the service cannot be
+ * reached" the same way, so the health address of the service is asked before saying which one it is.
+ */
+export async function isRoomMissing(
+  signalingUrl: string,
+  role: 'host' | 'guest',
+  error: unknown,
+  probe: typeof probeSignalingServer = probeSignalingServer
+): Promise<boolean> {
+  const message = error instanceof Error ? error.message : '';
+  if (/room (not found|is full)/i.test(message)) return true;
+  if (role !== 'guest' || /timeout/i.test(message)) return false;
+  return (await probe(signalingUrl, 5_000)).ok;
+}
+
 /**
  * 免費輕量信令 WebSocket 實作（搭配 Cloudflare Worker Durable Object 或任意相容 WS 信令服務）
  */
@@ -248,6 +270,7 @@ export class WebSocketSignalingTransport implements P2PSignalingTransport {
   private closeListeners = new Set<(reason?: string) => void>();
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private connected = false;
+  private lastHeard = 0;
 
   constructor(private readonly signalingUrl: string, private readonly connectTimeoutMs = 10_000) {}
 
@@ -292,6 +315,7 @@ export class WebSocketSignalingTransport implements P2PSignalingTransport {
         settled = true;
         clearTimeout(timer);
         this.connected = true;
+        this.lastHeard = Date.now();
         this.send({
           type: 'register',
           roomCode: normalizeRoomCode(params.roomCode),
@@ -299,8 +323,11 @@ export class WebSocketSignalingTransport implements P2PSignalingTransport {
           role: params.role,
           displayName: params.displayName,
         });
+        if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => {
-          if (this.ws?.readyState === WebSocket.OPEN) {
+          // A phone that slept can hold a socket that is long gone without ever hearing about it
+          if (Date.now() - this.lastHeard > SIGNALING_SILENCE_MS) ws.close();
+          else if (this.ws?.readyState === WebSocket.OPEN) {
             this.send({ type: 'ping' });
           }
         }, 25_000);
@@ -308,6 +335,7 @@ export class WebSocketSignalingTransport implements P2PSignalingTransport {
       };
 
       ws.onmessage = (event) => {
+        this.lastHeard = Date.now();
         try {
           const text = typeof event.data === 'string' ? event.data : '';
           if (!text || text.length > MAX_SIGNAL_TEXT_BYTES) return;
@@ -328,6 +356,7 @@ export class WebSocketSignalingTransport implements P2PSignalingTransport {
       };
 
       ws.onclose = (ev) => {
+        if (this.ws !== ws && settled) return; // an earlier socket, already replaced
         this.connected = false;
         if (this.pingTimer) {
           clearInterval(this.pingTimer);

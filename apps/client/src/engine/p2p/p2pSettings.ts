@@ -27,6 +27,8 @@ export type NatDiagnosisCode =
   | 'symmetric_nat_no_turn'
   | 'turn_auth_or_unreachable'
   | 'signaling_unreachable'
+  /** The service answers, but nobody holds this room code (or the room is full) */
+  | 'signaling_room_missing'
   | 'ice_timeout';
 
 export interface NatDiagnosisResult {
@@ -87,6 +89,11 @@ export function getEffectiveSignalingUrl(override?: string): string {
 export function hasBuiltInSignalingUrl(): boolean {
   return DEFAULT_BUILT_IN_SIGNALING_URLS.length > 0;
 }
+
+/** The room panel starts on the invite code way: this network cannot reach the room code service, or the painter chose it */
+let invitePreferred = false;
+export const prefersInviteCode = () => invitePreferred;
+export const setPrefersInviteCode = (blocked: boolean) => { invitePreferred = blocked; };
 
 const STORAGE_KEY = 'atelier_p2p_network_settings_v1';
 
@@ -214,13 +221,14 @@ export function diagnoseNatFailure(input: {
   remoteCandidateTypes: string[];
   hasTurnConfigured: boolean;
   signalingFailed?: boolean;
+  roomMissing?: boolean;
 }): NatDiagnosisResult {
   const localTypes = Array.from(new Set(input.localCandidateTypes));
   const remoteTypes = Array.from(new Set(input.remoteCandidateTypes));
 
   if (input.signalingFailed) {
     return {
-      code: 'signaling_unreachable',
+      code: input.roomMissing ? 'signaling_room_missing' : 'signaling_unreachable',
       hasTurnConfigured: input.hasTurnConfigured,
       localCandidateTypes: localTypes,
       remoteCandidateTypes: remoteTypes,

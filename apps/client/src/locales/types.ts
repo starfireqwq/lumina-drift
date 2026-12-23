@@ -4095,6 +4095,9 @@ export interface Translations {
     natTurnFailAdvice: string;
     natSignalingFailTitle: string;
     natSignalingFailAdvice: string;
+    natRoomMissingTitle: string;
+    natRoomMissingAdvice: string;
+    useInviteCode: string;
     openTurnSettings: string;
     advancedSettingsBtn: string;
     turnSectionTitle: string;

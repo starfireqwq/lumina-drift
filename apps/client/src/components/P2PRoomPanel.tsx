@@ -31,11 +31,13 @@ import {
   probeSignalingServer,
   type SignalingProbeResult,
 } from '../engine/p2p/p2pSignalingClient';
+import { signalingFailureText } from './p2pFailureText';
 import type { CanvasModel, LayerModel } from '@atelier/shared';
 import {
   getEffectiveSignalingUrl,
   getP2PNetworkSettings,
   OFFICIAL_SIGNALING_URL,
+  prefersInviteCode,
   setP2PNetworkSettings,
 } from '../engine/p2p/p2pSettings';
 
@@ -65,8 +67,13 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   const { p2pStarSession, p2pRoom } = useSocket();
 
   const [track, setTrack] = useState<'signaling' | 'offline'>(() =>
-    getEffectiveSignalingUrl() ? 'signaling' : 'offline'
+    getEffectiveSignalingUrl() && !prefersInviteCode() ? 'signaling' : 'offline'
   );
+  const signalingFailure = signalingFailureText(p2pRoom.natDiagnosis?.code, t);
+  // The room that did not open is still shown; once it is left, the way that works here is already in front
+  useEffect(() => {
+    if (prefersInviteCode()) setTrack('offline');
+  }, [p2pRoom.natDiagnosis]);
   const [signalingUrl, setSignalingUrl] = useState<string>(() => {
     const sharedSig = typeof window !== 'undefined' ? parseP2PShareParams(window.location.search)?.signalingUrl : undefined;
     return sharedSig || getP2PNetworkSettings().signalingUrl;
@@ -190,7 +197,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         onHostCanvasReady?.(ensuredCanvas.id);
       }
     } catch (err: any) {
-      setLocalError(err?.message || '建立 P2P 房間失敗');
+      if (!signalingFailureText(p2pStarSession.getSnapshot().natDiagnosis?.code, t)) setLocalError(err?.message || '建立 P2P 房間失敗');
     } finally {
       setBusy(false);
     }
@@ -220,7 +227,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       });
       onRoomEntered?.();
     } catch (err: any) {
-      setLocalError(err?.message || '加入 P2P 房間失敗');
+      if (!signalingFailureText(p2pStarSession.getSnapshot().natDiagnosis?.code, t)) setLocalError(err?.message || '加入 P2P 房間失敗');
     } finally {
       setBusy(false);
     }
@@ -638,7 +645,22 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       {(localError || p2pRoom.errorMessage) && (
         <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-[11px] text-rose-200">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-          <span>{localError || p2pRoom.errorMessage}</span>
+          <div className="min-w-0 space-y-1.5">
+            <p>{signalingFailure ? `${signalingFailure.title}：${signalingFailure.advice}` : localError || p2pRoom.errorMessage}</p>
+            {signalingFailure && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalError(null);
+                  void p2pStarSession.leaveRoom().then(() => setTrack('offline'));
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 font-semibold text-white hover:bg-cyan-500"
+              >
+                <KeyRound className="h-3 w-3" />
+                <span>{t.p2p.useInviteCode}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
