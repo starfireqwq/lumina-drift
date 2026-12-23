@@ -5748,6 +5748,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (i >= 0) engine.goTo(entryStart(entries, i));
   };
 
+  /** For one undo step: goes to the first changed cel, or nowhere when a changed cel is already on screen */
+  const frameShower = (ops: readonly ScopedUndoOp[]) => {
+    const engine = animEngineRef.current;
+    let shown = ops.length > 1 && Boolean(engine) && ops.some((op) => {
+      const cel = celOfLayer(layersRef.current, op.layerId);
+      const shotId = shotOfLayer(layersRef.current, op.layerId);
+      if (!cel || (shotId && shotId !== currentShotIdRef.current)) return false;
+      const entries = celEntriesOf(layersRef.current, cel.folderId);
+      return celLayerOf(entries[entryIndexAt(entries, engine!.getTime())]) === cel.celId;
+    });
+    return (layerId: string) => {
+      if (!shown) showFrameOf(layerId);
+      shown = true;
+    };
+  };
+
   const usedTilesOnly = (tiles: TileData[]) => tiles.filter((t) => t.width > 0 && ((t.data as Uint8Array).byteLength > 2048 || tileToRgba(t).some((b) => b !== 0)));
   const snapshotLayerContent = async (l: LayerModel) => {
     const ls = layersRef.current;
@@ -6140,6 +6156,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
     if (ops[0]) ops[0].viewAfter = historyView();
     let totalConflicts = 0;
+    const showFrame = frameShower(ops);
     const undoSingleOp = async (op: ScopedUndoOp) => {
       if (op.ruler) return RulerManager.getInstance().restoreOwn(op.ruler.before);
       if (op.selectionBefore !== undefined) {
@@ -6231,7 +6248,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         const layerItem = layerManagerRef.current.getLayerItem(op.layerId);
         if (layerItem) {
-          showFrameOf(op.layerId);
+          showFrame(op.layerId);
           const lm = layerManagerRef.current;
           await mergeForUndo(op, op.beforeTiles, op.afterTiles, (undoTiles, conflicts, before, historyTiles, decoded) => {
             totalConflicts += conflicts;
@@ -6265,6 +6282,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const [index, op] of ops.entries()) {
       try {
         await undoSingleOp(op);
+        // A step over many layers: let the page take part now and then
+        if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       } catch (error) {
         scopedUndoRef.current.rollbackGroup(ops.slice(index), true);
         updateUndoRedoState();
@@ -6303,6 +6322,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
     let totalConflicts = 0;
     const isMergeStep = ops.some(({ layerCreated }) => (layerCreated as MergeLayerCreation | undefined)?.mergeSelection);
+    const showFrame = frameShower(ops);
     const redoSingleOp = async (op: ScopedUndoOp) => {
       if (op.ruler) return RulerManager.getInstance().restoreOwn(op.ruler.after);
       if (op.selectionAfter !== undefined) {
@@ -6392,7 +6412,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (hasPixelOrMeta && layerManagerRef.current && tileEngineRef.current) {
         const layerItem = layerManagerRef.current.getLayerItem(op.layerId);
         if (layerItem) {
-          showFrameOf(op.layerId);
+          showFrame(op.layerId);
           const lm = layerManagerRef.current;
           await mergeForUndo(op, op.afterTiles, op.beforeTiles, (redoTiles, conflicts, before, historyTiles, decoded) => {
             totalConflicts += conflicts;
@@ -6421,6 +6441,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const [index, op] of ops.entries()) {
       try {
         await redoSingleOp(op);
+        // A step over many layers: let the page take part now and then
+        if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       } catch (error) {
         scopedUndoRef.current.rollbackGroup(ops.slice(index), false);
         if (isMergeStep && index > 0) await undoNow(op.groupId);
