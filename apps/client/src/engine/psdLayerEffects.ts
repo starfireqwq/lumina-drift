@@ -32,12 +32,14 @@ function psdGradientPlace(gradient: LayerGradientOverlayEffect): { angle: number
 /** The effects a PSD cannot hold as they look here: they are worked into the layer's pixels. null: none */
 export function psdBakedEffects(fx: LayerEffectsMeta | null | undefined): LayerEffectsMeta | null {
   if (!fx?.enabled) return null;
-  const border = shownOf(fx.border), gradient = shownOf(fx.gradientOverlay), pattern = shownOf(fx.patternOverlay);
+  const border = shownOf(fx.border), gradient = shownOf(fx.gradientOverlay), pattern = shownOf(fx.patternOverlay), foil = shownOf(fx.foil);
   if (border?.mode === 'watercolor' && border.width > 0) {
     // The rim takes up the colours under it and changes the layer's shape, which everything on the layer goes by
     const { dropShadow, outerGlow, ...onLayer } = fx;
     return fx.bevel?.enabled && fx.bevel.style !== 'inner' ? { ...onLayer, dropShadow, outerGlow } : onLayer;
   }
+  // Foil lies on the layer's colours, so those are worked in with it
+  if (foil) return { enabled: true, foil, patternOverlay: pattern, gradientOverlay: gradient, colorOverlay: shownOf(fx.colorOverlay) };
   const bakeGradient = gradient && !psdGradientPlace(gradient) ? gradient : null;
   if (!pattern && !bakeGradient) return null;
   return { enabled: true, ...(pattern ? { patternOverlay: pattern } : {}), ...(bakeGradient ? { gradientOverlay: bakeGradient } : {}) };

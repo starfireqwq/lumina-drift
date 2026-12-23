@@ -15,11 +15,13 @@ import {
   hexToRgb01,
   layerEffectBlurRadius,
   layerEffectsKey,
+  layerFoilSoften,
   layerPatternPeriod,
   layerPatternTile,
   layerShadowOffset,
   MAX_LAYER_GRADIENT_STOPS,
   onLayerPatternImage,
+  turnedFoilLight,
   type LayerBevelStyle,
   type LayerEffectOverlayBlendMode,
   type LayerEffectsMeta,
@@ -28,6 +30,7 @@ import {
 import {
   canvasFilterVert, CanvasPassFilter, CanvasPlacement, canvasSampling, canvasUniforms, followZoomPadding,
 } from './layerManager/filterMaskFilters';
+import { layerFoilGlsl, layerFoilTextures, layerFoilUniforms, setLayerFoilUniforms } from './layerFoilShader';
 import { loadLayerPattern } from './layerPatternImages';
 
 const OVERLAY_BLEND_ID: Record<LayerEffectOverlayBlendMode, number> = {
@@ -400,7 +403,7 @@ void main(void) {
 `;
 
 /** Follows applyLayerEffectsToRgba in @atelier/shared step by step, so files look like the canvas */
-const fragment = `${canvasSampling}${readExact}${readDistance}${overlayBlend}${heightCodec}
+const fragment = `${canvasSampling}${readExact}${readDistance}${overlayBlend}${heightCodec}${layerFoilGlsl}
 uniform sampler2D uShapes;
 uniform sampler2D uBleed;
 
@@ -425,9 +428,15 @@ uniform vec4 uBevelLight;
 uniform vec4 uBevelDark;
 uniform vec4 uBevelModes;
 
-float bevelHeight(vec2 d) {
+vec2 besides(vec2 d) {
   vec2 at = clamp(vCanvas + d, vec2(0.5), max(uCanvasResolution - 0.5, vec2(0.5)));
-  return unpacked(exact(uHeights, clamp((uTextureMatrix * vec3(at, 1.0)).xy, uInputClamp.xy, uInputClamp.zw)));
+  return clamp((uTextureMatrix * vec3(at, 1.0)).xy, uInputClamp.xy, uInputClamp.zw);
+}
+/** How much higher the relief gets to the right and down */
+vec2 slopeOf(sampler2D heights) {
+  return vec2(
+    unpacked(exact(heights, besides(vec2(uStride, 0.0)))) - unpacked(exact(heights, besides(vec2(-uStride, 0.0)))),
+    unpacked(exact(heights, besides(vec2(0.0, uStride)))) - unpacked(exact(heights, besides(vec2(0.0, -uStride))))) / uStride;
 }
 
 vec4 over(vec3 color, float alpha, vec4 below) {
@@ -454,10 +463,7 @@ void main(void) {
 
   float lit = 0.0;
   if (uBevel.z + uBevel.w > 0.5) {
-    vec2 slope = vec2(
-      bevelHeight(vec2(uStride, 0.0)) - bevelHeight(vec2(-uStride, 0.0)),
-      bevelHeight(vec2(0.0, uStride)) - bevelHeight(vec2(0.0, -uStride))) / uStride;
-    lit = clamp(dot(slope, uBevel.xy), -1.0, 1.0);
+    lit = clamp(dot(slopeOf(uHeights), uBevel.xy), -1.0, 1.0);
     vec4 side = lit > 0.0 ? uBevelLight : uBevelDark;
     if (uBevel.w > 0.5) acc = over(side.rgb, abs(lit) * side.a * (1.0 - src.a), acc);
   }
@@ -479,6 +485,7 @@ void main(void) {
       rgb = mix(rgb, rgb * (vec3(0.28) + 0.44 * rgb), strength);
       outA = min(1.0, outA + strength * 0.25 * outA);
     }
+    if (uFoilOpacity > 0.0) rgb = foiled(rgb, uFoilLight.z > 0.5 ? slopeOf(uFoilHeights) : vec2(0.0));
     vec2 gaps = uInnerShadow.a + uInnerGlow.a > 0.0 ? exact(uGaps, vTextureCoord).rg : vec2(0.0);
     if (uInnerGlow.a > 0.0) rgb = blended(rgb, uInnerGlow.rgb, uInnerModes.y, (uInnerModes.z > 0.5 ? 1.0 - gaps.g : gaps.g) * uInnerGlow.a);
     if (uInnerShadow.a > 0.0) rgb = blended(rgb, uInnerShadow.rgb, uInnerModes.x, gaps.r * uInnerShadow.a);
@@ -517,6 +524,18 @@ const overlayUniforms = () => ({
   uGradientOffsets: { value: new Float32Array(MAX_LAYER_GRADIENT_STOPS), type: 'vec4<f32>' as const, size: MAX_LAYER_GRADIENT_STOPS / 4 },
 });
 
+/** Every layer style on screen, so that a preview can turn the light of all foil at once */
+const living = new Set<LayerEffectsFilter>();
+/** Draws with the light of all foil as on a card leaning `x` to the right and `y` up; afterwards it is as before */
+export function withTurnedFoil<T>(x: number, y: number, draw: () => T): T {
+  for (const filter of living) filter.turnFoil(x, y);
+  try {
+    return draw();
+  } finally {
+    for (const filter of living) filter.turnFoil(0, 0);
+  }
+}
+
 export class LayerEffectsFilter extends Filter {
   private readonly fxUniforms: UniformGroup;
   private readonly placement = new CanvasPlacement(() => this.refContainer);
@@ -530,13 +549,14 @@ export class LayerEffectsFilter extends Filter {
   private readonly gaps: CanvasPassFilter;
   private readonly gapsDown: CanvasPassFilter;
   private readonly heights: CanvasPassFilter[];
+  private readonly foilHeights: CanvasPassFilter[];
   private effects: LayerEffectsMeta | null = null;
   private patternTile: LayerPatternTile | null = null;
   private patternSource: BufferImageSource | null = null;
   private readonly stopListening: () => void;
   private currentKey = '';
   private basePadding = 0;
-  private needs = { distance: false, shapes: false, bleed: false, edge: false, gaps: false, heights: false };
+  private needs = { distance: false, shapes: false, bleed: false, edge: false, gaps: false, heights: false, foilHeights: false };
   private refContainer: Container | null = null;
 
   constructor(
@@ -562,12 +582,13 @@ export class LayerEffectsFilter extends Filter {
       uBevelLight: { value: new Float32Array(4), type: 'vec4<f32>' },
       uBevelDark: { value: new Float32Array(4), type: 'vec4<f32>' },
       uBevelModes: { value: new Float32Array(4), type: 'vec4<f32>' },
+      ...layerFoilUniforms(),
     });
     super({
       glProgram: effectsProgram(),
       resolution: 'inherit',
       padding: computeLayerEffectsPadding(effects),
-      resources: { fxUniforms, uDistance: EMPTY, uShapes: EMPTY, uBleed: EMPTY, uPattern: EMPTY, uGaps: EMPTY, uHeights: EMPTY },
+      resources: { fxUniforms, uDistance: EMPTY, uShapes: EMPTY, uBleed: EMPTY, uPattern: EMPTY, uGaps: EMPTY, uHeights: EMPTY, uFoilNoise: EMPTY, uFoilRoom: EMPTY, uFoilHeights: EMPTY },
     });
     this.fxUniforms = fxUniforms;
     const reach = () => ({ uReach: { value: 0, type: 'f32' as const } });
@@ -592,14 +613,17 @@ export class LayerEffectsFilter extends Filter {
       uSpread: { value: new Float32Array(2), type: 'vec2<f32>' },
     }), { uEdge: EMPTY });
     this.gapsDown = new CanvasPassFilter('lumina-effects-down', downFrag, new UniformGroup({ ...placed(), ...radii() }));
-    this.heights = [[1, 0], [0, 1]].map((direction) => new CanvasPassFilter('lumina-effects-height', heightFrag, new UniformGroup({
+    const heightPasses = () => [[1, 0], [0, 1]].map((direction) => new CanvasPassFilter('lumina-effects-height', heightFrag, new UniformGroup({
       ...placed(),
       uDirection: { value: new Float32Array(direction), type: 'vec2<f32>' },
       uRadius: { value: 0, type: 'f32' },
       uBevelFrom: { value: 0, type: 'f32' },
       uBevelSize: { value: 1, type: 'f32' },
     }), { uEdge: EMPTY }));
+    this.heights = heightPasses();
+    this.foilHeights = heightPasses();
     this.refContainer = refContainer ?? null;
+    living.add(this);
     this.setEffects(effects);
     this.stopListening = onLayerPatternImage((hash) => {
       if (this.effects?.patternOverlay?.image?.hash !== hash) return;
@@ -610,7 +634,7 @@ export class LayerEffectsFilter extends Filter {
   }
 
   private get passes(): CanvasPassFilter[] {
-    return [this.column, this.distance, this.across, this.down, ...this.bleeds, this.edgeColumn, this.edge, this.gaps, this.gapsDown, ...this.heights];
+    return [this.column, this.distance, this.across, this.down, ...this.bleeds, this.edgeColumn, this.edge, this.gaps, this.gapsDown, ...this.heights, ...this.foilHeights];
   }
 
   public setEffects(effects: LayerEffectsMeta): void {
@@ -718,16 +742,38 @@ export class LayerEffectsFilter extends Filter {
         uniforms.uBevelSize = bevel.size;
       }
     }
-    const edgeReach = Math.max(bevel?.size ?? 0, ...chokes);
+    const foil = on(effects.foil), raised = foil && foil.relief !== 'flat' ? foil : null;
+    setLayerFoilUniforms(this.fxUniforms, foil, this.canvasWidth, this.canvasHeight);
+    if (foil) {
+      const { noise, room } = layerFoilTextures(foil.env);
+      this.resources.uFoilNoise = noise;
+      this.resources.uFoilRoom = room;
+    }
+    if (raised) {
+      for (const { group: { uniforms } } of this.foilHeights) {
+        uniforms.uRadius = layerEffectBlurRadius(layerFoilSoften(raised));
+        uniforms.uBevelFrom = BEVEL_FROM.inner;
+        uniforms.uBevelSize = raised.reliefSize;
+      }
+    }
+    const edgeReach = Math.max(bevel?.size ?? 0, raised?.reliefSize ?? 0, ...chokes);
     for (const pass of [this.edgeColumn, this.edge]) pass.group.uniforms.uReach = Math.ceil(edgeReach) + 2;
     this.needs = {
       edge: edgeReach > 0,
       gaps: Boolean(inShadow || inGlow),
       heights: Boolean(bevel),
+      foilHeights: Boolean(raised),
       distance: reach > 0,
       shapes: Boolean(s || g || watercolor),
       bleed: Boolean(watercolor && layerEffectBlurRadius(b.watercolorBlur ?? 3) > 0),
     };
+    this.fxUniforms.update();
+  }
+
+  turnFoil(x: number, y: number): void {
+    const foil = this.effects?.foil;
+    if (!this.effects?.enabled || !foil?.enabled || !(foil.opacity > 0)) return;
+    setLayerFoilUniforms(this.fxUniforms, { ...foil, ...(x || y ? turnedFoilLight(foil, x, y) : {}) }, this.canvasWidth, this.canvasHeight);
     this.fxUniforms.update();
   }
 
@@ -761,18 +807,20 @@ export class LayerEffectsFilter extends Filter {
     this.resources.uShapes = this.needs.shapes ? run(input, [this.across, this.down]).source : EMPTY;
     this.resources.uBleed = this.needs.bleed ? run(input, this.bleeds).source : EMPTY;
     const edge = this.needs.edge ? run(input, [this.edgeColumn, this.edge]).source : EMPTY;
-    for (const pass of [this.gaps, ...this.heights]) pass.resources.uEdge = edge;
+    for (const pass of [this.gaps, ...this.heights, ...this.foilHeights]) pass.resources.uEdge = edge;
     this.resources.uGaps = this.needs.gaps ? run(input, [this.gaps, this.gapsDown]).source : EMPTY;
     this.resources.uHeights = this.needs.heights ? run(input, this.heights).source : EMPTY;
+    this.resources.uFoilHeights = this.needs.foilHeights ? run(input, this.foilHeights).source : EMPTY;
     filterManager.applyFilter(this, input, output, clearMode);
     this.resources.uDistance = this.across.resources.uDistance = EMPTY;
-    this.resources.uShapes = this.resources.uBleed = this.resources.uGaps = this.resources.uHeights = EMPTY;
-    for (const pass of [this.gaps, ...this.heights]) pass.resources.uEdge = EMPTY;
+    this.resources.uShapes = this.resources.uBleed = this.resources.uGaps = this.resources.uHeights = this.resources.uFoilHeights = EMPTY;
+    for (const pass of [this.gaps, ...this.heights, ...this.foilHeights]) pass.resources.uEdge = EMPTY;
     for (const texture of made) TexturePool.returnTexture(texture);
   }
 
   public override destroy(): void {
     this.stopListening();
+    living.delete(this);
     for (const pass of this.passes) pass.destroy();
     super.destroy();
     this.patternSource?.destroy();
