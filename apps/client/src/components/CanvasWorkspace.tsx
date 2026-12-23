@@ -10858,7 +10858,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!canvas || !canEditShots || !onCreateLayer || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     const pending = storyboardDoc.cuts.filter((c) => !storyboardShotLinks[c.id]);
     if (!pending.length) return;
-    const fps = animationEngine?.getFps() ?? 12;
+    // The cuts are timed in frames of the storyboard's own rate
+    const fps = storyboardDoc.fps;
+    /** A track as long as the cut, ready to draw on */
+    const addTrack = async (cut: (typeof pending)[number], shotId: string, onTop?: LayerModel) => {
+      const folder = await onCreateLayer(`動畫 1`, 'normal', 'group', onTop?.id, shotId,
+        { meta: { animation: { fps, length: Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(cut.durationFrames) || 1)) } }, select: false, ...(onTop ? {} : { belowLayerId: shotId }) });
+      if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id, { select: false });
+    };
     const metaFor = (cut: (typeof pending)[number]): ShotMeta => ({
       storyboardCutId: cut.id,
       ...([cut.sceneNumber, cut.cutNumber].filter(Boolean).join('-') ? { number: [cut.sceneNumber, cut.cutNumber].filter(Boolean).join('-').slice(0, SHOT_NUMBER_MAX) } : {}),
@@ -10877,6 +10884,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (shot) {
           made += 1;
           firstId = shot.id;
+          const inside = layersInShot(layersRef.current, shot.id);
+          if (!inside.some((l) => l.meta?.animation)) {
+            await addTrack(cut, shot.id, inside.filter((l) => l.parentId === shot.id && l.layerType !== 'mask').sort((a, b) => b.sortOrder - a.sortOrder)[0]);
+          }
         }
       }
     }
@@ -10890,10 +10901,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!shot) continue;
       made += 1;
       firstId ??= shot.id;
-      // A track as long as the cut, ready to draw on
-      const folder = await onCreateLayer(`動畫 1`, 'normal', 'group', undefined, shot.id,
-        { meta: { animation: { fps, length: Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(cut.durationFrames) || 1)) } }, select: false, belowLayerId: shot.id });
-      if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id, { select: false });
+      await addTrack(cut, shot.id);
     }
     if (firstId) switchShot(firstId);
     warn(t.shots.madeFromStoryboard.replace('{n}', String(made)), 3000);
