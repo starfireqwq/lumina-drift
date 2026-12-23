@@ -1,6 +1,6 @@
-# Lumina Drift 下次更新介紹（草稿）
+# Lumina Drift v1.8.7
 
-> 版本號與下載表在發佈時補上。[繁體中文](#繁體中文) · [简体中文](#简体中文) · [English](#english) · [日本語](#日本語)
+[繁體中文](#繁體中文) · [简体中文](#简体中文) · [English](#english) · [日本語](#日本語)
 
 ## 繁體中文
 
@@ -9,6 +9,7 @@
 - **圖層屬性有自己的面板**：預設是圖層面板旁邊的分頁，也可以拖出來單獨放。描邊、網點、濾鏡同時開啟時會依序疊加；資料夾描邊可選整組外框或每層各描一次。
 - **筆刷鈕直接彈出筆刷清單**：手機作畫時點一下就能換筆刷，液化也放進預設的快捷工具。
 - **透明度滑桿顯示目前顏色**，口袋模式與平板極簡也能直接打開偏好設定。
+- **功能說明更新**：這一版的新功能都寫進程式內的說明，說明視窗也支援四種語言，按 F1 就能搜尋。
 
 ### 2. 自訂主題與背景圖片
 - 從明暗、色調和強調色調出自己的主題，搭配六種介面質感。
@@ -128,6 +129,19 @@
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
 - 修正一步改到約 50 格以上時，復原會中途停下的問題。
 
+### 下載
+
+| 平台 | 檔案 |
+| --- | --- |
+| Windows 安裝版 | `Lumina-Drift-Paint-Setup-1.8.7.exe` |
+| Windows 免安裝版 | `Lumina-Drift-Paint-Portable-1.8.7.exe` |
+| macOS（Apple Silicon／Intel） | `Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg`, `Lumina-Drift-Paint-Mac-1.8.7-x64.pkg` |
+| Linux | `Lumina-Drift-Paint-Linux-1.8.7-amd64.deb`, `Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage` |
+| Android | `Lumina-Drift-Paint-Android-1.8.7.apk` |
+| Web 離線包 | `Lumina-Drift-Paint-Web-1.8.7.zip` |
+
+可以直接覆蓋安裝 1.8.6，作品和設定都會保留。
+
 ## 简体中文
 
 ### 1. 界面照你的方式摆
@@ -135,6 +149,7 @@
 - **图层属性有自己的面板**：默认是图层面板旁边的标签页，也可以拖出来单独放。描边、网点、滤镜同时开启时会依次叠加；文件夹描边可选整组外框或每层各描一次。
 - **笔刷按钮直接弹出笔刷列表**：手机作画时点一下就能换笔刷，液化也放进默认的快捷工具。
 - **不透明度滑块显示当前颜色**，口袋模式与平板极简也能直接打开偏好设置。
+- **功能说明更新**：这一版的新功能都写进程序内的帮助，帮助窗口也支持四种语言，按 F1 就能搜索。
 
 ### 2. 自定义主题与背景图片
 - 从明暗、色调和强调色调出自己的主题，搭配六种界面质感。
@@ -254,6 +269,19 @@
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
 - 修正一步改到约 50 格以上时，撤销会中途停下的问题。
 
+### 下载
+
+| 平台 | 文件 |
+| --- | --- |
+| Windows 安装版 | `Lumina-Drift-Paint-Setup-1.8.7.exe` |
+| Windows 免安装版 | `Lumina-Drift-Paint-Portable-1.8.7.exe` |
+| macOS（Apple Silicon／Intel） | `Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg`, `Lumina-Drift-Paint-Mac-1.8.7-x64.pkg` |
+| Linux | `Lumina-Drift-Paint-Linux-1.8.7-amd64.deb`, `Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage` |
+| Android | `Lumina-Drift-Paint-Android-1.8.7.apk` |
+| Web 离线包 | `Lumina-Drift-Paint-Web-1.8.7.zip` |
+
+可以直接覆盖安装 1.8.6，作品和设置都会保留。
+
 ## English
 
 ### 1. Arrange the interface your way
@@ -261,6 +289,7 @@
 - **Layer properties in their own panel**: a tab beside the layers by default, and you can drag it out. Borders, tones and filters now add up in order, and a folder border can follow the whole group or each layer.
 - **The brush button opens a brush list**, so changing brushes on a phone takes one tap. Liquify is now among the default quick tools.
 - **Opacity sliders show the current colour**, and preferences can be opened from the pocket and tablet minimal layouts.
+- **Updated help**: everything new is explained in the app, and the help window now speaks four languages. Press F1 to search it.
 
 ### 2. Your own theme and background picture
 - Mix a theme from brightness, tint and accent, with six interface finishes.
@@ -380,6 +409,19 @@
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
 - Fixed undo stopping partway when one step changed more than about 50 frames.
 
+### Downloads
+
+| Platform | File |
+| --- | --- |
+| Windows installer | `Lumina-Drift-Paint-Setup-1.8.7.exe` |
+| Windows portable | `Lumina-Drift-Paint-Portable-1.8.7.exe` |
+| macOS (Apple Silicon / Intel) | `Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg`, `Lumina-Drift-Paint-Mac-1.8.7-x64.pkg` |
+| Linux | `Lumina-Drift-Paint-Linux-1.8.7-amd64.deb`, `Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage` |
+| Android | `Lumina-Drift-Paint-Android-1.8.7.apk` |
+| Web offline package | `Lumina-Drift-Paint-Web-1.8.7.zip` |
+
+You can install it over 1.8.6. Your artwork and settings are kept.
+
 ## 日本語
 
 ### 1. 画面を自分好みに配置
@@ -387,6 +429,7 @@
 - **レイヤープロパティが独立したパネルに**：初期状態ではレイヤーパネルの隣のタブで、ドラッグして切り離せます。境界線、トーン、フィルターは順番に重なり、フォルダーの境界線はグループ全体かレイヤーごとかを選べます。
 - **ブラシボタンからブラシ一覧を表示**：スマホでもワンタップで持ち替えられます。ゆがみも標準のクイックツールに入りました。
 - **不透明度スライダーに現在の色を表示**。ポケットとタブレットミニマルからも環境設定を開けます。
+- **ヘルプを更新**：新機能の説明をアプリ内に追加し、ヘルプ画面も 4 言語に対応しました。F1 で検索できます。
 
 ### 2. カスタムテーマと背景画像
 - 明暗、色合い、アクセント色から自分のテーマを作り、6 種類の質感と組み合わせられます。
@@ -505,3 +548,16 @@
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
 - 1回の操作で約50コマ以上を変更したとき、取り消しが途中で止まる問題を修正しました。
+
+### ダウンロード
+
+| プラットフォーム | ファイル |
+| --- | --- |
+| Windows インストーラー版 | `Lumina-Drift-Paint-Setup-1.8.7.exe` |
+| Windows ポータブル版 | `Lumina-Drift-Paint-Portable-1.8.7.exe` |
+| macOS（Apple Silicon／Intel） | `Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg`, `Lumina-Drift-Paint-Mac-1.8.7-x64.pkg` |
+| Linux | `Lumina-Drift-Paint-Linux-1.8.7-amd64.deb`, `Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage` |
+| Android | `Lumina-Drift-Paint-Android-1.8.7.apk` |
+| Web オフライン版 | `Lumina-Drift-Paint-Web-1.8.7.zip` |
+
+1.8.6 に上書きインストールできます。作品と設定はそのまま残ります。
