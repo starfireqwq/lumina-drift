@@ -980,9 +980,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     handle.update({ progress: 100 });
     handle.release();
   }, []);
+  /** A file is loading behind the progress window: redrawing the half-loaded stack each frame only slows it down */
+  const holdStageRef = useRef(false);
+  const prepareLayerViewRef = useRef<(() => void) | null>(null);
   const presentCanvas = useCallback(() => {
-    layerManagerRef.current?.refreshWrapAroundView();
+    holdStageRef.current = false;
+    if (prepareLayerViewRef.current) prepareLayerViewRef.current();
+    else layerManagerRef.current?.refreshWrapAroundView();
     pixiAppRef.current?.render();
+    requestRenderRef.current?.();
     notifyNavigatorDirty();
     setIsCanvasPresented(true);
     releaseHydrateBusy();
@@ -2751,6 +2757,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   ) => {
     const isCurrent = () => layerManagerRef.current === layerManager && !layerManager.isContextLost();
     isReplayingRef.current = true;
+    holdStageRef.current = true;
     replayedSeqRef.current = 0;
     layerManager.setReplaying(true);
     layerManager.setThumbnailsPaused(true);
@@ -3194,7 +3201,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const backdrop = new WorkspaceBackdrop();
       app.stage.addChild(backdrop.sprite);
       const scheduleRender = () => {
-        if (renderBlocked() || renderRaf) return;
+        if (renderBlocked() || renderRaf || holdStageRef.current) return;
         renderRaf = requestAnimationFrame(() => {
           renderRaf = 0;
           if (renderBlocked()) return;
@@ -3220,6 +3227,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         });
       };
       requestRenderRef.current = scheduleRender;
+      holdStageRef.current = false;
 
       const currentRect = container.getBoundingClientRect();
       viewWidth = Math.max(1, currentRect.width);
@@ -3291,6 +3299,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         layerManager.prepareView(deviceScale);
         layerManager.refreshWrapAroundView();
       };
+      prepareLayerViewRef.current = prepareLayerView;
       const syncViewportBounds = () => {
         if (renderBlocked()) return;
         const w = app.screen.width || viewWidth;
@@ -3781,6 +3790,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (themeObserver) themeObserver.disconnect();
       stopWatchingPicture?.();
       requestRenderRef.current = () => pixiAppRef.current?.render();
+      prepareLayerViewRef.current = null;
       setPlaybackResolutionRef.current = () => {};
       syncDisplayResolution = null;
       unbindDprWatcher?.();
