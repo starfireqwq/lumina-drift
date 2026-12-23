@@ -88,6 +88,8 @@
 - **大畫布更順**：8600×6000 畫布新增調整圖層不再停頓，匯出 ORA 與 .kra 時畫面也不會卡住，合併選取的圖層快了好幾倍。
 - 修正合併選取的圖層時，偶爾被誤判為無法合併。
 - 手機卡頓時，畫到一半的線不會再誤變成直線，也不會誤開長按選單。
+- **筆刷大小與透明度的條可以拖到任何位置**，靠近左右邊緣會自動貼齊，手機橫放時也不再超出畫面。
+- 手機橫放的專業模式會收起上下工具列，畫布變大，點一下工具列上的按鈕就能再顯示。
 - 停筆變形還在調整時切到其他 App，形狀會自動確認並存好。
 - 修正畫到一半裁切或改變畫布大小後，縮時影片的線條缺一段、位置跑掉。舊作品重新匯出，最後的畫面也會和畫布一致。
 - 改變畫布大小時，消失點、圖層尺規、文字、攝影機框和中割弧線會跟著畫面一起移動。
@@ -215,6 +217,8 @@
 - **大画布更流畅**：8600×6000 画布新增调整图层不再停顿，导出 ORA 与 .kra 时画面也不会卡住，合并选取的图层快了好几倍。
 - 修复合并选取的图层时，偶尔被误判为无法合并。
 - 手机卡顿时，画到一半的线不会再误变成直线，也不会误开长按菜单。
+- **笔刷大小与透明度的条可以拖到任何位置**，靠近左右边缘会自动贴齐，手机横放时也不再超出画面。
+- 手机横放的专业模式会收起上下工具栏，画布变大，点一下工具栏上的按钮就能再显示。
 - 停笔变形还在调整时切到其他 App，形状会自动确认并保存。
 - 修正画到一半裁切或改变画布大小后，延时回放视频的线条缺一段、位置跑掉。旧作品重新导出，最后的画面也会和画布一致。
 - 改变画布大小时，消失点、图层尺规、文字、摄影机框和中割弧线会跟着画面一起移动。
@@ -342,6 +346,8 @@
 - **Smoother large canvases**: on an 8600×6000 canvas, adding an adjustment layer no longer pauses, ORA and .kra exports no longer hold up the screen, and merging chosen layers is several times faster.
 - Fixed merging chosen layers sometimes being refused by mistake.
 - When a phone stutters, a line you are still drawing no longer snaps to a shape or opens the long-press menu by mistake.
+- **The brush size and opacity strip can be dragged anywhere**. It sticks to the left or right edge and no longer runs off a phone held sideways.
+- In the professional layout, a phone held sideways folds away the bars above and below for a larger canvas. A button on the tool bar shows them again.
 - Switching to another app while adjusting a snapped shape now confirms and saves it.
 - Time-lapse videos no longer lose or misplace parts of lines after the canvas is cropped or resized partway through. Export an older piece again and it ends on the same picture as the canvas.
 - When the canvas size changes, vanishing points, layer rulers, text, camera frames and in-between arcs move with the picture.
@@ -469,6 +475,8 @@
 - **大きなキャンバスがより快適に**：8600×6000 で色調補正レイヤーを追加しても止まらず、ORA や .kra の書き出し中も画面が固まりません。選んだレイヤーの結合は数倍速くなりました。
 - 選んだレイヤーの結合が、誤って「結合できない」と判定されることがある問題を修正しました。
 - スマホの動作が一時的に重くなっても、描いている途中の線が図形に変わったり、長押しメニューが開いたりしなくなりました。
+- **ブラシサイズと不透明度のバーを好きな場所へ移動可能**。左右の端に近づけると吸着し、スマホを横にしても画面からはみ出しません。
+- プロモードでスマホを横にすると、上下のバーを隠してキャンバスを広く使えます。ツールバーのボタンで再表示できます。
 - 図形補正の調整中に別のアプリへ切り替えると、形が自動で確定され保存されます。
 - 描いている途中でキャンバスを切り抜いたりサイズを変えたりすると、タイムラプス動画の線が欠けたりずれたりする問題を修正しました。以前の作品も書き出し直せば、最後の画面がキャンバスと一致します。
 - キャンバスサイズを変えると、消失点、レイヤー定規、テキスト、カメラ枠、中割りの軌道も絵と一緒に動きます。

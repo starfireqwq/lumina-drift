@@ -3858,7 +3858,8 @@ export const jaJP: Translations = {
     expandSideControls: 'サイドブラシバーを展開',
     collapseToolIsland: 'フローティングツールバーを折りたたむ',
     expandToolIsland: 'フローティングツールバーを展開',
-    moveSideIsland: '上下にドラッグしてサイドバーの位置を調整',
+    moveSideIsland: 'ドラッグしてブラシサイズと不透明度のバーを移動',
+    landscapeBars: '上下のバーを表示／隠す',
   },
 
   simulatedPressure: {

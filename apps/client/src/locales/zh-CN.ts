@@ -3857,7 +3857,8 @@ export const zhCN: Translations = {
     expandSideControls: '展开侧边画笔控制条',
     collapseToolIsland: '收起浮动工具岛',
     expandToolIsland: '展开浮动工具岛',
-    moveSideIsland: '上下拖动调整侧边控制条高度',
+    moveSideIsland: '拖动移动笔刷大小与透明度的条',
+    landscapeBars: '显示或收起上下工具栏',
   },
 
   simulatedPressure: {

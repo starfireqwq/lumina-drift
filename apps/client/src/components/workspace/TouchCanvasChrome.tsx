@@ -13,6 +13,7 @@ import {
   Move,
   Layers,
   Paintbrush,
+  PanelsTopLeft,
   PenTool,
   Pipette,
   Redo2,
@@ -30,11 +31,10 @@ import { OverlayPresence } from '../OverlayPresence';
 import { startColorDrop, type ColorDropController, type ColorDropState } from './ColorDropController';
 import { useColorDropSettings } from './colorDropSettings';
 import { jellyTransform, startJelly, stepJelly } from './jellyDrop';
+import { getSideCollapsed, getSidePosition, isAtEdge, SIDE_DOCK_INSET, setSideCollapsed, sideEdge, subscribeSidePosition, useShortLandscape, useSidePosition, type SideEdge } from './touchSidePosition';
 import { getSliderBookmarks, isSliderBookmarked, sizeToSliderPos as sizeToPos, sliderPosToSize as posToSize, sortedBookmarks, subscribeSliderBookmarks, toggleSliderBookmark } from './touchCanvasPrefs';
 
-const SIDE_COLLAPSED_KEY = 'atelier_touch_side_collapsed';
 const DOCK_COLLAPSED_KEY = 'atelier_touch_dock_collapsed';
-const SIDE_POS_Y_KEY = 'atelier_touch_side_y_pct';
 
 function readBool(key: string): boolean {
   try {
@@ -52,24 +52,6 @@ function writeBool(key: string, value: boolean) {
   }
 }
 
-function readSidePosY(): number {
-  try {
-    const raw = Number(localStorage.getItem(SIDE_POS_Y_KEY));
-    if (Number.isFinite(raw) && raw >= 22 && raw <= 74) return raw;
-  } catch {
-    // ignore
-  }
-  return 48;
-}
-
-function writeSidePosY(pct: number) {
-  try {
-    localStorage.setItem(SIDE_POS_Y_KEY, String(Math.round(pct)));
-  } catch {
-    // ignore
-  }
-}
-
 interface FloatingTrackProps {
   label: string;
   side: 'left' | 'right';
@@ -78,6 +60,8 @@ interface FloatingTrackProps {
   fill?: string;
   /** An opacity slider: the whole track shows this colour from clear to solid */
   trackColor?: string;
+  /** Track length in px */
+  length?: number;
   previewDiameter?: number;
   previewColor?: string;
   onChange: (pos: number) => void;
@@ -94,6 +78,7 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
   valueText,
   fill,
   trackColor,
+  length = 96,
   previewDiameter,
   previewColor,
   onChange,
@@ -146,8 +131,8 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
         aria-valuenow={Math.round(position * 100)}
         aria-valuetext={valueText}
         title={`${label}: ${valueText}`}
-        style={{ touchAction: 'none' }}
-        className="relative h-24 w-6 cursor-ns-resize overflow-hidden rounded-full border border-white/20 bg-neutral-950/60 shadow-inner outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        style={{ touchAction: 'none', height: length }}
+        className="relative w-6 cursor-ns-resize overflow-hidden rounded-full border border-white/20 bg-neutral-950/60 shadow-inner outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
         onPointerDown={(e) => {
           e.stopPropagation();
           try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
@@ -202,6 +187,9 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
 
 export interface TouchSideIslandProps {
   side?: 'left' | 'right';
+  /** Room other bars take at the top / bottom of the canvas */
+  keepTop?: number;
+  keepBottom?: number;
   size: number;
   opacity: number;
   color: string;
@@ -220,10 +208,13 @@ export interface TouchSideIslandProps {
 /**
  * Procraft-inspired floating side brush island for mobile/tablet non-desktop mode:
  * vertical brush size (with live preview dot), quick eyedropper, vertical opacity,
- * undo/redo, vertical thumb-height repositioning grip, and edge collapse toggle.
+ * undo/redo, a grip that moves it anywhere on the canvas, and edge collapse toggle.
+ * A canvas too low for one column shows the two tracks side by side.
  */
 export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
   side = 'left',
+  keepTop = 0,
+  keepBottom = 0,
   size,
   opacity,
   color,
@@ -239,9 +230,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
   onRedo,
 }) => {
   const { t } = useI18n();
-  const [collapsed, setCollapsed] = useState(() => readBool(SIDE_COLLAPSED_KEY));
-  const [posY, setPosY] = useState(() => readSidePosY());
-  const dragGripRef = useRef<{ pointerId: number; startY: number; startPct: number } | null>(null);
+  const collapsed = useSyncExternalStore(subscribeSidePosition, getSideCollapsed, getSideCollapsed);
   const bookmarkList = useSyncExternalStore(subscribeSliderBookmarks, getSliderBookmarks, getSliderBookmarks);
   const sizePinned = isSliderBookmarked('size', size, bookmarkList);
   const opacityPinned = isSliderBookmarked('opacity', opacity, bookmarkList);
@@ -256,16 +245,11 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       pinned ? 'bg-amber-300/20 text-amber-200 ring-1 ring-amber-300/60' : 'text-neutral-300 hover:bg-white/10'
     }`;
 
-  const toggleCollapsed = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      writeBool(SIDE_COLLAPSED_KEY, next);
-      return next;
-    });
-  };
+  const toggleCollapsed = () => setSideCollapsed(!collapsed);
 
-  const isRight = side === 'right';
-  const edgePos = isRight ? 'right-2' : 'left-2';
+  const { hostRef, place, edge, layout, grip, measured } = useSidePosition(side, { top: keepTop, bottom: keepBottom }, stylusOnlyActive ? 26 : 0);
+  const isRight = edge === 'right';
+  const twoColumns = layout.columns === 2;
   const CollapseIcon = isRight
     ? (collapsed ? ChevronLeft : ChevronRight)
     : (collapsed ? ChevronRight : ChevronLeft);
@@ -273,9 +257,10 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
   if (collapsed) {
     return (
       <div
+        ref={hostRef}
         data-touch-island="side-collapsed"
-        className={`pointer-events-auto absolute z-30 -translate-y-1/2 ${isRight ? 'right-0' : 'left-0'}`}
-        style={{ top: `${posY}%` }}
+        className={`pointer-events-auto absolute z-30 ${isRight ? 'right-0' : 'left-0'}`}
+        style={{ top: place.top }}
       >
         <button
           type="button"
@@ -292,45 +277,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
     );
   }
 
-  return (
-    <div
-      data-touch-island="side"
-      className={`atelier-popover pointer-events-auto absolute z-30 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-2xl px-1.5 py-2 shadow-2xl ${edgePos}`}
-      style={{ top: `${posY}%`, touchAction: 'none' }}
-      onPointerDown={(e) => e.stopPropagation()}
-    >
-      {/* Procraft-style thumb-height vertical reposition grip */}
-      <div
-        role="separator"
-        aria-label={t.touchUi.moveSideIsland}
-        title={t.touchUi.moveSideIsland}
-        className="flex h-4 w-8 cursor-ns-resize items-center justify-center rounded-md text-neutral-400 transition hover:bg-white/10 hover:text-white"
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
-          dragGripRef.current = { pointerId: e.pointerId, startY: e.clientY, startPct: posY };
-        }}
-        onPointerMove={(e) => {
-          const drag = dragGripRef.current;
-          if (!drag || drag.pointerId !== e.pointerId) return;
-          const parentH = Math.max(240, e.currentTarget.parentElement?.parentElement?.clientHeight ?? window.innerHeight);
-          const nextPct = Math.max(22, Math.min(74, drag.startPct + ((e.clientY - drag.startY) / parentH) * 100));
-          setPosY(nextPct);
-        }}
-        onPointerUp={(e) => {
-          const drag = dragGripRef.current;
-          if (!drag || drag.pointerId !== e.pointerId) return;
-          dragGripRef.current = null;
-          try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-          writeSidePosY(posY);
-        }}
-        onPointerCancel={() => {
-          dragGripRef.current = null;
-        }}
-      >
-        <GripHorizontal className="h-3.5 w-3.5" />
-      </div>
-
+  const collapseButton = (
       <button
         type="button"
         onClick={toggleCollapsed}
@@ -340,8 +287,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       >
         <CollapseIcon className="h-3.5 w-3.5" />
       </button>
-
-      {stylusOnlyActive && (
+  );
+  const stylusMark = stylusOnlyActive && (
         <span
           data-stylus-only-indicator="1"
           title={t.touchGestures.stylusOnlyActiveHint}
@@ -349,9 +296,9 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         >
           <PenTool className="h-3 w-3" />
         </span>
-      )}
-
-      {/* Tap the value to pin / unpin it as a bookmark notch on the track */}
+  );
+  // Tap the value to pin / unpin it as a bookmark notch on the track
+  const sizeValue = (
       <button
         type="button"
         data-bookmark-toggle="size"
@@ -363,9 +310,12 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       >
         {size}
       </button>
+  );
+  const sizeTrack = (
       <FloatingVerticalTrack
         label={t.studio.brushSize}
-        side={side}
+        side={edge}
+        length={layout.track}
         position={sizeToPos(size)}
         valueText={`${size} px`}
         fill="linear-gradient(to top, rgba(99,102,241,0.5), rgba(129,140,248,0.95))"
@@ -376,7 +326,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         bookmarks={sizeMarks}
         jumpLabel={t.sliderBookmarks.jump}
       />
-
+  );
+  const eyedropperButton = (
       <button
         type="button"
         onClick={onToggleEyedropper}
@@ -391,10 +342,12 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       >
         <Pipette className="h-4 w-4" />
       </button>
-
+  );
+  const opacityTrack = (
       <FloatingVerticalTrack
         label={t.studio.opacity}
-        side={side}
+        side={edge}
+        length={layout.track}
         position={opacity}
         valueText={`${Math.round(opacity * 100)}%`}
         trackColor={color}
@@ -402,6 +355,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
         bookmarks={opacityMarks}
         jumpLabel={t.sliderBookmarks.jump}
       />
+  );
+  const opacityValue = (
       <button
         type="button"
         data-bookmark-toggle="opacity"
@@ -413,9 +368,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       >
         {Math.round(opacity * 100)}%
       </button>
-
-      <div className="my-0.5 h-px w-6 bg-white/15" />
-
+  );
+  const undoButton = (
       <button
         type="button"
         onClick={onUndo}
@@ -426,6 +380,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       >
         <Undo2 className="h-4 w-4" />
       </button>
+  );
+  const redoButton = (
       <button
         type="button"
         onClick={onRedo}
@@ -436,11 +392,63 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
       >
         <Redo2 className="h-4 w-4" />
       </button>
+  );
+
+  return (
+    <div
+      ref={hostRef}
+      data-touch-island="side"
+      data-columns={layout.columns}
+      className="atelier-popover pointer-events-auto absolute z-30 flex flex-col items-center gap-1.5 rounded-2xl px-1.5 py-2 shadow-2xl"
+      style={{ left: place.left, top: place.top, touchAction: 'none', visibility: measured ? undefined : 'hidden' }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          data-side-grip=""
+          aria-label={t.touchUi.moveSideIsland}
+          title={t.touchUi.moveSideIsland}
+          className="flex h-6 w-8 cursor-grab touch-none items-center justify-center rounded-md text-neutral-400 transition hover:bg-white/10 hover:text-white active:cursor-grabbing"
+          {...grip}
+        >
+          <GripHorizontal className="h-3.5 w-3.5" />
+        </button>
+        {twoColumns && stylusMark}
+      </div>
+      {twoColumns ? (
+        <>
+          <div className="flex items-center gap-1.5">{collapseButton}{eyedropperButton}</div>
+          <div className="flex gap-1.5">
+            <div className="flex w-8 flex-col items-center gap-1">{sizeValue}{sizeTrack}</div>
+            <div className="flex w-8 flex-col items-center gap-1">{opacityValue}{opacityTrack}</div>
+          </div>
+          <div className="flex gap-1.5">{undoButton}{redoButton}</div>
+        </>
+      ) : (
+        <>
+          {collapseButton}
+          {stylusMark}
+          {sizeValue}
+          {sizeTrack}
+          {eyedropperButton}
+          {opacityTrack}
+          {opacityValue}
+          <div className="my-0.5 h-px w-6 bg-white/15" />
+          {undoButton}
+          {redoButton}
+        </>
+      )}
     </div>
   );
 };
 
 export interface TouchToolIslandProps {
+  /** The edge the size / opacity strip starts at */
+  sliderSide?: SideEdge;
+  /** A phone held sideways: shows or hides the bars above and below the canvas */
+  barsShown?: boolean;
+  onToggleBars?: () => void;
   isTablet: boolean;
   currentTool: ToolType;
   activeCategoryId?: ToolCategoryId;
@@ -472,6 +480,9 @@ const colorBallPointerDown = (color: string) => (e: React.PointerEvent<HTMLEleme
  * swipe-down/up collapse-to-pill, safe-area inset support, and Lumina Drift glass styling.
  */
 export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
+  sliderSide = 'left',
+  barsShown = false,
+  onToggleBars,
   isTablet,
   currentTool,
   activeCategoryId,
@@ -512,8 +523,14 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
         : 'text-neutral-200 hover:bg-white/10'
     }`;
 
+  // On a low screen the strip fills the height at its edge, so the dock stands beside it
+  const short = useShortLandscape();
+  const sideX = useSyncExternalStore(subscribeSidePosition, () => getSidePosition().x, () => getSidePosition().x);
+  const sideFolded = useSyncExternalStore(subscribeSidePosition, getSideCollapsed, getSideCollapsed);
+  const inset = short && isAtEdge(sideX) ? (sideFolded ? 32 : SIDE_DOCK_INSET) : undefined;
   const dockBottomStyle: React.CSSProperties = {
     bottom: 'max(0.5rem, env(safe-area-inset-bottom, 0px))',
+    [sideEdge(sideX, sliderSide) === 'right' ? 'paddingRight' : 'paddingLeft']: inset,
   };
 
   if (collapsed) {
@@ -628,6 +645,19 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
         >
           <Grid2x2 className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
         </button>
+        {onToggleBars && (
+          <button
+            type="button"
+            data-landscape-bars={barsShown ? '1' : '0'}
+            onClick={onToggleBars}
+            aria-label={t.touchUi.landscapeBars}
+            title={t.touchUi.landscapeBars}
+            aria-pressed={barsShown}
+            className={toolBtnClass(barsShown)}
+          >
+            <PanelsTopLeft className="h-4 w-4" />
+          </button>
+        )}
 
         {TOOL_CATEGORIES.map(({ id, icon, defaultSubToolId, subTools }) => {
           const active = id === categoryId;

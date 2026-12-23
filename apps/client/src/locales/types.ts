@@ -3687,6 +3687,7 @@ export interface Translations {
     collapseToolIsland: string;
     expandToolIsland: string;
     moveSideIsland: string;
+    landscapeBars: string;
   };
 
   simulatedPressure: {

@@ -13,6 +13,7 @@ import {
   Palette,
   Pipette,
   Redo2,
+  GripHorizontal,
   Sliders,
   Sparkles,
   Tablet,
@@ -27,6 +28,7 @@ import {
 import type { ToolType } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
 import { startColorDrop } from './ColorDropController';
+import { useSidePosition } from './touchSidePosition';
 import { sizeToSliderPos, sliderPosToSize } from './touchCanvasPrefs';
 import { workspaceModeActions } from './workspaceModeStore';
 import type { MobilePanelDef } from './DockSystem';
@@ -86,6 +88,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   const { t } = useI18n();
   const wm = t.workspaceModes;
   const [collapsed, setCollapsed] = useState(false);
+  const strip = useSidePosition(sliderSide, { bottom: 56 });
   const [moreOpen, setMoreOpen] = useState(false);
 
   const inBrush = currentTool === 'brush' || currentTool === 'pencil';
@@ -101,12 +104,17 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
       {/* Slim thumb-reachable side sliders on the preferred edge */}
       {!collapsed && (
         <div
+          ref={strip.hostRef}
           data-testid="pocket-side-sliders"
           onPointerDown={(e) => e.stopPropagation()}
-          className={`atelier-popover pointer-events-auto absolute top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-3 rounded-full border px-1.5 py-2.5 shadow-xl ${
-            sliderSide === 'right' ? 'right-2' : 'left-2'
-          }`}
+          style={{ left: strip.place.left, top: strip.place.top, visibility: strip.measured ? undefined : 'hidden' }}
+          className="atelier-popover pointer-events-auto absolute z-30 flex flex-col items-center gap-2 rounded-full border px-1.5 py-1.5 shadow-xl"
         >
+          <button type="button" data-side-grip="" aria-label={t.touchUi.moveSideIsland} title={t.touchUi.moveSideIsland}
+            className="flex h-6 w-6 cursor-grab touch-none items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-white active:cursor-grabbing"
+            {...strip.grip}>
+            <GripHorizontal className="h-3.5 w-3.5" aria-hidden />
+          </button>
           <div className="flex flex-col items-center gap-1">
             <span className="text-[9px] font-mono tabular-nums text-neutral-300">{Math.round(size)}</span>
             <input

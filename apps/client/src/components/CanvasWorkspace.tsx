@@ -271,14 +271,18 @@ import {
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
 import { getColorDropSettings, pickColorDropReference } from './workspace/colorDropSettings';
 import {
+  getLandscapeBars,
   getSimpleMode,
   getSliderSideFlip,
   publishSimpleModeActive,
   resolveSliderSide,
   setSimpleMode,
+  setLandscapeBars,
+  subscribeLandscapeBars,
   subscribeSimpleMode,
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
+import { useShortLandscape } from './workspace/touchSidePosition';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, MAX_PIXEL_TOOL_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
@@ -2001,7 +2005,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
   const workspaceModeState = useWorkspaceModeState();
   const simpleModeActive = simpleModePref && isTouchCanvasMode && workspaceModeState.mode === 'professional' && !canvasFullscreen;
+  const shortLandscape = useShortLandscape() && isPhone;
+  const landscapeBars = useSyncExternalStore(subscribeLandscapeBars, getLandscapeBars, getLandscapeBars);
   const chrome = resolveWorkspaceChromeVisibility({
+    barsFolded: shortLandscape && !landscapeBars,
     mode: workspaceModeState.mode,
     canvasFullscreen,
     simpleModeActive,
@@ -12143,6 +12150,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <TouchSideIsland
+                  keepBottom={60}
                   side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                   size={sizeValue}
                   opacity={brushProps.opacity}
@@ -12168,6 +12176,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 ) : (
                   <TouchToolIsland
+                    sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
+                    barsShown={landscapeBars}
+                    onToggleBars={shortLandscape ? () => setLandscapeBars(!landscapeBars) : undefined}
                     onPickBrush={toggleBrushPicker}
                     isTablet={isTouchTablet}
                     currentTool={currentTool}
@@ -12224,6 +12235,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onToggleFullscreen={() => setCanvasFullscreen(!canvasFullscreen)}
                 />
                 <TouchSideIsland
+                  keepTop={56}
                   side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                   size={sizeValue}
                   opacity={brushProps.opacity}

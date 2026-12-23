@@ -50,8 +50,9 @@ import {
 import { filterFitsLayer, getAllFilters, getFilterRegistryVersion, subscribeFilterRegistry } from './utils/filterRegistry';
 import { getPlugins, subscribePlugins } from './plugins/pluginStore';
 import { getCanvasFullscreen, setCanvasFullscreen, subscribeCanvasFullscreen } from './engine/touchGestures';
-import { getSimpleModeActive, subscribeSimpleModeActive } from './components/workspace/touchCanvasPrefs';
+import { getLandscapeBars, getSimpleModeActive, subscribeLandscapeBars, subscribeSimpleModeActive } from './components/workspace/touchCanvasPrefs';
 import { usePhoneLayout, useTouchTabletLayout } from './components/workspace/dockStore';
+import { useShortLandscape } from './components/workspace/touchSidePosition';
 import { resolveWorkspaceChromeVisibility, useWorkspaceModeState } from './components/workspace/workspaceModeStore';
 import { getPluginLabels } from './plugins/pluginLabels';
 import { isModernPluginManifest, resolvePluginName, type PluginManifestModern } from './plugins/pluginApi';
@@ -185,6 +186,8 @@ const AppContent: React.FC = () => {
   const workspaceModeState = useWorkspaceModeState();
   const appIsPhone = usePhoneLayout();
   const appIsTouchTablet = useTouchTabletLayout();
+  const appShortLandscape = useShortLandscape();
+  const landscapeBars = useSyncExternalStore(subscribeLandscapeBars, getLandscapeBars, getLandscapeBars);
   const appChrome = resolveWorkspaceChromeVisibility({
     mode: workspaceModeState.mode,
     canvasFullscreen,
@@ -193,6 +196,7 @@ const AppContent: React.FC = () => {
     isTouchTablet: appIsTouchTablet,
     desktopMinimal: workspaceModeState.desktopMinimal,
     edgeToEdgeCanvas: workspaceModeState.edgeToEdgeCanvas,
+    barsFolded: appShortLandscape && !landscapeBars,
   });
   const showTopMenuBar = appChrome.showTopMenuBar;
   const showCanvasTabs = appChrome.showCanvasTabs;

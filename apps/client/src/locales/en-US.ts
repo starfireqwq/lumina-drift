@@ -3857,7 +3857,8 @@ export const enUS: Translations = {
     expandSideControls: 'Expand side brush controls',
     collapseToolIsland: 'Collapse floating tool island',
     expandToolIsland: 'Expand floating tool island',
-    moveSideIsland: 'Drag up or down to reposition side bar',
+    moveSideIsland: 'Drag to move the brush size and opacity strip',
+    landscapeBars: 'Show or hide the bars above and below',
   },
 
   simulatedPressure: {

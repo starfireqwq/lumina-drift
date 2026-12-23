@@ -161,6 +161,12 @@ function booleanPreference(key: string) {
 
 const simpleMode = booleanPreference(SIMPLE_MODE_KEY);
 const sliderSideFlip = booleanPreference(SLIDER_SIDE_FLIP_KEY);
+const landscapeBars = booleanPreference('atelier_touch_landscape_bars');
+
+/** A phone held sideways in the professional layout: keep the bars above and below the canvas. */
+export const getLandscapeBars = landscapeBars.get;
+export const setLandscapeBars = landscapeBars.set;
+export const subscribeLandscapeBars = landscapeBars.subscribe;
 
 /** Simple Mode: the touch canvas keeps only the side sliders and a small pill (canvas > 90% visible). */
 export const getSimpleMode = simpleMode.get;

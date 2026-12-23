@@ -229,8 +229,11 @@ export function resolveWorkspaceChromeVisibility(params: {
   isTouchTablet: boolean;
   desktopMinimal: WorkspaceModeState['desktopMinimal'];
   edgeToEdgeCanvas: boolean;
+  /** A phone held sideways, with its bars folded away to leave the canvas some height */
+  barsFolded?: boolean;
 }): WorkspaceChromeVisibility {
   const { mode, canvasFullscreen, simpleModeActive, isPhone, isTouchTablet, desktopMinimal, edgeToEdgeCanvas } = params;
+  const barsFolded = Boolean(params.barsFolded) && isPhone;
   let drawerPlacement: WorkspaceChromeVisibility['drawerPlacement'] = 'bottom';
   if (mode === 'desktop-minimal' || (mode === 'tablet-minimal' && !isPhone) || (mode === 'professional' && isTouchTablet)) {
     drawerPlacement = 'right';
@@ -260,14 +263,14 @@ export function resolveWorkspaceChromeVisibility(params: {
       return {
         ...hidden,
         showTopMenuBar: !simpleModeActive,
-        showCanvasTabs: !simpleModeActive,
-        showToolOptionsBar: !simpleModeActive,
+        showCanvasTabs: !simpleModeActive && !barsFolded,
+        showToolOptionsBar: !simpleModeActive && !barsFolded,
         showLeftToolRail: !isTouchCanvasMode,
         showSideSliders: !isTouchCanvasMode,
         showDesktopDocks: !isTouchCanvasMode,
         showFloatingPanels: true,
         showPopoutPanels: !isTouchCanvasMode,
-        showStatusBar: !simpleModeActive,
+        showStatusBar: !simpleModeActive && !barsFolded,
         showLegacyTouchChrome: isTouchCanvasMode,
         edgeToEdgeCanvas: false,
       };

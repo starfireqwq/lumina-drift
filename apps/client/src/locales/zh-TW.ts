@@ -3857,7 +3857,8 @@ export const zhTW: Translations = {
     expandSideControls: '展開側邊筆刷控制條',
     collapseToolIsland: '收合浮動工具島',
     expandToolIsland: '展開浮動工具島',
-    moveSideIsland: '上下拖曳調整側邊控制條高度',
+    moveSideIsland: '拖曳移動筆刷大小與透明度的條',
+    landscapeBars: '顯示或收起上下工具列',
   },
 
   simulatedPressure: {
