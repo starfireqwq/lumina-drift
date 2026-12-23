@@ -2213,7 +2213,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             onPointerDown={() => rootRef.current?.focus({ preventScroll: true })}>
             <div className="relative" style={{ width: trackLabelWidth + shownLength * CELL, minWidth: '100%' }}>
               {/* Ruler */}
-              <div className="sticky top-0 z-20 flex border-b border-neutral-800 bg-neutral-900" style={{ height: RULER_HEIGHT }}>
+              <div className="sticky top-0 z-30 flex border-b border-neutral-800 bg-neutral-900" style={{ height: RULER_HEIGHT }}>
                 <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 flex shrink-0 items-center gap-0.5 border-r border-neutral-800 bg-neutral-900 px-1 text-[10px] leading-5 text-neutral-500"
                   title={t.animation.timelineZoomTitle}>
                   <span className="min-w-0 flex-1 truncate">{t.animation.framesHeader}</span>
@@ -2306,7 +2306,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               </div>
               {/* Timeline Labels Lane */}
               {showLabelRow && (
-                <div data-timeline-labels className="sticky z-20 flex border-b border-neutral-800/80 bg-neutral-950/90" style={{ top: RULER_HEIGHT, height: RULER_HEIGHT }}>
+                <div data-timeline-labels className="sticky z-30 flex border-b border-neutral-800/80 bg-neutral-950/90" style={{ top: RULER_HEIGHT, height: RULER_HEIGHT }}>
                   <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 flex shrink-0 items-center gap-1 border-r border-neutral-800 bg-neutral-900 px-1.5 text-[9px] font-semibold text-sky-300 truncate">
                     <Tag className="h-2.5 w-2.5 shrink-0" /><span className="truncate">{t.animation.timelineLabel}</span>
                   </div>
@@ -2353,7 +2353,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <button
                     type="button"
                     onClick={() => setPanel(panel === 'keyframes' ? null : 'keyframes')}
-                    className="sticky left-0 z-10 flex shrink-0 items-center gap-1 border-r border-neutral-800 bg-neutral-900 px-1.5 text-[9px] font-semibold text-amber-300 truncate"
+                    className="sticky left-0 z-[21] flex shrink-0 items-center gap-1 border-r border-neutral-800 bg-neutral-900 px-1.5 text-[9px] font-semibold text-amber-300 truncate"
                     title={t.animation.keyframeSection}
                     style={{ width: trackLabelWidth }}
                   >
@@ -2442,11 +2442,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                       aria-label={`${track.name} (${owner}${track.shared ? ` · ${t.animation.trackShared}` : ''})`}
                       data-testid={`timeline-track-label-${track.folderId}`}
                       data-palette-color={folderPaletteColor ?? ''}
-                      className={`sticky left-0 z-10 flex shrink-0 flex-col justify-center border-r border-l-4 border-neutral-800 bg-neutral-950 px-1.5 text-left ${isActive ? 'text-white' : 'text-neutral-400'}`}
+                      className={`sticky left-0 z-[21] flex shrink-0 flex-col justify-center border-r border-l-4 border-neutral-800 bg-neutral-950 px-1.5 text-left ${isActive ? 'text-white' : 'text-neutral-400'}`}
                       style={{
                         width: trackLabelWidth,
                         borderLeftColor: color,
-                        backgroundColor: folderPaletteColor ? `${folderPaletteColor}18` : undefined,
+                        // A tint over the solid background: the frames pass behind the name
+                        backgroundImage: folderPaletteColor ? `linear-gradient(${folderPaletteColor}18, ${folderPaletteColor}18)` : undefined,
                       }}>
                       <span className="flex items-center gap-1 truncate text-[11px] font-bold">
                         {folderPaletteColor && (

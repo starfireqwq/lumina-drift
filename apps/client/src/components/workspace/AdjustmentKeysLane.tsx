@@ -89,7 +89,7 @@ export const AdjustmentKeysLane: React.FC<Props> = ({
 
   return (
     <div className="flex border-b border-neutral-800/80 bg-neutral-950/80" style={{ height }} data-testid="adjustment-keys-lane">
-      <div className="sticky left-0 z-10 flex shrink-0 items-center gap-1 truncate border-r border-neutral-800 bg-neutral-900 px-1.5 text-[9px] font-semibold text-teal-300"
+      <div className="sticky left-0 z-[21] flex shrink-0 items-center gap-1 truncate border-r border-neutral-800 bg-neutral-900 px-1.5 text-[9px] font-semibold text-teal-300"
         style={{ width: labelWidth }} title={tr.keyLaneHint}>
         <span>◆</span><span className="truncate">{tr.keyLane} · {layer.name}</span>
       </div>
