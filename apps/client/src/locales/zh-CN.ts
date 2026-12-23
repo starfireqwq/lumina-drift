@@ -6022,6 +6022,8 @@ export const zhCN: Translations = {
     brushSize3D: "笔刷粗细",
     quickStartFoilCard: "一键创建烫金贺卡示范（对折贺卡＋金属棚）",
     enableMaterialBrush: "启用材质渲染笔刷",
+    foilOnChip: "金属反光",
+    foilOnHint: "正在用金属材质画，点一下关掉。",
     preview2DSheen: "2D 光泽预览",
     presetMatte: "普通雾面",
     presetGoldFoil: "烫金箔",

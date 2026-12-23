@@ -12,7 +12,7 @@ import {
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { BrushTarget, Rect } from './LayerManager';
-import { materialBrushStore, materialFoilParams } from './materialBrush';
+import { foilOnCanvas, materialBrushStore, materialFoilParams } from './materialBrush';
 import { FoilPass } from './foilPass';
 import {
   applyGradientMapToTipRgba,
@@ -586,8 +586,7 @@ export class BrushRenderer {
 
   public canBatchStrokeDabs(): boolean {
     const props = this.currentProperties;
-    const mat = materialBrushStore.get();
-    const foilActive = Boolean(mat.enabled && mat.metallic >= 0.15);
+    const foilActive = foilOnCanvas(materialBrushStore.get());
     return !this.activeSelectionMask && !props.isEraser && !props.colorMixing && !props.textureDensity && !props.dualBrush && !props.wetEdges && !foilActive && !isEngineV3Active(props.engineV3);
   }
 
@@ -1282,8 +1281,7 @@ export class BrushRenderer {
     }
     const gradientLength = Math.max(50, Math.min(4000, colorDynamics?.gradientLength ?? 400));
     const wetEdges = localPaint && Boolean(props.wetEdges);
-    const matCfg = localPaint && !this.previewMode ? materialBrushStore.get() : null;
-    const foilActive = Boolean(matCfg && matCfg.enabled && matCfg.metallic >= 0.15);
+    const foilActive = localPaint && !this.previewMode && foilOnCanvas(materialBrushStore.get());
     const tipRoundness = engine ? Math.max(0.1, Math.min(1, props.roundness ?? 1)) : 1;
     const roundnessChannel = engine && hasActiveDynamicSource(props.dynamics?.roundness) ? props.dynamics?.roundness : undefined;
     const angleMode = props.angleMode ?? 'direction';

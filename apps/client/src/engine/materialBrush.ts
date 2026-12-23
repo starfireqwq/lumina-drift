@@ -26,8 +26,10 @@ export type MaterialBrushPresetId =
   | 'custom';
 
 export interface SurfaceMaterialConfig {
-  /** Whether brush strokes write PBR material channels (metallic / smoothness / bump) & 2D foil reflection */
+  /** Whether painting on 3D objects writes the material (metallic / smoothness / bump) along with the colour */
   enabled: boolean;
+  /** Whether brushes on the 2D canvas draw with the material. Separate from 3D painting, and off again after a restart */
+  brush2D: boolean;
   /** Whether 2D canvas shows live directional-light metallic sheen preview */
   preview2D: boolean;
   presetId: MaterialBrushPresetId;
@@ -210,6 +212,7 @@ type PresetLabel = (typeof PRESET_LABELS)[MaterialBrushPreset['id']];
 
 export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   enabled: false,
+  brush2D: false,
   preview2D: false,
   presetId: 'gold_foil',
   metallic: 0.97,
@@ -268,6 +271,8 @@ function loadInitial(): SurfaceMaterialConfig {
         ...DEFAULT_SURFACE_MATERIAL,
         ...raw,
         parts3D: { ...DEFAULT_SURFACE_MATERIAL.parts3D, ...raw.parts3D },
+        // Up to 1.8.6, 3D painting switched foil on for every 2D brush and it stayed on for good
+        brush2D: false,
       };
     }
   } catch { /* ignore */ }
@@ -293,12 +298,13 @@ export const materialBrushStore = {
     state = { ...state, ...patch };
     emit();
   },
-  applyPreset(id: Exclude<MaterialBrushPresetId, 'custom'>, enableNow = true) {
+  /** `target`: which brushes start using it, those on 3D objects or those on the 2D canvas */
+  applyPreset(id: Exclude<MaterialBrushPresetId, 'custom'>, enableNow = true, target: 'surface' | 'canvas' = 'surface') {
     const preset = findMaterialPreset(id);
     if (!preset) return preset;
     state = {
       ...state,
-      enabled: enableNow ? true : state.enabled,
+      ...(enableNow ? (target === 'canvas' ? { brush2D: true } : { enabled: true }) : null),
       presetId: id,
       metallic: preset.metallic,
       smoothness: preset.smoothness,
@@ -312,6 +318,9 @@ export const materialBrushStore = {
     return preset;
   },
 };
+
+/** Whether strokes on the 2D canvas reflect like foil */
+export const foilOnCanvas = (mat: Pick<SurfaceMaterialConfig, 'brush2D' | 'metallic'>): boolean => mat.brush2D && mat.metallic >= 0.15;
 
 export function useSurfaceMaterial(): SurfaceMaterialConfig {
   useSyncExternalStore(materialBrushStore.subscribe, materialBrushStore.getRevision, materialBrushStore.getRevision);

@@ -6022,6 +6022,8 @@ export const enUS: Translations = {
     brushSize3D: "Brush size",
     quickStartFoilCard: "Quick-Start Gold Foil Card (Folded Card + Metallic Studio)",
     enableMaterialBrush: "Enable Material Brush",
+    foilOnChip: "Metal",
+    foilOnHint: "Painting with a metal material. Tap to turn it off.",
     preview2DSheen: "2D Sheen Preview",
     presetMatte: "Matte",
     presetGoldFoil: "Gold Foil",
