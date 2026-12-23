@@ -6,6 +6,7 @@ import { celEntriesOf, spacingSegment, type CelEntry } from '../../engine/Animat
 import type { LayerManager } from '../../engine/LayerManager';
 import type { Translations } from '../../locales';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
+import { celColorStore } from './celColorStore';
 import { readContent } from './tools/useLayerAlign';
 import { spacingChart } from './spacingChartStore';
 import type { useLayerEditHistory } from './useLayerEditHistory';
@@ -136,6 +137,7 @@ export function useCelSpacing(deps: CelSpacingDeps): CelSpacingOps {
     const saved = normalizeCelSpacing(layerOf(segment.first.id)?.meta?.cel?.spacing);
     const drawings = segment.between.filter((e) => !e.blank).length;
     const draft: CelSpacing = saved ?? { stops: spacingStops('even', drawings || 3) };
+    celColorStore.close();
     spacingChart.open({
       folderId, firstId: segment.first.id, secondId: segment.second.id,
       draft: { ...draft, path: draft.path ?? await pathBetween(segment.first.id, segment.second.id) },

@@ -15,6 +15,7 @@ import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { celColorStore, useCelColorStore } from './celColorStore';
 import { celScopeStore } from './celScopeStore';
 import type { useCelScope } from './useCelScope';
+import { spacingChart } from './spacingChartStore';
 import { changedTiles, tilesToFullRgba } from './useM4ToolsBridge';
 
 interface Deps {
@@ -332,12 +333,23 @@ export function useCelColor(deps: Deps): CelColorOps {
     if (!celColorStore.get().focus) next(focus);
   };
 
-  const editPalette = async (change: (palette: PaintSwatch[]) => PaintSwatch[] | null) => {
+  const editPaletteNow = async (change: (palette: PaintSwatch[]) => PaintSwatch[] | null) => {
     const { folderId: id } = celColorStore.get();
     if (!id || busy()) return;
     if (!mayEditPalette(id)) return ref.current.warn(ref.current.t.celColor.paletteNotYours, 3000);
     const palette = change(paletteOf(id));
-    if (palette) await savePalette(id, palette);
+    if (!palette) return;
+    const before = layerOf(id);
+    await savePalette(id, palette);
+    // The next change reads the palette from the layer: wait until this one is there
+    for (let i = 0; i < 60 && layerOf(id) === before; i++) await new Promise((resolve) => setTimeout(resolve, 16));
+  };
+  /** One change after the other, or quick ones would each start from the same palette and overwrite each other */
+  const paletteQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const editPalette = (change: (palette: PaintSwatch[]) => PaintSwatch[] | null): Promise<void> => {
+    const turn = paletteQueue.current.then(() => editPaletteNow(change));
+    paletteQueue.current = turn.catch(() => undefined);
+    return turn;
   };
   const addSwatch: CelColorOps['addSwatch'] = (color) => editPalette((palette) => {
     const same = palette.find((s) => s.color === color.toLowerCase());
@@ -417,6 +429,8 @@ export function useCelColor(deps: Deps): CelColorOps {
 
   return {
     open: (id) => {
+      // Both windows open in the same place: the one asked for last stays
+      spacingChart.close();
       const palette = paletteOf(id);
       celColorStore.set({ folderId: id, look: null, focus: null, stale: null, active: palette[0]?.id ?? null });
       ref.current.selectBucket();
