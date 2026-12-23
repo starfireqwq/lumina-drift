@@ -35,7 +35,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  AlignVerticalSpaceAround, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  AlignVerticalSpaceAround, ArrowRightToLine, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
   MoveHorizontal,
@@ -133,6 +133,8 @@ interface AnimationTimelineBarProps {
     editableEntryIds: Set<string>;
     /** Tracks this viewer may put cels into (own folders and shared ones) */
     addableFolderIds: Set<string>;
+    /** Folders whose last cel may be set to stay on to the end */
+    staysOnFolderIds: Set<string>;
   };
   /**
    * Drag and drop: the entries (one, or a multi-selection) go to that track, each `delta` frames
@@ -174,6 +176,8 @@ interface AnimationTimelineBarProps {
   onPegSideChange?: (side: 'prev' | 'next') => void;
   /** Drag of an entry's right edge */
   onSetEntryHold: (entryId: string, hold: number) => void;
+  /** The last cel of a track stays on to the end of the timeline (or ends after its own hold) */
+  onSetLastCelStaysOn?: (folderId: string, on: boolean) => void;
   /** Shoot on Ns: the cels (every cel of the track when null) each stay `hold` frames */
   onSetEntriesHold?: (folderId: string, entryIds: string[] | null, hold: number) => void;
   onCreateFolder: () => void;
@@ -314,7 +318,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -2622,8 +2626,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         let accFrame = 0;
                         for (let idx = 0; idx < entryCount; idx++) {
                           const ent = track.entries[idx];
-                          starts[idx] = accFrame;
-                          accFrame += ent.hold;
+                          starts[idx] = accFrame + (ent.gapBefore ?? 0);
+                          accFrame = starts[idx] + ent.hold;
                           labelById.set(ent.id, ent.label);
                         }
                         return track.entries.map((e, i) => {
@@ -2632,6 +2636,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         const hold = isDragged && drag.mode === 'hold' ? drag.hold : e.hold;
                         if (!isDragged && (start + hold - 1 < visFrameStart || start > visFrameEnd)) return null;
                         const shownId = celLayerOf(e);
+                        // Shown on to the end: the picture sits at its start, where the drawing is
+                        const longTail = Boolean(e.open) && hold > (e.ownHold ?? hold);
                         const isCurrent = isActive && i === currentIdx;
                         const onion = isActive ? onionMarks.get(e.id) : undefined;
                         const editable = can.editableEntryIds.has(e.id);
@@ -2710,7 +2716,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                               <span aria-hidden className="atelier-blank-mark mx-0.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm text-lg font-light leading-none">×</span>
                             ) : (
                               <span className="mx-0.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm bg-white/90">
-                                {shownId && <AnimThumbImg layerId={shownId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="pointer-events-none h-full w-full object-contain" />}
+                                {shownId && <AnimThumbImg layerId={shownId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className={`pointer-events-none h-full w-full object-contain ${longTail ? 'object-left' : ''}`} />}
+                              </span>
+                            )}
+                            {e.open && hold * CELL >= 36 && (
+                              <span aria-hidden data-stays-on title={t.animation.celStaysOnHint}
+                                className={`absolute bottom-1.5 z-10 rounded bg-neutral-950/70 p-px text-sky-300 ${isPhone ? 'right-4' : 'right-2.5'}`}>
+                                <ArrowRightToLine className="h-2.5 w-2.5" />
                               </span>
                             )}
                             <span className="h-1 shrink-0" style={{ backgroundColor: onion === 'prev' ? onionSkin.prevColor : onion === 'next' ? onionSkin.nextColor : (celPaletteColor || getUserColor(e.ownerId).hex), opacity: onion || celPaletteColor ? 1 : 0.7 }} />
@@ -3037,7 +3049,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
           const mergeTargetIdx = celMenu.clipIndex > 0 ? celMenu.clipIndex : celMenu.clipIndex === 0 && menuClips.length > 1 ? 1 : -1;
           const canMergeHere = Boolean(menuEditable && onMergeTrackClips && mergeTargetIdx > 0);
           const left = typeof window !== 'undefined' ? Math.min(window.innerWidth - 196, Math.max(8, celMenu.x)) : celMenu.x;
-          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 280, Math.max(8, celMenu.y)) : celMenu.y;
+          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 312, Math.max(8, celMenu.y)) : celMenu.y;
           const itemCls = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent';
           return (
             <div
@@ -3064,6 +3076,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                 <span className="flex-1 truncate">{t.animation.mergeClips}</span>
               </button>
+              {onSetLastCelStaysOn && menuTrack.entries[menuTrack.entries.length - 1].id === menuEntry.id && (
+                <button type="button" role="menuitemcheckbox" aria-checked={Boolean(menuEntry.open)} className={itemCls}
+                  disabled={!menuEditable || !can.staysOnFolderIds.has(menuTrack.folderId)}
+                  data-testid="cel-menu-stays-on" title={t.animation.celStaysOnHint}
+                  onClick={() => {
+                    onSetLastCelStaysOn(menuTrack.folderId, !menuEntry.open);
+                    setCelMenu(null);
+                  }}>
+                  <ArrowRightToLine className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  <span className="flex-1 truncate">{t.animation.celStaysOn}</span>
+                  {menuEntry.open && <span className="text-[10px] text-sky-300">✓</span>}
+                </button>
+              )}
               <div className="my-1 h-px bg-neutral-800" />
               <button type="button" role="menuitem" disabled={!menuEditable} className={itemCls}
                 onClick={() => {

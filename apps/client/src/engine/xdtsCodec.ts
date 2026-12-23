@@ -1,6 +1,6 @@
 import type JSZip from 'jszip';
 import { clampDpi, tidyLayerModels, type CelMark, type LayerMeta, type LayerModel } from '@atelier/shared';
-import { BLANK_CEL_NAME, type AnimationTrack, type CelEntry } from './AnimationEngine';
+import { BLANK_CEL_NAME, shownEntries, type AnimationTrack, type CelEntry } from './AnimationEngine';
 import { crc32, zlibDeflate } from './color/iccEmbed';
 import { unpackPsdProject } from './ExternalProjectImporter';
 import { LUMINA_APP_VERSION, LUMINA_SCHEMA_VERSION, type UnpackedLuminaProject } from './LuminaProjectEngine';
@@ -164,7 +164,7 @@ export function buildXdtsDocument(
       prevActive = null;
     };
 
-    for (const entry of track.entries) {
+    for (const entry of shownEntries(track.entries, duration)) {
       if (cursor >= duration) break;
       const gap = entry.gapBefore ?? 0;
       if (gap > 0) {

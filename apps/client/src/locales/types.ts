@@ -2241,6 +2241,8 @@ export interface Translations {
     duplicateCel: string;
     deleteCel: string;
     celHoldFrames: string;
+    celStaysOn: string;
+    celStaysOnHint: string;
     exportGif: string;
     exportMp4: string;
     exportComplete: string;

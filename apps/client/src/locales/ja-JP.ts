@@ -2327,6 +2327,8 @@ export const jaJP: Translations = {
     duplicateCel: 'セルを複製',
     deleteCel: 'セルを削除',
     celHoldFrames: 'コマ保持数',
+    celStaysOn: 'タイムラインの終わりまで表示',
+    celStaysOnHint: '最後のセルはタイムラインの終わりまで表示されます。右端をドラッグすると早めに終えられます',
     exportGif: 'アニメーションGIF書き出し',
     exportMp4: 'MP4動画書き出し',
     exportComplete: 'アニメーションの書き出しが完了しました！',

@@ -109,6 +109,18 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'timeline scroll wheel zoom density frame width pinch drag pan middle button ruler scrub playback range length height phone tablet',
   },
+  'anim-hold': {
+    title: 'How long each drawing stays',
+    summary: 'The last drawing on a track stays on screen to the end of the timeline, so you never have to stretch it. Every drawing before it stays until the next one.',
+    steps: [
+      'Just put each drawing on the frame where it should appear. Add one after the last, and the one before it holds until the new one',
+      'To end the last drawing sooner, drag its right edge or type its hold. Drag it back to the end of the timeline and it stays on by itself again',
+      'To make the picture disappear, press × Blank on that frame. A blank frame at the end stays blank to the end of the timeline',
+      'When you move a clip to the right by the bar above it, the frames left in front are empty on purpose. They show nothing in playback and in exported files',
+      'Older files and imported ones keep the length they had. To use it there, right-click the last cel (long-press on a phone) and tick Show to End of Timeline',
+    ],
+    keywords: 'hold exposure duration last cel stay end of timeline blank gap empty frames disappear stretch',
+  },
   'anim-spacing': {
     title: 'Spacing chart',
     summary: 'Pick two key drawings, set how many drawings go between them and how close each is to either key, and add the empty in-betweens in one go.',

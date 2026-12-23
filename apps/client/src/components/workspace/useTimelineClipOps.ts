@@ -3,7 +3,7 @@ import { planApplyStoryboardToTimeline, type CelMark, type LayerMeta, type Layer
 import {
   BLANK_CEL_NAME, celEntriesOf, celLayerOf, entryStart, MAX_HOLD, normalizeTimelineLabels, placeEntries,
   planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip,
-  planTrimTrackClip, type AnimationEngine,
+  planTrimTrackClip, shownEntries, type AnimationEngine,
 } from '../../engine/AnimationEngine';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { TileEngine } from '../../engine/TileEngine';
@@ -29,6 +29,9 @@ interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace
   readonly canManageLayer: (layer: LayerModel) => boolean;
   canAddCel: (folder: LayerModel | null) => boolean;
   entryLayer: (id: string | undefined) => LayerModel | undefined;
+  /** meta.cel with a hold the painter set by hand (a last cel remembers that it ends there) */
+  celHeldByHand: (layer: LayerModel, hold: number) => NonNullable<LayerMeta['cel']>;
+  setEntryHoldByHand: (entryId: string, hold: number) => void;
   buildNewCelMeta: (folder: LayerModel, sourceLayer: LayerModel | null | undefined, celMeta?: LayerMeta['cel'] | null) => LayerMeta | null;
   mirrorPersonalCelColor: (ids: string[], folder: LayerModel, sourceLayer?: LayerModel | null) => void;
   createLayerWithUndo: (...args: Parameters<NonNullable<TimelineClipOpsDeps['onCreateLayer']>>) => Promise<LayerModel | null>;
@@ -66,27 +69,33 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
    */
   const commitAnimationPlacement = (
     folderId: string,
-    placed: Array<{ id: string; hold: number }>,
+    placed: Array<{ id: string; hold: number; gapBefore?: number }>,
     joining: LayerModel[] = [],
-    alsoHolds: Array<{ id: string; hold: number }> = []
+    alsoHolds: Array<{ id: string; hold: number; gapBefore?: number }> = []
   ): boolean => {
     const ls = layersRef.current;
     const before = celEntriesOf(ls, folderId);
     const changes = [...placed, ...alsoHolds].filter((p) => {
       const l = entryLayer(p.id);
-      return !l || holdOfLayer(l) !== p.hold;
+      return !l || holdOfLayer(l) !== p.hold || (p.gapBefore !== undefined && p.gapBefore !== (Number(l.meta?.cel?.gapBefore) || 0));
     });
     if (changes.some((p) => !entryLayer(p.id) || !deps.canManageLayer(entryLayer(p.id)!))) {
       warn('這樣放會改到其他畫師的格的停留格數，請換個位置。', 3000);
       return false;
     }
-    const holdMeta = (l: LayerModel, hold: number) => ({ ...l.meta, cel: { ...l.meta?.cel, hold } });
-    const changed = new Map(changes.map((c) => [c.id, c.hold]));
+    const heldMeta = (l: LayerModel, to: { hold: number; gapBefore?: number }): LayerMeta => {
+      const cel: NonNullable<LayerMeta['cel']> = { ...l.meta?.cel, hold: to.hold };
+      if (holdOfLayer(l) !== to.hold) delete cel.end; // no longer where the painter ended it
+      if (to.gapBefore === 0) delete cel.gapBefore;
+      else if (to.gapBefore !== undefined) cel.gapBefore = to.gapBefore;
+      return { ...l.meta, cel };
+    };
+    const changed = new Map(changes.map((c) => [c.id, c]));
     const joiningIds = new Set(joining.map((l) => l.id));
     // The server keeps a folder's content right below it: cels join the folder before the new order is sent
     const joined = Promise.all(joining.map((l) => onUpdateLayerProps?.(l.id, {
       parentId: folderId,
-      ...(changed.has(l.id) ? { meta: holdMeta(l, changed.get(l.id)!) } : {}),
+      ...(changed.has(l.id) ? { meta: heldMeta(l, changed.get(l.id)!) } : {}),
     })));
     const order = placed.map((p) => p.id);
     if (joining.length || order.join() !== before.map((e) => e.id).join()) {
@@ -102,7 +111,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     for (const c of changes) {
       if (joiningIds.has(c.id)) continue;
       const l = entryLayer(c.id)!;
-      onUpdateLayerProps?.(l.id, { meta: holdMeta(l, c.hold) });
+      onUpdateLayerProps?.(l.id, { meta: heldMeta(l, c) });
     }
     return true;
   };
@@ -113,6 +122,8 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const pick = entryIds && entryIds.length ? new Set(entryIds) : null;
     const entries = celEntriesOf(layersRef.current, folderId);
     if (!entries.length) return;
+    // The last cel alone: it ends there, as when its edge is dragged
+    if (pick?.size === 1 && pick.has(entries[entries.length - 1].id)) return deps.setEntryHoldByHand(entryIds![0], n);
     commitAnimationPlacement(folderId, entries.map((e) => ({ id: e.id, hold: !pick || pick.has(e.id) ? n : e.hold })));
   };
   /**
@@ -175,9 +186,9 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       ok = commitAnimationPlacement(folderId, placeEntries(from, starts));
     } else {
       // The track they leave keeps its other cels on their frames (the drawing before a gap holds on)
-      const left = from.filter((e) => !ids.has(e.id));
-      const leftPlaced = placeEntries(left, new Map(left.map((e) => [e.id, startOf.get(e.id)!])));
-      const added = from.filter((e) => ids.has(e.id)).map((e) => ({ id: e.id, hold: e.hold }));
+      const left = from.filter((e) => !ids.has(e.id)).map((e) => ({ ...e, start: startOf.get(e.id)! }));
+      const leftPlaced = placeEntries(left, new Map());
+      const added = from.filter((e) => ids.has(e.id)).map((e) => ({ id: e.id, hold: e.hold, gapBefore: e.gapBefore }));
       ok = commitAnimationPlacement(folderId, placeEntries(celEntriesOf(ls, folderId), starts, added), moving, leftPlaced);
     }
     if (!ok) return;
@@ -312,9 +323,11 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
   const trimAnimationTrackClip = (folderId: string, clipIndex: number, edge: 'start' | 'end', delta: number) => {
     if (canvasBusyLock.isLocked()) return;
     const ls = layersRef.current;
-    const entries = celEntriesOf(ls, folderId);
+    // By the edges the timeline shows: a last cel that stays on ends where the timeline does
+    const entries = shownEntries(celEntriesOf(ls, folderId), animTimelineLength);
     const plan = planTrimTrackClip(entries, clipIndex, edge, delta);
     if (!plan) return;
+    const last = entries[entries.length - 1];
     for (const u of plan.entryUpdates) {
       const layer = ls.find((l) => l.id === u.entryId);
       if (!layer || !deps.canManageLayer(layer)) {
@@ -324,8 +337,17 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     for (const u of plan.entryUpdates) {
       const layer = ls.find((l) => l.id === u.entryId);
       if (!layer) continue;
-      const nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
-      if (u.hold !== undefined) nextCel.hold = u.hold;
+      let nextCel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel };
+      if (u.hold !== undefined) {
+        if (u.entryId !== last.id) nextCel.hold = u.hold;
+        else if (edge === 'end') nextCel = deps.celHeldByHand(layer, u.hold);
+        // Its start moved, not its end: it still stays on, or still ends where it was ended
+        else if (last.open) nextCel.hold = Math.max(1, (last.ownHold ?? last.hold) - plan.clampedDelta);
+        else {
+          nextCel.hold = u.hold;
+          if (nextCel.end !== undefined) nextCel.end = u.hold;
+        }
+      }
       if (u.gapBefore !== undefined) {
         if (u.gapBefore > 0) nextCel.gapBefore = u.gapBefore;
         else delete nextCel.gapBefore;
@@ -366,6 +388,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
         animation: {
           fps: plan.fps,
           length: plan.totalFrames,
+          holdLast: true,
           ...(opts.replaceMarkers ? { labels: plan.labels } : {}),
         },
       };
@@ -501,7 +524,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       const groupId = `video_frames_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const desc = t.animation.videoFrames;
       const name = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || t.animation.videoFrames;
-      const folder = await onCreateLayer(name, 'normal', 'group', null, null, { meta: { animation: { fps } }, select: false });
+      const folder = await onCreateLayer(name, 'normal', 'group', null, null, { meta: { animation: { fps, holdLast: true } }, select: false });
       if (!folder) return false;
       recordLayerCreation(folder, [], { groupId, desc });
       void onUpdateLayerProps?.(folder.id, { opacity: 0.5 });
@@ -544,9 +567,11 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const ls = layersRef.current;
     const folder = ls.find((l) => l.id === folderId);
     if (!folder) return;
-    const entries = celEntriesOf(ls, folderId);
+    const own = celEntriesOf(ls, folderId);
+    const entries = shownEntries(own, animTimelineLength);
     const plan = planSplitTrackClip(entries, frame);
     if (!plan) return;
+    const last = entries[entries.length - 1];
     const targetLayer = ls.find((l) => l.id === plan.entryId);
     if (!targetLayer || !deps.canManageLayer(targetLayer)) {
       return warn('這一格是其他畫師的，無法分割片段。');
@@ -559,11 +584,15 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     if (!onCreateLayer || !canAddCel(folder)) {
       return warn('這個動畫資料夾沒有共用，只有建立者能分割片段。');
     }
-    const leftCel: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, hold: plan.keepHold };
+    const { end, ...leftCel }: NonNullable<LayerMeta['cel']> = { ...targetLayer.meta?.cel, hold: plan.keepHold };
     onUpdateLayerProps?.(targetLayer.id, { meta: { ...targetLayer.meta, cel: leftCel } });
+    // The right half of the last cel stays on, or ends where the cel was ended
+    const splitLast = plan.entryId === last.id;
+    const rightHold = splitLast && last.open ? Math.max(1, (last.ownHold ?? last.hold) - plan.keepHold) : plan.rightHold;
     const rightMeta = buildNewCelMeta(folder, targetLayer, {
       ref: plan.refTargetId,
-      hold: plan.rightHold,
+      hold: rightHold,
+      ...(splitLast && !last.open && end !== undefined ? { end: rightHold } : {}),
       clipBreak: true,
     });
     const created = await createLayerWithUndo(plan.refName, 'normal', 'group', plan.insertAfterId, folderId, {
@@ -585,6 +614,10 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     }
     if (prevLayer && plan.newPrevHold !== undefined) {
       const prevCel: NonNullable<LayerMeta['cel']> = { ...prevLayer.meta?.cel, hold: plan.newPrevHold };
+      delete prevCel.end;
+      // It takes over the last cel: ended by the painter, it still ends there
+      const lastEntry = entries[entries.length - 1];
+      if (plan.removeRightEntryId === lastEntry.id && !lastEntry.open && rightLayer.meta?.cel?.end !== undefined) prevCel.end = plan.newPrevHold;
       onUpdateLayerProps?.(prevLayer.id, { meta: { ...prevLayer.meta, cel: prevCel } });
     }
     if (plan.removeRightEntryId) {

@@ -2327,6 +2327,8 @@ export const enUS: Translations = {
     duplicateCel: 'Duplicate Cel',
     deleteCel: 'Delete Cel',
     celHoldFrames: 'Exposure / Hold Frames',
+    celStaysOn: 'Show to End of Timeline',
+    celStaysOnHint: 'The last cel stays on screen to the end of the timeline; drag its right edge to end it sooner',
     exportGif: 'Export Animated GIF',
     exportMp4: 'Export MP4 Video',
     exportComplete: 'Animation Exported Successfully!',

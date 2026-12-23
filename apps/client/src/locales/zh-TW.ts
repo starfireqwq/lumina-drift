@@ -2327,6 +2327,8 @@ export const zhTW: Translations = {
     duplicateCel: '複製賽璐珞格',
     deleteCel: '刪除賽璐珞格',
     celHoldFrames: '停留格數',
+    celStaysOn: '顯示到時間軸結尾',
+    celStaysOnHint: '最後一張會一直顯示到時間軸結尾；拖它的右緣可以提早結束',
     exportGif: '匯出動態 GIF',
     exportMp4: '匯出 MP4 影片',
     exportComplete: '動畫匯出完成！',

@@ -156,13 +156,19 @@ export interface LayerMeta {
    * shared: other painters can see the track. Adding cels requires the owner's approval.
    */
   /** length: timeline length in frames set by the painter (none = up to the end of the longest track) */
-  animation?: { fps: number; shared?: boolean; length?: number; labels?: TimelineLabel[]; storyboard?: StoryboardDocument; palette?: PaintSwatch[] };
+  /**
+   * holdLast: the last cel of the track stays on screen to the end of the timeline (set on new tracks; tracks
+   * made before it, or imported, end where their last hold ends)
+   */
+  animation?: { fps: number; shared?: boolean; length?: number; holdLast?: boolean; labels?: TimelineLabel[]; storyboard?: StoryboardDocument; palette?: PaintSwatch[] };
   /**
    * On a cel (a child of an animation folder): how many timeline frames it stays on screen, and
    * ref = the cel it shows instead of itself (reusing one drawing; such entries are empty groups).
    * mark = key (○) / inbetween (●) cel badge; note = short per-cel memo shown in tooltips.
    * gapBefore = empty timeline frames before this cel starts (shifts this clip/folder right).
    * clipBreak = explicit CSP-style track clip split boundary immediately before this cel.
+   * end = on the last cel of a `holdLast` track: the painter ended it here. It counts only while it equals
+   * `hold`, so anything that changes the hold (a cel put after it, an older version) takes it back.
    */
   cel?: {
     hold?: number;
@@ -171,6 +177,7 @@ export interface LayerMeta {
     note?: string;
     gapBefore?: number;
     clipBreak?: boolean;
+    end?: number;
     /** On a key drawing: how the in-betweens up to the next key are spaced (animation/spacing.ts) */
     spacing?: CelSpacing;
     /** Drawn by 自動產生中割: a print of the lines as they were made. Another print now = changed by hand since */

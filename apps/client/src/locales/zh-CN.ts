@@ -2327,6 +2327,8 @@ export const zhCN: Translations = {
     duplicateCel: '复制画格',
     deleteCel: '删除画格',
     celHoldFrames: '停留画格数',
+    celStaysOn: '显示到时间轴结尾',
+    celStaysOnHint: '最后一张会一直显示到时间轴结尾；拖它的右边缘可以提前结束',
     exportGif: '导出动态 GIF',
     exportMp4: '导出 MP4 视频',
     exportComplete: '动画导出完成！',
