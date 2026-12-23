@@ -4,7 +4,9 @@ import {
   type LayerMeta, type LayerModel, type PaintArea, type PaintSwatch, type TileData, type UserPayload,
 } from '@atelier/shared';
 import { celEntriesOf, celLayerOf, entryIndexAt } from '../../engine/AnimationEngine';
-import { canHoldColours, celColorCels, celColorLayers, type CelColorCel, type CelColorLayers } from '../../engine/celColorLayers';
+import {
+  celColorCels, celColorLayers, drawingKind, joinedLineArt, joinPixels, type CelColorCel, type CelColorLayers, type DrawingKind,
+} from '../../engine/celColorLayers';
 import type { CelScope, CelSkipReason } from '../../engine/celScope';
 import { REFERENCE_STEPS, type ColoredFrame } from '../../engine/regionColor';
 import { runRegionWork, type RegionColorJob, type RegionColorResult } from '../../engine/regionColorJob';
@@ -61,6 +63,8 @@ export interface CelColorOps {
   next: () => void;
   /** Answers the marked area and goes to the next one */
   resolve: (color: number) => Promise<void>;
+  /** Gives every area waiting for an answer the colour suggested for it, in all cels */
+  acceptAll: () => Promise<void>;
   addSwatch: (color: string) => Promise<void>;
   editSwatch: (id: number, patch: { name?: string; color?: string }) => Promise<void>;
   removeSwatch: (id: number) => Promise<void>;
@@ -82,14 +86,28 @@ export function useCelColor(deps: Deps): CelColorOps {
     return tilesToFullRgba(await snapshotLayerTiles(layer), canvas!.width, canvas!.height, tileSize());
   };
   /** The cel's layers; one coloured by hand before counts as its colour layer */
-  const holds = useRef(new Map<string, boolean>());
-  const layersIn = async (celId: string, name = celColorStore.get().lineName): Promise<CelColorLayers | null> => {
-    const { layersRef, layerManagerRef, canvas } = ref.current;
+  const kinds = useRef(new Map<string, DrawingKind>());
+  const versionOf = (l: LayerModel) => `${l.id}@${ref.current.layerManagerRef.current?.getLayerItem(l.id)?.version ?? 0}`;
+  const layersIn = async (celId: string, name = celColorStore.get().lineName): Promise<(CelColorLayers & { lines: LayerModel[] }) | null> => {
+    const { layersRef, canvas } = ref.current;
     const found = celColorLayers(layersRef.current, celId, name);
-    if (!found?.under) return found;
-    const key = `${found.under.id}@${layerManagerRef.current?.getLayerItem(found.under.id)?.version ?? 0}`;
-    if (!holds.current.has(key)) holds.current.set(key, canHoldColours(await readPixels(found.under), canvas!.width, canvas!.height));
-    return holds.current.get(key) ? { ...found, paint: found.under } : found;
+    if (!found) return null;
+    const read = async (l: LayerModel) => {
+      const key = versionOf(l);
+      if (!kinds.current.has(key)) kinds.current.set(key, drawingKind(await readPixels(l), canvas!.width, canvas!.height));
+      return kinds.current.get(key)!;
+    };
+    // No layer picked: everything drawn in the cel is its line art, however many layers it is on
+    if (!name && found.drawings.length > 1) {
+      let drawn = false;
+      for (const l of found.drawings) if (await read(l) !== 'empty') drawn = true;
+      // An empty cel has nothing to colour, and its line layers stay line layers
+      if (!drawn && !found.paint) return null;
+      const joined = joinedLineArt(layersRef.current, found, (l) => kinds.current.get(versionOf(l)) ?? 'empty');
+      if (joined.lines.length) return joined;
+    }
+    const one = { ...found, lines: [found.line] };
+    return found.under && await read(found.under) !== 'line' ? { ...one, paint: found.under } : one;
   };
   /** The areas of the last few line arts: finding them is most of the work of one answer */
   const cuts = useRef(new Map<string, NonNullable<RegionColorJob['cut']>>());
@@ -108,9 +126,11 @@ export function useCelColor(deps: Deps): CelColorOps {
     const found = await layersIn(cel.celId);
     if (!canvas || !found) return null;
     const { gap: bridge } = celColorStore.get();
-    const key = `${found.line.id}@${ref.current.layerManagerRef.current?.getLayerItem(found.line.id)?.version ?? 0}/${bridge}/${canvas.width}x${canvas.height}`;
+    const key = `${found.lines.map(versionOf).join()}/${bridge}/${canvas.width}x${canvas.height}`;
     const cut = cuts.current.get(key);
-    const line = cut ? new Uint8Array(0) : await readPixels(found.line);
+    const pictures: Uint8Array[] = [];
+    if (!cut) for (const l of found.lines) pictures.push(await readPixels(l));
+    const line = joinPixels(pictures, canvas.width, canvas.height);
     const paint = found.paint ? await readPixels(found.paint) : null;
     const result = await runRegionWork({
       kind: 'color', width: canvas.width, height: canvas.height, line, cut, paint, gap: bridge, palette,
@@ -130,7 +150,7 @@ export function useCelColor(deps: Deps): CelColorOps {
   /** Makes sure the cel has a colour layer under its line art. A cel that is one layer becomes a folder first. */
   const colourLayer = async (celId: string): Promise<{ celId: string; paint: LayerModel } | CelSkipReason> => {
     const { layersRef, t, groupLayers, onUpdateLayerProps, createLayerWithUndo, waitForLayerModels, waitForLayerItem, onSelectLayer, canManageLayer } = ref.current;
-    let found: CelColorLayers | null = await layersIn(celId);
+    let found = await layersIn(celId);
     if (!found) return 'noMatch';
     if (found.paint) return found.paint.isLocked ? 'locked' : ref.current.canEditPixels(found.paint) ? { celId, paint: found.paint } : 'notYours';
     if (found.cel.layerType !== 'group') {
@@ -146,7 +166,8 @@ export function useCelColor(deps: Deps): CelColorOps {
       onSelectLayer?.(cel.id);
       for (let i = 0; i < 80 && layerOf(cel.id)?.parentId !== group.id; i++) await new Promise((r) => setTimeout(r, 25));
       celId = group.id;
-      found = celColorLayers(layersRef.current, celId, null);
+      const alone = celColorLayers(layersRef.current, celId, null);
+      found = alone && { ...alone, lines: [alone.line] };
       if (!found) throw new Error('the cel did not become a folder');
     }
     const paint = await createLayerWithUndo(t.celColor.colorLayer, 'normal', 'raster', undefined, found.line.parentId ?? celId,
@@ -328,6 +349,26 @@ export function useCelColor(deps: Deps): CelColorOps {
     if (!celColorStore.get().focus) next(focus);
   };
 
+  const acceptAll: CelColorOps['acceptAll'] = async () => {
+    const { folderId: id } = celColorStore.get();
+    if (!id || busy()) return;
+    const open = (cel: CelColorCel) => cel.areas.flatMap((a) => (a.state === 'ask' && a.color !== null ? [{ x: a.x, y: a.y, color: a.color }] : []));
+    const list = cels(id).filter((cel) => open(cel).length);
+    const palette = paletteOf(id);
+    let filled = 0;
+    const ran = await over(list, async (cel) => {
+      const set = open(cel);
+      const out = await colourCel(cel, { set }, palette);
+      if (typeof out === 'string') return out;
+      filled += set.length - out.result.missed;
+      return 'done';
+    });
+    if (!ran.ok) return;
+    lookKey.current = '';
+    celColorStore.set({ focus: null });
+    ref.current.warn(ref.current.t.celColor.acceptedAll.replace('{n}', String(filled)), 4000);
+  };
+
   const editPaletteNow = async (change: (palette: PaintSwatch[]) => PaintSwatch[] | null) => {
     const { folderId: id } = celColorStore.get();
     if (!id || busy()) return;
@@ -398,7 +439,7 @@ export function useCelColor(deps: Deps): CelColorOps {
     const lm = layerManagerRef.current;
     if (!cel || !found || !lm) { if (celColorStore.get().look) celColorStore.set({ look: null }); lookKey.current = ''; return; }
     const version = (l: LayerModel | null) => (l ? `${l.id}@${lm.getLayerItem(l.id)?.version ?? 0}` : '-');
-    const key = [cel.celId, version(found.line), version(found.paint), g, JSON.stringify(found.paint?.meta?.celPaint?.areas ?? []).length, paletteOf(id).map((s) => s.color).join()].join('|');
+    const key = [cel.celId, found.lines.map(version).join(), version(found.paint), g, JSON.stringify(found.paint?.meta?.celPaint?.areas ?? []).length, paletteOf(id).map((s) => s.color).join()].join('|');
     if (key === lookKey.current) return;
     lookKey.current = key;
     if (celColorStore.get().look?.celId !== cel.celId) celColorStore.set({ look: null });
@@ -431,6 +472,6 @@ export function useCelColor(deps: Deps): CelColorOps {
       ref.current.selectBucket();
     },
     isOpen: () => celColorStore.get().folderId !== null,
-    fillAt, answer, run, next: () => next(), resolve, addSwatch, editSwatch, removeSwatch,
+    fillAt, answer, run, next: () => next(), resolve, acceptAll, addSwatch, editSwatch, removeSwatch,
   };
 }

@@ -1,7 +1,7 @@
 import { computeStrokeBounds, sampleBezierSegment, type VectorAnchor, type VectorStroke } from '@atelier/shared';
 import { matchLines, tweenLines, type LineAreas, type TweenGap, type TweenMatch, type TweenPin } from './inbetween';
 import { drawLines, scaleLines, traceLines, type TracedLines } from './lineTrace';
-import { inkOf, segmentLines } from './regionColor';
+import { segmentLines, strengthOf } from './regionColor';
 
 /** A line drawing: the strokes of a vector layer, or pixels (premultiplied RGBA) */
 export interface TweenSource { pixels: Uint8Array; strokes?: VectorStroke[] }
@@ -34,19 +34,6 @@ function smaller(px: Uint8Array, width: number, height: number, k: number): { px
     for (let c = 0; c < 4; c++) out[(y * w + x) * 4 + c] = Math.round(s[c] / (k * k));
   }
   return { px: out, w, h };
-}
-
-/** More than a third covered is a painted picture, not lines. Pencil lines count from a lower strength than ink */
-function strengthOf(px: Uint8Array, w: number, h: number): { painted: boolean; from: number } {
-  const ink = inkOf(px, w * h), seen = new Uint32Array(256);
-  for (let p = 0; p < w * h; p++) seen[Math.max(0, Math.min(255, Math.round(ink(p * 4))))]++;
-  let all = 0, over = 0, strong = 255;
-  for (let v = 10; v < 256; v++) all += seen[v];
-  while (strong > 10 && (over += seen[strong]) < all * 0.15) strong--;
-  const from = Math.max(10, Math.min(96, strong * 0.4));
-  let n = 0;
-  for (let v = Math.ceil(from); v < 256; v++) n += seen[v];
-  return { painted: n > (w * h) / 3, from };
 }
 
 const rgbOf = (hex: string) => {

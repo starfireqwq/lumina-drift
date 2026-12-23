@@ -1,5 +1,5 @@
 import { nextSwatchId, rgbSwatch, swatchRgb, type PaintArea, type PaintAreaState, type PaintSwatch } from '@atelier/shared';
-import { guessColors, segmentLines, smallArea, SURE_ENOUGH, type ColoredFrame, type RegionMap } from './regionColor';
+import { guessColors, lineFrom, segmentLines, smallArea, SURE_ENOUGH, type ColoredFrame, type RegionMap } from './regionColor';
 
 /** One cel of 跨格自動上色. Pixels are premultiplied, like the layers' tiles. */
 export interface RegionColorJob {
@@ -68,7 +68,11 @@ export function runRegionColorJob(job: RegionColorJob): RegionColorResult {
   const { width, height, line, paint } = job;
   const step = Math.max(1, Math.ceil(Math.sqrt((width * height) / MAX_PIXELS)));
   const w = Math.ceil(width / step), h = Math.ceil(height / step);
-  const { map, labels } = job.cut ?? segmentLines(step === 1 ? line : shrink(line, width, height, step).px, w, h, { gap: job.gap / step, threshold: 64 });
+  const cut = () => {
+    const px = step === 1 ? line : shrink(line, width, height, step).px;
+    return segmentLines(px, w, h, { gap: job.gap / step, threshold: lineFrom(px, w, h) });
+  };
+  const { map, labels } = job.cut ?? cut();
   const { regions } = map;
   const palette = job.palette.map((s) => ({ ...s }));
   const rgbOf = new Map(palette.map((s) => [s.id, swatchRgb(s.color)]));

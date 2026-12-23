@@ -63,6 +63,21 @@ export function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number
     : (i) => px[i + 3];
 }
 
+/** More than a third covered is a painted picture, not lines. Pencil lines count from a lower strength than ink */
+export function strengthOf(px: Uint8Array | Uint8ClampedArray, w: number, h: number): { painted: boolean; from: number } {
+  const ink = inkOf(px, w * h), seen = new Uint32Array(256);
+  for (let p = 0; p < w * h; p++) seen[Math.max(0, Math.min(255, Math.round(ink(p * 4))))]++;
+  let all = 0, over = 0, strong = 255;
+  for (let v = 10; v < 256; v++) all += seen[v];
+  while (strong > 10 && (over += seen[strong]) < all * 0.15) strong--;
+  const from = Math.max(10, Math.min(96, strong * 0.4));
+  let n = 0;
+  for (let v = Math.ceil(from); v < 256; v++) n += seen[v];
+  return { painted: n > (w * h) / 3, from };
+}
+/** The density `segmentLines` should take as line: a quarter for ink, less for a drawing that is faint all over */
+export const lineFrom = (px: Uint8Array | Uint8ClampedArray, w: number, h: number) => strengthOf(px, w, h).from * (2 / 3);
+
 /** Areas smaller than this are specks between lines: they take the colour next to them */
 export const speckArea = (width: number, height: number) => Math.max(8, Math.round((width * height) / 90000));
 

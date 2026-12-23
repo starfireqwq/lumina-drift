@@ -1,5 +1,6 @@
 import { unpackPaintAreas, type LayerModel, type PaintArea } from '@atelier/shared';
 import { celEntriesOf, celLayerOf } from './AnimationEngine';
+import { strengthOf } from './regionColor';
 import { entryFrames, type CelTarget } from './celScope';
 
 /** The layers of one cel that 跨格自動上色 reads and writes */
@@ -37,6 +38,45 @@ export function celColorLayers(layers: readonly LayerModel[], celId: string, lin
   return { cel, line, paint, under: below?.layerType === 'raster' && below.parentId === line.parentId ? below : null, drawings };
 }
 
+export type DrawingKind = 'empty' | 'line' | 'colours';
+
+/**
+ * Hair, face and dress on layers of their own are one line art: every visible drawing of the cel that is
+ * lines counts. `lines` is empty when nothing is drawn yet; `line` is the lowest one, colours go under it.
+ */
+export function joinedLineArt(layers: readonly LayerModel[], found: CelColorLayers, kindOf: (l: LayerModel) => DrawingKind): CelColorLayers & { lines: LayerModel[] } {
+  const shown = (l: LayerModel) => {
+    let at: LayerModel | undefined = l;
+    for (let hops = 0; at && at.id !== found.cel.id && hops < 10; hops++) {
+      if (!at.isVisible) return false;
+      const parent: string | null | undefined = at.parentId;
+      at = parent ? layers.find((x) => x.id === parent) : undefined;
+    }
+    return true;
+  };
+  const lines = found.drawings.filter((l) => shown(l) && kindOf(l) === 'line');
+  if (!lines.length) return { ...found, lines };
+  const line = lines[0];
+  const below = found.drawings[found.drawings.indexOf(line) - 1];
+  const under = !found.paint && below?.layerType === 'raster' && below.parentId === line.parentId ? below : null;
+  return { ...found, line, lines, under, paint: found.paint ?? (under && kindOf(under) !== 'line' ? under : null) };
+}
+
+/** Several line layers as one picture: the densest pixel of them all, faint layers as strong as the others */
+export function joinPixels(pictures: readonly Uint8Array[], width: number, height: number): Uint8Array {
+  if (pictures.length < 2) return pictures[0] ?? new Uint8Array(0);
+  const from = pictures.map((px) => strengthOf(px, width, height).from), most = Math.max(...from);
+  const out = new Uint8Array(pictures[0].length);
+  pictures.forEach((px, k) => {
+    const gain = most / from[k];
+    for (let i = 3; i < out.length; i += 4) {
+      const ink = Math.min(255, Math.round(px[i] * gain));
+      if (ink > out[i]) { out[i - 3] = px[i - 3]; out[i - 2] = px[i - 2]; out[i - 1] = px[i - 1]; out[i] = ink; }
+    }
+  });
+  return out;
+}
+
 /** A cel coloured by hand before, or a layer still empty. A rough sketch (all thin lines) is left alone. */
 export function canHoldColours(px: Uint8Array, width: number, height: number): boolean {
   const reach = Math.max(4, Math.round(Math.max(width, height) / 250));
@@ -50,6 +90,12 @@ export function canHoldColours(px: Uint8Array, width: number, height: number): b
     }
   }
   return painted === 0 || inner / painted > 0.4;
+}
+
+export function drawingKind(px: Uint8Array, width: number, height: number): DrawingKind {
+  if (!canHoldColours(px, width, height)) return 'line';
+  for (let i = 3; i < px.length; i += 4) if (px[i]) return 'colours';
+  return 'empty';
 }
 
 export interface CelColorCel extends CelTarget {

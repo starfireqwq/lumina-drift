@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { normalizePaintPalette, type LayerModel } from '@atelier/shared';
-import { Ban, Check, PaintBucket, Pipette, Plus, SkipForward, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Ban, Check, CheckCheck, PaintBucket, Pipette, Plus, SkipForward, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { celColorCels, celColorLayers } from '../engine/celColorLayers';
@@ -25,6 +25,7 @@ export const CelColorWindow: React.FC<{ layers: LayerModel[]; ops: CelColorOps; 
   const palette = useMemo(() => normalizePaintPalette(folder?.meta?.animation?.palette), [folder]);
   const cels = useMemo(() => (folderId ? celColorCels(layers, folderId) : []), [layers, folderId]);
   const asks = cels.reduce((n, cel) => n + cel.areas.filter((a) => a.state === 'ask').length, 0);
+  const suggested = cels.reduce((n, cel) => n + cel.areas.filter((a) => a.state === 'ask' && a.color !== null).length, 0);
   const swatch = palette.find((s) => s.id === active);
   const phone = usePhoneLayout();
   const [more, setMore] = useState(false);
@@ -100,6 +101,11 @@ export const CelColorWindow: React.FC<{ layers: LayerModel[]; ops: CelColorOps; 
               <span data-testid="cel-color-asks" className="text-amber-300">{c.asks.replace('{n}', String(asks))}</span>
               <button type="button" data-testid="cel-color-next" disabled={locked} onClick={ops.next} className={`${chip(false)} flex shrink-0 items-center gap-1`}><SkipForward className="h-3.5 w-3.5" />{c.next}</button>
             </div>
+            {suggested > 0 && (
+              <button type="button" data-testid="cel-color-accept-all" disabled={locked} title={c.acceptAllHint} onClick={() => void ops.acceptAll()} className={`${chip(false)} flex w-full items-center justify-center gap-1`}>
+                <CheckCheck className="h-3.5 w-3.5" />{c.acceptAll.replace('{n}', String(suggested))}
+              </button>
+            )}
             {focus && waiting && (
               <div className="flex gap-1.5">
                 {guess && (
@@ -124,8 +130,9 @@ export const CelColorWindow: React.FC<{ layers: LayerModel[]; ops: CelColorOps; 
           {drawings && drawings.drawings.length > 1 && (
             <label className="flex items-center justify-between gap-2 text-[11px] text-neutral-300">
               <span className="shrink-0">{c.line}</span>
-              <select data-testid="cel-color-line" value={drawings.line.name} onChange={(e) => celColorStore.set({ lineName: e.target.value })}
+              <select data-testid="cel-color-line" value={lineName ?? ''} onChange={(e) => celColorStore.set({ lineName: e.target.value || null })}
                 className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-700 bg-neutral-900 px-2 text-[11px] text-white">
+                <option value="">{c.lineAll}</option>
                 {[...new Set(drawings.drawings.map((l) => l.name))].map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </label>

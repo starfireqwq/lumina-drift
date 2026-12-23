@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizePaintPalette, packPaintAreas, unpackPaintAreas, type LayerModel, type PaintSwatch } from '@atelier/shared';
-import { canHoldColours, celColorCels, celColorLayers } from '../src/engine/celColorLayers';
+import { canHoldColours, celColorCels, celColorLayers, drawingKind, joinedLineArt, joinPixels, type DrawingKind } from '../src/engine/celColorLayers';
 import { guessColors, REFERENCE_STEPS, segmentLines, smallArea, SURE_ENOUGH, type ColoredFrame } from '../src/engine/regionColor';
 import { recolorPixels, runRegionColorJob, type RegionColorJob } from '../src/engine/regionColorJob';
 import { hairShot, turnShot, walkShot, type Shot } from './region-shots';
@@ -170,6 +170,38 @@ test('areas found once are used again for the next answer', () => {
   const fresh = job({ paint: first.paint, saved: first.areas, set: [{ x: 50, y: 50, color: 2 }] });
   assert.deepEqual([again.colors, again.states, again.areas], [fresh.colors, fresh.states, fresh.areas]);
   assert.deepEqual(again.paint, fresh.paint);
+});
+
+test('line art on several layers counts as one', () => {
+  const v = { parentId: 'c', isVisible: true };
+  const cel = layer('c', { layerType: 'group', parentId: 'f', isVisible: true });
+  const kinds: Record<string, DrawingKind> = { bg: 'colours', tail: 'line', dress: 'line', rough: 'line', empty: 'empty' };
+  const pick = (inside: LayerModel[]) => {
+    const layers = [cel, ...inside], r = joinedLineArt(layers, celColorLayers(layers, 'c')!, (l) => kinds[l.id]);
+    return [r.lines.map((l) => l.id), r.line.id, r.paint?.id ?? null];
+  };
+  const tail = layer('tail', { ...v, sortOrder: 2 }), dress = layer('dress', { ...v, sortOrder: 3 }), empty = layer('empty', { ...v, sortOrder: 5 });
+  assert.deepEqual(pick([tail, dress, empty]), [['tail', 'dress'], 'tail', null]);
+  assert.deepEqual(pick([layer('bg', { ...v, sortOrder: 1 }), tail, dress]), [['tail', 'dress'], 'tail', 'bg']);
+  assert.deepEqual(pick([layer('rough', { ...v, sortOrder: 1, isVisible: false }), tail, dress]), [['tail', 'dress'], 'tail', null]);
+  assert.deepEqual(pick([empty, layer('bg', { ...v, sortOrder: 6 })])[0], []);
+
+  // Two halves of a box on two layers close it together, not alone
+  const a = new Uint8Array(W * H * 4), b = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i++) if (twoBoxes[i * 4 + 3]) (i % W < 50 ? a : b).set([0, 0, 0, 255], i * 4);
+  assert.deepEqual([drawingKind(a, W, H), drawingKind(new Uint8Array(W * H * 4), W, H)], ['line', 'empty']);
+  const answer = { set: [{ x: 50, y: 50, color: 1 }] };
+  assert.deepEqual(job({ ...answer, line: joinPixels([a, b], W, H) }).areas, job(answer).areas);
+});
+
+test('faint pencil lines hold the colour like ink does', () => {
+  const answer = { set: [{ x: 50, y: 50, color: 1 }] };
+  const faint = twoBoxes.map((v, i) => (i % 4 === 3 ? Math.round(v * 0.12) : v));
+  assert.deepEqual(job({ ...answer, line: faint }).areas, job(answer).areas);
+  // A faint layer next to an inked one
+  const a = new Uint8Array(W * H * 4), b = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i++) if (twoBoxes[i * 4 + 3]) (i % W < 50 ? a : b).set([0, 0, 0, i % W < 50 ? 255 : 30], i * 4);
+  assert.deepEqual(job({ ...answer, line: joinPixels([a, b], W, H) }).areas, job(answer).areas);
 });
 
 test('which layer is the line art and which holds the colours', () => {

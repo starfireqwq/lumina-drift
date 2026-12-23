@@ -6393,6 +6393,7 @@ export interface Translations {
     lineLayer: string;
     colorLayer: string;
     line: string;
+    lineAll: string;
     palette: string;
     addColour: string;
     useColour: string;
@@ -6413,6 +6414,9 @@ export interface Translations {
     statusNone: string;
     asks: string;
     accept: string;
+    acceptAll: string;
+    acceptAllHint: string;
+    acceptedAll: string;
     skipHere: string;
     clickHint: string;
     pickColour: string;
