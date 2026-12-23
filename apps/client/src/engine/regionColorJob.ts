@@ -6,6 +6,8 @@ export interface RegionColorJob {
   width: number;
   height: number;
   line: Uint8Array;
+  /** The areas of this line art from an earlier result with the same gap; `line` is not looked at then */
+  cut?: { map: RegionMap; labels: Uint16Array };
   /** The colour layer as it is, if there is one */
   paint: Uint8Array | null;
   /** Openings in the lines up to about twice this many px count as closed */
@@ -65,8 +67,8 @@ const same = (a: readonly number[], b: readonly number[]) => Math.abs(a[0] - b[0
 export function runRegionColorJob(job: RegionColorJob): RegionColorResult {
   const { width, height, line, paint } = job;
   const step = Math.max(1, Math.ceil(Math.sqrt((width * height) / MAX_PIXELS)));
-  const { px, w, h } = step === 1 ? { px: line, w: width, h: height } : shrink(line, width, height, step);
-  const { map, labels } = segmentLines(px, w, h, { gap: job.gap / step, threshold: 64 });
+  const w = Math.ceil(width / step), h = Math.ceil(height / step);
+  const { map, labels } = job.cut ?? segmentLines(step === 1 ? line : shrink(line, width, height, step).px, w, h, { gap: job.gap / step, threshold: 64 });
   const { regions } = map;
   const palette = job.palette.map((s) => ({ ...s }));
   const rgbOf = new Map(palette.map((s) => [s.id, swatchRgb(s.color)]));

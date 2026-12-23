@@ -164,6 +164,14 @@ test('a 3000×2000 frame takes under two seconds', () => {
 });
 
 const layer = (id: string, patch: Partial<LayerModel>): LayerModel => ({ id, name: id, layerType: 'raster', sortOrder: 0, parentId: null, meta: null, ...patch } as LayerModel);
+test('areas found once are used again for the next answer', () => {
+  const first = job({ set: [{ x: 50, y: 50, color: 1 }] });
+  const again = job({ line: new Uint8Array(0), cut: { map: first.map, labels: first.labels }, paint: first.paint, saved: first.areas, set: [{ x: 50, y: 50, color: 2 }] });
+  const fresh = job({ paint: first.paint, saved: first.areas, set: [{ x: 50, y: 50, color: 2 }] });
+  assert.deepEqual([again.colors, again.states, again.areas], [fresh.colors, fresh.states, fresh.areas]);
+  assert.deepEqual(again.paint, fresh.paint);
+});
+
 test('which layer is the line art and which holds the colours', () => {
   const inside = [layer('bg', { parentId: 'c', sortOrder: 1 }), layer('ink', { parentId: 'c', sortOrder: 2 }), layer('notes', { parentId: 'c', sortOrder: 3 })];
   const cel = layer('c', { layerType: 'group', parentId: 'f' });

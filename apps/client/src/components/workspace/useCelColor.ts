@@ -89,6 +89,8 @@ export function useCelColor(deps: Deps): CelColorOps {
     if (!holds.current.has(key)) holds.current.set(key, canHoldColours(await readPixels(found.under), canvas!.width, canvas!.height));
     return holds.current.get(key) ? { ...found, paint: found.under } : found;
   };
+  /** The areas of the last few line arts: finding them is most of the work of one answer */
+  const cuts = useRef(new Map<string, NonNullable<RegionColorJob['cut']>>());
   const cels = (id: string) => celColorCels(ref.current.layersRef.current, id);
   const celNow = (id: string): CelColorCel | null => {
     const frame = ref.current.frameNow();
@@ -109,12 +111,18 @@ export function useCelColor(deps: Deps): CelColorOps {
     const { canvas } = ref.current;
     const found = await layersIn(cel.celId);
     if (!canvas || !found) return null;
-    const line = await readPixels(found.line);
+    const { gap: bridge } = celColorStore.get();
+    const key = `${found.line.id}@${ref.current.layerManagerRef.current?.getLayerItem(found.line.id)?.version ?? 0}/${bridge}/${canvas.width}x${canvas.height}`;
+    const cut = cuts.current.get(key);
+    const line = cut ? new Uint8Array(0) : await readPixels(found.line);
     const paint = found.paint ? await readPixels(found.paint) : null;
     const result = await runRegionWork({
-      kind: 'color', width: canvas.width, height: canvas.height, line, paint, gap: celColorStore.get().gap, palette,
+      kind: 'color', width: canvas.width, height: canvas.height, line, cut, paint, gap: bridge, palette,
       saved: unpackPaintAreas(found.paint?.meta?.celPaint), ...extra,
     }, signal);
+    cuts.current.delete(key);
+    cuts.current.set(key, { map: result.map, labels: result.labels });
+    if (cuts.current.size > 2) cuts.current.delete(cuts.current.keys().next().value!);
     return { ...found, result };
   };
 
