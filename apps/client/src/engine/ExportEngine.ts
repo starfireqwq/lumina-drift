@@ -289,7 +289,8 @@ function planKraAnimation(layers: LayerModel[], hierarchy: LayerHierarchy): {
     }
     const frameZeroIndex = entryIndexAt(entries, 0);
     const frameZeroCelId = frameZeroIndex >= 0 ? celLayerOf(entries[frameZeroIndex]) : null;
-    tracks.set(folder.id, { keyframes, frameZeroCelId, endTime: cursor });
+    // A last cel that stays on to the end needs no blank frame after it
+    tracks.set(folder.id, { keyframes, frameZeroCelId, endTime: entries.at(-1)?.open ? Infinity : cursor });
     totalLength = Math.max(totalLength, Math.round(Number(folder.meta?.animation?.length) || 0), trackLength(entries));
   }
   for (const track of tracks.values()) {

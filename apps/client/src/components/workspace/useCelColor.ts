@@ -3,6 +3,7 @@ import {
   nextSwatchId, normalizePaintPalette, packPaintAreas, swatchRgb, unpackPaintAreas,
   type LayerMeta, type LayerModel, type PaintArea, type PaintSwatch, type TileData, type UserPayload,
 } from '@atelier/shared';
+import { celEntriesOf, celLayerOf, entryIndexAt } from '../../engine/AnimationEngine';
 import { canHoldColours, celColorCels, celColorLayers, type CelColorCel, type CelColorLayers } from '../../engine/celColorLayers';
 import type { CelScope, CelSkipReason } from '../../engine/celScope';
 import { REFERENCE_STEPS, type ColoredFrame } from '../../engine/regionColor';
@@ -97,14 +98,8 @@ export function useCelColor(deps: Deps): CelColorOps {
     const frame = ref.current.frameNow();
     const list = cels(id);
     // A repeat shows a drawing listed at its first place
-    const entries = ref.current.layersRef.current.filter((l) => l.parentId === id && l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder);
-    let at = 0, shown: string | null = null;
-    for (const e of entries) {
-      const cel = e.meta?.cel;
-      const start = at + Math.max(0, cel?.gapBefore ?? 0);
-      at = start + Math.max(1, cel?.hold ?? 1);
-      if (frame >= start && frame < at) { shown = cel?.ref ?? e.id; break; }
-    }
+    const entries = celEntriesOf(ref.current.layersRef.current, id);
+    const shown = celLayerOf(entries[entryIndexAt(entries, frame)]);
     return list.find((c) => c.celId === shown) ?? null;
   };
 

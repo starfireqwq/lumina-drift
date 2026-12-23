@@ -1194,7 +1194,7 @@ export function Reference3DOverlay({
                 data-testid="overlay-3d-hide-btn"
                 onClick={() => {
                   scene3dStore.setSurfacePaintActive(false);
-                  scene3dStore.update((d) => { d.overlay.visible = false; }, { checkpoint: false });
+                  scene3dStore.update((d) => { d.overlay.visible = false; });
                 }}
                 title={`${t.reference3d.hide} 3D`}
                 className="flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-neutral-300 hover:bg-neutral-800 hover:text-white"
