@@ -4,7 +4,7 @@
  * Right grid: searchable thumbnail cards (images, textures, material brushes, gradients, 3D models/poses, panoramas).
  * Supports double-click / button / drag-to-canvas apply and one-click registration of current layer, brush, or 3D pose.
  */
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Brush,
@@ -88,6 +88,13 @@ export function MaterialLibraryPanel({
     () => filtered.find((i) => i.id === selectedItemId) ?? items.find((i) => i.id === selectedItemId) ?? null,
     [filtered, items, selectedItemId],
   );
+  // The bar for the picked item takes room from the list: opened at once, it would lie under the second click of a double click
+  const hasSelection = Boolean(selectedItem), [barOpen, setBarOpen] = useState(false);
+  useEffect(() => {
+    if (!hasSelection) return setBarOpen(false);
+    const timer = setTimeout(() => setBarOpen(true), 300);
+    return () => clearTimeout(timer);
+  }, [hasSelection]);
 
   const toggleTag = (tag: string) => {
     setSelectedTags((prev) => (prev.includes(tag) ? prev.filter((x) => x !== tag) : [...prev, tag]));
@@ -405,7 +412,7 @@ export function MaterialLibraryPanel({
           </div>
 
           {/* Bottom detail & action bar for selected material */}
-          {selectedItem && (
+          {selectedItem && barOpen && (
             <div className="flex flex-col gap-1.5 border-t border-neutral-800 bg-neutral-900/80 p-2">
               <div className="flex items-center gap-2">
                 <img src={selectedItem.thumbnail} alt="" className="h-9 w-9 shrink-0 rounded border border-neutral-700 object-cover" />
