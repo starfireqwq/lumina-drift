@@ -7839,9 +7839,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onSelectLayer?.(copies.get(activeLayerRef.current?.id ?? '') ?? drawable ?? root.id);
     return root;
   };
-  const addAnimationFrame = asOneStep(async () => {
+  const makeAnimationFrame = asOneStep(async (): Promise<LayerModel | null | undefined> => {
     if (!onCreateLayer || !animFolder) return;
-    if (!canAddCel(animFolder)) return warn('這個動畫資料夾沒有共用，只有建立者能加格。');
+    if (!canAddCel(animFolder)) return void warn('這個動畫資料夾沒有共用，只有建立者能加格。');
     const time = animationEngine?.getTime() ?? 0;
     const folderId = animFolder.id;
     // A folder cel (the one on screen, else the last one) is copied as a whole structure
@@ -7864,12 +7864,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       await waitForLayerModels([created.id]);
       const others = celEntriesOf(layersRef.current, folderId).filter((e) => e.id !== created.id);
       commitAnimationPlacement(folderId, placeEntries(others, new Map([[created.id, time]]), [{ id: created.id, hold: 1 }]));
-      return;
+      return created;
     }
     const after = here?.id ?? animEntries[animEntries.length - 1]?.id ?? folderId;
     const hold = animRipple ? null : roomWithoutRipple();
-    await make(after, hold);
+    return make(after, hold);
   });
+  // Pressed again before the last cel is there: wait for it, or both get the same number and swap places
+  const makeAnimationFrameRef = useRef(makeAnimationFrame);
+  makeAnimationFrameRef.current = makeAnimationFrame;
+  const newCelsRef = useRef({ waiting: 0, last: Promise.resolve() });
+  const addAnimationFrame = () => {
+    const queue = newCelsRef.current;
+    if (queue.waiting >= 6) return queue.last;
+    queue.waiting++;
+    queue.last = queue.last.then(async () => {
+      const created = await makeAnimationFrameRef.current();
+      if (created) await waitForLayerModels([created.id]);
+      await new Promise((done) => setTimeout(done, 30));
+    }).catch((error) => console.warn('[animation] Could not add a cel:', error)).finally(() => { queue.waiting--; });
+    return queue.last;
+  };
   const duplicateAnimationFrame = asOneStep(async () => {
     const src = currentAnimEntry().entry;
     const srcLayer = src && layersRef.current.find((l) => l.id === src.id);
