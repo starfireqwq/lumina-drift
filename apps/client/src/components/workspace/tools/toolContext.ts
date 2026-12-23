@@ -68,6 +68,8 @@ export interface ToolContext {
   liveTransform?: (layerId: string, step: LiveTransformStep) => 'handled' | 'rejected' | null;
   /** 多格一起修改: the cels picked on the timeline that an edit on the active layer also changes */
   celScope?: CelScopeOps;
+  /** 跨格自動上色 is open: a click of the bucket answers for the area under it */
+  celColor?: { isOpen: () => boolean; fillAt: (screenX: number, screenY: number) => void };
   /** Short notice over the canvas (permission problems, results) */
   warn: (message: string, ms?: number) => void;
   selectTool: (tool: ToolType) => void;

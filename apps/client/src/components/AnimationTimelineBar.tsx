@@ -35,7 +35,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  AlignVerticalSpaceAround, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  AlignVerticalSpaceAround, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
 } from 'lucide-react';
@@ -211,6 +211,8 @@ interface AnimationTimelineBarProps {
   onRepeatEntries: (folderId: string, entryIds: string[], opts: { mode: 'count' | 'toEnd'; count: number }) => Promise<boolean>;
   /** Opens the spacing chart: for the two selected keys, or those around the cel on screen */
   onOpenSpacing?: (folderId: string, entryIds: string[], currentId: string | null) => void;
+  /** 跨格自動上色 */
+  onOpenCelColor?: (folderId: string) => void;
   /** Rename cels in timeline appearance order (1, 2, 3...) */
   onRenameInOrder: (folderId: string) => void;
   /** Jump to previous (-1) or next (+1) transform keyframe */
@@ -308,7 +310,7 @@ const AnimThumbImg: React.FC<{
 
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
-  onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
+  onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
@@ -1987,6 +1989,18 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <Repeat2 className="h-3.5 w-3.5" />{t.animation.repeatCels}
                 </button>
+                {onOpenCelColor && (
+                  <button
+                    type="button"
+                    data-testid="timeline-cel-color"
+                    disabled={!can.addCel || !current}
+                    title={t.celColor.tooltip}
+                    onClick={() => { const folderId = selection?.folderId ?? activeFolderId; if (folderId) { onOpenCelColor(folderId); } }}
+                    className={iconBtn}
+                  >
+                    <PaintBucket className="h-3.5 w-3.5" />{t.celColor.title}
+                  </button>
+                )}
                 {onOpenSpacing && (
                   <button
                     type="button"
@@ -3277,6 +3291,18 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <Repeat2 className="h-3.5 w-3.5" />{t.animation.repeatCels}
                 </button>
+                {onOpenCelColor && (
+                  <button
+                    type="button"
+                    data-testid="timeline-cel-color-phone"
+                    disabled={!can.addCel || !current}
+                    title={t.celColor.tooltip}
+                    onClick={() => { const folderId = selection?.folderId ?? activeFolderId; if (folderId) { setPhoneDrawerOpen(false); onOpenCelColor(folderId); } }}
+                    className={chip(false)}
+                  >
+                    <PaintBucket className="h-3.5 w-3.5" />{t.celColor.title}
+                  </button>
+                )}
                 {onOpenSpacing && (
                   <button
                     type="button"

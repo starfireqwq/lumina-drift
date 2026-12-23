@@ -190,6 +190,9 @@ import { mixFilterValues } from '../engine/celScope';
 import { useCelSpacing } from './workspace/useCelSpacing';
 import { spacingChart, useSpacingChart } from './workspace/spacingChartStore';
 import { SpacingPathOverlay } from './SpacingPathOverlay';
+import { useCelColor, type CelColorOps } from './workspace/useCelColor';
+import { useCelColorStore } from './workspace/celColorStore';
+import { CelColorOverlay } from './CelColorOverlay';
 import { noteRender } from './workspace/renderProbe';
 import { createWorkspaceKeyboardHandlers } from './workspace/useWorkspaceKeyboardShortcuts';
 import {
@@ -534,6 +537,7 @@ const ReferenceViewportHUD = lazy(() => import('./ReferenceViewportHUD').then((m
 const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ default: m.TransformOverlay })));
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
+const CelColorWindow = lazy(() => import('./CelColorWindow').then((m) => ({ default: m.CelColorWindow })));
 const SpacingChartWindow = lazy(() => import('./SpacingChartWindow').then((m) => ({ default: m.SpacingChartWindow })));
 const KeyframeMotionPathOverlay = lazy(() => import('./KeyframeMotionPathOverlay').then((m) => ({ default: m.KeyframeMotionPathOverlay })));
 const MeshWarpOverlay = lazy(() => import('./MeshWarpOverlay').then((m) => ({ default: m.MeshWarpOverlay })));
@@ -1209,6 +1213,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [xsheetOpen, setXsheetOpen] = useState(false);
   const spacingOpen = useSpacingChart().open !== null;
+  const celColorOpen = useCelColorStore().folderId !== null;
+  const celColorRef = useRef<CelColorOps | null>(null);
   const [storyboardDoc, setStoryboardDoc] = useState<StoryboardDocument>(() =>
     createEmptyStoryboard(24, canvas?.title || ''),
   );
@@ -2306,6 +2312,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const toolCtx: ToolContext = {
     canvas,
     celScope,
+    celColor: { isOpen: () => animTimelineOpenRef.current && Boolean(celColorRef.current?.isOpen()), fillAt: (x, y) => celColorRef.current?.fillAt(x, y) },
     layers,
     layersRef,
     activeLayer,
@@ -7889,6 +7896,37 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     tileSize: () => tileEngineRef.current?.tileSize ?? 256,
     get canManageLayer() { return canManageLayer; },
   });
+  const celColor = useCelColor({
+    canvas, layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn, celScope, canEditPixels, canAddCel, createLayerWithUndo,
+    waitForLayerModels, waitForLayerItem, onUpdateLayerProps, onSelectLayer, commitTilePatch, updateUndoRedoState,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    get canManageLayer() { return canManageLayer; },
+    get groupLayers() { return groupLayers; },
+    frameNow: () => animEngineRef.current?.getTime() ?? 0,
+    isPlaying: () => Boolean(animEngineRef.current?.getIsPlaying()),
+    show: (frame, layerId) => { animEngineRef.current?.goTo(frame); onSelectLayer?.(layerId); },
+    reveal: (x, y) => {
+      const at = viewportRef.current?.canvasToScreen(x, y), view = containerRef.current?.getBoundingClientRect();
+      if (!at || !view) return;
+      // The part of the canvas the window leaves free
+      const win = document.querySelector('[data-testid="cel-color"]')?.getBoundingClientRect();
+      const free = { left: 0, top: 0, right: view.width, bottom: view.height };
+      if (win && isPhone) free.bottom = Math.min(free.bottom, win.top - view.top);
+      else if (win && win.left < view.right && win.right > view.left) {
+        if (win.left - view.left > view.right - win.right) free.right = Math.min(free.right, win.left - view.left);
+        else free.left = Math.max(0, win.right - view.left);
+      }
+      const w = free.right - free.left, h = free.bottom - free.top, room = Math.min(w, h) * 0.15;
+      if (w < 40 || h < 40) return panNavigator(x, y);
+      if (at.x < free.left + room || at.x > free.right - room || at.y < free.top + room || at.y > free.bottom - room) {
+        viewportRef.current?.panBy(free.left + w / 2 - at.x, free.top + h / 2 - at.y);
+      }
+    },
+    screenToCanvas: (x, y) => viewportRef.current?.screenToCanvas(x, y) ?? null,
+    selectBucket: () => { setBucketMode('click'); setCurrentTool('bucket'); },
+  });
+  celColorRef.current = celColor;
   const deleteAnimationFrame = asOneStep(async () => {
     const { index, entry } = currentAnimEntry();
     const layer = entryLayer(entry?.id);
@@ -11631,6 +11669,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       </Suspense>
                     )}
 
+                    {isAnimationTimelineOpen && celColorOpen && (
+                      <WorkspaceAnimRuntimeConsumer>
+                        {({ animPlaying }) => !animPlaying && (
+                          <CelColorOverlay canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })} />
+                        )}
+                      </WorkspaceAnimRuntimeConsumer>
+                    )}
+
                     {isAnimationTimelineOpen && (spacingOpen || animEntries.some((e) => e.spacing)) && (
                       <WorkspaceAnimRuntimeConsumer>
                         {({ animFrame, animPlaying }) => !animPlaying && (
@@ -12290,6 +12336,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onUpdateLabels={setAnimationLabels}
                 onRepeatEntries={repeatAnimationEntries}
                 onOpenSpacing={(folderId, ids, currentId) => void celSpacing.open(folderId, ids, currentId)}
+                onOpenCelColor={celColor.open}
                 onRenameInOrder={renameAnimationCelsInOrder}
                 onJumpKeyframe={jumpAdjacentKeyframe}
                 onToggleShared={toggleAnimationShared}
@@ -12355,6 +12402,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 hasAudioTracks={audioLayers.length > 0}
                 onNotify={(msg) => warn(msg, 2400)}
               />
+            </Suspense>
+          )}
+          {isAnimationTimelineOpen && celColorOpen && (
+            <Suspense fallback={null}>
+              <CelColorWindow layers={layers} ops={celColor} brushColor={brushProps.color || '#000000'} />
             </Suspense>
           )}
           {isAnimationTimelineOpen && spacingOpen && (

@@ -86,6 +86,7 @@ export * from './animation/audio';
 export * from './animation/storyboard';
 export * from './animation/shots';
 export * from './animation/spacing';
+export * from './animation/celPaint';
 export * from './canvas/pages';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';

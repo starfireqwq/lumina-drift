@@ -1,0 +1,414 @@
+import { chamferDistanceTransform, clampGapPx } from './gapClosingFill';
+
+/**
+ * 跨格自動上色: a line drawing is cut into closed areas, and the areas of one frame are found again in
+ * the next one so their colours can be carried along. Pure code: runs in a worker and in tests.
+ */
+export interface LineRegion {
+  /** 1-based, the value in the label map */
+  id: number;
+  area: number;
+  cx: number;
+  cy: number;
+  /** Second moments divided by the area */
+  mxx: number;
+  myy: number;
+  mxy: number;
+  box: [number, number, number, number];
+  /** A pixel well inside: finds the area again after the drawing is read anew */
+  seed: [number, number];
+  /** Touches the edge of the picture */
+  edge: boolean;
+  /** Areas across a line: [id, length of the shared line] */
+  near: Array<[number, number]>;
+}
+
+export interface RegionMap {
+  width: number;
+  height: number;
+  regions: LineRegion[];
+  /** Small copy of the label map for comparing frames */
+  small: Uint16Array;
+  smallW: number;
+  smallH: number;
+  smallScale: number;
+}
+
+export interface SegmentOptions {
+  /** Openings in the lines up to about twice this many px are treated as closed */
+  gap: number;
+  /** How dense a pixel must be to count as line (1–255) */
+  threshold: number;
+}
+
+export const MAX_REGIONS = 1200;
+const SMALL_SIDE = 320;
+/** Weight of "none of them" next to the candidates */
+const NEW = 0.03;
+
+/** Line density per pixel. A scanned page (opaque and mostly white) counts its darkness, a line layer its opacity. */
+function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number) => number {
+  let opaque = 0, light = 0, seen = 0;
+  const step = Math.max(1, Math.floor(n / 20000));
+  for (let p = 0; p < n; p += step) {
+    const i = p * 4;
+    seen++;
+    if (px[i + 3] > 200) {
+      opaque++;
+      if (Math.min(px[i], px[i + 1], px[i + 2]) > 200) light++;
+    }
+  }
+  return opaque > seen * 0.5 && light > opaque * 0.5
+    ? (i) => (px[i + 3] * (255 - Math.min(px[i], px[i + 1], px[i + 2]))) / 255
+    : (i) => px[i + 3];
+}
+
+/** Areas smaller than this are specks between lines: they take the colour next to them */
+export const speckArea = (width: number, height: number) => Math.max(8, Math.round((width * height) / 90000));
+
+/**
+ * Cuts the drawing into closed areas. `labels` covers the area and half of the line around it, so paint
+ * reaches under the lines; 0 = deep inside a thick black part.
+ */
+export function segmentLines(
+  px: Uint8Array | Uint8ClampedArray, width: number, height: number, options: SegmentOptions,
+): { map: RegionMap; labels: Uint16Array } {
+  const n = width * height;
+  const gap = clampGapPx(options.gap);
+  const ink = inkOf(px, n);
+  const threshold = Math.max(1, Math.min(255, options.threshold));
+  const dist = new Uint16Array(n);
+  for (let p = 0; p < n; p++) dist[p] = ink(p * 4) >= threshold ? 0 : 0xffff;
+  const wall = new Uint8Array(n);
+  for (let p = 0; p < n; p++) if (!dist[p]) wall[p] = 1;
+  chamferDistanceTransform(dist, width, height);
+
+  // Areas are numbered in 32 bits first: a messy drawing can have more pieces than fit the small map
+  const wide = new Int32Array(n);
+  const queue = new Int32Array(n);
+  let count = 0;
+  const areas: number[] = [0];
+  const flood = (start: number, inside: (p: number) => boolean) => {
+    count++;
+    let head = 0, tail = 0;
+    queue[tail++] = start;
+    wide[start] = count;
+    while (head < tail) {
+      const p = queue[head++];
+      const x = p % width;
+      if (x > 0 && !wide[p - 1] && inside(p - 1)) { wide[p - 1] = count; queue[tail++] = p - 1; }
+      if (x + 1 < width && !wide[p + 1] && inside(p + 1)) { wide[p + 1] = count; queue[tail++] = p + 1; }
+      if (p >= width && !wide[p - width] && inside(p - width)) { wide[p - width] = count; queue[tail++] = p - width; }
+      if (p + width < n && !wide[p + width] && inside(p + width)) { wide[p + width] = count; queue[tail++] = p + width; }
+    }
+    areas[count] = tail;
+  };
+  /**
+   * Closing gaps also cuts a shape where it only gets narrow (the tip of a strand of hair). There the
+   * opening is about as wide as the piece itself, while a gap in a line is small next to both sides.
+   */
+  const joinTapers = () => {
+    const inner = new Uint16Array(count + 1);
+    const open = new Map<number, number>();
+    const meet = (a: number, b: number) => {
+      if (a === b || !a || !b) return;
+      const key = Math.min(a, b) * 4194304 + Math.max(a, b);
+      open.set(key, (open.get(key) ?? 0) + 1);
+    };
+    for (let y = 0, p = 0; y < height; y++) {
+      for (let x = 0; x < width; x++, p++) {
+        const id = wide[p];
+        if (!id) continue;
+        if (dist[p] > inner[id]) inner[id] = dist[p];
+        if (x + 1 < width) meet(id, wide[p + 1]);
+        if (y + 1 < height) meet(id, wide[p + width]);
+      }
+    }
+    const root = new Int32Array(count + 1).map((_, i) => i);
+    const find = (a: number): number => { while (root[a] !== a) a = root[a] = root[root[a]]; return a; };
+    for (const [key, length] of open) {
+      const a = Math.floor(key / 4194304), b = key % 4194304;
+      const across = (Math.min(inner[a], inner[b]) / 3) * 2;
+      if (length >= across * 0.6) {
+        const x = find(a), y = find(b);
+        if (x !== y) { root[y] = x; areas[x] += areas[y]; areas[y] = 0; }
+      }
+    }
+    for (let p = 0; p < n; p++) if (wide[p]) wide[p] = find(wide[p]);
+  };
+  const speck = speckArea(width, height);
+  const far = gap * 3;
+  if (gap > 0) for (let p = 0; p < n; p++) if (!wide[p] && dist[p] > far) flood(p, (q) => dist[q] > far);
+  /** Grows every area by the same speed through the pixels allowed */
+  const grow = (allowed: (p: number) => boolean, steps: number) => {
+    let head = 0, tail = 0;
+    for (let p = 0; p < n; p++) {
+      if (!wide[p]) continue;
+      const x = p % width;
+      if ((x > 0 && !wide[p - 1]) || (x + 1 < width && !wide[p + 1]) || (p >= width && !wide[p - width]) || (p + width < n && !wide[p + width])) queue[tail++] = p;
+    }
+    for (let step = 0; step < steps && head < tail; step++) {
+      const end = tail;
+      while (head < end) {
+        const p = queue[head++];
+        const x = p % width;
+        const id = wide[p];
+        if (x > 0 && !wide[p - 1] && allowed(p - 1)) { wide[p - 1] = id; areas[id]++; queue[tail++] = p - 1; }
+        if (x + 1 < width && !wide[p + 1] && allowed(p + 1)) { wide[p + 1] = id; areas[id]++; queue[tail++] = p + 1; }
+        if (p >= width && !wide[p - width] && allowed(p - width)) { wide[p - width] = id; areas[id]++; queue[tail++] = p - width; }
+        if (p + width < n && !wide[p + width] && allowed(p + width)) { wide[p + width] = id; areas[id]++; queue[tail++] = p + width; }
+      }
+    }
+  };
+  if (gap > 0) grow((p) => !wall[p], 0x7fffffff);
+  // What is thinner than the gap has no middle: such places are areas of their own
+  for (let p = 0; p < n; p++) if (!wide[p] && !wall[p]) flood(p, (q) => !wall[q]);
+  if (gap > 0) joinTapers();
+
+  // The biggest areas keep a number; specks are left to whatever grows into them
+  const order = areas.map((area, id) => [area, id]).slice(1).filter(([area]) => area >= speck).sort((a, b) => b[0] - a[0]).slice(0, MAX_REGIONS);
+  const renumber = new Int32Array(count + 1);
+  const regions: LineRegion[] = order.map(([, old], i) => {
+    renumber[old] = i + 1;
+    return { id: i + 1, area: 0, cx: 0, cy: 0, mxx: 0, myy: 0, mxy: 0, box: [width, height, 0, 0], seed: [0, 0], edge: false, near: [] };
+  });
+  const best = new Int32Array(regions.length).fill(-1);
+  for (let y = 0, p = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, p++) {
+      const id = (wide[p] = renumber[wide[p]]);
+      if (!id) continue;
+      const r = regions[id - 1];
+      r.area++;
+      r.cx += x; r.cy += y;
+      r.mxx += x * x; r.myy += y * y; r.mxy += x * y;
+      if (x < r.box[0]) r.box[0] = x;
+      if (y < r.box[1]) r.box[1] = y;
+      if (x > r.box[2]) r.box[2] = x;
+      if (y > r.box[3]) r.box[3] = y;
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) r.edge = true;
+      if (dist[p] > best[id - 1]) { best[id - 1] = dist[p]; r.seed = [x, y]; }
+    }
+  }
+  for (const r of regions) {
+    r.cx /= r.area; r.cy /= r.area;
+    r.mxx = r.mxx / r.area - r.cx * r.cx;
+    r.myy = r.myy / r.area - r.cy * r.cy;
+    r.mxy = r.mxy / r.area - r.cx * r.cy;
+  }
+  grow(() => true, Math.max(12, Math.round(Math.max(width, height) / 128)));
+
+  const labels = new Uint16Array(n);
+  for (let p = 0; p < n; p++) labels[p] = wide[p];
+  const shared = new Map<number, number>();
+  const touch = (a: number, b: number) => {
+    if (a === b || !a || !b) return;
+    const key = a < b ? a * 65536 + b : b * 65536 + a;
+    shared.set(key, (shared.get(key) ?? 0) + 1);
+  };
+  for (let y = 0, p = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, p++) {
+      if (x + 1 < width) touch(labels[p], labels[p + 1]);
+      if (y + 1 < height) touch(labels[p], labels[p + width]);
+    }
+  }
+  for (const [key, length] of shared) {
+    const a = Math.floor(key / 65536), b = key % 65536;
+    regions[a - 1].near.push([b, length]);
+    regions[b - 1].near.push([a, length]);
+  }
+
+  const smallScale = Math.min(1, SMALL_SIDE / Math.max(width, height));
+  const smallW = Math.max(1, Math.round(width * smallScale)), smallH = Math.max(1, Math.round(height * smallScale));
+  const small = new Uint16Array(smallW * smallH);
+  for (let y = 0; y < smallH; y++) {
+    const sy = Math.min(height - 1, Math.floor((y + 0.5) / smallScale)) * width;
+    for (let x = 0; x < smallW; x++) small[y * smallW + x] = labels[sy + Math.min(width - 1, Math.floor((x + 0.5) / smallScale))];
+  }
+  return { map: { width, height, regions, small, smallW, smallH, smallScale }, labels };
+}
+
+/** A palette entry's id; null = not known */
+export type RegionColor = string | number | null;
+
+export interface ColoredFrame {
+  map: RegionMap;
+  /** Per region (index = id − 1) */
+  colors: RegionColor[];
+}
+
+/** How likely each area of `to` is each area of `from`: rows of [index in from, share, how badly it fits], the rest is "something new" */
+export const matchRegions = (from: RegionMap, to: RegionMap) => matchMoved(from, to).rows;
+
+function matchMoved(from: RegionMap, to: RegionMap): { rows: Array<Array<[number, number, number]>>; swallowed: Array<[number, number]> } {
+  const S = from.regions, T = to.regions;
+  if (!S.length || !T.length) return { rows: T.map(() => []), swallowed: [] };
+  const size = Math.hypot(from.width, from.height);
+  const dx = new Float64Array(S.length), dy = new Float64Array(S.length); // where each source area has moved
+  const spread = (r: LineRegion) => Math.sqrt(Math.max(1, r.mxx + r.myy));
+  const elong = (r: LineRegion) => {
+    const d = Math.hypot(r.mxx - r.myy, 2 * r.mxy);
+    return { ratio: d / Math.max(1e-6, r.mxx + r.myy), angle: 0.5 * Math.atan2(2 * r.mxy, r.mxx - r.myy) };
+  };
+  const sSpread = S.map(spread), tSpread = T.map(spread), sShape = S.map(elong), tShape = T.map(elong);
+  // What does not depend on the movement
+  const still = T.map((t, i) => S.map((s, j) => {
+    const area = Math.abs(Math.log(t.area / s.area));
+    const wide = Math.abs(Math.log(tSpread[i] / sSpread[j]));
+    const long = Math.abs(tShape[i].ratio - sShape[j].ratio);
+    const turn = Math.abs(Math.sin(tShape[i].angle - sShape[j].angle)) * Math.min(tShape[i].ratio, sShape[j].ratio);
+    // Areas cut by the picture's edge or by another part change size freely
+    const loose = t.edge || s.edge ? 0.4 : 1;
+    // Between two drawings an area hardly grows or shrinks to a third: more likely another one
+    const jump = Math.max(0, area - 0.9) * 2;
+    return loose * (0.55 * area + 0.5 * wide + jump) + 0.5 * long + 0.5 * turn + (t.edge !== s.edge ? 0.25 : 0);
+  }));
+  const scale = to.smallScale, W = to.smallW, H = to.smallH;
+  const sCells = S.map(() => [] as number[]);
+  if (from.smallW === W && from.smallH === H) for (let p = 0; p < from.small.length; p++) if (from.small[p]) sCells[from.small[p] - 1].push(p);
+  const tCells = new Int32Array(T.length);
+  for (let p = 0; p < to.small.length; p++) if (to.small[p]) tCells[to.small[p] - 1]++;
+
+  let P: Float64Array[] = [];
+  const costs = T.map(() => new Float64Array(S.length));
+  const near = (r: LineRegion) => { const all = r.near.reduce((a, [, w]) => a + Math.sqrt(w), 0) || 1; return r.near.map(([id, w]) => [id - 1, Math.sqrt(w) / all] as const); };
+  const sNear = S.map(near), tNear = T.map(near);
+  const ROUNDS = 6;
+  for (let round = 0; round < ROUNDS; round++) {
+    const overlap = T.map(() => new Float64Array(S.length));
+    for (let j = 0; j < S.length; j++) {
+      const mx = Math.round(dx[j] * scale), my = Math.round(dy[j] * scale);
+      for (const p of sCells[j]) {
+        const x = (p % W) + mx, y = Math.floor(p / W) + my;
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const id = to.small[y * W + x];
+        if (id) overlap[id - 1][j]++;
+      }
+    }
+    const next = T.map((t, i) => {
+      const row = new Float64Array(S.length);
+      for (let j = 0; j < S.length; j++) {
+        const s = S[j];
+        const reach = sSpread[j] + tSpread[i] + size * 0.012 * (round ? 1 : 2);
+        const off = Math.hypot(t.cx - s.cx - dx[j], t.cy - s.cy - dy[j]) / reach;
+        const cells = Math.min(tCells[i], sCells[j].length);
+        const cover = cells >= 4 ? overlap[i][j] / cells : Math.max(0, 1 - off);
+        const union = cells >= 4 ? overlap[i][j] / Math.max(1, tCells[i] + sCells[j].length - overlap[i][j]) : cover;
+        let cost = still[i][j] + 1.6 * Math.min(off, 3) + 1.1 * (1 - cover) + 0.9 * (1 - union);
+        if (round) {
+          // Neighbours that found each other speak for the pair
+          let support = 0;
+          for (const [a, w] of tNear[i]) {
+            let hit = 0;
+            for (const [b] of sNear[j]) if (P[a][b] > hit) hit = P[a][b];
+            support += w * hit;
+          }
+          cost += 1.3 * (1 - support);
+        }
+        costs[i][j] = cost;
+        row[j] = Math.exp(-cost * 2.2);
+      }
+      return row;
+    });
+    // One area cannot be many: a source shared by more than fits it counts less for each of them
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < T.length; i++) {
+        let sum = NEW; // something new
+        for (const v of next[i]) sum += v;
+        for (let j = 0; j < S.length; j++) next[i][j] /= sum;
+      }
+      if (pass === 2) break;
+      for (let j = 0; j < S.length; j++) {
+        let load = 0;
+        for (let i = 0; i < T.length; i++) load += next[i][j] * Math.min(1, (T[i].area / S[j].area) * 1.2);
+        if (load > 1) for (let i = 0; i < T.length; i++) next[i][j] /= load;
+      }
+    }
+    P = next;
+    // The movement of each source area: its own match, steadied by its neighbours
+    const ownX = new Float64Array(S.length), ownY = new Float64Array(S.length), sure = new Float64Array(S.length);
+    for (let j = 0; j < S.length; j++) {
+      let w = 0, x = 0, y = 0;
+      for (let i = 0; i < T.length; i++) {
+        const p = P[i][j];
+        if (p < 0.15) continue;
+        const v = p * p * Math.min(1, T[i].area / S[j].area);
+        w += v; x += v * (T[i].cx - S[j].cx); y += v * (T[i].cy - S[j].cy);
+      }
+      if (w > 0) { ownX[j] = x / w; ownY[j] = y / w; sure[j] = Math.min(1, w) * (S[j].edge ? 0.15 : 1); }
+    }
+    for (let j = 0; j < S.length; j++) {
+      let w = sure[j] * 1.5 + 1e-3, x = ownX[j] * sure[j] * 1.5, y = ownY[j] * sure[j] * 1.5;
+      for (const [k, share] of sNear[j]) { const v = share * sure[k]; w += v; x += v * ownX[k]; y += v * ownY[k]; }
+      dx[j] = x / w; dy[j] = y / w;
+    }
+  }
+  const rows = P.map((row, i) => [...row].map((v, j) => [j, v, costs[i][j]] as [number, number, number]).filter(([, v]) => v > 0.02).sort((a, b) => b[1] - a[1]));
+  // Areas that are nowhere any more while another one has grown over their place: their outline may be open
+  const small = smallArea(from.width, from.height) * 4;
+  const swallowed: Array<[number, number]> = [];
+  S.forEach((s, j) => {
+    if (s.area < small || sCells[j].length < 8 || P.some((row) => row[j] > 0.2)) return;
+    const mx = Math.round(dx[j] * scale), my = Math.round(dy[j] * scale), over = new Map<number, number>();
+    for (const p of sCells[j]) {
+      const x = (p % W) + mx, y = Math.floor(p / W) + my;
+      const id = x < 0 || y < 0 || x >= W || y >= H ? 0 : to.small[y * W + x];
+      if (id) over.set(id - 1, (over.get(id - 1) ?? 0) + 1);
+    }
+    const [i, cells] = [...over].sort((a, b) => b[1] - a[1])[0] ?? [-1, 0];
+    const was = i >= 0 && rows[i][0] ? S[rows[i][0][0]].area : Infinity;
+    if (cells >= sCells[j].length * 0.8 && T[i].area - was >= s.area * 0.6) swallowed.push([j, i]);
+  });
+  return { rows, swallowed };
+}
+
+export interface ColorGuess {
+  color: RegionColor;
+  /** 0–1: how clearly this colour wins */
+  sure: number;
+}
+
+/**
+ * Colours for `to` from frames already coloured, nearest first. The first frame that is clear about an
+ * area decides; the others only help where it is not (hidden for a moment, or not coloured there).
+ */
+export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): ColorGuess[] {
+  const out: ColorGuess[] = to.regions.map(() => ({ color: null, sure: 0 }));
+  /** Per colour: the chance that every frame so far is wrong about it */
+  const doubt = to.regions.map(() => new Map<string | number, number>());
+  const leaks: Array<[number, RegionColor]> = [];
+  for (const [k, ref] of refs.entries()) {
+    if (out.every(({ sure }) => sure >= CLEAR)) break;
+    const trust = AGE ** k;
+    const { rows, swallowed } = matchMoved(ref.map, to);
+    if (!k) for (const [j, i] of swallowed) if (ref.colors[j]) leaks.push([i, ref.colors[j]]);
+    rows.forEach((row, i) => {
+      if (out[i].sure >= CLEAR) return;
+      const says = new Map<string | number, number>();
+      for (const [j, share, cost] of row) {
+        const color = ref.colors[j];
+        if (color === null) continue; // a frame that does not know this area itself has no say about it
+        says.set(color, (says.get(color) ?? 0) + (share * trust) / (1 + Math.exp((cost - FIT) * STEEP)));
+      }
+      for (const [color, v] of says) doubt[i].set(color, (doubt[i].get(color) ?? 1) * (1 - Math.min(0.99, v)));
+      const list = [...doubt[i]].map(([color, d]) => [color, 1 - d] as const).sort((x, y) => y[1] - x[1]);
+      if (list.length) out[i] = { color: list[0][0], sure: list[0][1] - (list[1]?.[1] ?? 0) };
+    });
+  }
+  // Something with another colour has run into this area: ask, the line art probably has a gap there
+  for (const [i, color] of leaks) if (out[i].color !== color) out[i] = { ...out[i], sure: Math.min(out[i].sure, SURE_ENOUGH - 0.01) };
+  return out;
+}
+/** Certain enough that older frames are not asked */
+const CLEAR = 0.93;
+/** A fit this bad counts half; most right pairs are under 2, most wrong ones over 3 */
+const FIT = 2.2, STEEP = 2.5;
+/** Each older frame counts a little less */
+const AGE = 0.9;
+
+/** Below this an area is not filled but shown for the painter to decide */
+export const SURE_ENOUGH = 0.55;
+
+/** Areas up to this size are not worth a question: unsure ones take the likeliest colour, or the one around them */
+export const smallArea = (width: number, height: number) => Math.round((width * height) / 18000);
+/** Earlier frames to compare with, nearest first; the first frame of the run is always among them */
+export const REFERENCE_STEPS = [1, 2, 4] as const;

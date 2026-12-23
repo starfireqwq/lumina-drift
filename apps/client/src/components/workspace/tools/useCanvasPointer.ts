@@ -179,7 +179,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     maxPointers: number;
     hasMoved: boolean;
     toolStarted: boolean;
-    pendingBucketTarget: LayerModel | null;
+    pendingBucketTarget: LayerModel | 'celColor' | null;
     rapidTriggered: boolean;
     swipeTriggered: boolean;
     quickPinchTriggered: boolean;
@@ -585,6 +585,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     }
     // Object select, ruler tool, or active 3D surface painting interacts with overlays directly (never paints 2D pixels)
     if (currentTool === 'object_select' || currentTool === 'ruler' || (scene3dStore.getSurfacePaintActive() && scene3dStore.get().overlay.visible)) return;
+    if (currentTool === 'bucket' && ctx.celColor?.isOpen()) {
+      if (e.pointerType !== 'touch') ctx.celColor.fillAt(e.clientX, e.clientY);
+      else if (touchSessionRef.current && activePointersRef.current.size === 1) touchSessionRef.current.pendingBucketTarget = 'celColor';
+      return;
+    }
     // Check & Auto-select Active Layer (Always allow seamless painting on reconnect)
     const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'object_select', 'ruler'].includes(currentTool);
     let targetLayer = activeLayer;
@@ -1140,7 +1145,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         const session = touchSessionRef.current;
         const duration = Date.now() - session.startTime;
         if (!cancelled && !session.hasMoved && duration < 400 && session.pendingBucketTarget) {
-          fill.handleBucketFill(session.startPos.x, session.startPos.y, session.pendingBucketTarget);
+          if (session.pendingBucketTarget === 'celColor') ctx.celColor?.fillAt(session.startPos.x, session.startPos.y);
+          else fill.handleBucketFill(session.startPos.x, session.startPos.y, session.pendingBucketTarget);
         }
         touchSessionRef.current = null;
         if (!session.toolStarted && !isPanningRef.current) return;

@@ -113,6 +113,9 @@
 - 畫布上的藍線標出每張中割該到的位置，兩端和中間都能拖成弧線；律表也會寫出百分比。
 - **多格一起修改**：在時間軸選兩格以上，變形、濾鏡、清線、換色、填色和清除選區都會套用到每一格，只算一步復原，中途取消會全部還原。
 - 開「漸變」可以讓第一格和最後一格不同，中間自動分配。鎖定的格會略過並列出，重複使用的格只改一次，也能分開處理。
+- **跨格自動上色**：先替一格上色，後面的格會對照線稿自動上色，沒把握的區塊用斜線標出來，可以一個個跳過去確認。
+- 附角色色盤，換一個顏色，整段動畫一起換。顏色放在線稿下方的獨立圖層，你確認過的地方不會被改掉。
+- 修正重做「一次新增好幾個資料夾或圖層」的步驟後，圖層可能跑出資料夾或順序不對的問題。
 - 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
 - 修正一步改到約 50 格以上時，復原會中途停下的問題。
@@ -228,6 +231,9 @@
 - 画布上的蓝线标出每张中割该到的位置，两端和中间都能拖成弧线；律表也会写出百分比。
 - **多格一起修改**：在时间轴选两格以上，变形、滤镜、清线、换色、填色和清除选区都会应用到每一格，只算一步撤销，中途取消会全部还原。
 - 开“渐变”可以让第一格和最后一格不同，中间自动分配。锁定的格会跳过并列出，重复使用的格只改一次，也能分开处理。
+- **跨格自动上色**：先给一格上色，后面的格会对照线稿自动上色，没把握的区块用斜线标出来，可以一个个跳过去确认。
+- 附角色色盘，换一个颜色，整段动画一起换。颜色放在线稿下方的独立图层，你确认过的地方不会被改掉。
+- 修正重做“一次新建好几个文件夹或图层”的步骤后，图层可能跑出文件夹或顺序不对的问题。
 - 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
 - 修正一步改到约 50 格以上时，撤销会中途停下的问题。
@@ -343,6 +349,9 @@
 - A blue line on the canvas shows where each in-between belongs, and you can bend it into an arc. The X-sheet shows the percentages.
 - **Edit several frames together**: select two or more frames on the timeline, and transforms, filters, line cleanup, recoloring, fills and clearing a selection apply to all of them. It's one undo step, and cancelling puts everything back.
 - Turn on Gradual to set the first and last frame differently, with the ones between spread out. Locked frames are skipped and listed. Reused frames change once, or you can separate them.
+- **Color across frames**: color one frame, and the frames after it are colored by comparing the line art. Areas it isn't sure about are striped, and you can jump from one to the next to check them.
+- It comes with a character palette: change a color there and it changes in the whole animation. The colors sit on their own layer under the line art, and areas you confirmed are never overwritten.
+- Fixed layers ending up outside their folder or in the wrong order after redoing a step that had made several folders or layers.
 - Fixed: in a direct room, an animation folder you made did not appear on your timeline.
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
 - Fixed undo stopping partway when one step changed more than about 50 frames.
@@ -458,6 +467,9 @@
 - キャンバスの青い線が中割りの位置を示します。両端と中央を動かして弧にもできます。タイムシートにも割合が表示されます。
 - **複数コマをまとめて編集**：タイムラインで2コマ以上を選ぶと、変形、フィルター、線の整理、色の変更、塗りつぶし、選択範囲の消去がすべてのコマに適用されます。取り消しは1回で済み、途中でキャンセルするとすべて元に戻ります。
 - 「段階変化」をオンにすると、最初と最後のコマを別の設定にし、間を自動で割り振れます。ロック中のコマはスキップして一覧に表示し、同じ絵を使うコマは1回だけ変更します。別々にすることもできます。
+- **コマ間の自動彩色**：1コマを塗ると、以降のコマを線画と照らし合わせて自動で塗ります。自信のない部分は斜線で示し、順番に移動して確認できます。
+- キャラクターパレット付きで、色を1つ変えるとアニメーション全体の色が変わります。色は線画の下の専用レイヤーに入り、確認済みの部分は上書きしません。
+- 複数のフォルダーやレイヤーを一度に作った操作をやり直すと、レイヤーがフォルダーの外に出たり順番が変わったりする問題を修正しました。
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
 - 1回の操作で約50コマ以上を変更したとき、取り消しが途中で止まる問題を修正しました。

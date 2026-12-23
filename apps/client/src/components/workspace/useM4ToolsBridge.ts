@@ -116,7 +116,7 @@ export function fullRgbaToTiles(
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /** Only the tiles that differ from `before` (blank where paint went away), giving the screen a turn between them */
-async function changedTiles(rgba: Uint8Array, canvasWidth: number, canvasHeight: number, tileSize: number, before: readonly TileData[]) {
+export async function changedTiles(rgba: Uint8Array, canvasWidth: number, canvasHeight: number, tileSize: number, before: readonly TileData[]) {
   const had = new Map(before.map((tile) => [`${tile.col},${tile.row}`, tile]));
   const tiles: TileData[] = [];
   let turn = performance.now();

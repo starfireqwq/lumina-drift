@@ -135,6 +135,7 @@ import type { AdjustmentKey } from '../adjustment/adjustment-keys';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
 import type { LiveLayerMeta } from '../live/live-layer';
 import type { CelSpacing } from '../animation/spacing';
+import type { CelPaintMeta, PaintSwatch } from '../animation/celPaint';
 
 export type CelMark = 'key' | 'inbetween';
 
@@ -155,7 +156,7 @@ export interface LayerMeta {
    * shared: other painters can see the track. Adding cels requires the owner's approval.
    */
   /** length: timeline length in frames set by the painter (none = up to the end of the longest track) */
-  animation?: { fps: number; shared?: boolean; length?: number; labels?: TimelineLabel[]; storyboard?: StoryboardDocument };
+  animation?: { fps: number; shared?: boolean; length?: number; labels?: TimelineLabel[]; storyboard?: StoryboardDocument; palette?: PaintSwatch[] };
   /**
    * On a cel (a child of an animation folder): how many timeline frames it stays on screen, and
    * ref = the cel it shows instead of itself (reusing one drawing; such entries are empty groups).
@@ -173,6 +174,8 @@ export interface LayerMeta {
     /** On a key drawing: how the in-betweens up to the next key are spaced (animation/spacing.ts) */
     spacing?: CelSpacing;
   };
+  /** On the colour layer of a cel: what 跨格自動上色 filled (animation/celPaint.ts); the palette is on the animation folder */
+  celPaint?: CelPaintMeta;
   /** Non-destructive keyframe transform track (supports interpolation & joint pivot) */
   keyframes?: TransformKeyframe[];
   /** On a group: 2D camera framing box whose motion is driven by `keyframes` */
