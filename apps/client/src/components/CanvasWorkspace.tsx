@@ -6410,7 +6410,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (plan.kind !== 'flatten' || plan.sources.length + 1 !== ids.length) throw new AutoActionStepError('not_editable');
           anchor = plan.anchorId;
         }
-        const created = await recreateLayer(op.layerCreated.model, op.afterTiles, undefined, anchor, op.vectorAddedStrokes);
+        // Made right under a layer: there again, once that one is back in its folder
+        const { under, model } = op.layerCreated;
+        const above = under ? layersRef.current.find((l) => l.id === under) : undefined;
+        if (above && model.parentId && above.parentId !== model.parentId && canManageLayer(above) && layersRef.current.some((l) => l.id === model.parentId)) {
+          await sendLayerProps?.(above.id, { parentId: model.parentId });
+          await waitForLayerState(() => layersRef.current.find((l) => l.id === above.id)?.parentId === model.parentId);
+        }
+        const created = await recreateLayer(model, op.afterTiles, undefined, anchor, op.vectorAddedStrokes, above && !isMerge ? { under: above.id } : undefined);
         if (created) {
           undoneLayerIdsRef.current.delete(oldId);
           onSelectLayer?.(created.id);
@@ -6483,9 +6490,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     };
 
+    // The order of the whole step is kept in one op: layers the step makes later have to be there first.
+    // A folder that goes in the same step still needs its layers moved out before it does.
+    const lastMade = ops.reduce((last, op, i) => (op.layerCreated ? i : last), -1);
+    const orderLater = ops.filter((op, i) => op.layoutAfter && i < lastMade);
+    const orderNow = ops.some((op) => op.layerRemoved);
     for (const [index, op] of ops.entries()) {
       try {
-        await redoSingleOp(op);
+        if (orderNow || !orderLater.includes(op)) await redoSingleOp(op);
+        if (index === lastMade) for (const order of orderLater) await redoSingleOp(order);
         // A step over many layers: let the page take part now and then
         if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       } catch (error) {
@@ -6531,9 +6544,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   /** 新增圖層／圖層組 (buttons, shortcuts, 群組): Ctrl+Z takes it away again, redo brings it back */
   const recordLayerCreation = (created: LayerModel, afterTiles: TileData[] = [], opts?: {
-    groupId?: string; desc?: string; strokes?: VectorStroke[]; mergeSelection?: boolean;
+    groupId?: string; desc?: string; strokes?: VectorStroke[]; mergeSelection?: boolean; under?: string;
   }) => {
-    const layerCreated: MergeLayerCreation = { model: created, ...(opts?.mergeSelection && { mergeSelection: true }) };
+    const layerCreated: MergeLayerCreation = { model: created, ...(opts?.under && { under: opts.under }), ...(opts?.mergeSelection && { mergeSelection: true }) };
     scopedUndoRef.current.push({
       opId: `op_new_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       userId: userRef.current?.id || user?.id || 'guest',
@@ -6553,7 +6566,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const createLayerWithUndo = async (...args: Parameters<NonNullable<typeof onCreateLayer>>): Promise<LayerModel | null> => {
     const created = await onCreateLayer?.(...args);
     if (!created) return null;
-    recordLayerCreation(created);
+    recordLayerCreation(created, [], { under: args[5]?.belowLayerId });
     return created;
   };
 

@@ -95,6 +95,21 @@ test('an action over several layers is one step, also what it sends afterwards',
   assert.deepEqual(move.layoutAfter!.map((l) => [l.id, l.parentId]), [['b', 'g'], ['a', 'g'], ['g', null]]);
 });
 
+test('layers made one after another in a step are all in its order', async () => {
+  const { undo, history, state, set } = setup([layer('a'), layer('b', { sortOrder: 20 })]);
+  history.beginGesture('pointer');
+  await history.asOneStep(async () => {
+    for (const [id, sortOrder, group] of [['a', 15, 'ga'], ['b', 25, 'gb']] as const) {
+      const g = layer(group, { sortOrder, layerType: 'group' });
+      history.recordCreated(g);
+      state.layers = [...state.layers, g];
+      set(id, { parentId: group });
+    }
+  });
+  const move = undo.latestStep().ops.find((op) => op.layoutAfter)!;
+  assert.deepEqual(move.layoutAfter!.map((l) => [l.id, l.parentId]), [['a', 'ga'], ['ga', null], ['b', 'gb'], ['gb', null]]);
+});
+
 test('an order that leaves layers out keeps them above their neighbour', () => {
   const layout = ['a', 'b', 'c'].map((id) => ({ id, parentId: null }));
   assert.deepEqual(reorderedLayout(layout, ['c', 'a']).map((l) => l.id), ['c', 'a', 'b']);

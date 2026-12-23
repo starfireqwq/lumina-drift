@@ -202,7 +202,7 @@ export class LayerEditHistory {
     const step = this.step('layout');
     const open = step.ops.find((op) => op.layoutAfter);
     // The layers on screen lag behind: a second change in the step builds on the first
-    const before = open?.layoutAfter ?? this.liveLayout();
+    const before = open?.layoutAfter ? withNewLayers(open.layoutAfter, this.liveLayout()) : this.liveLayout();
     const after = change(before);
     if (after.length === before.length && after.every((l, i) => l.id === before[i].id && l.parentId === before[i].parentId)) return;
     if (open) { open.layoutAfter = after; this.deps.undo().touch(open); }
@@ -242,6 +242,17 @@ export class LayerEditHistory {
       beforeTiles: [], afterTiles: [], timestamp: this.now(), ...op,
     });
   }
+}
+
+/** `layout` with the layers of `now` it does not know (made later in the same step), each above the layer it is above now */
+function withNewLayers(layout: LayerLayout, now: LayerLayout): LayerLayout {
+  const known = new Set(layout.map((l) => l.id));
+  if (now.every((l) => known.has(l.id))) return layout;
+  const out = [...layout];
+  now.forEach((l, i) => {
+    if (!known.has(l.id)) out.splice(i ? out.findIndex((x) => x.id === now[i - 1].id) + 1 : 0, 0, l);
+  });
+  return out;
 }
 
 /** `over` wins */
