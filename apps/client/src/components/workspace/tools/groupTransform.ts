@@ -138,8 +138,10 @@ export function groupTransformPreview(
 }
 
 /** Keeps whole-layer affine edits aligned with the vector engine's editable paths. */
-export function transformGroupVectorStroke(stroke: VectorStroke, from: TransformBox, to: TransformBox): VectorStroke {
-  const m = transformBoxAffine(from, to);
+export const transformGroupVectorStroke = (stroke: VectorStroke, from: TransformBox, to: TransformBox): VectorStroke =>
+  mapVectorStroke(stroke, transformBoxAffine(from, to));
+
+export function mapVectorStroke(stroke: VectorStroke, m: ReturnType<typeof transformBoxAffine>): VectorStroke {
   const widthScale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
   const transform = (x: number, y: number) => applyAffine2D(m, { x, y });
   const anchors = stroke.anchors.map((anchor) => {

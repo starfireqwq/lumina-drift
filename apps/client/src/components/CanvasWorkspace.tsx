@@ -183,6 +183,10 @@ import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
 import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
+import { useCelScope } from './workspace/useCelScope';
+import { celScopeStore } from './workspace/celScopeStore';
+import { CelScopeBar } from './CelScopeBar';
+import { mixFilterValues } from '../engine/celScope';
 import { useCelSpacing } from './workspace/useCelSpacing';
 import { spacingChart, useSpacingChart } from './workspace/spacingChartStore';
 import { SpacingPathOverlay } from './SpacingPathOverlay';
@@ -1125,6 +1129,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const lightViewFor = (ls: LayerModel[], time: number) => {
     const state = lightTableRef.current;
     const folderId = animFolderIdRef.current;
+    const { ghosts } = celScopeStore.get();
+    if (ghosts?.size) {
+      const onion = animEngineRef.current?.getOnionSkinConfig();
+      const colour = (hex: string | undefined, fallback: number) => parseInt((hex ?? '').replace('#', ''), 16) || fallback;
+      const before = colour(onion?.prevColor, 0xef4444), after = colour(onion?.nextColor, 0x22c55e);
+      return {
+        opacity: 0.5, ids: new Set(ghosts.keys()),
+        items: new Map<string, LightTableDisplayItem>([...ghosts].map(([id, side]) => [id, { opacity: 1, tint: side === 'before' ? before : after }])),
+      };
+    }
     if (!state.enabled || !folderId) return null;
     const entries = celEntriesOf(ls, folderId);
     const ids = lightIdsFor(state, folderId, celLayerOf(entries[entryIndexAt(entries, time)]));
@@ -2278,8 +2292,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   useEffect(() => () => setLayer3DGate(() => true, () => {}), []);
 
   // Canvas tools (components/workspace/tools) share the engines and the commit plumbing through this
+  const celScope = useCelScope({
+    layersRef, activeLayerRef, scopedUndoRef, canEditPixels, updateUndoRedoState, warn, t,
+    isTimelineReady: () => animTimelineOpenRef.current && !animEngineRef.current?.getIsPlaying(),
+    frameNow: () => animEngineRef.current?.getTime() ?? 0,
+    show: (frame, layerId) => {
+      animEngineRef.current?.goTo(frame);
+      layerManagerRef.current?.syncLayers(displayLayersFor(layersRef.current));
+      onSelectLayer?.(layerId);
+    },
+    undoNow: (groupId) => undoNow(groupId),
+  });
   const toolCtx: ToolContext = {
     canvas,
+    celScope,
     layers,
     layersRef,
     activeLayer,
@@ -4839,6 +4865,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     canCreateNewLayer: canCreateFilterLayer,
     includeBackground: filterIncludeBg,
     targetLayerCount: currentFilterTargets.length,
+    celCount: selectedLayerIds.size < 2 ? new Set(celScope.resolve(activeLayer?.id)?.targets.map((target) => target.celId)).size : 0,
     targetKey: currentFilterTargets.map((entry) => entry.model.id).join(','),
     memoryPlan: filterMemoryPlan,
     onToggleNewLayer: handleToggleFilterNewLayer,
@@ -5104,6 +5131,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     try {
       const lm = layerManagerRef.current;
       if (!lm) return false;
+      const cels = !previewOnly && !toNewLayer && selectedLayerIdsRef.current.size < 2 ? celScope.resolve(activeLayerRef.current?.id) : null;
+      if (cels) {
+        clearFilterPreview();
+        const last = filter.last;
+        const steps = new Map((defForTargets?.params ?? []).map((param) => [param.key, 'step' in param ? param.step ?? 1 : undefined]));
+        const { ok } = await celScope.run(cels, async (target) => {
+          const model = layersRef.current.find((entry) => entry.id === target.layerId);
+          if (!model) throw new Error('layer is gone');
+          if (defForTargets && !filterFitsLayer(defForTargets, model.layerType)) return 'noMatch';
+          const result = await applyFilterToLayer(target.layerId, last
+            ? { id: filter.id, values: mixFilterValues(filter.values, last, target.t, (key) => steps.get(key)) } : filter);
+          if (result === 'ok') return 'done';
+          if (result === 'unchanged') return 'same';
+          if (result === 'not_editable') return 'notYours';
+          throw new Error(result);
+        });
+        return ok;
+      }
       if (!previewOnly && targets.length > 1) {
         const reuseMap = takeFilterResults(targets, filter);
         clearFilterPreview();
@@ -7933,7 +7978,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const lm = layerManagerRef.current;
     if (lm && animationEngine) lm.syncLayers(displayLayersFor(layersRef.current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lightTable, animationEngine]);
+  }, [lightTable, animationEngine, celScope.store.ghosts]);
   // Toggle Pegs: every offset paused or back (the values stay)
   animProKeysRef.current.togglePegs = () => {
     if (!pegCount(lightTableRef.current)) {
@@ -9033,6 +9078,38 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     return out;
   }, [layers]);
+
+  // 多格一起修改: what the bar on the canvas says
+  const pickedCels = celScope.store.picked;
+  const celScopeNow = useMemo(() => (pickedCels && isAnimationTimelineOpen ? celScope.inspect(activeLayer?.id) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pickedCels, isAnimationTimelineOpen, layers, activeLayer?.id]);
+  const celScopeShown = Boolean(pickedCels && isAnimationTimelineOpen && !canvasFullscreen && !cameraPreviewActive && activeLayer
+    && celOfLayer(layers, activeLayer.id)?.folderId === pickedCels.folderId);
+  /** 分開處理: repeats of a drawing become drawings of their own, in the same places */
+  const splitCelRepeats = asOneStep(async (entryIds: string[]) => {
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    const made = new Map<string, string>();
+    const active = activeLayerRef.current?.id;
+    for (const entryId of entryIds) {
+      const entry = layersRef.current.find((l) => l.id === entryId);
+      const source = entry?.meta?.cel?.ref;
+      if (!entry || !source || !entry.parentId || !canManageLayer(entry)) continue;
+      const clip = await snapshotCopiedLayers([source]);
+      if (!clip) continue;
+      const { ref: _ref, ...cel } = entry.meta!.cel!;
+      clip.items = clip.items.map((copied) => ({ ...copied, model: { ...copied.model, meta: { ...copied.model.meta, cel } } }));
+      const created = await pasteCopiedLayers(clip, undefined, { above: entryId, parentId: entry.parentId });
+      if (!created) continue;
+      await waitForLayerModels([created]);
+      // Before the repeat goes: the timeline drops entries that no longer exist from the pick
+      celScopeStore.replace(new Map([[entryId, created]]));
+      if (await deleteLayerWithUndo(entryId)) made.set(entryId, created);
+    }
+    if (!made.size) return;
+    if (active) onSelectLayer?.(active);
+    warn(t.celScope.splitDone.replace('{count}', String(made.size)), 2500);
+  });
 
   const {
     snapshotCopiedLayers,
@@ -11926,6 +12003,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 <span>{t.touchGestures.exitFullscreen}</span>
               </button>
             )}
+            {celScopeShown && (
+              <CelScopeBar scope={celScopeNow} canRamp={(isTransformActive && distortMode === 'transform') || Boolean(filterMenuOpen && layerFilterId && !filterApplyNewLayer)}
+                belowBar={isTransformActive || (hasSelectionState && (chrome.showLegacyTouchChrome || chrome.showTabletMinimalChrome))}
+                onSplitRepeats={(ids) => void splitCelRepeats(ids)} />
+            )}
             {chrome.showLegacyTouchChrome && (
               <>
                 {hasSelectionState && !isTransformActive && !simpleModeActive && (
@@ -12768,7 +12850,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onReadThumbnail={filterCallbacks.readThumbnail} onStartPoint={filterCallbacks.startPoint}
           onChoose={chooseFilter} onBack={() => chooseFilter(null)} onClose={closeFilters}
           onPreview={filterCallbacks.parameters} onPreviewJob={filterCallbacks.libraryPreview}
-          onApply={(values) => layerFilterId ? runLayerFilter({ id: layerFilterId, values }, false) : Promise.resolve(false)}
+          onApply={(values, last) => layerFilterId ? runLayerFilter({ id: layerFilterId, values, ...(last ? { last } : null) }, false) : Promise.resolve(false)}
           onApplyJob={(job) => runLayerFilter(job, false)} /></Suspense>
       </OverlayPresence>, toolDockHosts.filters)}
       {adjustmentEditor?.targetWindow

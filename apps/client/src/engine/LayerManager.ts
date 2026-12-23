@@ -829,8 +829,8 @@ export class LayerManager {
       if (rt && !rt.isIdentity) {
         item.display.setFromMatrix(new Matrix(rt.a, rt.b, rt.c, rt.d, rt.tx, rt.ty));
         item.hasAnimatedTransform = true;
-      } else if (this.transformPreview?.ids.has(model.id)) {
-        item.display.setFromMatrix(this.transformPreview.matrix);
+      } else if (this.transformPreview?.has(model.id)) {
+        item.display.setFromMatrix(this.transformPreview.get(model.id)!);
       } else if (item.hasAnimatedTransform) {
         item.display.position.set(0, 0);
         item.display.scale.set(1, 1);
@@ -5202,7 +5202,7 @@ export class LayerManager {
   private filterOverlayLayerId?: string;
 
   /** Layers drawn moved in place while a free transform is open (see setTransformPreview) */
-  private transformPreview: { ids: Set<string>; matrix: Matrix } | null = null;
+  private transformPreview: ReadonlyMap<string, Matrix> | null = null;
 
   /** Whether these layers can be previewed by moving their displays (no animated transform, not adjustments) */
   public canPreviewTransformInPlace(ids: readonly string[]): boolean {
@@ -5213,14 +5213,14 @@ export class LayerManager {
   }
 
   /**
-   * Free-transform preview: the layers are drawn through `matrix` where they are in the stack, so
+   * Free-transform preview: each layer is drawn through its matrix where it is in the stack, so
    * stacking, clipping, masks and blending show as they will after the transform. Their pixels are
    * untouched; null puts them back.
    */
-  public setTransformPreview(ids: readonly string[] | null, matrix?: Matrix | null) {
+  public setTransformPreview(places: ReadonlyMap<string, Matrix> | null) {
     if (this.destroyed) return;
-    const next = new Set(ids && matrix ? ids : []);
-    for (const id of this.transformPreview?.ids ?? []) {
+    const next = new Map([...(places ?? [])].map(([id, matrix]) => [id, matrix.clone()]));
+    for (const id of this.transformPreview?.keys() ?? []) {
       const item = this.layersMap.get(id);
       if (!item || next.has(id) || item.hasAnimatedTransform) continue;
       item.display.position.set(0, 0);
@@ -5229,11 +5229,11 @@ export class LayerManager {
       item.display.skew.set(0, 0);
       item.stackRevision++;
     }
-    this.transformPreview = next.size && matrix ? { ids: next, matrix: matrix.clone() } : null;
-    for (const id of next) {
+    this.transformPreview = next.size ? next : null;
+    for (const [id, matrix] of next) {
       const item = this.layersMap.get(id);
       if (!item || item.hasAnimatedTransform) continue;
-      item.display.setFromMatrix(matrix!);
+      item.display.setFromMatrix(matrix);
       item.stackRevision++;
     }
     this.deactivateStackCache();

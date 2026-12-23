@@ -9,6 +9,7 @@ import type { SelectionEngine } from '../../../engine/SelectionEngine';
 import type { VectorEngine } from '../../../engine/VectorEngine';
 import type { StrokePipeline } from '../../../engine/StrokePipeline';
 import type { ScopedUndoManager } from '../../../engine/ScopedUndoManager';
+import type { CelScopeOps } from '../useCelScope';
 
 export type Point = { x: number; y: number };
 export type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
@@ -65,6 +66,8 @@ export interface ToolContext {
    * pixels move), 'rejected' = not allowed (a message was shown), null = not a live layer.
    */
   liveTransform?: (layerId: string, step: LiveTransformStep) => 'handled' | 'rejected' | null;
+  /** 多格一起修改: the cels picked on the timeline that an edit on the active layer also changes */
+  celScope?: CelScopeOps;
   /** Short notice over the canvas (permission problems, results) */
   warn: (message: string, ms?: number) => void;
   selectTool: (tool: ToolType) => void;

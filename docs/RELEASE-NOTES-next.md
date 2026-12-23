@@ -111,7 +111,11 @@
 - **間距表**：選兩張原畫，決定中間要幾張、各靠近哪一張。有等距、慢出、慢進、慢出慢進，也能自己拖刻度，按「套用」就加好空白的中割。
 - 重新套用時，畫過的格、寫了備註的格和別人的格都會留著，只補上或拿掉空的格。
 - 畫布上的藍線標出每張中割該到的位置，兩端和中間都能拖成弧線；律表也會寫出百分比。
+- **多格一起修改**：在時間軸選兩格以上，變形、濾鏡、清線、換色、填色和清除選區都會套用到每一格，只算一步復原，中途取消會全部還原。
+- 開「漸變」可以讓第一格和最後一格不同，中間自動分配。鎖定的格會略過並列出，重複使用的格只改一次，也能分開處理。
 - 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
+- 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
+- 修正一步改到約 50 格以上時，復原會中途停下的問題。
 
 ## 简体中文
 
@@ -222,7 +226,11 @@
 - **间距表**：选两张原画，决定中间要几张、各靠近哪一张。有等距、慢出、慢进、慢出慢进，也能自己拖刻度，按“应用”就加好空白的中割。
 - 重新应用时，画过的格、写了备注的格和别人的格都会留着，只补上或拿掉空的格。
 - 画布上的蓝线标出每张中割该到的位置，两端和中间都能拖成弧线；律表也会写出百分比。
+- **多格一起修改**：在时间轴选两格以上，变形、滤镜、清线、换色、填色和清除选区都会应用到每一格，只算一步撤销，中途取消会全部还原。
+- 开“渐变”可以让第一格和最后一格不同，中间自动分配。锁定的格会跳过并列出，重复使用的格只改一次，也能分开处理。
 - 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
+- 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
+- 修正一步改到约 50 格以上时，撤销会中途停下的问题。
 
 ## English
 
@@ -333,7 +341,11 @@
 - **Spacing chart**: pick two key drawings, then set how many in-betweens go between them and how close each is to either key. Choose even, slow out, slow in or both, or drag the marks yourself. Apply adds the empty in-betweens.
 - Applying again keeps every cel that has a drawing or a note, and every cel someone else made. Only empty ones are added or removed.
 - A blue line on the canvas shows where each in-between belongs, and you can bend it into an arc. The X-sheet shows the percentages.
+- **Edit several frames together**: select two or more frames on the timeline, and transforms, filters, line cleanup, recoloring, fills and clearing a selection apply to all of them. It's one undo step, and cancelling puts everything back.
+- Turn on Gradual to set the first and last frame differently, with the ones between spread out. Locked frames are skipped and listed. Reused frames change once, or you can separate them.
 - Fixed: in a direct room, an animation folder you made did not appear on your timeline.
+- Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
+- Fixed undo stopping partway when one step changed more than about 50 frames.
 
 ## 日本語
 
@@ -444,4 +456,8 @@
 - **ツメ指示**：原画を2枚選び、あいだに入れる枚数と、それぞれをどちらに寄せるかを決めます。均等・先ツメ・後ツメ・両ツメのほか、目盛りを自分で動かせます。「適用」で空の中割りが入ります。
 - もう一度適用しても、描いた絵、メモのある絵、ほかの人の絵は残ります。増減するのは空の絵だけです。
 - キャンバスの青い線が中割りの位置を示します。両端と中央を動かして弧にもできます。タイムシートにも割合が表示されます。
+- **複数コマをまとめて編集**：タイムラインで2コマ以上を選ぶと、変形、フィルター、線の整理、色の変更、塗りつぶし、選択範囲の消去がすべてのコマに適用されます。取り消しは1回で済み、途中でキャンセルするとすべて元に戻ります。
+- 「段階変化」をオンにすると、最初と最後のコマを別の設定にし、間を自動で割り振れます。ロック中のコマはスキップして一覧に表示し、同じ絵を使うコマは1回だけ変更します。別々にすることもできます。
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
+- オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
+- 1回の操作で約50コマ以上を変更したとき、取り消しが途中で止まる問題を修正しました。

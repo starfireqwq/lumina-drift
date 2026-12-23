@@ -19,6 +19,7 @@ export type CanvasBusyMessageKey =
   | 'exportAnimation'
   | 'batchMigrate'
   | 'batchAutoAction'
+  | 'celEdit'
   | 'webglRecovery';
 
 export interface CanvasBusyEntry {

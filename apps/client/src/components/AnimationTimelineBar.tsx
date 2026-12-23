@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { AdjustmentKeysLane } from './workspace/AdjustmentKeysLane';
+import { celScopeStore, useCelScopeStore } from './workspace/celScopeStore';
 import {
   drawingStops, scrubStopIndex,
   ANIMATION_FPS_CHOICES, AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
@@ -337,6 +338,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   // Multi-selection (one track): Ctrl / ⌘ / Shift + click, or the 多選 toggle on touch screens
   const [selection, setSelection] = useState<{ folderId: string; ids: Set<string> } | null>(null);
   const [multiMode, setMultiMode] = useState(false);
+  // 多格一起修改: the canvas tools change every picked cel
+  useEffect(() => {
+    celScopeStore.pick(isOpen && selection ? selection.folderId : null, selection ? [...selection.ids] : []);
+  }, [selection, isOpen]);
+  const picksReplaced = useCelScopeStore().replaced;
+  useEffect(() => {
+    const { picked } = celScopeStore.get();
+    if (picksReplaced && picked) setSelection({ folderId: picked.folderId, ids: new Set(picked.ids) });
+  }, [picksReplaced]);
   const lastPickRef = useRef<string | null>(null);
   const dragRef = useRef(drag);
   dragRef.current = drag;

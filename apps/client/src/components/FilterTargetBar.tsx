@@ -13,6 +13,8 @@ export interface FilterTargetOptions {
   includeBackground: boolean;
   /** Number of selected editable target layers when applying directly (>1 means multi-layer batch) */
   targetLayerCount?: number;
+  /** Cels picked on the timeline that the filter changes together (0 = just this one) */
+  celCount?: number;
   /** Stable key representing the current target layer set (retriggers preview when selection changes) */
   targetKey?: string;
   memoryPlan: FilterCompositeMemoryPlan;
@@ -59,6 +61,11 @@ export function FilterTargetBar({ target, busy }: { target?: FilterTargetOptions
           </label>
         )}
       </div>
+      {!target.applyToNewLayer && (target.celCount ?? 0) > 1 && (
+        <p data-testid="filter-cels-hint" className="text-[10px] font-medium leading-snug text-indigo-300">
+          {t.celScope.filterHint.replace('{count}', String(target.celCount))}
+        </p>
+      )}
       {!target.applyToNewLayer && (target.targetLayerCount ?? 0) > 1 && (
         <p data-testid="filter-multi-layer-hint" className="text-[10px] font-medium leading-snug text-indigo-300">
           {t.filters.multiLayerHint.replace('{count}', String(target.targetLayerCount))}

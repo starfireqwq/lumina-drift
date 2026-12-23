@@ -14,6 +14,7 @@ import { FilterLibraryView, type FilterThumbSource } from './FilterLibraryView';
 import { FilterTargetBar, type FilterTargetOptions } from './FilterTargetBar';
 import { ToolWindow } from './workspace/ToolWindow';
 import { usePhoneLayout } from './workspace/dockStore';
+import { useCelScopeStore } from './workspace/celScopeStore';
 import { useI18n } from '../context/I18nContext';
 import { dispatchOpenPaintAdjustment } from './workspace/useM4ToolsBridge';
 import { ChannelHistogram } from './ChannelHistogram';
@@ -44,7 +45,8 @@ interface Props {
   onPreview: (values: FilterValues | null) => void;
   /** Previews an arbitrary filter job (used by the Filter Library card browser) */
   onPreviewJob?: (job: FilterJob | null) => void;
-  onApply: (values: FilterValues) => Promise<boolean>;
+  /** `last`: different settings on the last of several cels */
+  onApply: (values: FilterValues, last?: FilterValues) => Promise<boolean>;
   /** Applies an arbitrary filter job (used by the Filter Library card browser) */
   onApplyJob?: (job: FilterJob) => Promise<boolean>;
   onClose: () => void;
@@ -91,6 +93,23 @@ export function LayerFilterDialog({
   const [favFormOpen, setFavFormOpen] = useState(false);
   const [favName, setFavName] = useState('');
   const [favJustSaved, setFavJustSaved] = useState(false);
+
+  // 漸變 over several cels: the sliders show the first or the last cel's settings, the other's wait here
+  const { ramp, end: rampEnd } = useCelScopeStore();
+  const ramping = ramp && Boolean(definition) && !target?.applyToNewLayer && (target?.celCount ?? 0) > 1;
+  const otherEnd = useRef<{ shown: 'first' | 'last'; values: FilterValues } | null>(null);
+  useEffect(() => {
+    if (!ramping) {
+      otherEnd.current = null;
+    } else if (!otherEnd.current) {
+      otherEnd.current = { shown: rampEnd, values };
+    } else if (otherEnd.current.shown !== rampEnd) {
+      const waiting = otherEnd.current.values;
+      otherEnd.current = { shown: rampEnd, values };
+      setValues(waiting);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ramping, rampEnd]);
 
   const inLibrary = !definition && group === 'library';
   const activeDef = definition ?? (inLibrary && libraryPick ? getFilter(libraryPick.filterId) : null);
@@ -370,7 +389,11 @@ export function LayerFilterDialog({
           <button type="button" onClick={onClose} className="atelier-btn atelier-btn--ghost">{t.common.cancel}</button>
           <button type="button" disabled={busy} className="atelier-btn atelier-btn--primary" onClick={async () => {
             const ok = definition
-              ? await onApply(jobValues)
+              ? await (ramping && otherEnd.current
+                ? rampEnd === 'last'
+                  ? onApply({ ...jobValues, ...otherEnd.current.values }, jobValues)
+                  : onApply(jobValues, { ...jobValues, ...otherEnd.current.values })
+                : onApply(jobValues))
               : await (onApplyJob?.({ id: activeDef.id, values: jobValues }) ?? Promise.resolve(false));
             if (ok) {
               saveFilterValues(activeDef, activeValues);

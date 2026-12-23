@@ -4770,6 +4770,7 @@ export interface Translations {
     inputLockedHint: string;
     stages: {
       batchAutoAction: string;
+      celEdit: string;
       projectOpen: string;
       projectParse: string;
       projectRestore: string;
@@ -6300,6 +6301,29 @@ export interface Translations {
     kubelkaDilution: string;
     kubelkaWetMix: string;
     kubelkaPaperDeposition: string;
+  };
+  celScope: {
+    title: string;
+    together: string;
+    switchHint: string;
+    onlyCurrent: string;
+    ramp: string;
+    rampHint: string;
+    first: string;
+    last: string;
+    notes: string;
+    leftOut: string;
+    repeats: string;
+    split: string;
+    alsoShown: string;
+    filterHint: string;
+    done: string;
+    cancelled: string;
+    failed: string;
+    splitDone: string;
+    onlyThisCel: string;
+    transformStep: string;
+    reasons: { locked: string; notYours: string; blank: string; noMatch: string; openArea: string };
   };
   crashRecovery: {
     title: string;

@@ -19,6 +19,8 @@ import { TILE_SIDE, tiledBucketFill } from '../../../engine/tiledBucketFill';
 import { tiledGapClosedFill } from '../../../engine/tiledGapClosingFill';
 import { clampGapPx } from '../../../engine/gapClosingFill';
 import type { LayerManager, PixiLayerItem, Rect } from '../../../engine/LayerManager';
+import type { CelScope, CelTarget } from '../../../engine/celScope';
+import { commitsDone } from '../useCelScope';
 import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import {
   computeBucketMaskOffload,
@@ -337,13 +339,10 @@ export function useFillTools(ctx: ToolContext) {
   // Lasso fill (CSP 套索填充): the shape drawn with the lasso is filled with the current colour,
   // clipped by an active selection and respecting alpha lock. With the outline setting on (shared
   // with the brush), the fill colour's region gets the same outer ring, in the same op.
-  const executeLassoFill = (outline?: OutlineSettings) => {
+  const lassoFillLayer = (outline: OutlineSettings | undefined, layer: LayerModel | null, pts: Point[]) => {
     const sel = selectionEngineRef.current;
-    const layer = activeLayerRef.current;
     const te = tileEngineRef.current;
     if (!sel || !canvas || !layer || !te || !layerManagerRef.current) return;
-    const pts = sel.getCurrentPoints();
-    sel.clearDraft();
     if (pts.length < 3) return;
     if (ctx.rejectAdjustmentPixels(layer)) return;
     if (!canEditPixels(layer)) {
@@ -592,7 +591,7 @@ export function useFillTools(ctx: ToolContext) {
   };
 
   // AI Smart Enclose & Fill (Auto-Flatting) Execution
-  const executeSmartFill = () => {
+  const smartFillLayer = (activeLayer: LayerModel | null, pts: Point[], refIds: (lm: LayerManager) => string[] = markedReferenceIds) => {
     if (
       !selectionEngineRef.current ||
       !canvas ||
@@ -601,12 +600,8 @@ export function useFillTools(ctx: ToolContext) {
       !tileEngineRef.current ||
       !pixiAppRef.current
     ) {
-      selectionEngineRef.current?.clearDraft();
       return;
     }
-
-    const pts = selectionEngineRef.current.getCurrentPoints();
-    selectionEngineRef.current.clearDraft();
 
     if (pts.length < 3) return;
 
@@ -642,7 +637,7 @@ export function useFillTools(ctx: ToolContext) {
     const layerId = activeLayer.id;
     // Marked reference layers (several allowed); none marked → every visible layer.
     const refSource = makeReferenceSource(lm, layerId, smartFillReference === 'reference' ? 'list' : smartFillReference,
-      markedReferenceIds(lm), layers);
+      refIds(lm), ctx.layersRef.current);
     const refLayerId = refSource.resolved === 'all' ? undefined : refSource.ids.join(',');
     const refName = refSource.name;
     const rgb = hexToRgb(brushProps.color);
@@ -755,8 +750,10 @@ export function useFillTools(ctx: ToolContext) {
     spread?: boolean;
     /** Ends the pending ripple when the first spread frame draws or the fill gives up. */
     onSettled?: () => void;
+    /** Told what would be filled before it is; false leaves the layer alone (no question about the whole canvas) */
+    accept?: (region: { bounds: BucketRegion['bounds']; wholeCanvas: boolean }) => boolean;
   }
-  type BucketReferenceOverride = { kind: 'all' } | { kind: 'reference' } | { kind: 'specific'; refLayerId: string };
+  type BucketReferenceOverride = { kind: 'all' } | { kind: 'reference' } | { kind: 'specific'; refLayerId: string } | { kind: 'list'; ids: string[] };
 
   /** Bucket reference settings resolved for a target layer. */
   const resolveBucketReference = (lm: BucketLayerManager, layerId: string, override?: BucketReferenceOverride) => {
@@ -764,6 +761,7 @@ export function useFillTools(ctx: ToolContext) {
     if (override?.kind === 'all') return makeReferenceSource(lm, layerId, 'all', [], layersNow);
     if (override?.kind === 'reference') return makeReferenceSource(lm, layerId, 'list', markedReferenceIds(lm), layersNow);
     if (override?.kind === 'specific') return makeReferenceSource(lm, layerId, 'list', [override.refLayerId], layersNow);
+    if (override?.kind === 'list') return makeReferenceSource(lm, layerId, 'list', override.ids, layersNow);
     return makeReferenceSource(lm, layerId, bucketReference === 'reference' ? 'list' : bucketReference,
       markedReferenceIds(lm), layersNow);
   };
@@ -936,7 +934,7 @@ export function useFillTools(ctx: ToolContext) {
   };
 
   // Paint Bucket (Flood Fill) Tool — also the ColorDrop commit (overrides)
-  const handleBucketFill = (screenX: number, screenY: number, targetLayer: LayerModel, overrides: BucketFillOverrides = {}) => {
+  const bucketFillLayer = (screenX: number, screenY: number, targetLayer: LayerModel, overrides: BucketFillOverrides = {}) => {
     let cached = overrides.fromColorDrop ? commitPreviewRef.current : null;
     if (cached) commitPreviewRef.current = null;
     const reject = () => {
@@ -1045,7 +1043,9 @@ export function useFillTools(ctx: ToolContext) {
       }
 
       const { minX, minY, maxX, maxY } = bounds;
-      if (confirmWholeCanvas && !maskArray && !tiledMask && !selectionMask && opacity > 0) {
+      const wholeCanvas = !maskArray && !tiledMask && !selectionMask;
+      if (overrides.accept && !overrides.accept({ bounds, wholeCanvas })) return null;
+      if (!overrides.accept && confirmWholeCanvas && !maskArray && !tiledMask && !selectionMask && opacity > 0) {
         if ((!overrides.fromColorDrop && ctx.currentToolRef.current !== 'bucket') || activeLayerRef.current?.id !== layerId) return null;
         const version = activeItem.version;
         busy?.done();
@@ -1520,6 +1520,70 @@ export function useFillTools(ctx: ToolContext) {
     picture: ReturnType<typeof sampleColorDropPreview>;
     selection: Uint8Array | null;
   } | null>(null);
+
+  // ---------- 多格一起修改: the same click or outline on every picked cel ----------
+  /** The marked line-art layers, as they are called in this cel (the marks may be on another cel's layers) */
+  const marksIn = (cels: CelScope, target: CelTarget) => (lm: LayerManager) =>
+    markedReferenceIds(lm).flatMap((id) => ctx.celScope!.counterpart(cels, id, target) ?? []);
+  const layerNow = (id: string) => ctx.layersRef.current.find((layer) => layer.id === id) ?? null;
+
+  const handleBucketFill = (screenX: number, screenY: number, targetLayer: LayerModel, overrides: BucketFillOverrides = {}) => {
+    const cels = ctx.celScope?.resolve(targetLayer.id);
+    const lm = layerManagerRef.current;
+    if (!cels || !lm || !canvas || resolveFullFill.current) return bucketFillLayer(screenX, screenY, targetLayer, overrides);
+    const byMarks = overrides.reference ? overrides.reference.kind !== 'all' : bucketReference === 'reference';
+    const whole = resolveBucketReference(lm, targetLayer.id, overrides.reference).resolved !== 'none';
+    // The cel that was clicked goes first: a fill that runs out over the whole canvas only elsewhere is a gap in that line
+    const own = cels.targets.filter((target) => target.layerId === targetLayer.id);
+    const order = { ...cels, targets: [...own, ...cels.targets.filter((target) => target.layerId !== targetLayer.id)] };
+    let open: boolean | null = null;
+    void ctx.celScope!.run(order, async (target) => {
+      const layer = layerNow(target.layerId);
+      if (!layer) throw new Error('layer is gone');
+      let leaked = false;
+      const mine = layer.id === targetLayer.id;
+      const marks = overrides.reference?.kind === 'specific'
+        ? [ctx.celScope!.counterpart(cels, overrides.reference.refLayerId, target)].filter((id): id is string => Boolean(id))
+        : marksIn(cels, target)(lm);
+      await new Promise<void>((resolve) => {
+        bucketFillLayer(screenX, screenY, layer, {
+          ...overrides, ...(mine ? null : { spread: false }),
+          ...(byMarks && !mine ? { reference: { kind: 'list' as const, ids: marks } } : null),
+          onSettled: () => { if (mine) overrides.onSettled?.(); resolve(); },
+          accept: ({ bounds, wholeCanvas }) => {
+            const out = wholeCanvas || (bounds.minX <= 0 && bounds.minY <= 0 && bounds.maxX >= canvas.width - 1 && bounds.maxY >= canvas.height - 1);
+            if (open === null && mine) open = out;
+            leaked = out && !open;
+            return !leaked;
+          },
+        });
+      });
+      await commitsDone();
+      return leaked ? 'openArea' : undefined;
+    }, { visit: whole });
+  };
+
+  const takeOutline = () => {
+    const engine = selectionEngineRef.current;
+    const points = engine?.getCurrentPoints() ?? [];
+    engine?.clearDraft();
+    return points;
+  };
+  const executeLassoFill = (outline?: OutlineSettings) => {
+    const points = takeOutline();
+    const layer = activeLayerRef.current;
+    const cels = points.length > 2 ? ctx.celScope?.resolve(layer?.id) : null;
+    if (!cels) return lassoFillLayer(outline, layer, points);
+    void ctx.celScope!.run(cels, async (target) => lassoFillLayer(outline, layerNow(target.layerId), points));
+  };
+  const executeSmartFill = () => {
+    const points = takeOutline();
+    const cels = points.length > 2 ? ctx.celScope?.resolve(activeLayer?.id) : null;
+    if (!cels) return smartFillLayer(activeLayer, points);
+    void ctx.celScope!.run(cels, async (target) =>
+      smartFillLayer(layerNow(target.layerId), points, target.layerId === activeLayer?.id ? undefined : marksIn(cels, target)),
+    { visit: smartFillReference !== 'current' });
+  };
 
   const destroyBucketPreview = () => {
     const preview = bucketPreviewRef.current;

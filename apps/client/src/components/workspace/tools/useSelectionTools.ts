@@ -377,6 +377,18 @@ export function useSelectionTools(ctx: ToolContext) {
 
   /** 刪除: clears the selected pixels of the active layer (feathered edges partly) as one op and undo step */
   const deleteSelection = (desc = '刪除選取內容', override?: ReturnType<typeof selectedRegion>) => {
+    const cels = override ? null : ctx.celScope?.resolve(ctx.activeLayerRef.current?.id);
+    if (cels) {
+      const region = selectedRegion();
+      if (!region) return;
+      void ctx.celScope!.run(cels, async (target) => {
+        const layer = ctx.layersRef.current.find((l) => l.id === target.layerId);
+        const item = layerManagerRef.current?.getLayerItem(target.layerId);
+        if (!layer || !item) throw new Error('layer is gone');
+        deleteSelection(desc, { ...region, layer, item });
+      });
+      return;
+    }
     const r = override ?? selectedRegion();
     if (!r || !canvas) return;
     if (override && ctx.rejectAdjustmentPixels(r.layer)) return;

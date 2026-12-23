@@ -87,7 +87,8 @@ export interface FilterDef {
 }
 
 /** What the worker is asked to run */
-export type FilterJob = { id: string; values: FilterValues };
+/** `last`: the settings on the last of several cels; the ones between are spread from `values` to it */
+export type FilterJob = { id: string; values: FilterValues; last?: FilterValues };
 
 const range = (key: string, label: FilterParamKey, initial: number, min: number, max: number, step?: number): FilterParam =>
   ({ kind: 'range', key, label, initial, min, max, step });

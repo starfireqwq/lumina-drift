@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Container, Matrix, RenderTexture, Sprite, Texture } from 'pixi.js';
 import type { LayerModel, SelectionSnapshot, VectorStroke } from '@atelier/shared';
 import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
 import { transformBoxAffine, transformedLiftBounds } from '../../../utils/transformProjection';
+import { mixBox, spread, type CelScope, type CelTarget } from '../../../engine/celScope';
+import { celScopeStore } from '../celScopeStore';
 import type { Bounds, Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import {
   collectGroupTransformLayers, expandGroupSource, groupTransformPreview, liftTransformPixels, type SourceOrigin,
-  pushGroupTransformUndo, readTransformContentBounds, transformGroupVectorStroke, transformRect, unionTransformBounds,
+  mapVectorStroke, pushGroupTransformUndo, readTransformContentBounds, transformGroupVectorStroke, transformRect, unionTransformBounds,
   type GroupTransformEdit,
 } from './groupTransform';
 
@@ -32,6 +34,22 @@ type InPlaceTransform = { ids: readonly string[]; isGroup: boolean; multi: boole
 function boxMatrix(from: TransformBox, to: TransformBox): Matrix {
   const { a, b, c, d, e, f } = transformBoxAffine(from, to);
   return new Matrix(a, b, c, d, e, f);
+}
+
+/** The matrix part way between two placements of the lifted box (first and last cel of a run) */
+function mixedBoxMatrix(lifted: TransformBox, first: TransformBox, last: TransformBox, t: number): Matrix {
+  if (!first.basis && !last.basis) return boxMatrix(lifted, mixBox(first, last, t));
+  const p = boxMatrix(lifted, first), q = boxMatrix(lifted, last);
+  const at = (a: number, b: number) => a + (b - a) * t;
+  return new Matrix(at(p.a, q.a), at(p.b, q.b), at(p.c, q.c), at(p.d, q.d), at(p.tx, q.tx), at(p.ty, q.ty));
+}
+
+/** Canvas bounds of a rectangle after a matrix */
+function movedBounds({ x, y, w, h }: { x: number; y: number; w: number; h: number }, m: Matrix): TransformBox {
+  const pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => m.apply({ x: px, y: py }));
+  const minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x));
+  const minY = Math.min(...pts.map((p) => p.y)), maxY = Math.max(...pts.map((p) => p.y));
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, rotation: 0 };
 }
 
 /** Where a source canvas drawn centred on the lifted box goes: its matrix in sprite-local (centred) units */
@@ -90,6 +108,10 @@ export function useTransformTool(
   // selection follows the moved content instead of being dropped
   const transformMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const transformSelectionBeforeRef = useRef<SelectionSnapshot | null>(null);
+  /** 多格一起修改: the picked cels this transform also changes, and the two ends when it differs along them */
+  const celsRef = useRef<CelScope | null>(null);
+  const rampBoxesRef = useRef<{ first: TransformBox; last: TransformBox; end: 'first' | 'last' } | null>(null);
+  const { ramp, end: rampEnd } = useSyncExternalStore(celScopeStore.subscribe, celScopeStore.get, celScopeStore.get);
 
   // Mesh Warp State
   const [distortMode, updateDistortMode] = useState<DistortMode | 'transform'>('transform');
@@ -141,7 +163,7 @@ export function useTransformTool(
    * preview is not drawn over its own original. The ping-pong buffer still holds the untouched
    * layer, which is how cancel restores it and how apply gets its undo "before" tiles.
    */
-  const liftSelectionForTransform = async (activeLayer: LayerModel, isCurrent: () => boolean) => {
+  const liftSelectionForTransform = async (activeLayer: LayerModel, isCurrent: () => boolean, area?: Bounds | null) => {
     // Ref, not the prop: the Ctrl+T shortcut calls this from a closure created at engine init
     if (!activeLayer || !layerManagerRef.current || !tileEngineRef.current || !canvas) return null;
     const item = layerManagerRef.current.getLayerItem(activeLayer.id);
@@ -152,6 +174,8 @@ export function useTransformTool(
     const sel = selectionEngineRef.current?.hasSelection() ? selectionEngineRef.current.getSelection() : null;
     if (sel) {
       b = sel.bounds;
+    } else if (area) {
+      b = area;
     } else {
       // No selection: transform what is painted on the layer (its non-transparent bounds),
       // not the whole canvas, so the handles sit on the artwork as in CSP / Krita
@@ -521,6 +545,12 @@ export function useTransformTool(
       ctx.liveTransform?.(liveLayer, { kind: 'warp', mode: 'mesh', bounds: { x: 0, y: 0, width: 0, height: 0 }, grid: 0, points: [], uv: [] });
       return;
     }
+    // Several cels picked on the timeline: the same change goes to each of them
+    let cels = multi || liveLayer || mode === 'puppet' ? null : ctx.celScope?.resolve(layer.id) ?? null;
+    if ((mode !== 'transform' && isGroup) || (mode === 'puppet' && ctx.celScope?.resolve(layer.id))) {
+      if (cels || mode === 'puppet') warn(ctx.celScope!.texts().onlyThisCel, 3500);
+      cels = null;
+    }
     const request = { layerId: layer.id };
     pendingTransformRef.current = request;
     multiTargetsRef.current = multi;
@@ -546,6 +576,9 @@ export function useTransformTool(
       setTransformPreviewUrl(url);
       setDistortMode(mode);
       setIsTransformActive(true);
+      celsRef.current = cels;
+      rampBoxesRef.current = null;
+      showGhosts(cels, layer.id);
       ctx.requestRender();
     };
     try {
@@ -571,7 +604,11 @@ export function useTransformTool(
             : '這個資料夾在目前的範圍內沒有可變形的內容，或圖層剛有變動。', 3500);
         }
       } else {
-        const lifted = await liftSelectionForTransform(layer, isCurrent);
+        // One grid over several cels has to cover what every one of them has
+        const area = cels && mode !== 'transform' && !selectionEngineRef.current?.hasSelection()
+          ? await contentOfCels(cels, isCurrent) : null;
+        if (!isCurrent()) return;
+        const lifted = await liftSelectionForTransform(layer, isCurrent, area);
         if (!isCurrent()) return;
         if (!lifted) {
           warn('這個圖層上還沒有可變形的內容。', 3000);
@@ -660,7 +697,10 @@ export function useTransformTool(
     setIsTransformActive(true);
   };
 
-  const clearTransform = () => {
+  const clearTransform = (keepGhosts = false) => {
+    celsRef.current = null;
+    rampBoxesRef.current = null;
+    if (!keepGhosts) celScopeStore.setGhosts(null);
     if (inPlaceRef.current) {
       inPlaceRef.current = null;
       ctx.layerManagerRef.current?.setTransformPreview(null);
@@ -686,8 +726,8 @@ export function useTransformTool(
     setTransformPreviewUrl(null);
   };
 
-  const finishTransform = () => {
-    clearTransform();
+  const finishTransform = (keepGhosts = false) => {
+    clearTransform(keepGhosts);
     ctx.selectTool('brush');
   };
 
@@ -790,6 +830,183 @@ export function useTransformTool(
     });
   };
 
+  // ---------- 多格一起修改 ----------
+  /** The move for a cel at `t` (0 = the first picked, 1 = the last) as the box stands now */
+  const placeAt = (t: number): Matrix => {
+    const lifted = transformInitialBoxRef.current;
+    const boxes = rampBoxesRef.current;
+    if (!boxes) return boxMatrix(lifted, transformBox);
+    return mixedBoxMatrix(lifted, boxes.end === 'first' ? transformBox : boxes.first, boxes.end === 'last' ? transformBox : boxes.last, t);
+  };
+
+  /** In-place preview: the layers of this cel follow the box, the faint ones stand where they will end up */
+  const previewPlaces = (): Map<string, Matrix> => {
+    const own = boxMatrix(transformInitialBoxRef.current, transformBox);
+    const places = new Map(transformTargetIdsRef.current.map((id) => [id, own]));
+    const { ghosts } = celScopeStore.get();
+    for (const target of celsRef.current?.targets ?? []) {
+      if (ghosts?.has(target.celId) && !places.has(target.layerId)) places.set(target.layerId, placeAt(target.t));
+    }
+    return places;
+  };
+
+  /** Shows some of the other cels faintly (whole layers only: with a selection only part of them would move) */
+  const showGhosts = (cels: CelScope | null, layerId: string) => {
+    if (!cels || !inPlaceRef.current) return celScopeStore.setGhosts(null);
+    const order = [...new Set(cels.targets.map((target) => target.celId))];
+    const own = cels.targets.find((target) => target.layerId === layerId)?.celId
+      ?? cels.targets.find((target) => transformTargetIdsRef.current.includes(target.layerId))?.celId;
+    const at = order.indexOf(own ?? '');
+    const limit = layerManagerRef.current?.deviceProfile.isConstrained ? 5 : 12;
+    celScopeStore.setGhosts(new Map(spread(order.filter((id) => id !== own), limit)
+      .map((id) => [id, order.indexOf(id) < at ? 'before' as const : 'after' as const])));
+  };
+
+  const pixelBudget = () => {
+    const lm = layerManagerRef.current!;
+    const max = lm.deviceProfile.isConstrained ? 4_194_304 : 16_777_216;
+    return (w: number, h: number) => lm.allowFullCanvasTextures || w * h <= max;
+  };
+
+  /** What all the cels together cover */
+  const contentOfCels = async (cels: CelScope, isCurrent: () => boolean): Promise<Bounds | null> => {
+    const all: (Bounds | null)[] = [];
+    for (const { layerId } of cels.targets) {
+      const lm = layerManagerRef.current;
+      if (!canvas || !lm || !tileEngineRef.current || !isCurrent()) return null;
+      all.push(await readTransformContentBounds(lm, layerId, canvas.width, canvas.height, tileEngineRef.current.tileSize, pixelBudget()));
+    }
+    return unionTransformBounds(all);
+  };
+
+  /**
+   * Changes the picked cels one after another: each is read, lifted and drawn back on its own, so 48 of them
+   * need no more memory than one. `edit` returns how a cel's lifted pixels go back, or null when it has none.
+   */
+  const editCels = async (
+    cels: CelScope, label: string, tool: 'transform' | 'warp',
+    edit: (target: CelTarget, rect: { x: number; y: number; w: number; h: number }) => { tiles: ReturnType<typeof boxTiles>; draw: (source: HTMLCanvasElement) => void; stroke?: (s: VectorStroke) => VectorStroke },
+    region: { x: number; y: number; w: number; h: number } | null, mask: HTMLCanvasElement | null,
+    onFirst: () => SelectionSnapshot | null, onWritten?: (layerId: string) => void,
+  ) => {
+    const lm = layerManagerRef.current;
+    const te = tileEngineRef.current;
+    if (!canvas || !lm || !te || !ctx.celScope) return;
+    const { width, height } = canvas;
+    const selectionBefore = transformSelectionBeforeRef.current;
+    const coverage = mask?.getContext('2d')!.getImageData(0, 0, mask.width, mask.height).data;
+    const userId = ctx.userRef.current?.id || user?.id || 'guest';
+    let first = true;
+    await ctx.celScope.run(cels, async (target) => {
+      const { layerId } = target;
+      const layer = layersRef.current.find((l) => l.id === layerId);
+      const item = lm.getLayerItem(layerId);
+      if (!layer || !item || layerManagerRef.current !== lm) throw new Error('layer is gone');
+      if (!canEditPixels(layer) || ctx.livePaintBlock?.(layer)) return layer.isLocked ? 'locked' : 'notYours';
+      let rect = region;
+      if (!rect) {
+        const content = await readTransformContentBounds(lm, layerId, width, height, te.tileSize, pixelBudget());
+        if (!content) return 'same';
+        rect = transformRect(content, width, height, false);
+      }
+      const { x, y, w, h } = rect;
+      const version = lm.getLayerVersion(layerId);
+      const [pixels] = await lm.readAsync(layerId, [rect]);
+      if (lm.getLayerItem(layerId) !== item || lm.getLayerVersion(layerId) !== version) throw new Error('layer changed meanwhile');
+      const source = liftTransformPixels(pixels, w, h, coverage);
+      const { tiles, draw, stroke } = edit(target, rect);
+      const work = diffTilesAsync(lm, layerId, tiles, () => {
+        if (coverage) lm.writeRegion(layerId, x, y, w, h, pixels);
+        else lm.clearLayerRegion(layerId, x, y, w, h);
+        draw(source);
+        onWritten?.(layerId);
+      });
+      lm.syncPingPong(layerId); // queued after the reads: the next edit's baseline
+      ctx.requestRender();
+      const { beforeTiles, afterTiles } = await work;
+      source.width = source.height = 0;
+      const removed = stroke && layer.layerType === 'vector' ? ctx.vectorEngineRef.current?.getStrokes(layerId) : undefined;
+      const added = removed?.length && stroke ? removed.map(stroke) : undefined;
+      const selectionAfter = first ? onFirst() : null;
+      pushGroupTransformUndo(scopedUndoRef.current, `op_cel_${tool}_${Date.now()}_${nextGroupOp++}`,
+        [{ layerId, beforeTiles, afterTiles, ...(added ? { vectorRemovedStrokes: removed, vectorAddedStrokes: added } : null) }],
+        userId, label, first ? selectionBefore : null, selectionAfter);
+      first = false;
+      const vector = added && { vectorRemovedIds: removed!.map(({ id }) => id), vectorAdded: added };
+      if (vector) applyVectorPayload(layerId, vector);
+      commitOp(layerId, 'STROKE', { tool: 'transform', tiles: afterTiles, ...vector }, true);
+      return 'done';
+    });
+    refreshSelection();
+    ctx.requestRender();
+  };
+
+  const applyToCels = (cels: CelScope) => {
+    const lifted = transformInitialBoxRef.current;
+    const boxes = rampBoxesRef.current;
+    const other = boxes ? boxes[boxes.end === 'first' ? 'last' : 'first'] : lifted;
+    if (transformBox === lifted && other === lifted) return cancelTransform();
+    const lm = layerManagerRef.current!;
+    const places = new Map(cels.targets.map((target) => [target.layerId, placeAt(target.t)]));
+    const mask = transformMaskCanvasRef.current;
+    const own = places.get(transformLayerIdRef.current ?? '') ?? places.get(transformTargetIdsRef.current[0]) ?? boxMatrix(lifted, transformBox);
+    const centred = (m: Matrix, cx: number, cy: number) => {
+      const at = m.apply({ x: cx, y: cy });
+      return new Matrix(m.a, m.b, m.c, m.d, at.x, at.y);
+    };
+    const region = mask ? { x: lifted.x, y: lifted.y, w: lifted.width, h: lifted.height } : null;
+    const label = ctx.celScope!.texts().transformStep;
+    // The preview stays until each cel has its new pixels, so nothing jumps back in between
+    const shown = inPlaceRef.current ? previewPlaces() : null;
+    const work = editCels(cels, label, 'transform', (target, rect) => {
+      const m = places.get(target.layerId)!;
+      const to = movedBounds(rect, m);
+      return {
+        tiles: boxTiles({ x: rect.x, y: rect.y, width: rect.w, height: rect.h, rotation: 0 }, to),
+        draw: (source) => paintPlaced(target.layerId, source, centred(m, rect.x + rect.w / 2, rect.y + rect.h / 2), to, false),
+        stroke: mask ? undefined : (s) => mapVectorStroke(s, { a: m.a, b: m.b, c: m.c, d: m.d, e: m.tx, f: m.ty }),
+      };
+    }, region, mask, () => {
+      const b = movedBounds({ x: lifted.x, y: lifted.y, w: lifted.width, h: lifted.height }, own);
+      const moved = moveSelectionBy(mask, centred(own, lifted.x + lifted.width / 2, lifted.y + lifted.height / 2),
+        { minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height });
+      if (!moved) selectionEngineRef.current?.clearSelection();
+      return selectionEngineRef.current?.exportSnapshot() ?? null;
+    }, (layerId) => {
+      if (shown?.delete(layerId)) lm.setTransformPreview(shown);
+    }).finally(() => {
+      lm.setTransformPreview(null);
+      celScopeStore.setGhosts(null);
+    });
+    if (shown) {
+      inPlaceRef.current = null;
+      finishTransform(true);
+    } else cancelTransform();
+    void work;
+  };
+
+  /** One distort grid on every picked cel */
+  const warpCels = (cels: CelScope, warpSource: WarpSource, bounds: WarpBounds, label: string) => {
+    const lm = layerManagerRef.current!;
+    const { minX, minY, width, height } = meshWarpInitialBoundsRef.current;
+    const region = { x: minX, y: minY, w: width, h: height };
+    const mask = transformMaskCanvasRef.current;
+    const work = editCels(cels, label, 'warp', (target) => ({
+      tiles: boxTiles({ x: minX, y: minY, width, height, rotation: 0 },
+        { x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height, rotation: 0 }),
+      draw: (source) => {
+        const warped = warpSource(source);
+        lm.stampCanvasOnLayer(target.layerId, warped, Math.round(bounds.minX), Math.round(bounds.minY));
+        warped.width = warped.height = 0;
+      },
+    }), region, mask, () => {
+      selectionEngineRef.current?.clearSelection();
+      return null;
+    });
+    cancelTransform();
+    void work;
+  };
+
   /**
    * Apply of an in-place preview: the pixels are lifted now (the preview only moved the layers'
    * displays), then drawn through the box like a lifted transform.
@@ -883,6 +1100,10 @@ export function useTransformTool(
       ctx.requestRender();
       return true;
     }
+    if (celsRef.current && !isPasteRef.current) {
+      if (!applyingGroupRef.current) applyToCels(celsRef.current);
+      return false;
+    }
     const live = inPlaceRef.current;
     if (live) {
       if (applyingGroupRef.current) return false;
@@ -968,9 +1189,12 @@ export function useTransformTool(
   ) => {
     if (child === 'empty') return;
     // A folder child is drawn only where its own content lands, not over the whole box
-    const area = child?.to ?? curBox;
+    paintPlaced(layerId, source, sourceMatrix(initBox, curBox), child?.to ?? curBox, !groupSourcesRef.current);
+  };
+
+  /** Draws `source` through `place` (which maps its centred units to the canvas); `area` is where it lands */
+  const paintPlaced = (layerId: string, source: HTMLCanvasElement, place: Matrix, area: TransformBox, whole: boolean) => {
     const lm = layerManagerRef.current!;
-    const place = sourceMatrix(initBox, curBox);
     if (lm.allowFullCanvasTextures && source.width <= lm.maxTextureSize && source.height <= lm.maxTextureSize) {
       const tex = Texture.from(source);
       const spr = Sprite.from(tex);
@@ -981,7 +1205,7 @@ export function useTransformTool(
       try {
         spr.anchor.set(0.5);
         spr.setFromMatrix(place);
-        const target = lm.drawTarget(layerId, { whole: !groupSourcesRef.current });
+        const target = lm.drawTarget(layerId, { whole });
         if (target instanceof RenderTexture) pixiAppRef.current!.renderer.render({ container: holder, target, clear: false });
         else if (target) {
           const { minX, minY, maxX, maxY } = transformBoxBounds(area);
@@ -1010,11 +1234,12 @@ export function useTransformTool(
   };
 
   /** Renders the lifted selection through the same transform and makes it the selection */
-  const moveSelectionWith = (curBox: TransformBox, initBox: TransformBox) => {
-    const maskCanvas = transformMaskCanvasRef.current;
+  const moveSelectionWith = (curBox: TransformBox, initBox: TransformBox) => moveSelectionBy(
+    transformMaskCanvasRef.current, sourceMatrix(initBox, curBox), transformedLiftBounds(initBox, curBox));
+
+  const moveSelectionBy = (maskCanvas: HTMLCanvasElement | null, place: Matrix, bounds: ReturnType<typeof transformedLiftBounds>) => {
     const selection = selectionEngineRef.current;
     if (!maskCanvas || !canvas || !selection) return false;
-    const bounds = transformedLiftBounds(initBox, curBox);
     const x = Math.max(0, Math.floor(bounds.minX));
     const y = Math.max(0, Math.floor(bounds.minY));
     const w = Math.min(canvas.width, Math.ceil(bounds.maxX)) - x;
@@ -1025,7 +1250,6 @@ export function useTransformTool(
     patch.height = h;
     const c2d = patch.getContext('2d', { willReadFrequently: true });
     if (!c2d) return false;
-    const place = sourceMatrix(initBox, curBox);
     c2d.setTransform(place.a, place.b, place.c, place.d, place.tx - x, place.ty - y);
     c2d.drawImage(maskCanvas, -maskCanvas.width / 2, -maskCanvas.height / 2);
     const px = c2d.getImageData(0, 0, w, h).data;
@@ -1080,6 +1304,10 @@ export function useTransformTool(
       const result = warp ? ctx.liveTransform?.(layerId, { kind: 'warp', ...warp }) : ctx.liveTransform?.(layerId, { kind: 'warp', mode: 'mesh', bounds: { x: 0, y: 0, width: 0, height: 0 }, grid: 0, points: [], uv: [] });
       cancelTransform();
       if (result) return;
+    }
+    if (celsRef.current && warpSource) {
+      warpCels(celsRef.current, warpSource, bounds, labelOverride ?? DISTORT_MODES.find((mode) => mode.id === distortMode)?.label ?? '網格變形');
+      return;
     }
     const item = layerManagerRef.current.getLayerItem(layerId);
     const groupSources = groupSourcesRef.current;
@@ -1143,8 +1371,26 @@ export function useTransformTool(
   // The in-place preview follows the box (handles, numeric bar, nudges)
   useEffect(() => {
     if (!isTransformActive || !inPlaceRef.current || applyingGroupRef.current) return;
-    layerManagerRef.current?.setTransformPreview(transformTargetIdsRef.current, boxMatrix(transformInitialBoxRef.current, transformBox));
-  }, [isTransformActive, transformBox, layerManagerRef]);
+    layerManagerRef.current?.setTransformPreview(previewPlaces());
+  }, [isTransformActive, transformBox, layerManagerRef, ramp, rampEnd]);
+
+  // Different settings on the first and the last cel: the box shows the end being set
+  useEffect(() => {
+    if (!isTransformActive || !celsRef.current || distortMode !== 'transform' || !ramp) {
+      rampBoxesRef.current = null;
+      return;
+    }
+    const boxes = rampBoxesRef.current;
+    if (!boxes) {
+      rampBoxesRef.current = { first: transformInitialBoxRef.current, last: transformBox, end: 'last' };
+      if (rampEnd === 'first') celScopeStore.setEnd('last');
+    } else if (boxes.end !== rampEnd) {
+      boxes[boxes.end] = transformBox;
+      boxes.end = rampEnd;
+      setTransformBox(boxes[rampEnd]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ramp, rampEnd, isTransformActive, distortMode]);
 
   /** Canvas switch / engine rebuild: nothing floats any more */
   const reset = () => {
