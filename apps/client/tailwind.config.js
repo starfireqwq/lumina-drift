@@ -72,6 +72,10 @@ export default {
         }
       },
       animation: {
+        // In steps: one that changes every frame has the window drawn 60 times a second, and each pixel
+        // read-back (undo, import, saving) then waits for a frame. Imports ran five times slower.
+        spin: 'spin 1s steps(12) infinite',
+        pulse: 'pulse 2s steps(6) infinite',
         jelly: 'jelly 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)',
         springPop: 'springPop 0.35s cubic-bezier(0.34, 1.56, 0.64, 1)',
         slideUpSmooth: 'slideUpSmooth 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
