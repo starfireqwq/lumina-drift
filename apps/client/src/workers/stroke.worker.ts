@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 /**
  * Off-Main-Thread Stroke Worker
  * High-performance stroke smoothing (DynamicStabilizer / Catmull-Rom)

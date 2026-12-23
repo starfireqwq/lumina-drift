@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { tweenDesk, type TweenAsk } from '../engine/inbetweenJob';
 
 /** 自動產生中割 (engine/inbetweenJob.ts): keeps the two keys while the window is open; stopped by ending the worker */

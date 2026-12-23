@@ -109,15 +109,26 @@ type WheelPick = { hsv: Hsv; hex: string };
 
 function drawWheel(ctx: CanvasRenderingContext2D, [hue, saturation, value]: Hsv, hueOffset: number) {
   ctx.clearRect(0, 0, WHEEL_SIZE, WHEEL_SIZE);
-  const ring = ctx.createConicGradient(hueOffset * Math.PI / 180, WHEEL_CENTER, WHEEL_CENTER);
-  for (let angle = 0; angle <= 360; angle += 60) {
-    ring.addColorStop(angle / 360, rgbToHex(...hsvToRgb(angle, 1, 1)));
-  }
-  ctx.beginPath();
-  ctx.arc(WHEEL_CENTER, WHEEL_CENTER, HUE_RADIUS, 0, Math.PI * 2);
   ctx.lineWidth = HUE_WIDTH;
-  ctx.strokeStyle = ring;
-  ctx.stroke();
+  if (typeof ctx.createConicGradient === 'function') {
+    const ring = ctx.createConicGradient(hueOffset * Math.PI / 180, WHEEL_CENTER, WHEEL_CENTER);
+    for (let angle = 0; angle <= 360; angle += 60) {
+      ring.addColorStop(angle / 360, rgbToHex(...hsvToRgb(angle, 1, 1)));
+    }
+    ctx.beginPath();
+    ctx.arc(WHEEL_CENTER, WHEEL_CENTER, HUE_RADIUS, 0, Math.PI * 2);
+    ctx.strokeStyle = ring;
+    ctx.stroke();
+  } else {
+    // Before Chrome 99: short arcs, each a little longer than its step so no gap shows
+    for (let angle = 0; angle < 360; angle += 3) {
+      const from = (angle + hueOffset) * Math.PI / 180;
+      ctx.beginPath();
+      ctx.arc(WHEEL_CENTER, WHEEL_CENTER, HUE_RADIUS, from, from + 3.6 * Math.PI / 180);
+      ctx.strokeStyle = rgbToHex(...hsvToRgb(angle + 1.5, 1, 1));
+      ctx.stroke();
+    }
+  }
 
   const svRight = SV_START + SV_SIZE;
   const saturationFill = ctx.createLinearGradient(SV_START, 0, svRight, 0);

@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import type { FilterValues } from '@atelier/shared';
 import { runPluginFilterTiled } from '../plugins/pluginFilterCore';
 import type { FilterRegion } from '../plugins/pluginShaderRunner';

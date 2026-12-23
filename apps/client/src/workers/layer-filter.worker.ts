@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { blendFiltered, filterNumber, PIXEL_FILTER_RUNNERS, runDraftFilter, runPixelFilter, toneHistogram, type FilterValues } from '@atelier/shared';
 import { gpuGaussianBlur } from '../engine/gpuGaussian';
 

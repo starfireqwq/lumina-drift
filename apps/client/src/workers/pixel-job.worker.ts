@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { runPixelJob, type PixelJob } from '../engine/pixelJobs';
 
 /** Whole-layer work of the layer tools (engine/pixelJobs.ts); stopped by ending the worker */

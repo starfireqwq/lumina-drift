@@ -16,6 +16,33 @@ const pxToRem = () => ({
 });
 pxToRem.postcss = true;
 
+// Engines before Chrome 108 drop a whole rule value that uses dvh; the same value in vh goes in front of it for them.
+const dvhFallback = () => ({
+  postcssPlugin: 'atelier-dvh-fallback',
+  OnceExit(root) {
+    root.walkDecls((decl) => {
+      if (/\ddvh\b/.test(decl.value)) decl.cloneBefore({ value: decl.value.replace(/(\d)dvh\b/g, '$1vh') });
+    });
+  },
+});
+dvhFallback.postcss = true;
+
+// One selector an engine does not know drops the whole rule. The plain ones get a rule of their own, so before
+// Chrome 88 the reset of button colours still applies.
+const NEWER_SELECTOR = /:(is|where|has)\(/;
+const splitNewerSelectors = () => ({
+  postcssPlugin: 'atelier-split-newer-selectors',
+  OnceExit(root) {
+    root.walkRules((rule) => {
+      const newer = rule.selectors.filter((one) => NEWER_SELECTOR.test(one));
+      if (!newer.length || newer.length === rule.selectors.length) return;
+      rule.cloneBefore({ selectors: rule.selectors.filter((one) => !NEWER_SELECTOR.test(one)) });
+      rule.selectors = newer;
+    });
+  },
+});
+splitNewerSelectors.postcss = true;
+
 export default {
-  plugins: [tailwindcss(), autoprefixer(), pxToRem()],
+  plugins: [tailwindcss(), autoprefixer(), pxToRem(), dvhFallback(), splitNewerSelectors()],
 };

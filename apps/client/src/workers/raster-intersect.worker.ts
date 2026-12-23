@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { planRasterIntersectErase, type RasterIntersectInput, type RasterIntersectPlan } from '../engine/rasterIntersectErase';
 
 export interface RasterIntersectWorkerRequest {

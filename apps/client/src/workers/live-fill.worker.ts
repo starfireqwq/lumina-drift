@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 /** Draws procedural fill layer tiles off the main thread (第四批 程序化填充) */
 import type { LiveFillParams } from '@atelier/shared';
 import { createFillRenderer } from '../engine/liveLayer/liveFill';
