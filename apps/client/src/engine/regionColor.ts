@@ -47,7 +47,7 @@ const SMALL_SIDE = 320;
 const NEW = 0.03;
 
 /** Line density per pixel. A scanned page (opaque and mostly white) counts its darkness, a line layer its opacity. */
-function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number) => number {
+export function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number) => number {
   let opaque = 0, light = 0, seen = 0;
   const step = Math.max(1, Math.floor(n / 20000));
   for (let p = 0; p < n; p += step) {
@@ -236,13 +236,14 @@ export interface ColoredFrame {
   colors: RegionColor[];
 }
 
-/** How likely each area of `to` is each area of `from`: rows of [index in from, share, how badly it fits], the rest is "something new" */
-export const matchRegions = (from: RegionMap, to: RegionMap) => matchMoved(from, to).rows;
+/** How likely each area of `to` is each area of `from`: rows of [index in from, share, how badly it fits], the rest is "something new". `known`: pairs of indices (from, to) that are certain */
+export const matchRegions = (from: RegionMap, to: RegionMap, known?: ReadonlyArray<readonly [number, number]>) => matchMoved(from, to, known).rows;
 
-function matchMoved(from: RegionMap, to: RegionMap): { rows: Array<Array<[number, number, number]>>; swallowed: Array<[number, number]> } {
+function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonly [number, number]> = []): { rows: Array<Array<[number, number, number]>>; swallowed: Array<[number, number]> } {
   const S = from.regions, T = to.regions;
   if (!S.length || !T.length) return { rows: T.map(() => []), swallowed: [] };
   const size = Math.hypot(from.width, from.height);
+  const sureOf = new Map(known.map(([j, i]) => [i, j])), sureTo = new Map(known.map(([j, i]) => [j, i]));
   const dx = new Float64Array(S.length), dy = new Float64Array(S.length); // where each source area has moved
   const spread = (r: LineRegion) => Math.sqrt(Math.max(1, r.mxx + r.myy));
   const elong = (r: LineRegion) => {
@@ -304,6 +305,7 @@ function matchMoved(from: RegionMap, to: RegionMap): { rows: Array<Array<[number
           }
           cost += 1.3 * (1 - support);
         }
+        if (sureOf.has(i) || sureTo.has(j)) cost = sureOf.get(i) === j ? 0 : 12;
         costs[i][j] = cost;
         row[j] = Math.exp(-cost * 2.2);
       }

@@ -173,6 +173,8 @@ export interface LayerMeta {
     clipBreak?: boolean;
     /** On a key drawing: how the in-betweens up to the next key are spaced (animation/spacing.ts) */
     spacing?: CelSpacing;
+    /** Drawn by 自動產生中割: a print of the lines as they were made. Another print now = changed by hand since */
+    drawn?: string;
   };
   /** On the colour layer of a cel: what 跨格自動上色 filled (animation/celPaint.ts); the palette is on the animation folder */
   celPaint?: CelPaintMeta;

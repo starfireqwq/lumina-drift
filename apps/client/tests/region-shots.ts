@@ -1,7 +1,11 @@
 /** Three made-up shots of 24 drawings with known colours, for measuring 跨格自動上色 */
 type P = [number, number];
 interface Part { id: number; color: string; pts: P[] }
-export interface Shot { name: string; width: number; height: number; frames: Array<{ px: Uint8Array; truth: Uint8Array; colors: string[] }> }
+export interface Shot { name: string; width: number; height: number; frames: Array<{
+  px: Uint8Array; truth: Uint8Array; colors: string[];
+  /** Middle of each part, by part id */
+  middle: Record<number, P>;
+}> }
 
 const rng = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 const ellipse = (cx: number, cy: number, rx: number, ry: number, rot = 0, n = 40): P[] => Array.from({ length: n }, (_, i) => {
@@ -48,7 +52,9 @@ function draw(parts: Part[], w: number, h: number, random: () => number, line = 
   }
   const px = new Uint8Array(width * height * 4);
   for (let p = 0; p < ink.length; p++) if (ink[p]) px[p * 4 + 3] = 255;
-  return { px, truth, colors };
+  const middle: Record<number, P> = {};
+  for (const { id, pts } of parts) middle[id] = [(pts.reduce((s, p) => s + p[0], 0) / pts.length) * SCALE, (pts.reduce((s, p) => s + p[1], 0) / pts.length) * SCALE];
+  return { px, truth, colors, middle };
 }
 
 export function walkShot(seed = 7, width = 960, height = 720): Shot {

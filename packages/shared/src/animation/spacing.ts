@@ -8,6 +8,10 @@ export const MIN_STOP_GAP = 0.01;
 
 export interface SpacingPoint { x: number; y: number }
 
+/** Two places that are the same part: x, y on the first key and x, y on the second (自動產生中割) */
+export type TweenPin = [number, number, number, number];
+export const MAX_TWEEN_PINS = 40;
+
 export interface CelSpacing {
   /** Rising positions between the keys: 0 is the first key, 1 the second */
   stops: number[];
@@ -15,6 +19,7 @@ export interface CelSpacing {
   hold?: number;
   /** The way a point travels, on the canvas: start, the point the arc passes halfway, end */
   path?: [SpacingPoint, SpacingPoint, SpacingPoint];
+  pins?: TweenPin[];
 }
 
 /** slowOut leaves the first key slowly, slowIn arrives slowly at the second */
@@ -82,11 +87,15 @@ export function normalizeCelSpacing(raw: unknown): CelSpacing | null {
   const stops = r.stops.filter((s): s is number => typeof s === 'number' && Number.isFinite(s)).slice(0, MAX_INBETWEENS);
   if (!stops.length) return null;
   const hold = Math.round(Number(r.hold) || 0);
+  const pins = (Array.isArray(r.pins) ? r.pins : [])
+    .filter((p): p is TweenPin => Array.isArray(p) && p.length === 4 && p.every((v) => typeof v === 'number' && Number.isFinite(v)))
+    .slice(0, MAX_TWEEN_PINS).map((p) => p.map((v) => Math.round(v * 10) / 10) as TweenPin);
   const path = Array.isArray(r.path) && r.path.length === 3 ? r.path.map(pointOf) : [];
   return {
     stops: apart(stops),
     ...(hold > 0 ? { hold: Math.min(99, hold) } : null),
     ...(path.length === 3 && path.every(Boolean) ? { path: path as CelSpacing['path'] } : null),
+    ...(pins.length ? { pins } : null),
   };
 }
 
