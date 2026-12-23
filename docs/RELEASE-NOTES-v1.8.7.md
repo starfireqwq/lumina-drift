@@ -135,6 +135,7 @@
 - 畫好的是一般的格，向量圖層會得到可以編輯的向量線；自己改過的格重畫時會保留。轉身、互相遮住、手指開合仍要自己畫。
 - 修正重做「一次新增好幾個資料夾或圖層」的步驟後，圖層可能跑出資料夾或順序不對的問題。
 - 修正直連房間裡，自己建立的動畫資料夾沒有出現在時間軸上的問題。
+- 在時間軸誤按「3D 關鍵幀」不會再讓 3D 人偶出現在畫布上；3D 顯示時，時間軸上就有「隱藏 3D」，顯示與隱藏也都能復原。
 - 修正片段往右移之後，格子沒有跟著畫在正確位置，以及在這種軌道上加格會放錯格的問題。
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
 - 分鏡表擷取畫布、畫布快照和作品縮圖不再把洋蔥皮的影子拍進去。
@@ -286,6 +287,7 @@
 - 画好的是一般的格，矢量图层会得到可以编辑的矢量线；自己改过的格重画时会保留。转身、互相遮住、手指开合仍要自己画。
 - 修正重做“一次新建好几个文件夹或图层”的步骤后，图层可能跑出文件夹或顺序不对的问题。
 - 修正直连房间里，自己建立的动画文件夹没有出现在时间轴上的问题。
+- 在时间轴误按“3D 关键帧”不会再让 3D 人偶出现在画布上；3D 显示时，时间轴上就有“隐藏 3D”，显示与隐藏也都能撤销。
 - 修正片段往右移之后，格子没有跟着画在正确位置，以及在这种轨道上加格会放错格的问题。
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
 - 分镜表截取画布、画布快照和作品缩略图不再把洋葱皮的影子拍进去。
@@ -437,6 +439,7 @@
 - The results are ordinary frames, and vector layers get editable strokes. Frames you changed by hand are kept when you draw again. Turning around, parts passing in front of each other, and opening fingers still need to be drawn by hand.
 - Fixed layers ending up outside their folder or in the wrong order after redoing a step that had made several folders or layers.
 - Fixed: in a direct room, an animation folder you made did not appear on your timeline.
+- Pressing 3D Keyframe on the timeline by mistake no longer puts a 3D figure on the canvas. While 3D is shown, the timeline has a Hide 3D button, and showing or hiding it can be undone.
 - Fixed cels drawn in the wrong place on the timeline after a clip was moved to the right, and cels added to such a track landing on the wrong frame.
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
 - Storyboard captures, canvas snapshots and artwork thumbnails no longer include the tinted onion skin frames.
@@ -588,6 +591,7 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - できあがるのは普通のコマで、ベクターレイヤーには編集できる線が入ります。手で直したコマは、描き直しても残ります。振り向き、重なり、指の開閉は手描きが必要です。
 - 複数のフォルダーやレイヤーを一度に作った操作をやり直すと、レイヤーがフォルダーの外に出たり順番が変わったりする問題を修正しました。
 - 直接接続のルームで、自分が作ったアニメーションフォルダーがタイムラインに出ない問題を修正しました。
+- タイムラインで「3D キーフレーム」を誤って押しても、3D の人形がキャンバスに出なくなりました。3D の表示中はタイムラインに「3D を隠す」が出て、表示と非表示も取り消せます。
 - クリップを右に動かしたあと、タイムライン上のセルの位置がずれる問題と、そのトラックに追加したコマが違う位置に入る問題を修正しました。
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
 - 絵コンテへの取り込み、スナップショット、作品のサムネイルに、オニオンスキンの色付きの絵が写り込まなくなりました。

@@ -2398,6 +2398,9 @@ export interface Translations {
     scene3dKeyframesTitle: string;
     scene3dKfAdd: string;
     scene3dKfUpdate: string;
+    scene3dShow: string;
+    scene3dHide: string;
+    scene3dUnused: string;
     scene3dBakeToTrack: string;
     scene3dBakeToTrackTitle: string;
     videoPick: string;

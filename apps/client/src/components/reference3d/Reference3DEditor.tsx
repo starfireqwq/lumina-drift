@@ -151,7 +151,7 @@ export default function Reference3DEditor({
     const resolved = typeof next === 'function' ? next(scene3dStore.getSurfacePaintActive()) : next;
     scene3dStore.setSurfacePaintActive(resolved);
     if (resolved && !scene3dStore.get().overlay.visible) {
-      scene3dStore.update((d) => { d.overlay.visible = true; }, { checkpoint: false });
+      scene3dStore.update((d) => { d.overlay.visible = true; });
     }
   }, []);
   const [paint3DEraser, setPaint3DEraser] = useState(false);

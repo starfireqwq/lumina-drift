@@ -367,6 +367,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [isCollapsed, setIsCollapsed] = useState(false);
   type Panel = null | 'onion' | 'range' | 'reuse' | 'keyframes' | 'light' | 'lipsync' | 'video' | 'scene3d';
   const scene3d = useScene3D();
+  // A selected 3D layer shows by its own eye in the layers panel; this is about the scene over the canvas
+  const on3DLayer = Boolean(scene3dStore.getActiveLayerId());
+  const has3DKeys = (scene3d.keyframes?.length ?? 0) > 0;
+  const is3DShown = scene3d.overlay.visible && !on3DLayer;
+  /** Keyframes are for a 3D scene somebody uses: a stray press on a canvas without one does nothing */
+  const in3DUse = on3DLayer || scene3d.overlay.visible || has3DKeys || !scene3dStore.unused();
+  /** The phone's one row makes room for it only then */
+  const phone3D = isPhone && !on3DLayer && (is3DShown || has3DKeys);
+  const toggle3DShown = () => {
+    const on = !is3DShown;
+    if (!on) scene3dStore.setSurfacePaintActive(false);
+    scene3dStore.update((d) => { d.overlay.visible = on; });
+  };
   const [scene3dEasing, setScene3dEasing] = useState<Scene3DKeyframe['easing']>('easeInOut');
   const [baking3D, setBaking3D] = useState(false);
   const [videoDraft, setVideoDraft] = useState<null | {
@@ -1070,6 +1083,17 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const lightScope: LightTableScope | null = lightKind === 'track' ? (activeFolderId ? { kind: 'track', id: activeFolderId } : null) : currentCel ? { kind: 'cel', id: currentCel } : null;
   const lightNow = lightIdsFor(lightTable, activeFolderId, currentCel);
   const lightExternalNow = externalRefsFor(lightTable, activeFolderId, currentCel, { visibleOnly: true });
+  /** Shows or hides the 3D over the canvas, right where its keyframes are */
+  const show3DButton = (place: 'panel' | 'top' | 'phone') => {
+    const label = is3DShown ? t.animation.scene3dHide : t.animation.scene3dShow;
+    return (
+      <button type="button" data-testid={`timeline-3d-show-${place}`} onClick={toggle3DShown} aria-pressed={is3DShown} aria-label={label} title={label}
+        className={`${chip(is3DShown)} ${place === 'phone' ? 'h-8 !gap-0.5 !px-1' : ''}`}>
+        {is3DShown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+        {place === 'phone' ? '3D' : label}
+      </button>
+    );
+  };
   const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0 || (scene3d.keyframes?.length ?? 0) > 0;
   const lightCount = lightNow.size + lightExternalNow.length;
   const commitLength = () => {
@@ -1233,12 +1257,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               onPointerUp={flipPointer.end}
               onPointerCancel={flipPointer.end}
               onLostPointerCapture={flipPointer.end}
-              className={`${chip(flipping)} h-8 px-2 touch-none`}
+              className={`${chip(flipping)} h-8 touch-none ${phone3D ? '!px-1' : 'px-2'}`}
             >
               {t.animation.flipbook}
             </button>
+            {phone3D && show3DButton('phone')}
             <button type="button" data-phone-more onClick={() => setPhoneDrawerOpen(true)} title={t.animation.moreOptions} aria-label={t.animation.moreOptions}
-              className={`${iconBtn} ml-auto h-8 px-2 border border-neutral-700/70 rounded-lg text-[11px]`}>
+              className={`${iconBtn} ml-auto h-8 ${phone3D ? 'px-1.5' : 'px-2'} border border-neutral-700/70 rounded-lg text-[11px]`}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
           </>
@@ -1409,6 +1434,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <span className="font-mono text-[10px]">{scene3d.keyframes!.length}</span>
               )}
             </button>
+            {(is3DShown || (has3DKeys && !on3DLayer)) && panel !== 'scene3d' && show3DButton('top')}
             <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle}
               className="ml-auto flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
               <Download className="h-3 w-3" /><span className="hidden sm:inline">{t.common.export}</span>
@@ -1646,7 +1672,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 scene3dStore.update((d) => {
                   const snap = captureScene3DKeyframe(d, time, easing);
                   d.keyframes = upsertScene3DKeyframe(d.keyframes, snap);
-                  d.overlay.visible = true;
                 });
               };
               return (
@@ -1654,9 +1679,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <span className="flex shrink-0 items-center gap-1 text-indigo-300 font-semibold">
                     <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}:
                   </span>
+                  {!on3DLayer && show3DButton('panel')}
+                  {!in3DUse && <span className="shrink-0 text-neutral-400" data-testid="timeline-3d-unused">{t.animation.scene3dUnused}</span>}
                   <button type="button" onClick={() => jump3D(-1)} disabled={!kfs.length} title={t.animation.prevKeyframe} className={iconBtn}>◀◆</button>
                   <button type="button" onClick={() => jump3D(1)} disabled={!kfs.length} title={t.animation.nextKeyframe} className={iconBtn}>◆▶</button>
-                  <button type="button" data-testid="timeline-3d-kf-add" onClick={() => commit3DKf()} className={chip(Boolean(exact))}>
+                  <button type="button" data-testid="timeline-3d-kf-add" disabled={!in3DUse} title={in3DUse ? undefined : t.animation.scene3dUnused}
+                    onClick={() => commit3DKf()} className={`${chip(Boolean(exact))} disabled:opacity-40`}>
                     ◆ {exact ? t.animation.scene3dKfUpdate : t.animation.scene3dKfAdd}
                   </button>
                   <button
