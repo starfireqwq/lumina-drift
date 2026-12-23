@@ -6,7 +6,7 @@
 
 ### 1. 介面照你的方式擺
 - **任何面板都能懸浮**：手機、口袋、平板與專業模式都可以把面板拉出來變成視窗，收起來就是懸浮球，子視圖和導覽器也一樣。
-- **圖層屬性有自己的視窗**：預設開在圖層旁邊。描邊、網點、濾鏡同時開啟時會依序疊加；資料夾描邊可選整組外框或每層各描一次。
+- **圖層屬性有自己的面板**：預設是圖層面板旁邊的分頁，也可以拖出來單獨放。描邊、網點、濾鏡同時開啟時會依序疊加；資料夾描邊可選整組外框或每層各描一次。
 - **筆刷鈕直接彈出筆刷清單**：手機作畫時點一下就能換筆刷，液化也放進預設的快捷工具。
 - **透明度滑桿顯示目前顏色**，口袋模式與平板極簡也能直接打開偏好設定。
 
@@ -130,7 +130,7 @@
 
 ### 1. 界面照你的方式摆
 - **任何面板都能悬浮**：手机、口袋、平板与专业模式都可以把面板拉出来变成窗口，收起来就是悬浮球，子视图和导航器也一样。
-- **图层属性有自己的窗口**：默认开在图层旁边。描边、网点、滤镜同时开启时会依次叠加；文件夹描边可选整组外框或每层各描一次。
+- **图层属性有自己的面板**：默认是图层面板旁边的标签页，也可以拖出来单独放。描边、网点、滤镜同时开启时会依次叠加；文件夹描边可选整组外框或每层各描一次。
 - **笔刷按钮直接弹出笔刷列表**：手机作画时点一下就能换笔刷，液化也放进默认的快捷工具。
 - **不透明度滑块显示当前颜色**，口袋模式与平板极简也能直接打开偏好设置。
 
@@ -254,7 +254,7 @@
 
 ### 1. Arrange the interface your way
 - **Float any panel**: in the phone, pocket, tablet and professional layouts, pull a panel out into its own window or shrink it to a floating ball. The sub view and navigator do this too.
-- **Layer properties in their own window**, next to the layers by default. Borders, tones and filters now add up in order, and a folder border can follow the whole group or each layer.
+- **Layer properties in their own panel**: a tab beside the layers by default, and you can drag it out. Borders, tones and filters now add up in order, and a folder border can follow the whole group or each layer.
 - **The brush button opens a brush list**, so changing brushes on a phone takes one tap. Liquify is now among the default quick tools.
 - **Opacity sliders show the current colour**, and preferences can be opened from the pocket and tablet minimal layouts.
 
@@ -378,7 +378,7 @@
 
 ### 1. 画面を自分好みに配置
 - **どのパネルもフローティング可能**：スマホ、ポケット、タブレット、プロの各モードでパネルを引き出してウィンドウにでき、たたむとフローティングボールになります。サブビューとナビゲーターも同じです。
-- **レイヤープロパティが独立したウィンドウに**：初期位置はレイヤーの隣です。境界線、トーン、フィルターは順番に重なり、フォルダーの境界線はグループ全体かレイヤーごとかを選べます。
+- **レイヤープロパティが独立したパネルに**：初期状態ではレイヤーパネルの隣のタブで、ドラッグして切り離せます。境界線、トーン、フィルターは順番に重なり、フォルダーの境界線はグループ全体かレイヤーごとかを選べます。
 - **ブラシボタンからブラシ一覧を表示**：スマホでもワンタップで持ち替えられます。ゆがみも標準のクイックツールに入りました。
 - **不透明度スライダーに現在の色を表示**。ポケットとタブレットミニマルからも環境設定を開けます。
 

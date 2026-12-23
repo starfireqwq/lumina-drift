@@ -94,7 +94,7 @@ const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion'];
  * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
  * wheel with swatches and history; right dock = navigator + info tabs on top, layers below
  */
-const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'navigator', 'info', 'layerProps', 'layers'];
+const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'navigator', 'info', 'layers', 'layerProps'];
 const defaultOrder = (): PanelId[] => [...DEFAULT_ORDER, ...LAYOUT_PANEL_IDS.filter((id) => !DEFAULT_ORDER.includes(id))];
 
 /**
@@ -160,8 +160,8 @@ const defaultLayout = (): DockLayoutState => ({
     brushToolset: { visible: true, place: 'left', collapsed: false, weight: 1.1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
     toolProps: { visible: true, place: 'left', collapsed: false, weight: 1.1, float: { x: 160, y: 140, w: 280, h: 420 }, group: 'toolProps' },
     layers: { visible: true, place: 'right', collapsed: false, weight: 1.6, float: { x: 200, y: 160, w: 300, h: 460 }, group: 'layers' },
-    // 圖層屬性: right above the layer list, so both are in view
-    layerProps: { visible: true, place: 'right', collapsed: false, weight: 1.1, float: { x: -300, y: 160, w: 280, h: 340 }, group: 'layerProps' },
+    // 圖層屬性: a tab beside the layer list, with its full height
+    layerProps: { visible: true, place: 'right', collapsed: false, weight: 1.6, float: { x: -300, y: 160, w: 280, h: 340 }, group: 'layers' },
     members: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -1, y: 96, w: 280, h: 340 }, group: 'members' },
     oplog: { visible: false, place: 'bottom', collapsed: false, weight: 1, float: { x: 240, y: 200, w: 320, h: 260 }, group: 'oplog' },
     // CSP's edge keyboard: big shortcut buttons, off until opened from 視窗
@@ -245,32 +245,16 @@ const normalizeFloatGroups = (value: unknown): DockLayoutState['floatGroups'] =>
   return Object.fromEntries(groups);
 };
 
-/** A layout from before the layer properties window: it opens next to the layer list, wherever that is */
-function placeLayerPropsByLayers(panels: Record<PanelId, PanelLayout>, order: PanelId[], ui = 1): void {
+/** A layout from before the layer properties window: it becomes a tab behind the layer list, so nothing the painter arranged moves */
+function placeLayerPropsByLayers(panels: Record<PanelId, PanelLayout>, order: PanelId[]): void {
   const { layers } = panels;
-  const f = layers.float;
-  const w = Math.round(280 * ui);
-  const h = Math.round(340 * ui);
-  const beside = { x: f.x < 0 ? f.x : f.x >= w + 16 ? f.x - w - 8 : f.x + f.w + 8, y: f.y, w, h };
-  let float: FloatRect | undefined = beside;
-  if (layers.place === 'float' && layers.visible && f.x >= 0) {
-    // Not on top of a window the user has put there: another side of the layer list, else a tab of it
-    const width = globalThis.window?.innerWidth ?? Infinity;
-    const height = globalThis.window?.innerHeight ?? Infinity;
-    const taken = Object.values(panels).filter((p) => p !== layers && p !== panels.layerProps && p.visible && p.place === 'float').map((p) => p.float);
-    const free = (r: FloatRect) => r.x >= 0 && r.y >= 0 && r.x + r.w <= width && r.y + r.h <= height
-      && taken.every((o) => r.x >= o.x + o.w || o.x >= r.x + r.w || r.y >= o.y + o.h || o.y >= r.y + r.h);
-    float = [{ x: f.x - w - 8, y: f.y, w, h }, { x: f.x + f.w + 8, y: f.y, w, h }, { x: f.x, y: f.y + f.h + 8, w, h }].find(free);
-  }
   panels.layerProps = {
-    ...panels.layerProps, visible: layers.visible, place: layers.place, group: float ? 'layerProps' : layers.group, collapsed: false,
+    ...panels.layerProps, visible: layers.visible, place: layers.place, group: layers.group, collapsed: layers.collapsed, float: { ...layers.float },
     ...(layers.col ? { col: layers.col } : {}),
-    float: float ?? { ...f },
   };
   const at = order.indexOf('layerProps');
   if (at >= 0) order.splice(at, 1);
-  // As a tab it comes second, so the layer list stays in front
-  order.splice(Math.max(0, order.indexOf('layers') + (float ? 0 : 1)), 0, 'layerProps');
+  order.splice(order.indexOf('layers') + 1, 0, 'layerProps');
 }
 
 /** True when a stored layout still has the pre-v7 default places (navigator left; colour, tool settings, layers right) */
@@ -313,7 +297,7 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       mergedPanels.brushToolset = { ...base.panels.brushToolset, place: props.place, group: props.group, float: props.float };
       order.splice(Math.max(0, order.indexOf('toolProps')), 0, 'brushToolset');
     }
-    if (!parsed.panels.layerProps) placeLayerPropsByLayers(mergedPanels, order, scale);
+    if (!parsed.panels.layerProps) placeLayerPropsByLayers(mergedPanels, order);
     // Ensure color wheel panel preserves enough vertical space for HLS/HSV toggle + transparent swatch
     if (mergedPanels.color) {
       mergedPanels.color = {
@@ -1020,9 +1004,6 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
     case 'illustration':
       break; // the standard arrangement: tool settings and colour left; navigator / info and layers right
     case 'comic':
-      // The right side is full: layer properties share the layer list's window as a tab
-      set('layerProps', { group: 'layers' });
-      base.order = [...base.order.filter((p) => p !== 'layerProps'), 'layerProps'];
       // Storyboards: references beside the navigator, a taller layer list for many panels and balloons
       set('subView', { visible: true, place: 'right', weight: 1 });
       set('layers', { weight: 1.8 });
@@ -1030,8 +1011,6 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       base.order.splice(base.order.indexOf('info') + 1, 0, 'subView');
       break;
     case 'animation':
-      set('layerProps', { group: 'layers' });
-      base.order = [...base.order.filter((p) => p !== 'layerProps'), 'layerProps'];
       // Frame by frame: the timeline opens, history under the navigator, the layer (cel) list grows
       set('history', { visible: true, place: 'right', weight: 1 });
       set('layers', { weight: 1.6 });
@@ -1045,8 +1024,6 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       base.order.splice(base.order.indexOf('toolProps') + 1, 0, 'shots');
       break;
     case 'collab':
-      set('layerProps', { group: 'layers' });
-      base.order = [...base.order.filter((p) => p !== 'layerProps'), 'layerProps'];
       // Drawing together: who is here on the right, the room's activity at the bottom
       set('members', { visible: true, place: 'right', weight: 0.9 });
       set('oplog', { visible: true, place: 'bottom' });

@@ -24,7 +24,7 @@ test('batch 5: the default layout is the Clip Studio style arrangement', () => {
   assert.equal(d.version, LAYOUT_VERSION);
   assert.equal(d.railSide, 'left', 'tool rail far left');
   assert.deepEqual(dockOf(d, 'left'), ['brushToolset', 'toolProps', 'color'], 'sub tools + tool properties, then the colour wheel');
-  assert.deepEqual(dockOf(d, 'right'), ['navigator', 'info', 'layerProps', 'layers'], 'navigator / info on top, layer properties beside the layers below');
+  assert.deepEqual(dockOf(d, 'right'), ['navigator', 'info', 'layers', 'layerProps'], 'navigator / info on top, layers with layer properties as a tab below');
   assert.equal(d.panels.brushToolset.group, d.panels.toolProps.group, 'sub tools and tool properties share a tab strip');
   assert.equal(d.panels.info.group, d.panels.navigator.group, 'info is a tab beside the navigator');
   assert.ok(PANEL_IDS.includes('info'));

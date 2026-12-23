@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeLayerEffectsMeta, resolveFolderBorders, withFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { LayerMetaEdits } from '../src/utils/layerMetaEdits';
-import { loadDockLayout } from '../src/components/workspace/dockStore';
+import { BUILTIN_WORKSPACE_IDS, builtinWorkspaceLayout, loadDockLayout } from '../src/components/workspace/dockStore';
 
 test('two settings changed before the first is saved both stay', () => {
   const edits = new LayerMetaEdits();
@@ -46,31 +46,29 @@ test('the folder border choice survives saving', () => {
   assert.equal(normalizeLayerEffectsMeta(border())!.border!.scope, undefined);
 });
 
-test('a layout saved before the layer properties window gets it right by the layer list', () => {
+test('layer properties are a tab of the layer list, also in a layout saved before they existed', () => {
+  const tabs = (d: ReturnType<typeof loadDockLayout>) => {
+    const { layers, layerProps } = d.panels;
+    assert.deepEqual([layerProps.group, layerProps.place, layerProps.visible], [layers.group, layers.place, layers.visible]);
+    assert.equal(d.order.indexOf('layerProps'), d.order.indexOf('layers') + 1, 'the layer list stays in front');
+  };
   const stored = structuredClone(loadDockLayout({ getItem: () => null }));
+  tabs(stored);
+  for (const id of BUILTIN_WORKSPACE_IDS) tabs(builtinWorkspaceLayout(id));
+
   delete (stored.panels as Partial<typeof stored.panels>).layerProps;
   stored.order = stored.order.filter((id) => id !== 'layerProps');
-  stored.panels.layers = { ...stored.panels.layers, place: 'left' };
-  const docked = loadDockLayout({ getItem: () => JSON.stringify(stored) });
-  assert.equal(docked.panels.layerProps.place, 'left');
-  assert.equal(docked.order.indexOf('layerProps'), docked.order.indexOf('layers') - 1);
+  for (const layers of [{ place: 'left' }, { place: 'float', group: 'mine', float: { x: 900, y: 80, w: 300, h: 460 } }, { visible: false }] as const) {
+    const before = { ...stored, panels: { ...stored.panels, layers: { ...stored.panels.layers, ...layers } } };
+    const loaded = loadDockLayout({ getItem: () => JSON.stringify(before) });
+    tabs(loaded);
+    assert.deepEqual(loaded.panels.layers, before.panels.layers, 'the layer list has not moved');
+    assert.deepEqual(loaded.order.filter((id) => id !== 'layerProps'), before.order);
+  }
+});
 
-  stored.panels.layers = { ...stored.panels.layers, place: 'float', float: { x: 900, y: 80, w: 300, h: 460 } };
-  const floating = loadDockLayout({ getItem: () => JSON.stringify(stored) }).panels.layerProps;
-  assert.equal(floating.place, 'float');
-  assert.ok(floating.float.x + floating.float.w < 900 && floating.float.y === 80, 'beside it, not on top');
-
-  // Another window already sits on that side: go to the free one, never on top of the user's windows
-  const others = stored.panels.color;
-  stored.panels.layers = { ...stored.panels.layers, float: { x: 540, y: 120, w: 300, h: 420 } };
-  stored.panels.color = { ...others, visible: true, place: 'float', group: 'color', float: { x: 180, y: 120, w: 280, h: 430 } };
-  assert.ok(loadDockLayout({ getItem: () => JSON.stringify(stored) }).panels.layerProps.float.x >= 840);
-
-  // No free side: a tab behind the layer list
-  stored.panels.color = { ...others, visible: true, place: 'float', group: 'color', float: { x: 0, y: 0, w: 535, h: 1200 } };
-  stored.panels.navigator = { ...stored.panels.navigator, visible: true, place: 'float', group: 'navigator', float: { x: 541, y: 545, w: 900, h: 600 } };
-  stored.panels.info = { ...stored.panels.info, visible: true, place: 'float', group: 'info', float: { x: 845, y: 0, w: 600, h: 540 } };
-  const full = loadDockLayout({ getItem: () => JSON.stringify(stored) });
-  assert.equal(full.panels.layerProps.group, full.panels.layers.group);
-  assert.ok(full.order.indexOf('layerProps') > full.order.indexOf('layers'));
+test('a layout where the painter gave layer properties a window of its own is kept', () => {
+  const own = structuredClone(loadDockLayout({ getItem: () => null }));
+  own.panels.layerProps = { ...own.panels.layerProps, group: 'layerProps', weight: 1.1 };
+  assert.equal(loadDockLayout({ getItem: () => JSON.stringify(own) }).panels.layerProps.group, 'layerProps');
 });

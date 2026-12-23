@@ -314,7 +314,7 @@ test('workspace files are validated: size, JSON, format, version, layout, hostil
   assert.equal(layout.panels.layers.group, 'layers');
   assert.equal(layout.panels.filters.place, 'float', 'tool windows never dock at the bottom');
   assert.equal('bogus' in layout.panels, false);
-  assert.deepEqual(layout.order.slice(0, 2), ['layerProps', 'layers'], 'a file from before layer properties: it goes by the layer list');
+  assert.deepEqual(layout.order.slice(0, 2), ['layers', 'layerProps'], 'a file from before layer properties: it goes by the layer list');
   assert.equal(new Set(layout.order).size, layout.order.length);
   assert.deepEqual(layout.dockSize, { left: 160, right: 900, bottom: builtinWorkspaceLayout('illustration').dockSize.bottom });
   assert.deepEqual(layout.activeTab, { painting: 'layers' });
