@@ -36,11 +36,13 @@ export interface ClipImportSummary {
   timelines?: ClipTimelineInfo[];
   selectedTimelineIndex?: number;
   importedCameraTracks?: string[];
+  /** Cels no exposure uses, kept in a hidden folder: 'folder: cel, cel' */
+  unusedCels?: string[];
   audioTracks?: ClipAudioTrackInfo[];
 }
 
 export type ClipImportSummaryLabels = Pick<Translations['navbar'],
-  | 'clipConverted3d' | 'clipRasterizedFallback' | 'clipSkippedItems' | 'clipImportedCameraTracks'
+  | 'clipConverted3d' | 'clipRasterizedFallback' | 'clipSkippedItems' | 'clipImportedCameraTracks' | 'clipUnusedCels'
   | 'clipSummaryTrack3d' | 'clipSummaryTrackAudioExternal' | 'clipSummaryAudioFrameRange'
   | 'clipSummaryTrackCamera' | 'clipSummaryTrackOtherAnimation'
   | 'clipSummaryExtraTimelines' | 'clipSummarySelectedTimeline' | 'clipSummaryOtherTimelineNames'
@@ -90,6 +92,7 @@ export function formatClipImportSummaryLines(
     [labels.clipConverted3d, summary.converted3d],
     [labels.clipRasterizedFallback, summary.rasterizedFallback],
     [labels.clipImportedCameraTracks, summary.importedCameraTracks ?? []],
+    [labels.clipUnusedCels, summary.unusedCels ?? []],
     [labels.clipSkippedItems, summary.skipped],
   ] as const;
   const limit = Math.max(0, Math.floor(maxItemsPerSection));
@@ -468,7 +471,10 @@ export async function unpackClipProject(
     let prevEndFrame = 0;
     for (const placement of schedule.placements) {
       const { celName, startFrame, clipBreak } = placement;
-      const hold = Math.max(1, placement.hold);
+      // A clip may reach past the end of the timeline, where it never shows: its last cel stops at that end
+      if (celName === null && startFrame >= timeline.length) continue;
+      const hold = Math.max(1, startFrame < timeline.length
+        ? Math.min(placement.hold, timeline.length - startFrame) : placement.hold);
       const gapBefore = startFrame - prevEndFrame;
       prevEndFrame = startFrame + hold;
       const cel: NonNullable<LayerMeta['cel']> = { hold };
@@ -489,7 +495,17 @@ export async function unpackClipProject(
       entry.meta = { cel: { ...cel, ref: firstCelId ?? '' } };
       appendLayer(entry);
     }
-    return Math.max(timeline.length, schedule.endFrame, 1);
+
+    const unused = childRows.filter(row => !visitedLayers.has(Number(row.MainId)));
+    if (unused.length) {
+      // Drawn but not on the timeline: keep them, out of sight and out of the exposure
+      const spare = makeLayer(`${folder.name}（未排入時間軸）`, folder.meta?.cel ? null : folder.parentId, 'group');
+      spare.isVisible = false;
+      for (const row of unused) appendSourceLayer(row, spare.id);
+      appendLayer(spare);
+      (summary.unusedCels ??= []).push(`${folder.name}：${unused.map(row => String(row.LayerName ?? '')).join('、')}`);
+    }
+    return Math.max(timeline.length, prevEndFrame, 1);
   }
 
   function appendSourceLayer(row: SqliteRow, parentId: string | null, cel?: LayerMeta['cel']): string | undefined {
@@ -523,7 +539,9 @@ export async function unpackClipProject(
     if (folder !== 0) {
       const schedule = uuid ? timeline.tracksByLayerUuid.get(uuid) : undefined;
       const children = listChildLayerRows(row);
-      if ((folder & 16) !== 0 || Number(row.AnimationFolder) === 1 || schedule) {
+      // Bit 16 of LayerFolder only says the folder is collapsed in the layer list
+      if (Number(row.AnimationFolder) === 1 || schedule) {
+        if (cel) layer.meta = meta;
         meta.animation = { fps: timeline.fps, length: appendCels(layer, children, schedule) };
       } else {
         for (const child of children) appendSourceLayer(child, layer.id);

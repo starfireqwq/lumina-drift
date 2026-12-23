@@ -226,6 +226,7 @@ export interface Translations {
     clipRasterizedFallback: string;
     clipSkippedItems: string;
     clipImportedCameraTracks: string;
+    clipUnusedCels: string;
     clipSummaryTrack3d: string;
     clipSummaryTrackAudioExternal: string;
     clipSummaryAudioFrameRange: string;

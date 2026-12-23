@@ -255,6 +255,7 @@ export const zhTW: Translations = {
     clipRasterizedFallback: '以下特殊圖層已以既有渲染快取轉為點陣圖層保留畫面：',
     clipSkippedItems: '以下未支援項目已安全略過：',
     clipImportedCameraTracks: '已匯入的 2D 攝影機軌道：',
+    clipUnusedCels: '沒有排入時間軸的膠片，已保留在隱藏資料夾：',
     clipSummaryTrack3d: '已略過 3D 軌道（{count} 條）',
     clipSummaryTrackAudioExternal: '外部音訊軌道（{count} 條）需要重新連結{details}',
     clipSummaryAudioFrameRange: '第 {start}–{end} 影格',

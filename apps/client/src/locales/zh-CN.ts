@@ -255,6 +255,7 @@ export const zhCN: Translations = {
     clipRasterizedFallback: '以下特殊图层已按既有渲染缓存转为点阵图层保留画面：',
     clipSkippedItems: '以下未支持项目已安全跳过：',
     clipImportedCameraTracks: '已导入的 2D 摄像机轨道：',
+    clipUnusedCels: '没有排入时间轴的赛璐珞，已保留在隐藏文件夹：',
     clipSummaryTrack3d: '已跳过 3D 轨道（{count} 条）',
     clipSummaryTrackAudioExternal: '外部音频轨道（{count} 条）需要重新链接{details}',
     clipSummaryAudioFrameRange: '第 {start}–{end} 帧',

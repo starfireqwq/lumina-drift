@@ -255,6 +255,7 @@ export const enUS: Translations = {
     clipRasterizedFallback: 'These special layers were rasterized from their cached render to preserve visuals:',
     clipSkippedItems: 'These unsupported items were safely skipped:',
     clipImportedCameraTracks: 'Imported 2D camera tracks:',
+    clipUnusedCels: 'Cels not on the timeline, kept in a hidden folder:',
     clipSummaryTrack3d: '3D tracks skipped ({count})',
     clipSummaryTrackAudioExternal: 'External audio tracks to relink ({count}){details}',
     clipSummaryAudioFrameRange: 'frames {start}–{end}',

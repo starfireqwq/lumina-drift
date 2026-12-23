@@ -255,6 +255,7 @@ export const jaJP: Translations = {
     clipRasterizedFallback: '次の特殊レイヤーは既存の描画キャッシュからラスターレイヤーとして読み込みました：',
     clipSkippedItems: '次の未対応項目は安全にスキップしました：',
     clipImportedCameraTracks: '読み込んだ 2D カメラトラック：',
+    clipUnusedCels: 'タイムラインに配置されていないセル（非表示フォルダーに保存）：',
     clipSummaryTrack3d: '3D トラックをスキップしました（{count} 件）',
     clipSummaryTrackAudioExternal: '再リンクが必要な外部オーディオトラック（{count} 件）{details}',
     clipSummaryAudioFrameRange: 'フレーム {start}–{end}',
