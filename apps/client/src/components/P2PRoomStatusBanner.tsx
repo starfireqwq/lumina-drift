@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import {
+  KeyRound,
   AlertTriangle,
   Check,
   Copy,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { signalingFailureText } from './p2pFailureText';
 import type { P2PRoomSnapshot } from '../engine/p2p/P2PStarSession';
 
 interface P2PRoomStatusBannerProps {
@@ -27,6 +29,8 @@ interface P2PRoomStatusBannerProps {
   onDismissHostLeft: () => void;
   onOpenP2PModal: () => void;
   onOpenTurnSettings: () => void;
+  /** Leaves the room that did not open and shows the invite code way */
+  onUseInviteCode: () => void;
 }
 
 export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
@@ -36,6 +40,7 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
   onDismissHostLeft,
   onOpenP2PModal,
   onOpenTurnSettings,
+  onUseInviteCode,
 }) => {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -106,6 +111,7 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
   if (!p2pRoom.active) return null;
 
   const natCode = p2pRoom.natDiagnosis?.code;
+  const signalingFailure = signalingFailureText(natCode, t);
   const showNatWarn =
     natCode && natCode !== 'ok' && (p2pRoom.status === 'failed' || p2pRoom.status === 'reconnecting');
 
@@ -194,25 +200,36 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
             <div className="font-bold text-rose-200">
               {natCode === 'turn_auth_or_unreachable'
                 ? t.p2p.natTurnFailTitle
-                : natCode === 'signaling_unreachable'
-                  ? t.p2p.natSignalingFailTitle
-                  : t.p2p.natSymmetricTitle}
+                : signalingFailure?.title ?? t.p2p.natSymmetricTitle}
             </div>
             <p className="text-[11px] leading-relaxed text-neutral-300">
               {natCode === 'turn_auth_or_unreachable'
                 ? t.p2p.natTurnFailAdvice
-                : natCode === 'signaling_unreachable'
-                  ? t.p2p.natSignalingFailAdvice
-                  : t.p2p.natSymmetricAdvice}
+                : signalingFailure?.advice ?? t.p2p.natSymmetricAdvice}
             </p>
-            <button
-              type="button"
-              onClick={onOpenTurnSettings}
-              className="mt-1 inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/30"
-            >
-              <Settings className="h-3 w-3" />
-              <span>{t.p2p.openTurnSettings}</span>
-            </button>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {signalingFailure && (
+                <button
+                  type="button"
+                  data-testid="p2p-use-invite-code"
+                  onClick={onUseInviteCode}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                >
+                  <KeyRound className="h-3 w-3" />
+                  <span>{t.p2p.useInviteCode}</span>
+                </button>
+              )}
+              {natCode !== 'signaling_room_missing' && (
+                <button
+                  type="button"
+                  onClick={onOpenTurnSettings}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/30"
+                >
+                  <Settings className="h-3 w-3" />
+                  <span>{t.p2p.openTurnSettings}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1,3 +1,4 @@
+import './utils/enginePolyfills';
 import './utils/uuidPolyfill';
 import React from 'react';
 import ReactDOM from 'react-dom/client';

@@ -787,8 +787,9 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
       '只用 Windows 電腦時，Radmin VPN 也能做到一樣的事：加入同一個網路後，用它顯示的 IP 加上 :3000。',
       '公開連結：桌面版按右上角的 Cloudflare 雲朵按鈕，產生 https 公開網址，朋友不用安裝任何東西。關掉後網址失效，下次會換新網址；網址等於房間入口，只分享給要一起畫的人，必要時替房間設密碼。',
       '連不上時：Windows 防火牆要允許「私人網路」；網址要有 :3000（伺服器改用別的埠就換成那個數字）；雙方要在同一個 Wi-Fi 或同一個虛擬區網；學校或公司網路可能擋連線，可以改用公開連結。',
+      '6 位房號進不去時：先確認房號，並請房主把流光留在畫面上再試。如果顯示無法連上房號服務，是網路把它擋住了，按「改用邀請碼」就能直接連線。',
     ],
-    keywords: ['聯機', '連線', '一起畫', '多人', '朋友', '區網', '虛擬區網', 'Wi-Fi', 'wifi', 'tailscale', 'zerotier', 'zerotier one', 'radmin', 'vpn', 'cloudflare', 'tunnel', '公開連結', '手機', 'iphone', 'android', '防火牆', 'connect', 'lan', '联机', '接続'],
+    keywords: ['聯機', '連線', '一起畫', '多人', '朋友', '區網', '虛擬區網', 'Wi-Fi', 'wifi', 'tailscale', 'zerotier', 'zerotier one', 'radmin', 'vpn', 'cloudflare', 'tunnel', '公開連結', '手機', 'iphone', 'android', '防火牆', '房號', '邀請碼', 'P2P', 'connect', 'lan', '联机', '接続'],
   },
   {
     id: 'ownership', category: 'collab', title: '每人自己的圖層',

@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import type { BuiltinProofProfileId } from '../engine/color/cmykPrintModel';
 import { isProofableProfile, parseIccProfile } from '../engine/color/iccProfile';
 import { buildSoftProofLut, type ProofOptions, type ProofSource } from '../engine/color/softProof';

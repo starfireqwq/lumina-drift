@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { renderFilterMasks, type FilterMaskImage, type FilterMaskRegion, type LayerFilterMask } from '@atelier/shared';
 import { gpuGaussianBlur } from '../engine/gpuGaussian';
 

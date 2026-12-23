@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import type { PluginContext, PluginPointerEvent, PluginPointerPhase } from './pluginApi';
 import type { PluginRpcResponse } from './pluginRpc';
 import {

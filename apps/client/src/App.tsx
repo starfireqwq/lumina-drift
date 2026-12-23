@@ -100,6 +100,7 @@ import { getSoftProofStore } from './engine/color/softProofStore';
 import { loadCanvasGrid } from './engine/canvasGrid';
 import { loadCanvasRuler } from './engine/canvasRuler';
 import { parseP2PShareParams } from './engine/p2p/p2pSignalingClient';
+import { setPrefersInviteCode } from './engine/p2p/p2pSettings';
 import { P2P_AUTOSAVE_INTERVAL_MS, endedP2PCanvas, isAutoSavedCanvas } from './utils/p2pAutoSave';
 // Loaded when first needed: the workspace (Pixi), exports (ag-psd / jszip), time-lapse, settings…
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((m) => ({ default: m.CanvasWorkspace })));
@@ -294,6 +295,12 @@ const AppContent: React.FC = () => {
   } = useSocket();
   const folderAccess = useFolderAccess(activeCanvasId, user?.id, !isGuest && !authLoading,
     p2pRoom.active && p2pRoom.canvasId === activeCanvasId ? p2pStarSession.getLocalUserId() : null);
+
+  const handleUseInviteCode = () => {
+    setPrefersInviteCode(true);
+    // The start screen has the room panel on it already
+    void p2pStarSession.leaveRoom().then(() => { if (!showGateway) setIsServerModalOpen(true); });
+  };
 
   // Connection & Host Mode Gateway Portal
   const [showGateway, setShowGateway] = useState<boolean>(() => {
@@ -3011,6 +3018,7 @@ const AppContent: React.FC = () => {
         onLeaveRoom={() => void p2pStarSession.leaveRoom()}
         onDismissHostLeft={() => p2pStarSession.dismissHostLeftBanner()}
         onOpenP2PModal={() => setIsServerModalOpen(true)}
+        onUseInviteCode={handleUseInviteCode}
         onOpenTurnSettings={() => {
           setSettingsTab('server');
           setIsSettingsModalOpen(true);
@@ -3693,6 +3701,7 @@ const AppContent: React.FC = () => {
         onLeaveRoom={() => void p2pStarSession.leaveRoom()}
         onDismissHostLeft={() => p2pStarSession.dismissHostLeftBanner()}
         onOpenP2PModal={() => setIsServerModalOpen(true)}
+        onUseInviteCode={handleUseInviteCode}
         onOpenTurnSettings={() => {
           setSettingsTab('server');
           setIsSettingsModalOpen(true);

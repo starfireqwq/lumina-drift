@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { doRegionWork, type RegionWork } from '../engine/regionColorJob';
 
 /** 跨格自動上色 (engine/regionColorJob.ts); stopped by ending the worker */

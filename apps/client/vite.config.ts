@@ -52,6 +52,8 @@ export default defineConfig({
     },
   },
   build: {
+    // Tablets without an app store keep an old system WebView; newer calls are filled in by src/utils/enginePolyfills.ts
+    target: ['es2020', 'chrome80', 'edge88', 'firefox78', 'safari14'],
     rollupOptions: {
       output: {
         // Libraries change less often than the app: their own files stay cached across releases

@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import {
   executeProjectIoTask,
   type ProjectIoMessage,

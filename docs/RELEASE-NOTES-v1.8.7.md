@@ -60,6 +60,8 @@
 
 ### 7. 更穩定
 - **當掉也接得回來**：重開後會說明畫作還原到什麼時間，可以直接接著畫或另存一份。斷線時沒送出的筆畫，回到房間後能補上。
+- **系統較舊的平板也能開啟**：修正沒更新過系統瀏覽器元件的平板，開啟後只剩黑畫面。真的無法啟動時，會說明原因和更新方法。
+- **6 位房號更可靠**：房主切到別的 App 傳房號後，朋友一樣進得來。連不上時會分清楚是找不到房間還是網路被擋，並可直接改用邀請碼。頂端列複製的分享連結也修好了。
 - **畫布快照可以還原**：刪掉的圖層、順序、資料夾、混合模式和 3D 場景都會回到拍下的時候，按一次復原就能回到還原前。快照可以命名，重開程式後還在，也會存進 .lumina 專案檔。
 - **所有會改到作品的動作都能復原與重做**：新增、複製、合併、刪除圖層，建立資料夾、調整順序與屬性，時間軸的加格、搬移、鏡頭與音軌，紙張顏色，還有 3D 的鏡頭、模型和模型上的彩繪，都用 Ctrl+Z 退回、Ctrl+Shift+Z 重做。拖曳一次只算一步，動畫復原後會回到原本那一格。
 - 調整畫布大小也能復原，被裁掉的部分會回來，房間裡其他人的圖層也一樣。
@@ -214,6 +216,8 @@
 
 ### 7. 更稳定
 - **崩溃也接得回来**：重开后会说明画作还原到什么时间，可以直接接着画或另存一份。断线时没送出的笔画，回到房间后能补上。
+- **系统较旧的平板也能打开**：修正没有更新过系统浏览器组件的平板，打开后只剩黑屏。真的无法启动时，会说明原因和更新方法。
+- **6 位房号更可靠**：房主切到别的 App 发房号后，朋友一样进得来。连不上时会分清楚是找不到房间还是网络被拦截，并可直接改用邀请码。顶栏复制的分享链接也修好了。
 - **画布快照可以还原**：删掉的图层、顺序、文件夹、混合模式和 3D 场景都会回到拍下的时候，按一次撤销就能回到还原前。快照可以命名，重开程序后还在，也会存进 .lumina 项目文件。
 - **所有会改到作品的动作都能撤销与重做**：新建、复制、合并、删除图层，建立文件夹、调整顺序与属性，时间轴的加格、移动、镜头与音轨，纸张颜色，还有 3D 的镜头、模型和模型上的彩绘，都用 Ctrl+Z 退回、Ctrl+Shift+Z 重做。拖动一次只算一步，动画撤销后会回到原来那一格。
 - 调整画布大小也能撤销，被裁掉的部分会回来，房间里其他人的图层也一样。
@@ -368,6 +372,8 @@
 
 ### 7. More dependable
 - **Pick up after a crash**: the next start tells you when your artwork was last saved, and lets you keep drawing or save a copy. Strokes that could not be sent while offline can be sent when you return to the room.
+- **Opens on tablets with an older system**: tablets whose system browser component was never updated no longer stop at a black screen. If the app really cannot start, it says why and how to update.
+- **Room codes are more reliable**: friends can still get in after the host switches to another app to send the code. When joining fails, you see whether the room was not found or the network is blocked, and can switch to an invite code. The share link copied from the top bar works again.
 - **Canvas snapshots can be restored**: deleted layers, layer order, folders, blend modes and 3D scenes return to how they were, and one undo takes you back. Snapshots can be named, stay after a restart and are saved in the .lumina project file.
 - **Everything that changes your artwork can be undone and redone**: adding, copying, merging and deleting layers, making folders, changing order and settings, timeline frames, moves, camera and audio tracks, paper colour, and 3D cameras, models and paint on models. Ctrl+Z goes back and Ctrl+Shift+Z goes forward. One drag is one step, and undo on the timeline returns to the frame you were on.
 - Changing the canvas size can be undone too: what was cut off comes back, on other people's layers in a room as well.
@@ -522,6 +528,8 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 
 ### 7. 安定性
 - **異常終了しても続きから**：次の起動時にどの時点まで復元したかを表示し、そのまま続けるかコピーを保存できます。切断中に送れなかった描画は、ルームに戻ったときに送信できます。
+- **古いシステムのタブレットでも起動**：システムのブラウザ部品が更新されていないタブレットで、起動後に黒い画面のまま止まる問題を修正しました。起動できない場合は、理由と更新方法を表示します。
+- **6 桁のルーム番号がより確実に**：ホストが別のアプリに切り替えて番号を送った後でも、友だちが入室できます。失敗したときは、ルームが見つからないのか、ネットワークに遮断されているのかを表示し、招待コードに切り替えられます。上部バーからコピーした共有リンクも直りました。
 - **キャンバスのスナップショットを復元できます**：削除したレイヤー、順番、フォルダー、合成モード、3D シーンが撮った時の状態に戻り、取り消し 1 回で復元前に戻れます。名前を付けられ、再起動後も残り、.lumina プロジェクトファイルにも保存されます。
 - **作品を変える操作はすべて取り消しとやり直しができます**：レイヤーの追加、複製、結合、削除、フォルダー作成、順番や設定の変更、タイムラインのコマ追加や移動、カメラと音声トラック、用紙の色、3D のカメラ、モデル、モデルへのペイントまで、Ctrl+Z で戻し、Ctrl+Shift+Z でやり直せます。1 回のドラッグは 1 手で、アニメーションでは元のコマに戻ります。
 - キャンバスサイズの変更も元に戻せます。切り取られた部分は、ルームのほかの人のレイヤーも含めて戻ります。
