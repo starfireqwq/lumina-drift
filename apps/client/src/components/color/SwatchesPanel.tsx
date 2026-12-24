@@ -4,11 +4,12 @@ import { canEditRoomCollab, canManageRoomCollab, type RoomSwatch } from '@atelie
 import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../context/I18nContext';
 import { useSocket } from '../../context/SocketContext';
-import { colorHistoryStore, useColorHistoryState, type SwatchChange } from '../../services/colorHistoryStore';
+import { colorHistoryStore, TEMP_SET_NAME, useColorHistoryState, type SwatchChange } from '../../services/colorHistoryStore';
 import { OfflineSessionStore } from '../../services/offlineStore';
 import { isValidAseHeader, normalizeHexColor, parseAcoPalette, parseAsePalette, parseGplPalette, serializeAcoPalette, serializeGplPalette } from '../../utils/colorPaletteIO';
 import { paletteFromPixels } from '../../utils/paletteFromImage';
 import { useSlotColor, type ColorPanelProps } from './activeColorSlot';
+import { GrayLockNote } from './GrayLockControls';
 import { ColorSlotChips, Swatch, SWATCH_GRID_STYLE, useGrayWheelStyle } from './SwatchGrid';
 
 interface SwatchesPanelProps extends ColorPanelProps {
@@ -30,13 +31,16 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
   const { t } = useI18n();
   const studio = t.studio;
   const { pinnedSets, activeSetId } = useColorHistoryState();
-  const { color, pick } = useSlotColor({ brushProps, onUpdateBrushProps });
+  const { color, pickSwatch } = useSlotColor({ brushProps, onUpdateBrushProps });
   const current = normalizeHexColor(color);
   const gray = useGrayWheelStyle();
 
   const activeSet = pinnedSets.find((set) => set.id === activeSetId) ?? pinnedSets[0];
-  // The built-in set shows a localized name until the user renames it
-  const setDisplayName = (set: { id: string; name: string }) => (set.id === 'default-favorites' && set.name === 'Favorites' ? studio.paletteSetDefault : set.name);
+  // Sets the app made show a localized name until the user renames them
+  const setDisplayName = (set: { id: string; name: string }) => {
+    if (set.id === 'default-favorites' && set.name === 'Favorites') return studio.paletteSetDefault;
+    return set.name === TEMP_SET_NAME ? studio.paletteSetTemporary : set.name;
+  };
   const activeSetName = setDisplayName(activeSet);
   // Inline naming of a palette set: right after "New Palette", or from the rename button
   const [renamingSet, setRenamingSet] = useState<{ id: string; draft: string } | null>(null);
@@ -234,16 +238,18 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
       )}
 
       <div className={`flex flex-col gap-2 ${inline ? '' : 'min-h-0 flex-1 overflow-y-auto p-2'}`}>
+        {/* In the colour sheet the history above already says it */}
+        {!inline && <GrayLockNote color={color} />}
         {activeSet.colors.length ? (
           <div className="grid gap-1" style={SWATCH_GRID_STYLE}>
             {activeSet.colors.map(({ hex, name }) => (
-              <Swatch key={hex} hex={hex} label={name ? `${name} (${hex})` : hex} selected={hex === current} onPick={() => pick(hex)}
+              <Swatch key={hex} hex={hex} label={name ? `${name} (${hex})` : hex} selected={hex === current} onPick={() => pickSwatch(hex)}
                 onRemove={() => removeColor(hex)} removeLabel={studio.removePinnedColor} data={{ 'data-pinned-swatch': hex }} />
             ))}
           </div>
         ) : <p className="py-2 text-center text-[11px] text-neutral-500">{studio.paletteSetEmpty}</p>}
         {inline && toolbar}
-        <RoomSwatches canvasOwnerId={canvasOwnerId} current={current} onPick={pick} onChange={onChange} />
+        <RoomSwatches canvasOwnerId={canvasOwnerId} current={current} onPick={pickSwatch} onChange={onChange} />
       </div>
 
       {!inline && toolbar}

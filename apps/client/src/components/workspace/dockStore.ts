@@ -174,7 +174,7 @@ const defaultLayout = (): DockLayoutState => ({
     // CSP's edge keyboard: big shortcut buttons, off until opened from 視窗
     quickKeys: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 80, y: 140, w: 240, h: 320 }, group: 'quickKeys' },
     // 固定灰度取色板: off until opened from 視窗, floats beside the colour panel; can dock anywhere
-    valuePicker: { visible: false, place: 'float', collapsed: false, weight: 1.2, float: { x: 300, y: 130, w: 280, h: 560 }, group: 'valuePicker' },
+    valuePicker: { visible: false, place: 'float', collapsed: false, weight: 1.2, float: { x: 300, y: 130, w: 280, h: 600 }, group: 'valuePicker' },
     // 3D 參考: box mannequins and props seen through the perspective ruler's camera; off until opened from 視窗
     reference3d: { visible: false, place: 'float', collapsed: false, weight: 1.4, float: { x: -380, y: 118, w: 360, h: 600 }, group: 'reference3d' },
     materials: { visible: false, place: 'right', collapsed: false, weight: 1.35, float: { x: -420, y: 118, w: 380, h: 580 }, group: 'materials' },

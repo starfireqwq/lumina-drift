@@ -10,6 +10,9 @@ export const DEFAULT_RECENT_COLORS = [
   '#06B6D4', '#3B82F6', '#8B5CF6', '#EC4899', '#78350F', '#475569',
 ] as const;
 
+/** Stored name of the palette made from the value-locked picker's old temporary colours */
+export const TEMP_SET_NAME = 'Temporary Palette';
+
 export interface PinnedColorSet {
   id: string;
   name: string;
@@ -31,7 +34,7 @@ export type SwatchChange =
   | { kind: 'history'; colors: readonly string[] }
   | { kind: 'room'; hex: string; name?: string; added: boolean };
 
-function getDefaultStorage(): StorageLike | undefined {
+export function getDefaultStorage(): StorageLike | undefined {
   try {
     return globalThis.localStorage;
   } catch {

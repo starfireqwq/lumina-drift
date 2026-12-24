@@ -10,6 +10,7 @@ import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorWheelMath'
 import { hueToScreenAngle, screenAngleToHue, useColorWheelLayout } from '../engine/color/colorWheelLayout';
 import { grayscaleFilterStyle } from '../engine/color/grayscaleView';
 import { computePopupPalettePosition, computeRadialSlotPositions, computeWheelGeometry, hitTestPopupRing } from '../utils/popupPaletteMath';
+import { pickedColor } from './color/grayLock';
 import { sizeToSliderPos, sliderPosToSize } from './workspace/touchCanvasPrefs';
 import { MAX_BRUSH_SIZE, findSubTool, findSubToolForTool, getLocalizedSubTool, type SubToolDef, type SubToolId } from './workspace/toolCatalog';
 import { WorkflowButtons } from './workspace/WorkflowButtons';
@@ -515,7 +516,8 @@ function OpenDesktopPopupPalette({
     if (closing) restoreFocus();
   }, [closing]);
 
-  const chooseColor = (color: string) => {
+  const chooseColor = (swatch: string) => {
+    const color = pickedColor(swatch, currentColor);
     onSelectColor(color);
     recordUsedColor(color);
     onClose();

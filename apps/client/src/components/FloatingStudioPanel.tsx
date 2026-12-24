@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { useWheelStep } from '../hooks/useWheelStep';
 import { GAP_CLOSING_MAX_PX } from '../engine/gapClosingFill';
+import { GrayLockToggle } from './color/GrayLockControls';
 import { EYEDROPPER_RADIUS_MAX, updateValuePickerSettings, useValuePickerSettings } from './valuePicker/valuePickerSettings';
 import { CORNER_RADIUS_SHAPES, POLYGON_SIDES_MAX, POLYGON_SIDES_MIN, type ShapeSubtype } from './workspace/tools/useShapeTools';
 
@@ -322,6 +323,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                 <input type="range" min={0} max={EYEDROPPER_RADIUS_MAX} step={1} value={eyedropper.sampleRadius}
                   onChange={(e) => updateValuePickerSettings({ sampleRadius: e.target.valueAsNumber })} className="w-full accent-indigo-400" />
               </label>
+              <GrayLockToggle color={brushProps.color} className="flex-wrap" />
             </div>
           )}
 

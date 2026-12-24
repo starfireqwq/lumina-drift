@@ -93,6 +93,7 @@ const TransparentEraseToggleChip: React.FC = () => {
 import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { useEffectiveWidth } from '../../hooks/useEffectiveWidth';
 import { noteRender } from './renderProbe';
+import { GrayLockToggle } from '../color/GrayLockControls';
 import { EYEDROPPER_RADIUS_MAX, updateValuePickerSettings, useValuePickerSettings } from '../valuePicker/valuePickerSettings';
 
 export type SelectionMode = 'replace' | 'add' | 'subtract' | 'intersect';
@@ -1138,6 +1139,8 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <Sep />
           <SliderField label={tr.valuePicker.sampleRadius} value={eyedropper.sampleRadius} max={EYEDROPPER_RADIUS_MAX} suffix="px"
             onChange={(sampleRadius) => updateValuePickerSettings({ sampleRadius })} />
+          <Sep />
+          <GrayLockToggle color={p.brushProps.color} className="shrink-0" />
         </>
       )}
       {(t === 'magic_wand' || t === 'lasso') && (

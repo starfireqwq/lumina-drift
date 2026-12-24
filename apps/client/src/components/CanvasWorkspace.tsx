@@ -234,7 +234,8 @@ import { CanvasStickersOverlay } from './CanvasStickersOverlay';
 import { ColorWheelStudio } from './ColorWheelStudio';
 import { ColorHistoryPanel } from './color/ColorHistoryPanel';
 import { SwatchesPanel } from './color/SwatchesPanel';
-import { useColorKeys } from './color/activeColorSlot';
+import { slotColor, useColorKeys } from './color/activeColorSlot';
+import { pickedColor } from './color/grayLock';
 import { useSwatchHistory } from './workspace/useSwatchHistory';
 import { NavigatorPanel } from './NavigatorPanel';
 import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
@@ -4148,6 +4149,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     brushRendererRef.current?.setProperties(next);
   };
   useColorKeys({ brushProps, onUpdateBrushProps: handleBrushPropsChange });
+  /** A drawing colour picked from the canvas or a picture; returns the colour it became */
+  const pickDrawingColor = (hex: string): string => {
+    const color = pickedColor(hex, slotColor(brushPropsRef.current ?? brushProps, 'fg'));
+    handleBrushPropsChange({ color, isEraser: false });
+    recordUsedColor(color);
+    return color;
+  };
 
   // 筆刷隨機變化: nudge the current brush and colour; every press starts from the same base, revert goes back
   const brushVariationSessionRef = useRef<BrushVariationSession | null>(null);
@@ -10161,12 +10169,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       warn(next ? t.touchGestures.fullscreenEntered : t.touchGestures.fullscreenExited, 1800);
     },
     onTouchEyedropperChange: (state) => {
-      setTouchEyedropper(state);
+      setTouchEyedropper(state && { ...state, pickedColor: pickedColor(state.pickedColor, state.previousColor) });
     },
     onTouchEyedropperCommit: (hex) => {
-      setBrushProps((prev) => ({ ...prev, color: hex, isEraser: false }));
-      recordUsedColor(hex);
-      warn(`💧 ${t.subView.pickedColor} ${hex}`, 1400);
+      warn(`💧 ${t.subView.pickedColor} ${pickDrawingColor(hex)}`, 1400);
     },
     emitCursor,
     undo: () => handleScopedUndo(),
@@ -10678,10 +10684,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       icon: renderPanelIcon('subView'),
       render: () => (
         <Suspense fallback={null}>
-          <SubViewPanel embedded canvasOwnerId={canvas.ownerId} onPickColor={(hex) => {
-            handleBrushPropsChange({ color: hex, isEraser: false });
-            recordUsedColor(hex);
-          }} />
+          <SubViewPanel embedded canvasOwnerId={canvas.ownerId} onPickColor={pickDrawingColor} />
         </Suspense>
       ),
     },
@@ -11029,6 +11032,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         <ValuePickerPanel
           brushProps={brushProps}
           onUpdateBrushProps={handleBrushPropsChange}
+          onSwatchChange={recordSwatchChange}
           onEyedropper={() => handleSelectTool('eyedropper')}
         />
       ),
@@ -11702,10 +11706,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       canvasId={canvas.id}
                       viewport={{ x: vpState.panX, y: vpState.panY, zoom: vpState.zoom, rotation: vpState.rotation }}
                       containerRef={containerRef}
-                      onPickColor={(hex) => {
-                        handleBrushPropsChange({ color: hex });
-                        recordUsedColor(hex);
-                      }}
+                      onPickColor={pickDrawingColor}
                     />
                   )}
                 </ViewportConsumer>
@@ -13112,10 +13113,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           <ReferenceViewportHUD
             isOpen
             onClose={() => setIsReferenceHUDOpen(false)}
-            onPickColor={(hex) => {
-              setBrushProps((prev) => ({ ...prev, color: hex, isEraser: false }));
-              recordUsedColor(hex);
-            }}
+            onPickColor={pickDrawingColor}
           />
         </Suspense>
       )}
