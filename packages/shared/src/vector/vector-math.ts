@@ -746,6 +746,89 @@ export function moveVectorAnchor(
 }
 
 /**
+ * The whole line as one shape, filled once: pieces painted one by one would darken a see-through
+ * line wherever they overlap. Every part is wound the same way, so overlaps count once.
+ */
+function fillStrokeShape(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, anchors: VectorAnchor[]) {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const radii: number[] = [];
+  const add = (x: number, y: number, width: number) => {
+    const last = xs.length - 1;
+    if (last >= 0 && Math.hypot(x - xs[last], y - ys[last]) < 0.05) return;
+    xs.push(x);
+    ys.push(y);
+    radii.push(Math.max(1, width) / 2);
+  };
+  add(anchors[0].x, anchors[0].y, anchors[0].width);
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a0 = anchors[i];
+    const a1 = anchors[i + 1];
+    const cp1 = { x: a0.cp2x ?? a0.x, y: a0.cp2y ?? a0.y };
+    const cp2 = { x: a1.cp1x ?? a1.x, y: a1.cp1y ?? a1.y };
+    const length = Math.hypot(cp1.x - a0.x, cp1.y - a0.y) + Math.hypot(cp2.x - cp1.x, cp2.y - cp1.y) +
+      Math.hypot(a1.x - cp2.x, a1.y - cp2.y);
+    const steps = Math.min(256, Math.max(2, Math.ceil(length / 3)));
+    const points = sampleBezierSegment(a0, cp1, cp2, a1, steps);
+    for (let k = 1; k <= steps; k++) add(points[k].x, points[k].y, a0.width + (a1.width - a0.width) * (k / steps));
+  }
+
+  ctx.beginPath();
+  const disc = (k: number) => {
+    ctx.moveTo(xs[k] + radii[k], ys[k]);
+    ctx.arc(xs[k], ys[k], radii[k], 0, Math.PI * 2);
+  };
+  // Both edges of the line, from one round spot (an end, a sharp bend or a sudden swell) to the next
+  let left: number[] = [];
+  let right: number[] = [];
+  const edge = (k: number, nx: number, ny: number) => {
+    left.push(xs[k] - nx * radii[k], ys[k] - ny * radii[k]);
+    right.push(xs[k] + nx * radii[k], ys[k] + ny * radii[k]);
+  };
+  const close = () => {
+    ctx.moveTo(left[0], left[1]);
+    for (let k = 2; k < left.length; k += 2) ctx.lineTo(left[k], left[k + 1]);
+    for (let k = right.length - 2; k >= 0; k -= 2) ctx.lineTo(right[k], right[k + 1]);
+    ctx.closePath();
+    left = [];
+    right = [];
+  };
+  disc(0);
+  const last = xs.length - 1;
+  let nx = 0;
+  let ny = 0;
+  let span = 0;
+  for (let k = 0; k < last; k++) {
+    const nextSpan = Math.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]);
+    const mx = -(ys[k + 1] - ys[k]) / nextSpan;
+    const my = (xs[k + 1] - xs[k]) / nextSpan;
+    if (k > 0) {
+      const turn = Math.abs(Math.atan2(nx * my - ny * mx, nx * mx + ny * my));
+      const swell = Math.max(Math.abs(radii[k] - radii[k - 1]) / span, Math.abs(radii[k + 1] - radii[k]) / nextSpan);
+      if (turn < 0.5 && swell + radii[k] * turn / Math.min(span, nextSpan) < 0.6) {
+        const size = Math.hypot(nx + mx, ny + my);
+        edge(k, (nx + mx) / size, (ny + my) / size);
+      } else {
+        // The inner edge would fold back over itself here: end this piece and round the spot
+        edge(k, nx, ny);
+        close();
+        disc(k);
+        edge(k, mx, my);
+      }
+    } else edge(0, mx, my);
+    nx = mx;
+    ny = my;
+    span = nextSpan;
+  }
+  if (last > 0) {
+    edge(last, nx, ny);
+    close();
+    disc(last);
+  }
+  ctx.fill();
+}
+
+/**
  * High-quality 2D vector rasterization of Cubic Bézier strokes onto a CanvasRenderingContext2D
  */
 export function renderVectorStrokeToCanvas(
@@ -767,6 +850,12 @@ export function renderVectorStrokeToCanvas(
     ctx.beginPath();
     ctx.arc(a.x, a.y, a.width / 2, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (opacity < 1) {
+    fillStrokeShape(ctx, anchors);
     ctx.restore();
     return;
   }

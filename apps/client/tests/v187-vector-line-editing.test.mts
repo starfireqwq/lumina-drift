@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  fitPointsToBezier, insertVectorAnchor, sampleVectorStroke, setVectorAnchorCount, simplifyVectorStroke, vectorSimplifyTolerance,
+  fitPointsToBezier, insertVectorAnchor, renderVectorStrokeToCanvas, sampleVectorStroke, setVectorAnchorCount, simplifyVectorStroke, vectorSimplifyTolerance,
   type VectorStroke,
 } from '@atelier/shared';
 import {
@@ -20,6 +20,34 @@ const curve = (n = 160): VectorStroke => withBounds({
 /** Farthest any point of a is from the line of b */
 const apart = (a: VectorStroke, b: VectorStroke) =>
   Math.max(...sampleVectorStroke(a).map((p) => nearestOnStroke(b, p).distance));
+
+test('a see-through line is painted once, so its parts do not darken each other', () => {
+  const paint = (opacity: number) => {
+    const calls: string[] = [];
+    let signedArea = 0;
+    let shape: Array<[number, number]> = [];
+    const ctx = {
+      save() {}, restore() {}, beginPath() { calls.push('begin'); }, bezierCurveTo() {}, arc() {},
+      moveTo(x: number, y: number) { shape = [[x, y]]; },
+      lineTo(x: number, y: number) { shape.push([x, y]); },
+      closePath() {
+        const area = shape.reduce((sum, [x, y], i) => {
+          const [nx, ny] = shape[(i + 1) % shape.length];
+          return sum + x * ny - nx * y;
+        }, 0);
+        assert.ok(area > 0, 'wound like the round ends, so overlaps never cancel out');
+        signedArea += area / 2;
+      },
+      stroke() { calls.push('stroke'); }, fill() { calls.push('fill'); },
+    };
+    renderVectorStrokeToCanvas(ctx as unknown as CanvasRenderingContext2D, { ...curve(), opacity });
+    return { calls, signedArea };
+  };
+  const pale = paint(0.5);
+  assert.deepEqual(pale.calls, ['begin', 'fill']);
+  assert.ok(pale.signedArea > 1000);
+  assert.ok(paint(1).calls.filter((call) => call === 'stroke').length > 1, 'solid lines are drawn as before');
+});
 
 test('a drawn line keeps far fewer points and the same shape', () => {
   const full = curve();
