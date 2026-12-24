@@ -1,6 +1,6 @@
 import 'pixi.js/unsafe-eval';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import type { AnimReferenceTab } from './LightTableWindow';
 import type { PluginAction, PluginManifestModern } from '../plugins/pluginApi';
 import type { PluginV2Result } from '../plugins/pluginRpc';
@@ -1910,6 +1910,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // Hand-drawn animation state
   const [isAnimationTimelineOpen, setIsAnimationTimelineOpen] = useState<boolean>(false);
+  const layerOwnerNames = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const l of layers) if (l.ownerId) names[l.ownerId] = l.ownerDisplayName || '畫師';
+    if (user) names[user.id] = `${user.displayName || user.username}（你）`;
+    return names;
+  }, [layers, user]);
   // 動畫模式 workspace: applying it opens the timeline and the onion skin window too
   useEffect(() => subscribeWorkspaceApplied((id) => {
     if (!TIMELINE_WORKSPACE_IDS.has(id)) return;
@@ -7596,8 +7602,52 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
     // Playback at another speed than ×1 is silent (the audio would drift from the pictures)
     const playingAudioItems = () => (engine.getPlaybackSpeed() === 1 ? playableAudioItems() : []);
+    // Dragging along the timeline: each frame is decoded in the workers and shown when it is ready, then
+    // the frame the pointer reached meanwhile. The layer list follows once the pointer rests.
+    let seeking = 0; // the decode being waited for (0: none)
+    let seekCount = 0;
+    let lastSeekAt = -Infinity;
+    let selectTimer: ReturnType<typeof setTimeout> | null = null;
+    let seekDisposed = false;
+    const showSeek = () => {
+      if (seeking) return;
+      const lm = layerManagerRef.current;
+      const frame = engine.getTime(), models = layersRef.current;
+      const displayed = lm ? displayLayersFor(models) : [];
+      const wait = lm?.prepareToShow(displayed.filter((l) => l.isVisible).map((l) => l.id)) ?? null;
+      if (!wait) return show();
+      const turn = seeking = ++seekCount;
+      void wait.then(() => {
+        if (seeking !== turn) return; // shown on the spot meanwhile
+        seeking = 0;
+        if (seekDisposed || engine.getIsPlaying()) return;
+        const moved = engine.getTime() !== frame;
+        if (moved && layersRef.current === models && layerManagerRef.current === lm) {
+          lm!.syncLayers(displayed);
+          showSeek();
+        } else show();
+      });
+    };
+    const settleSeek = () => {
+      if (selectTimer !== null) {
+        clearTimeout(selectTimer);
+        selectTimer = null;
+        flushSync(selectShown); // before the stroke or shortcut that comes next reads the active layer
+      }
+      if (seeking) {
+        seeking = 0;
+        show();
+      }
+    };
+    // Anything done next is done on the frame and layer the timeline points to
+    window.addEventListener('pointerdown', settleSeek, true);
+    window.addEventListener('keydown', settleSeek, true);
     const unsubFrame = engine.onFrameChange((t, byUser) => {
-      show();
+      if (byUser && !engine.getIsPlaying()) showSeek();
+      else {
+        seeking = 0;
+        show();
+      }
       if (cameraPreviewActiveRef.current) syncCameraPreviewViewportRef.current(t);
       if (engine.getIsPlaying()) {
         if (adaptiveResolution && !reducedPreview) {
@@ -7618,7 +7668,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       } else {
         workspaceRuntimeStore.setAnimFrame(t);
         if (byUser) {
-          selectShown();
+          const now = performance.now(), quick = now - lastSeekAt < 150;
+          lastSeekAt = now;
+          if (selectTimer !== null) clearTimeout(selectTimer);
+          selectTimer = null;
+          if (quick) selectTimer = setTimeout(() => { selectTimer = null; selectShown(); }, 120);
+          else selectShown();
           if (audioScrubEnabledRef.current) {
             void audioPlayerRef.current?.scrubFrame(playableAudioItems(), t, engine.getFps());
           }
@@ -7653,6 +7708,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return () => {
       unsubFrame();
       unsubPlay();
+      seekDisposed = true;
+      window.removeEventListener('pointerdown', settleSeek, true);
+      window.removeEventListener('keydown', settleSeek, true);
+      if (selectTimer !== null) {
+        clearTimeout(selectTimer);
+        selectShown();
+      }
       if (reducedPreview) setPlaybackResolutionRef.current(false);
       proxyDisposed = true;
       if (idleTimer !== null) clearTimeout(idleTimer);
@@ -12492,10 +12554,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onToggleKeyframeHandles={() => setShowKeyframeHandles((v) => !v)}
                 showMotionPath={showMotionPath}
                 onToggleMotionPath={toggleMotionPath}
-                ownerNames={Object.fromEntries([
-                  ...layers.filter((l) => l.ownerId).map((l) => [l.ownerId as string, l.ownerDisplayName || '畫師']),
-                  ...(user ? [[user.id, `${user.displayName || user.username}（你）`]] : []),
-                ])}
+                ownerNames={layerOwnerNames}
                 can={{
                   createFolder: !isGuest && !isCanvasViewer && Boolean(onCreateLayer),
                   editFolder: Boolean(animFolder && canManageLayer(animFolder)),

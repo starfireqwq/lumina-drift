@@ -288,7 +288,7 @@ class LayerItem implements PixiLayerItem {
   /** The atlas page this layer last got a slot from: its next tiles go there first (fewer textures per layer) */
   lastPage = -1;
   /** Its cold tiles are being decoded in a worker (prefetch) */
-  decoding = false;
+  decoding: Promise<void> | null = null;
   lastUsed = performance.now();
   lastShown = 0;
   /** Bumps on anything that may change the pixels (thumbnail cache, background jobs) */
@@ -3619,37 +3619,59 @@ export class LayerManager {
       const item = this.layersMap.get(id);
       if (!item || item.rt || item.gpu || item.decoding || !item.cpu?.size) continue;
       available--;
-      item.decoding = true;
-      const version = item.version;
-      const entries = [...item.cpu];
-      const byViewport = this.shouldThawByViewport(item, entries.length);
-      const selected = byViewport ? entries.filter(([key]) => {
-        const [col, row] = key.split('_').map(Number);
-        return this.isTileInView(col, row);
-      }) : entries;
-      const restoreSelected = selected.some(([, t]) => isSwappedColdTile(t))
-        ? this.sandwichCache.getColdTileSwap().restoreTiles(selected.map(([, t]) => t))
-        : Promise.resolve(0);
-      void restoreSelected
-        .then(() => {
-          if (item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version) return null;
-          return decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })));
-        })
-        .then((raws) => {
-          item.decoding = false;
-          if (!raws || item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version) return;
-          if (byViewport) {
-            const decoded = new Map(selected.map(([key], index) => [key, raws[index]]));
-            this.warmFrom(item, entries, entries.map(([key]) => decoded.get(key) ?? null));
-          } else {
-            this.warmFrom(item, entries, raws);
-          }
-          item.lastShown = performance.now(); // just fetched: not the first to go back to the CPU
-        })
-        .catch(() => {
-          item.decoding = false;
-        });
+      void this.warmInWorkers(item);
     }
+  }
+
+  /**
+   * Decodes these layers off the main thread before they are shown; null when nothing has to be
+   * waited for (all on the GPU already, or no workers: showing them decodes on the spot as before).
+   */
+  public prepareToShow(layerIds: Iterable<string>): Promise<void> | null {
+    if (this.destroyed || this.isContextLost() || !hasCommitWorkers()) return null;
+    const waits: Promise<void>[] = [];
+    for (const id of layerIds) {
+      const item = this.layersMap.get(id);
+      if (!item || item.rt || item.gpu || !item.cpu?.size) continue;
+      waits.push(item.decoding ?? this.warmInWorkers(item));
+    }
+    return waits.length ? Promise.all(waits).then(() => undefined) : null;
+  }
+
+  private warmInWorkers(item: LayerItem): Promise<void> {
+    const version = item.version;
+    const entries = [...item.cpu ?? []];
+    const byViewport = this.shouldThawByViewport(item, entries.length);
+    const selected = byViewport ? entries.filter(([key]) => {
+      const [col, row] = key.split('_').map(Number);
+      return this.isTileInView(col, row);
+    }) : entries;
+    const stale = () => item.destroyed || this.isContextLost() || item.rt || item.gpu || item.version !== version;
+    const work = async () => {
+      try {
+        if (selected.some(([, t]) => isSwappedColdTile(t))) await this.sandwichCache.getColdTileSwap().restoreTiles(selected.map(([, t]) => t));
+        if (stale()) return;
+        const raws = await decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })));
+        if (stale()) return;
+        if (byViewport) {
+          const decoded = new Map(selected.map(([key], index) => [key, raws[index]]));
+          this.warmFrom(item, entries, entries.map(([key]) => decoded.get(key) ?? null));
+        } else {
+          this.warmFrom(item, entries, raws);
+        }
+        item.lastShown = performance.now(); // just fetched: not the first to go back to the CPU
+      } catch {
+        // Showing the layer decodes it on the spot instead
+      } finally {
+        item.decoding = null;
+      }
+    };
+    // Set before the work starts: it may finish without waiting for anything
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    item.decoding = ready.then(work);
+    started();
+    return item.decoding;
   }
 
   public ingestSnapshotTiles(

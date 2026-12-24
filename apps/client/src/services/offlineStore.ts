@@ -737,7 +737,9 @@ class OfflineSessionStoreImpl {
           const writeBatch = () => {
             try {
               let tail: IDBRequest | undefined;
-              for (let i = 0; i < 64; i++) {
+              const began = performance.now();
+              // Each put copies its tile: a full group of big tiles would hold up the frame
+              for (let i = 0; i < 64 && (i < 4 || performance.now() - began < 5); i++) {
                 const entry = rows.next();
                 if (entry.done) return;
                 tail = tileStore.put(entry.value);
