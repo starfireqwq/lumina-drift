@@ -66,7 +66,7 @@ test('the release body gives the update notice its text in every interface langu
   const notes = parseLocalizedReleaseNotes(body);
   assert.deepEqual(Object.keys(notes ?? {}), ['zh-TW', 'zh-CN', 'en-US', 'ja-JP']);
   assert.match(notes!['en-US'].highlights[0], /^Foil layers: /);
-  assert.match(notes!['ja-JP'].url, /\/blob\/main\/docs\/RELEASE-NOTES-v1\.8\.7\.ja\.md$/);
+  assert.match(notes!['ja-JP'].url, /\/blob\/main\/docs\/RELEASE-NOTES-v1\.8\.7\.full\.ja\.md$/);
   // The language row, pictures and the comment never show up as highlights
   assert.deepEqual(extractReleaseHighlights(body, 3), notes!['zh-TW'].highlights);
   assert.doesNotMatch(body, /\]\((?!https:)/);
