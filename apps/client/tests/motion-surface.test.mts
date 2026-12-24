@@ -274,6 +274,15 @@ test('index.css enforces motion decoupling and strictly isolates canvas containe
   }
 });
 
+test('gateway cards never use backdrop-filter (blank areas while scrolling on Android tablets)', () => {
+  const css = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'index.css'), 'utf8');
+  const rules = css.match(/[^{}]*\.atelier-gateway-card[^{}]*\{[^}]*\}/g) ?? [];
+  assert.ok(rules.length >= 2, 'Expected gateway card rules in index.css');
+  for (const rule of rules) {
+    assert.equal(/backdrop-filter\s*:/i.test(rule), false, `Gateway cards must not use backdrop-filter: ${rule}`);
+  }
+});
+
 test('index.css defines paired dark/light rules for all 6 surface styles, chromatic RGB flow, and keeps lumina-glow light header readable', () => {
   const cssPath = path.resolve(import.meta.dirname, '..', 'src', 'index.css');
   const css = fs.readFileSync(cssPath, 'utf8');
