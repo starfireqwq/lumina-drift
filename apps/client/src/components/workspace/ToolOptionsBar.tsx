@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
+import { stabilizerLevelToPercent, stabilizerPercentToLevel, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import {
   AlignLeft,
   ArrowLeftRight,
@@ -403,6 +403,8 @@ export interface ToolOptionsBarProps {
   onTextVertical: (vertical: boolean) => void;
   onTextFontFamily: (fontFamily: string) => void;
   activeSubToolId?: SubToolId;
+  /** The library brush in hand, shown in place of the plain tool name */
+  brushName?: string;
   compact: boolean;
   onOpenOptions?: () => void;
   inPanel?: boolean;
@@ -553,6 +555,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const subTool = p.activeSubToolId ? findSubTool(p.activeSubToolId) : undefined;
   const activeSubToolId = subTool?.tool === t ? subTool.id : undefined;
   const locTool = activeSubToolId ? getLocalizedSubTool(activeSubToolId, tr) : getLocalizedTool(t, tr);
+  const toolTitle = p.brushName || locTool.label;
   const Icon = (activeSubToolId ? subTool : findTool(t))?.icon;
   const shortcut = useShortcutLabel();
   const isClickFill = t === 'bucket' && p.bucketMode === 'click';
@@ -597,7 +600,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <SlidersHorizontal className="h-4 w-4 shrink-0" />
           <span className="truncate">{p.activePluginTool
             ? resolvePluginText(p.activePluginTool.tool.label, p.activePluginTool.tool.i18nLabel, language)
-            : locTool.label}</span>
+            : toolTitle}</span>
         </button>
       </div>
     );
@@ -742,7 +745,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       {Icon && (
         <div className="flex shrink-0 items-center gap-1.5 pr-1" title={locTool.hint}>
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600/20 text-indigo-300"><Icon className="h-4 w-4" /></span>
-          <span className="font-semibold text-neutral-100">{locTool.label}</span>
+          <span data-testid="tool-title" className="max-w-40 truncate font-semibold text-neutral-100" title={toolTitle}>{toolTitle}</span>
         </div>
       )}
 
@@ -798,9 +801,9 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       {(t === 'brush' || t === 'pencil') && !p.compact && !p.drawsVectorLine && (
         <>
           <Sep />
-          <SliderField label={tr.toolOptions.stabilizer} value={p.brushProps.stabilizerLevel}
-            max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} suffix="" className="w-16"
-            onChange={(v) => p.onBrushProps({ stabilizerLevel: v })} />
+          <SliderField label={tr.toolOptions.stabilizer} value={stabilizerLevelToPercent(p.brushProps.stabilizerLevel)}
+            max={100} step={1} suffix="" className="w-16"
+            onChange={(v) => p.onBrushProps({ stabilizerLevel: stabilizerPercentToLevel(v) })} />
           <select
             data-testid="tool-stabilizer-mode-select"
             aria-label={tr.brushV3.stabilizerTitle}

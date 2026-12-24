@@ -1665,7 +1665,7 @@ export const zhCN: Translations = {
     flipTipX: '随机左右翻转笔尖',
     flipTipY: '随机上下翻转笔尖',
     flipTipHint: '每个喷点有一半机会镜像，纹理较不重复',
-    stabilizerHint: '越高线越稳但越慢跟上',
+    stabilizerHint: '0–100，越高线越稳、也越慢跟上；30 左右平顺又跟手',
     stabilizerOff: '关闭',
     stabilizerLow: '轻度',
     stabilizerMid: '平滑',

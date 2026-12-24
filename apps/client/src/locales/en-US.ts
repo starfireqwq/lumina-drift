@@ -1665,7 +1665,7 @@ export const enUS: Translations = {
     flipTipX: 'Randomly flip tip horizontally',
     flipTipY: 'Randomly flip tip vertically',
     flipTipHint: 'Each stamp is mirrored half of the time, so texture repeats less',
-    stabilizerHint: 'Higher values are smoother but add lag',
+    stabilizerHint: '0–100. Higher is steadier but follows more slowly; around 30 is smooth and still quick',
     stabilizerOff: 'Off',
     stabilizerLow: 'Low',
     stabilizerMid: 'Smooth',

@@ -1665,7 +1665,7 @@ export const jaJP: Translations = {
     flipTipX: 'ペン先をランダムに左右反転',
     flipTipY: 'ペン先をランダムに上下反転',
     flipTipHint: '半分の確率で反転し、模様の繰り返しを減らします',
-    stabilizerHint: '手ブレ補正',
+    stabilizerHint: '0〜100。高いほど線は安定しますが追従が遅くなります。30前後がなめらかで反応も良好です',
     stabilizerOff: 'オフ',
     stabilizerLow: '弱',
     stabilizerMid: '滑らか',

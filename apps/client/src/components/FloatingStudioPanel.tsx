@@ -6,7 +6,7 @@ import { LiquifyMode } from '../engine/LiquifyEngine';
 import { SmudgeMode } from '../engine/BlurSmudgeEngine';
 import { ColorWheelStudio } from './ColorWheelStudio';
 import { GradientToolEditor } from './workspace/GradientToolEditor';
-import { DEFAULT_STABILIZER_FAST_LEVEL, LayerModel, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
+import { DEFAULT_STABILIZER_FAST_LEVEL, LayerModel, stabilizerLevelToPercent, stabilizerPercentToLevel, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
 import { AntiAliasSelector } from './AntiAliasSelector';
 import { useI18n } from '../context/I18nContext';
 import {
@@ -570,31 +570,31 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                     {t.studio.stabilizer}
                   </span>
                   <span className="font-mono text-amber-400 font-semibold">
-                    Lv. {brushProps.stabilizerLevel}
+                    {stabilizerLevelToPercent(brushProps.stabilizerLevel)}
                   </span>
                 </div>
                 <WheelRangeInput
                   min="0"
-                  max={MAX_STABILIZER_LEVEL}
-                  step={STABILIZER_LEVEL_STEP}
+                  max="100"
+                  step="1"
                   aria-label={t.toolOptions.stabilizer}
-                  value={brushProps.stabilizerLevel}
-                  onValueChange={(v) => onChangeBrushProps({ stabilizerLevel: v })}
+                  value={stabilizerLevelToPercent(brushProps.stabilizerLevel)}
+                  onValueChange={(v) => onChangeBrushProps({ stabilizerLevel: stabilizerPercentToLevel(v) })}
                   className="w-full h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer "
                 />
                 <div className="grid grid-cols-4 gap-1 pt-0.5">
                   {[
                     { label: `${t.studio.stabilizerOff} (0)`, val: 0 },
-                    { label: `${t.studio.stabilizerLow} (3)`, val: 3 },
-                    { label: `${t.studio.stabilizerMid} (6)`, val: 6 },
-                    { label: `${t.studio.stabilizerHigh} (${MAX_STABILIZER_LEVEL})`, val: MAX_STABILIZER_LEVEL },
+                    { label: `${t.studio.stabilizerLow} (10)`, val: 10 },
+                    { label: `${t.studio.stabilizerMid} (30)`, val: 30 },
+                    { label: `${t.studio.stabilizerHigh} (100)`, val: 100 },
                   ].map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
-                      onClick={() => onChangeBrushProps({ stabilizerLevel: preset.val })}
+                      onClick={() => onChangeBrushProps({ stabilizerLevel: stabilizerPercentToLevel(preset.val) })}
                       className={`py-0.5 text-[9px] rounded border transition ${
-                        brushProps.stabilizerLevel === preset.val
+                        stabilizerLevelToPercent(brushProps.stabilizerLevel) === preset.val
                           ? 'bg-amber-600 border-amber-400 text-white font-medium'
                           : 'bg-neutral-800/80 border-neutral-700/80 text-neutral-400 hover:text-white'
                       }`}
@@ -615,7 +615,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
                   />
                   {t.studio.stabilizerSpeed}
                   {brushProps.stabilizerSpeedAdaptive && (
-                    <span className="ml-auto font-mono text-amber-400">→ Lv. {brushProps.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL}</span>
+                    <span className="ml-auto font-mono text-amber-400">→ {stabilizerLevelToPercent(brushProps.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL)}</span>
                   )}
                 </label>
               </div>

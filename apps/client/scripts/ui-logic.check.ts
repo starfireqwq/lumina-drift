@@ -96,7 +96,7 @@ import {
   isAudioLayer,
   isCameraLayer,
   matchBezierPreset,
-  MAX_STABILIZER_LEVEL,
+  stabilizerPercentToLevel,
   multiplyAffine,
   normalizeAudioTrackMeta,
   normalizeCameraMeta,
@@ -104,7 +104,6 @@ import {
   rasterizeLassoMask,
   resolveAudioClipFrameRange,
   sampleCameraMotionPath,
-  STABILIZER_LEVEL_STEP,
   tileToRgba,
   type ScopedUndoOp,
   type TileData,
@@ -305,7 +304,8 @@ for (const preset of [...THEME_PRESETS.map((p) => p.id), 'custom' as const]) {
   for (let t = 1000 / 120; t <= 150; t += 1000 / 120) pts.push({ x: 900, y: 300, pressure: 0.7, time: 1250 + t });
   const rawDev = Math.max(...pts.map((p) => Math.abs(p.y - 300)));
   let previousDabs: number[] = [];
-  for (let level = STABILIZER_LEVEL_STEP; level <= MAX_STABILIZER_LEVEL; level += STABILIZER_LEVEL_STEP) {
+  for (let percent = 1; percent <= 100; percent++) {
+    const level = stabilizerPercentToLevel(percent);
     const engine = new StrokeWorkerEngine();
     const brush: WorkerBrushConfig = { size: 4, minSize: 4, hardness: 1, flow: 1, spacing: 0.1, opacity: 1, stabilizerLevel: level, isEraser: false, scatter: 0 };
     const out = [...engine.initStroke(brush, pts[0])];

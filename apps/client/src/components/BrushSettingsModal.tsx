@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { DEFAULT_STABILIZER_FAST_LEVEL, MAX_STABILIZER_LEVEL, STABILIZER_LEVEL_STEP, MAX_DAB_COUNT, MIN_BRUSH_SPACING } from '@atelier/shared';
+import { DEFAULT_STABILIZER_FAST_LEVEL, stabilizerLevelToPercent, stabilizerPercentToLevel, MAX_DAB_COUNT, MIN_BRUSH_SPACING } from '@atelier/shared';
 import { Dices, Paintbrush, RotateCcw, Undo2, Upload } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
@@ -191,16 +191,16 @@ export const BrushSettingsModal: React.FC<BrushSettingsModalProps> = ({
               <CheckRow label={t.studio.flipTipY} hint={t.studio.flipTipHint} setting="flip-y"
                 checked={Boolean(p.flipY)} onChange={(on) => onChange({ flipY: on })} />
             </>}
-            <Field label={t.toolOptions.stabilizer} hint={t.studio.stabilizerHint} value={p.stabilizerLevel}
-              min={0} max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} format={String}
-              onChange={(v) => onChange({ stabilizerLevel: v })} />
+            <Field label={t.toolOptions.stabilizer} hint={t.studio.stabilizerHint} value={stabilizerLevelToPercent(p.stabilizerLevel)}
+              min={0} max={100} step={1} format={String}
+              onChange={(v) => onChange({ stabilizerLevel: stabilizerPercentToLevel(v) })} />
             <CheckRow label={t.studio.stabilizerSpeed} hint={t.studio.stabilizerSpeedHint} setting="stabilizer-speed"
               checked={Boolean(p.stabilizerSpeedAdaptive)}
               onChange={(on) => onChange({ stabilizerSpeedAdaptive: on, ...(on && p.stabilizerFastLevel === undefined ? { stabilizerFastLevel: DEFAULT_STABILIZER_FAST_LEVEL } : {}) })} />
             {p.stabilizerSpeedAdaptive && (
-              <Field label={t.studio.stabilizerFast} hint={t.studio.stabilizerSpeedHint} value={p.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL}
-                min={0} max={MAX_STABILIZER_LEVEL} step={STABILIZER_LEVEL_STEP} format={String}
-                onChange={(v) => onChange({ stabilizerFastLevel: v })} />
+              <Field label={t.studio.stabilizerFast} hint={t.studio.stabilizerSpeedHint} value={stabilizerLevelToPercent(p.stabilizerFastLevel ?? DEFAULT_STABILIZER_FAST_LEVEL)}
+                min={0} max={100} step={1} format={String}
+                onChange={(v) => onChange({ stabilizerFastLevel: stabilizerPercentToLevel(v) })} />
             )}
             {!isEraser && (
               <CheckRow label={t.studio.pixelPerfect} hint={t.studio.pixelPerfectHint} setting="pixel-perfect"

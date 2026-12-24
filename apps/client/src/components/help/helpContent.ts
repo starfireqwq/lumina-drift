@@ -374,6 +374,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
       '色彩混合：支援「混色」（與畫布底色融合並補充顏料）、「純塗抹」（不補新色、純推移底色）與「濕染稀釋」（水彩暈開），並可開啟「水彩濕邊緣」與「主副色混合」',
       '紙紋與雙重筆刷：可切換紙紋混合模式（鏤空／相乘／覆蓋）、反轉紙紋、上傳自訂紙紋圖，並可替雙重筆刷指定獨立副筆尖與交集／挖空／變暗模式',
       '匯入外部筆刷檔（.abr／.sut／.brush／.brushset）時，會自動還原筆尖貼圖與內嵌的尺寸、間距、動態、混色及紙紋設定',
+      '手抖修正 0–100：30 左右平順又跟手，往上越來越穩、也越慢跟上；0 完全照筆跡畫',
       '筆刷、鉛筆、橡皮擦各自記住自己的設定；既有防手震演算法維持獨立運作',
       '筆刷選單：手機、平板與極簡版面拿著筆刷時再點一次筆刷按鈕，就會在按鈕旁跳出組別與筆刷清單；右上角可開筆刷設定或匯入筆刷檔，點其他地方關閉',
       '隨機變化：按「變化」或 Alt+X，在設定的範圍內隨機調整大小、角度、不透明度、流量與顏色，不會改到筆刷預設；Alt+Shift+X 還原',
@@ -383,7 +384,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
       { action: 'action_brush_vary', label: '筆刷隨機變化' },
       { action: 'action_brush_vary_revert', label: '還原筆刷變化' },
     ],
-    keywords: ['隨機變化', '變化', 'vary', 'randomize', '馬克筆', 'marker', '罩染', '筆刷設定', '硬度', '防手震', '穩定', '間距', '散佈', '動態', '筆壓', '不透明度', '流量', '傾斜', '速度', '紋理', '紙紋', '混色', '純塗抹', '稀釋', '濕邊緣', '主副色', '雙重筆刷', '筆尖', '圓扁', '翻轉', '數量', '噴槍', '持續噴', 'airbrush', 'roundness', '匯入', 'abr', 'sut', 'stabilizer', 'spacing', 'texture', 'hardness', 'dynamics', 'wet mix'],
+    keywords: ['隨機變化', '變化', 'vary', 'randomize', '馬克筆', 'marker', '罩染', '筆刷設定', '硬度', '防手震', '手抖修正', '穩定', '間距', '散佈', '動態', '筆壓', '不透明度', '流量', '傾斜', '速度', '紋理', '紙紋', '混色', '純塗抹', '稀釋', '濕邊緣', '主副色', '雙重筆刷', '筆尖', '圓扁', '翻轉', '數量', '噴槍', '持續噴', 'airbrush', 'roundness', '匯入', 'abr', 'sut', 'stabilizer', 'spacing', 'texture', 'hardness', 'dynamics', 'wet mix'],
   },
   {
     id: 'pressure', category: 'draw', title: '繪圖板與感壓',

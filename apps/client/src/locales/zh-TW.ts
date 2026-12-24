@@ -1665,7 +1665,7 @@ export const zhTW: Translations = {
     flipTipX: '隨機左右翻轉筆尖',
     flipTipY: '隨機上下翻轉筆尖',
     flipTipHint: '每個噴點有一半機會鏡像，紋理較不重複',
-    stabilizerHint: '越高線越穩但越慢跟上',
+    stabilizerHint: '0–100，越高線越穩、也越慢跟上；30 左右平順又跟手',
     stabilizerOff: '關閉',
     stabilizerLow: '輕度',
     stabilizerMid: '平滑',

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DynamicStabilizer, PixelPerfectFilter, stabilizerSpeedMix, STABILIZER_FAST_SPEED, STABILIZER_SLOW_SPEED } from '@atelier/shared';
+import { DynamicStabilizer, PixelPerfectFilter, stabilizerLevelToPercent, stabilizerPercentToLevel, stabilizerSpeedMix, STABILIZER_FAST_SPEED, STABILIZER_SLOW_SPEED } from '@atelier/shared';
 import { FLOATS_PER_DAB, StrokeWorkerEngine } from '../src/workers/stroke.worker.ts';
 
 test('speed mix: 0 when slow, 1 when fast, smooth and rising between', () => {
@@ -106,5 +106,17 @@ test('pixel perfect pencil stroke: no L corners with it, some without it, same s
   for (let i = 1; i < clean.length; i++) {
     const [dx, dy] = [Math.abs(clean[i][0] - clean[i - 1][0]), Math.abs(clean[i][1] - clean[i - 1][1])];
     assert.ok(dx <= 1 && dy <= 1, `still connected at ${i}`);
+  }
+});
+
+test('the 0-100 scale keeps every number it shows and covers all old levels', () => {
+  for (let percent = 0; percent <= 100; percent++) assert.equal(stabilizerLevelToPercent(stabilizerPercentToLevel(percent)), percent);
+  assert.equal(stabilizerPercentToLevel(100), 15);
+  assert.ok(Math.abs(stabilizerPercentToLevel(30) - 7) < 0.01);
+  let last = -1;
+  for (let level = 0; level <= 15; level += 0.5) {
+    const shown = stabilizerLevelToPercent(level);
+    assert.ok(shown > last || (level === 0.5 && shown >= 0), `level ${level} shows ${shown}`);
+    last = shown;
   }
 });
