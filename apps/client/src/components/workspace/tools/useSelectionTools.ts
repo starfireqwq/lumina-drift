@@ -41,6 +41,9 @@ export function useSelectionTools(ctx: ToolContext) {
   const [wandTolerance, setWandTolerance] = useState<number>(32);
   const [wandContiguous, setWandContiguous] = useState<boolean>(true);
   const [hasSelectionState, setHasSelectionState] = useState<boolean>(false);
+  /** Goes up whenever the selection covers something else (an open filter window previews again) */
+  const [selectionRevision, setSelectionRevision] = useState(0);
+  const lastMaskRef = useRef<Uint8Array | null>(null);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('replace');
   const [selectionAntialias, setSelectionAntialias] = useState(true);
   const [selectionFeather, setSelectionFeatherState] = useState(0);
@@ -79,6 +82,10 @@ export function useSelectionTools(ctx: ToolContext) {
       brushRendererRef.current?.setSelectionMask(engine.getMaskArray(), engine.getMaskGraphic());
     }
     setHasSelectionState(engine.hasSelection());
+    if (lastMaskRef.current !== engine.getMaskArray()) {
+      lastMaskRef.current = engine.getMaskArray();
+      setSelectionRevision((revision) => revision + 1);
+    }
     setPolygonPointCount(engine.getPolygonPointCount());
   };
 
@@ -867,7 +874,7 @@ export function useSelectionTools(ctx: ToolContext) {
     selectionToBrushTip,
     wandTolerance, setWandTolerance,
     wandContiguous, setWandContiguous,
-    hasSelectionState, setHasSelectionState,
+    hasSelectionState, setHasSelectionState, selectionRevision,
     selectionMode, setSelectionMode, selectionModeFor,
     selectionAntialias, setSelectionAntialias,
     selectionFeather, setSelectionFeather,

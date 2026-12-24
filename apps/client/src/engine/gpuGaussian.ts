@@ -56,9 +56,11 @@ void main() {
   o_color = floor(sum + 0.5) / 255.0;
 }`;
 
+const kernelRadius = (radius: number) => Math.max(1, Math.min(32, Math.round(radius)));
+
 /** The kernel applyGaussianBlur uses: half of it (centre first), as 32-bit floats */
 export function gaussianHalfKernel(radius: number) {
-  const rad = Math.max(1, Math.min(32, Math.round(radius)));
+  const rad = kernelRadius(radius);
   const sigma = Math.max(0.5, rad / 2.5);
   const twoSigmaSq = 2 * sigma * sigma;
   const full = new Float32Array(rad * 2 + 1);
@@ -144,6 +146,22 @@ function texture(gl: WebGL2RenderingContext, format: number, width: number, heig
   return tex;
 }
 
+/** Kernel reads per ms of the last sizeable blur (0 = not measured yet, or no GPU here) */
+let speed = 0;
+const PROBE_SIDE = 512;
+
+/** About how long gpuGaussianBlur takes for this size here, from the last blur or else a small trial; Infinity without a GPU */
+export function gpuGaussianMs(width: number, height: number, radius: number): number {
+  const s = setup();
+  if (!s || width > s.maxSize) return Infinity;
+  if (!speed) {
+    const probe = new Uint8Array(PROBE_SIDE * PROBE_SIDE * 4);
+    // The first run also compiles the shaders: only the second one is timed
+    for (let run = 0; run < 2; run++) if (!gpuGaussianBlur(probe, PROBE_SIDE, PROBE_SIDE, 8)) return Infinity;
+  }
+  return speed ? width * height * (kernelRadius(radius) * 2 + 1) / speed : Infinity;
+}
+
 /** Rows per strip (plus the reach above and below): about 50 MB of textures for a 6000-wide picture */
 const STRIP_ROWS = 2048;
 
@@ -159,6 +177,7 @@ export function gpuGaussianBlur(pixels: Uint8Array, width: number, height: numbe
   const { rad, half } = gaussianHalfKernel(radius);
   const rows = Math.min(STRIP_ROWS, s.maxSize - rad * 2);
   if (width > s.maxSize || rows < 1) return null;
+  const started = performance.now();
   const output = new Uint8Array(width * height * 4);
   const fbo = gl.createFramebuffer();
   const made: WebGLTexture[] = [];
@@ -202,6 +221,7 @@ export function gpuGaussianBlur(pixels: Uint8Array, width: number, height: numbe
       for (const t of made.splice(0)) gl.deleteTexture(t);
     }
     if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) return null;
+    if (width * height >= PROBE_SIDE * PROBE_SIDE) speed = width * height * (rad * 2 + 1) / Math.max(0.1, performance.now() - started);
     return output;
   } catch {
     return null;

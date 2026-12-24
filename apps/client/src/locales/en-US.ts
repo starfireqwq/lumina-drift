@@ -4934,7 +4934,7 @@ export const enUS: Translations = {
     helpTitle: 'Histogram and before / after split',
     help: {
       summary: 'While adjusting a filter you can watch a live histogram and compare before and after side by side on the canvas.',
-      use: 'In the filter or curves window, turn on "Split compare" and drag the line on the canvas (or use the arrow keys). Left is before, right is after; applying is not affected.',
+      use: 'In the filter or curves window, turn on "Split compare" and drag the line on the canvas (or use the arrow keys). Left is before, right is after; applying is not affected. After you zoom, pan or select an area, the line moves back to the middle of what you can see.',
     },
   },
 

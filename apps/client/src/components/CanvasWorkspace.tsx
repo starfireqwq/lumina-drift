@@ -131,7 +131,9 @@ import { useI18n, type Translations } from '../context/I18nContext';
 import { CanvasViewport, ViewportState } from '../engine/Viewport';
 import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type Rect, type TileConcurrencyContext } from '../engine/LayerManager';
 import { shouldPixelate } from '../engine/viewMagnification';
-import { buildTiledFilterPatch, filterUsesLocalPixels, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
+import { changedFilterTiles, cutPixels, filterArea, filterReach, filterUsesLocalPixels, preserveFilteredAlpha, sameRect, type FilterArea } from '../engine/filterArea';
+import { layerAreaIs, maskOver, paintPreviewArea, readLayerArea } from '../engine/filterLayerIo';
+import { buildTiledFilterPatch, readFilterMask, scaleFilterJob } from '../engine/tiledLayerFilter';
 import { compressTiles, decodeSnapshotTiles, decodeTiles, warmUpCommitWorkers } from '../engine/commitWorkers';
 import { warmUpShaders } from '../engine/shaderWarmUp';
 import { commitInOrder, diffTilesAsync, tilesAsync, whenToolCommitsDone } from './workspace/tools/asyncTiles';
@@ -392,7 +394,7 @@ import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
 import { exportLayerCompsZip } from '../engine/layerCompsExport';
 import { sanitizeFileNameSegment } from '../engine/animationExport';
 import { FilterSplitOverlay } from './FilterSplitOverlay';
-import { FilterSplitView, filterSplit, useFilterSplit } from '../engine/filterSplit';
+import { FilterSplitView, filterSplit } from '../engine/filterSplit';
 import { sampleHistogramSource, type HistogramSample } from '../engine/color/histogram';
 import { loadPaperTexture, usePaperTexture } from '../engine/paperTexture';
 import {
@@ -479,10 +481,10 @@ import { filterDraftFactor, filterFitsLayer, filterLabel, filterPointParam, getF
 import { collectFilterTargetLayers } from '../utils/filterTargets';
 import { collectGroupTransformLayers } from './workspace/tools/groupTransform';
 import { filterPoint } from '../utils/filterPoint';
-import { FilterWorkerClient } from '../engine/filterWorkerClient';
+import { FilterWorkerClient, type FilterSource } from '../engine/filterWorkerClient';
 import { PluginFilterError, PluginFilterWorkerClient } from '../plugins/pluginFilterClient';
 import { FilterTooLargeError, windowAround, type FilterRegion } from '../plugins/pluginShaderRunner';
-import { assessFilterCompositeMemory, filterNewLayerPlacement, filterNonEmptyTileCoords } from '../utils/filterMemoryGuard';
+import { assessFilterCompositeMemory, filterNewLayerPlacement } from '../utils/filterMemoryGuard';
 import type { FilterTargetOptions } from './FilterTargetBar';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
@@ -603,14 +605,18 @@ const STORYBOARD_PICTURE_SIDE = 720;
 /** After a draft preview shows, the full one starts if the settings stay put this long */
 const FILTER_DRAFT_SETTLE_MS = 100;
 
+type FilterLayerItem = NonNullable<ReturnType<LayerManager['getLayerItem']>>;
 /** A finished full-size filter preview of one layer, kept for Apply (see filterResultRef) */
 type FilterPreviewResult = {
-  item: NonNullable<ReturnType<LayerManager['getLayerItem']>>;
+  item: FilterLayerItem;
   version: number;
   key: string;
   mask: Uint8Array | null | undefined;
   alphaLocked: boolean;
-  source: Uint8Array;
+  area: FilterArea;
+  /** Covers area.input */
+  source: FilterSource;
+  /** Covers area.rect */
   output: Uint8Array;
 };
 /** Touch screens (phones, tablets) are slower: their draft previews start on smaller layers */
@@ -1691,7 +1697,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [filterHistogramSample, setFilterHistogramSample] = useState<HistogramSample | null>(null);
   /** 處理前｜處理後 split of the filter preview on the canvas */
   const filterSplitViewRef = useRef<FilterSplitView | null>(null);
-  const filterSplitState = useFilterSplit();
   /** Apply filter onto a new composited raster layer directly above the active layer */
   const [filterApplyNewLayer, setFilterApplyNewLayer] = useState(false);
   const filterApplyNewLayerRef = useRef(false);
@@ -1702,19 +1707,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [filterMemoryConfirm, setFilterMemoryConfirm] = useState<{ openFilter?: { id?: string } } | null>(null);
   const filterMemoryConfirmedRef = useRef<string | null>(null);
   const filterPreviewRef = useRef<
-    | { kind: 'layer'; item: NonNullable<ReturnType<LayerManager['getLayerItem']>>; texture: RenderTexture }
-    | { kind: 'multi-layer'; entries: Array<{ item: NonNullable<ReturnType<LayerManager['getLayerItem']>>; texture: RenderTexture }> }
-    | { kind: 'overlay'; texture: RenderTexture; beforePixels?: Uint8Array; before?: RenderTexture }
+    /** Each layer's sprite shows a texture that is the layer with `rect` filtered */
+    | { kind: 'layers'; rect: Rect; entries: Array<{ item: FilterLayerItem; texture: RenderTexture }> }
+    | { kind: 'overlay'; texture: RenderTexture; rect?: Rect; beforePixels?: Uint8Array; before?: RenderTexture }
     | null
   >(null);
   /**
-   * The layer's (or visible composite's) pixels as read for the last preview, kept while its
-   * version shows nothing has changed since: the next preview skips reading back from the GPU.
+   * The layers' (or visible composite's) pixels as read for the last preview, kept while their
+   * versions show nothing has changed since: the next preview skips reading back from the GPU.
    */
   const filterSourceRef = useRef<
-    | { kind: 'layer'; item: NonNullable<ReturnType<LayerManager['getLayerItem']>>; version: number; width: number; height: number; pixels: Uint8Array }
-    | { kind: 'multi-layer'; entries: Array<{ item: NonNullable<ReturnType<LayerManager['getLayerItem']>>; version: number; pixels: Uint8Array }>; width: number; height: number }
-    | { kind: 'composite'; version: string; includeBg: boolean; width: number; height: number; pixels: Uint8Array }
+    | { kind: 'layers'; input: Rect; mask: Uint8Array | null | undefined; entries: Array<{ item: FilterLayerItem; version: number; source: FilterSource }> }
+    | { kind: 'composite'; input: Rect; mask: Uint8Array | null | undefined; version: string; includeBg: boolean; source: FilterSource }
     | null
   >(null);
   /**
@@ -3928,10 +3932,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (isEngineReady) layerManagerRef.current?.setPaperTexture(paperTexture);
   }, [isEngineReady, paperTexture]);
 
+  // Straight to the stage: dragging the line must not re-render this whole component at every step
+  const syncFilterSplitRef = useRef<() => void>(() => {});
   useEffect(() => {
-    syncFilterSplit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterSplitState]);
+    const unsubscribe = filterSplit.subscribe(() => syncFilterSplitRef.current());
+    return () => { unsubscribe(); };
+  }, []);
 
   useEffect(() => {
     if (isEngineReady) layerManagerRef.current?.setLocalLayerColors(isOffline ? {} : localLayerColors);
@@ -4668,15 +4674,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     filterSourceRef.current = null;
     filterResultRef.current = [];
     filterSplitViewRef.current?.detach();
+    if (layerManagerRef.current) layerManagerRef.current.comparedTexture = null;
     const preview = filterPreviewRef.current;
     if (!preview) return;
     filterPreviewRef.current = null;
     if (preview.kind === 'overlay' && preview.before) preview.before.destroy(true);
     if (layerManagerRef.current?.isContextLost()) return;
-    if (preview.kind === 'layer') {
-      if (!preview.item.sprite.destroyed) preview.item.sprite.texture = preview.item.renderTexture;
-      preview.texture.destroy(true);
-    } else if (preview.kind === 'multi-layer') {
+    if (preview.kind === 'layers') {
       for (const entry of preview.entries) {
         if (!entry.item.sprite.destroyed) entry.item.sprite.texture = entry.item.renderTexture;
         entry.texture.destroy(true);
@@ -4685,6 +4689,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManagerRef.current?.setFilterOverlay(null);
       preview.texture.destroy(true);
     }
+    requestRenderRef.current();
+  };
+
+  /** Puts one layer's own texture back (its filter has been applied); the other previewed layers stay as they are */
+  const endLayerPreview = (item: FilterLayerItem) => {
+    const preview = filterPreviewRef.current;
+    if (preview?.kind !== 'layers' || !preview.entries.some((entry) => entry.item === item)) return;
+    if (preview.entries.length === 1) {
+      clearFilterPreview();
+      return;
+    }
+    filterPreviewRef.current = { ...preview, entries: preview.entries.filter((entry) => entry.item !== item) };
+    if (layerManagerRef.current?.isContextLost()) return;
+    if (!item.sprite.destroyed) item.sprite.texture = item.renderTexture;
+    preview.entries.find((entry) => entry.item === item)?.texture.destroy(true);
     requestRenderRef.current();
   };
 
@@ -4697,21 +4716,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const preview = filterPreviewRef.current;
     const split = filterSplit.get();
     const view = (filterSplitViewRef.current ??= new FilterSplitView());
-    if (!lm || lm.isContextLost() || !preview || preview.kind === 'multi-layer' || !split.enabled) {
+    if (lm) lm.comparedTexture = null;
+    if (!lm || lm.isContextLost() || !preview || (preview.kind === 'layers' && preview.entries.length > 1) || !split.enabled) {
       if (view.attached) {
         view.detach();
         requestRenderRef.current();
       }
       return;
     }
-    const after = preview.kind === 'layer' ? preview.item.sprite : lm.getFilterOverlaySprite();
+    const after = preview.kind === 'layers' ? preview.entries[0].item.sprite : lm.getFilterOverlaySprite();
     if (!after || after.destroyed) {
       view.detach();
       return;
     }
     let before: RenderTexture | null = null;
-    if (preview.kind === 'layer') {
-      before = preview.item.renderTexture;
+    if (preview.kind === 'layers') {
+      // Asked for as `rt`: taking renderTexture counts as a change, and the next preview would read it all again
+      const { item } = preview.entries[0];
+      before = item.rt ?? item.renderTexture;
+      lm.comparedTexture = before;
     } else if (preview.beforePixels) {
       const { width: w, height: h } = preview.texture;
       if (!preview.before || preview.before.destroyed || preview.before.width !== w || preview.before.height !== h) {
@@ -4725,6 +4748,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     view.attach(after, before, split.ratio, canvas.width, canvas.height);
     requestRenderRef.current();
   };
+
+  syncFilterSplitRef.current = syncFilterSplit;
 
   const cancelFilterWork = () => {
     filterRequestRef.current++;
@@ -4757,6 +4782,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const closeFilters = () => {
     cancelFilterWork();
+    filterWorkerRef.current?.release();
     showFilterRefining(false);
     setFilterBusy(false);
     clearFilterPreview();
@@ -4786,6 +4812,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return;
     }
     cancelFilterWork();
+    filterWorkerRef.current?.release();
     showFilterRefining(false);
     setFilterBusy(false);
     clearFilterPreview();
@@ -4948,24 +4975,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     includeBackground: filterIncludeBg,
     targetLayerCount: currentFilterTargets.length,
     celCount: selectedLayerIds.size < 2 ? new Set(celScope.resolve(activeLayer?.id)?.targets.map((target) => target.celId)).size : 0,
-    targetKey: currentFilterTargets.map((entry) => entry.model.id).join(','),
+    // A new selection changes what the filter works on as much as another layer does
+    targetKey: `${currentFilterTargets.map((entry) => entry.model.id).join(',')}|${selection.selectionRevision}`,
     memoryPlan: filterMemoryPlan,
     onToggleNewLayer: handleToggleFilterNewLayer,
     onToggleBackground: handleToggleFilterIncludeBg,
-  };
-
-  const preserveFilteredAlpha = (source: Uint8Array, pixels: Uint8Array, mask: Uint8Array | null | undefined) => {
-    // Composite the selected part at the original alpha. The worker returns premultiplied RGBA.
-    for (let i = 0, p = 0; i < pixels.length; i += 4, p++) {
-      const alpha = source[i + 3];
-      const filteredAlpha = pixels[i + 3];
-      const coverage = filteredAlpha ? (mask ? mask[p] / 255 : 1) : 0;
-      for (let c = 0; c < 3; c++) {
-        const filtered = filteredAlpha ? pixels[i + c] * alpha / filteredAlpha : 0;
-        pixels[i + c] = Math.round(source[i + c] * (1 - coverage) + filtered * coverage);
-      }
-      pixels[i + 3] = alpha;
-    }
   };
 
   const computeLayerFilter = async (
@@ -4983,6 +4997,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     const client = filterWorkerRef.current ??= new FilterWorkerClient();
     return client.run(filter.id, new Uint8Array(source), width, height, values, mask, options);
+  };
+
+  /** The part of the canvas a filter reads and the part it can change with the current selection */
+  const filterAreaFor = (filter: FilterJob, mask: Uint8Array | null | undefined, tileSize: number): FilterArea => {
+    // Measured with the sliders at their widest, so moving one never needs another read
+    const widest = { ...filter.values };
+    for (const param of getFilter(filter.id)?.params ?? []) {
+      if (param.kind === 'range') widest[param.key] = Math.max(Math.abs(param.min), Math.abs(param.max));
+    }
+    const reach = filterReach(filter.id, widest);
+    return filterArea(reach === null ? null : Math.max(reach, filterReach(filter.id, filter.values) ?? 0),
+      mask ? selectionEngineRef.current?.getSelection()?.bounds : null, canvas?.width ?? 0, canvas?.height ?? 0, tileSize);
+  };
+
+  /** Runs a filter on pixels covering area.input; the output covers area.rect */
+  const computeFilterArea = async (
+    filter: FilterJob, source: FilterSource, area: FilterArea,
+    options: { draft: number; previewOnly: boolean; histogram: boolean; keepAlpha: boolean },
+  ): Promise<{ output: Uint8Array; histogram?: Uint32Array; draft: boolean } | null> => {
+    const { keepAlpha, histogram } = options;
+    if (getFilter(filter.id)?.source === 'plugin') {
+      const result = await computeLayerFilter(filter, source.pixels, source.width, source.height, keepAlpha ? undefined : source.mask, options);
+      if (!result) return null;
+      if (keepAlpha) preserveFilteredAlpha(source.pixels, result.output, source.mask);
+      return { output: cutPixels(result.output, area.input, area.rect), draft: options.draft > 0 };
+    }
+    const client = filterWorkerRef.current ??= new FilterWorkerClient();
+    const values = { ...filter.values, currentColor: brushPropsRef.current?.color ?? brushProps.color };
+    const result = await client.runOn(source, filter.id, values, {
+      histogram, keepAlpha, draft: options.draft || undefined,
+      part: sameRect(area.input, area.rect) ? undefined : { ...area.rect, x: area.rect.x - area.input.x, y: area.rect.y - area.input.y },
+    });
+    return result && { output: result.output, histogram: result.histogram, draft: Boolean(result.draft) };
   };
 
   const computeLargeFilterPatch = async (
@@ -5098,6 +5145,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const applyFilterToLayer = async (
     layerId: string, filter: FilterJob, isCurrent = () => true, reuse: FilterPreviewResult | null = null,
+    /** Called right after the layer holds the result (its preview can go, without the old picture flashing by) */
+    written?: () => void,
   ): Promise<'ok' | 'unchanged' | AutoActionErrorCode> => {
     const layer = layersRef.current.find((entry) => entry.id === layerId);
     if (!layer) return 'no_layer';
@@ -5132,34 +5181,33 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       requestRenderRef.current();
       return 'ok';
     }
-    const rect = [{ x: 0, y: 0, w: width, h: height }];
     // The finished preview already is this filter's result (checked against a fresh read below)
     const kept = reuse?.item === item && reuse.mask === mask && reuse.alphaLocked === Boolean(layer.alphaLocked) ? reuse : null;
-    const [source] = kept ? [kept.source] : await lm.readAsync(layerId, rect);
-    if (isStale()) return 'filter_failed';
-    const result = kept ? { output: kept.output } : await computeLayerFilter(filter, source, width, height, layer.alphaLocked ? undefined : mask, {
-      draft: 0, previewOnly: false, histogram: false,
+    const area = kept?.area ?? filterAreaFor(filter, mask, engine.tileSize);
+    const { input, rect } = area;
+    let source = kept?.source;
+    if (!source) {
+      const pixels = await readLayerArea(lm, layerId, input, isStale);
+      if (!pixels) return 'filter_failed';
+      source = { pixels, width: input.w, height: input.h, mask: maskOver(mask, width, height, input) };
+    }
+    const result = kept ?? await computeFilterArea(filter, source, area, {
+      draft: 0, previewOnly: false, histogram: false, keepAlpha: Boolean(layer.alphaLocked),
     });
     if (!result || isStale()) return 'filter_failed';
 
-    const pixels = result.output;
-    if (layer.alphaLocked && !kept) preserveFilteredAlpha(source, pixels, mask);
+    const { output } = result;
     const version = item.version;
-    const [latest] = await lm.readAsync(layerId, rect);
-    if (latest.some((value, index) => value !== source[index])) {
+    const untouched = await layerAreaIs(lm, layerId, input, source.pixels, isStale);
+    if (untouched === null) return 'filter_failed';
+    if (!untouched) {
       warn(t.filters.layerChanged, 3500);
       return 'filter_failed';
     }
-    if (isStale()) return 'filter_failed';
-    const bounds = engineSelection?.getSelection()?.bounds;
-    const coords = bounds && engineSelection?.hasSelection()
-      ? engine.getDirtyTilesForBounds(bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1)
-      : engine.getAllTileCoords();
-    if (!coords.length || !source.some((value, index) => value !== pixels[index])) return 'unchanged';
-    const [beforeTiles, afterTiles] = await Promise.all([
-      compressTiles(engine.extractMultipleTilesFromBuffer(source, coords, 'raw')),
-      compressTiles(engine.extractMultipleTilesFromBuffer(pixels, coords, 'raw')),
-    ]);
+    const changed = await changedFilterTiles(cutPixels(source.pixels, input, rect), output, rect, engine.tileSize, isStale);
+    if (!changed) return 'filter_failed';
+    if (!changed.after.length) return 'unchanged';
+    const [beforeTiles, afterTiles] = await Promise.all([compressTiles(changed.before), compressTiles(changed.after)]);
     if (isStale()) return 'filter_failed';
     const live = layersRef.current.find((entry) => entry.id === layerId);
     if (!live || !canEditPixels(live) || isRedrawnLayer(live) || live.alphaLocked !== layer.alphaLocked) return 'not_editable';
@@ -5169,7 +5217,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
 
     const label = filterLabel(def, t, language);
-    lm.writeRegion(layerId, 0, 0, width, height, pixels);
+    // A whole layer is copied from its finished preview on the GPU; sending it up again would hold the page
+    const preview = kept && filterPreviewRef.current?.kind === 'layers'
+      ? filterPreviewRef.current.entries.find((entry) => entry.item === item)?.texture : undefined;
+    if (!preview || rect.w !== width || rect.h !== height || !lm.writeLayerFromTexture(layerId, preview)) {
+      lm.writeRegion(layerId, rect.x, rect.y, rect.w, rect.h, output);
+    }
+    written?.();
     scopedUndoRef.current.push({
       opId: `op_filter_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       userId: userRef.current?.id || user?.id || 'guest',
@@ -5178,6 +5232,116 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     updateUndoRedoState();
     commitTilePatch(layerId, afterTiles, false, label);
     return 'ok';
+  };
+
+  /** Shows a filter on one or more layers; the finished results are kept for Apply */
+  const previewFilterOnLayers = async (
+    filter: FilterJob, targets: readonly FilterLayerItem[], main: FilterLayerItem, request: number,
+  ): Promise<boolean> => {
+    const lm = layerManagerRef.current;
+    const engine = tileEngineRef.current;
+    const def = getFilter(filter.id);
+    if (!lm || !engine || !canvas) return false;
+    const { width, height } = canvas;
+    const mask = selectionEngineRef.current?.getMaskArray();
+    const area = filterAreaFor(filter, mask, engine.tileSize);
+    const { input, rect } = area;
+    const ids = targets.map((entry) => entry.model.id).join(',');
+    const stale = () => request !== filterRequestRef.current || tileEngineRef.current !== engine || layerManagerRef.current !== lm ||
+      filterApplyNewLayerRef.current || getFilterLayers(def).map((entry) => entry.model.id).join(',') !== ids;
+    const kept = filterSourceRef.current;
+    const reads = kept?.kind === 'layers' && kept.mask === mask && sameRect(kept.input, input) ? kept.entries : [];
+    // Texture on screen from the last preview: fine to paint over while nothing outside `rect` can differ from the layer
+    let current = targets.every((item) => reads.some((read) => read.item === item && read.version === item.version));
+    /** `version`: the layer as read; null once something else has changed it */
+    const entries: Array<{ item: FilterLayerItem; version: number | null; alphaLocked: boolean; source: FilterSource }> = [];
+    for (const item of targets) {
+      const { version } = item;
+      let source = reads.find((read) => read.item === item && read.version === version)?.source;
+      if (!source) {
+        const pixels = await readLayerArea(lm, item.model.id, input, stale);
+        if (!pixels) return false;
+        source = { pixels, width: input.w, height: input.h, mask: maskOver(mask, width, height, input) };
+      }
+      entries.push({ item, version, alphaLocked: Boolean(item.model.alphaLocked), source });
+    }
+
+    let wantHistogram = def?.source !== 'plugin' && Boolean(def?.histogram) && !filterHistogramRef.current;
+    const compute = async (draft: number) => {
+      const outputs: Uint8Array[] = [];
+      let drafted = false;
+      for (const { item, source, alphaLocked } of entries) {
+        const result = await computeFilterArea(filter, source, area, {
+          histogram: wantHistogram && item === main, draft, previewOnly: true, keepAlpha: alphaLocked,
+        });
+        if (!result || stale()) return null;
+        if (result.histogram) {
+          wantHistogram = false;
+          filterHistogramRef.current = result.histogram;
+          setFilterHistogram(result.histogram);
+          setFilterHistogramSample(sampleHistogramSource(source.pixels, source.width, source.height, source.mask));
+        }
+        drafted ||= result.draft;
+        outputs.push(result.output);
+      }
+      return { outputs, drafted };
+    };
+
+    const show = async (outputs: readonly Uint8Array[]) => {
+      filterResultRef.current = []; // it went with what is on the preview texture now
+      const old = filterPreviewRef.current?.kind === 'layers' ? filterPreviewRef.current : null;
+      const sameLayers = old?.entries.length === entries.length && old.entries.every((entry, index) => entry.item === entries[index].item);
+      if (!sameLayers) clearFilterPreview();
+      const whole = rect.w === width && rect.h === height;
+      const reuse = old && sameLayers && sameRect(old.rect, rect) && (whole || current) ? old.entries : null;
+      const next: Array<{ item: FilterLayerItem; texture: RenderTexture }> = [];
+      for (const [index, entry] of entries.entries()) {
+        const unchanged = entry.version !== null && entry.item.version === entry.version;
+        // Resident while previewing (its one sprite shows the preview texture). Taking the texture counts as
+        // a possible change, so the version after it is the one that goes with the read.
+        const own = entry.item.renderTexture;
+        entry.version = unchanged ? entry.item.version : null;
+        // The kept reads stay good if this preview is given up half-way
+        const read = filterSourceRef.current?.kind === 'layers' && filterSourceRef.current.entries.find((old) => old.source === entry.source);
+        if (read && unchanged) read.version = entry.item.version;
+        const texture = reuse?.[index].texture ?? (whole ? RenderTexture.create({ width, height, resolution: 1 }) : lm.copyTexture(own));
+        next.push({ item: entry.item, texture });
+        if (await paintPreviewArea(lm, texture, rect, outputs[index], stale)) continue;
+        if (!reuse) for (const made of next) if (!made.texture.destroyed) made.texture.destroy(true);
+        return false;
+      }
+      if (!reuse && filterPreviewRef.current?.kind === 'overlay') clearFilterPreview();
+      const replaced = reuse || filterPreviewRef.current?.kind !== 'layers' ? [] : filterPreviewRef.current.entries;
+      filterPreviewRef.current = { kind: 'layers', rect, entries: next };
+      for (const { item, texture } of next) item.sprite.texture = texture;
+      for (const { texture } of replaced) texture.destroy(true);
+      const untouched = entries.flatMap(({ item, version, source }) => (version !== null && item.version === version ? [{ item, version, source }] : []));
+      current = untouched.length === entries.length;
+      // Once something else has changed a layer, the reads are not kept
+      filterSourceRef.current = current ? { kind: 'layers', input, mask, entries: untouched } : null;
+      syncFilterSplit();
+      requestRenderRef.current();
+      return true;
+    };
+
+    // A slow filter on a big layer: a draft from a shrunk copy first, then (unless the settings
+    // change again meanwhile) the full preview, which also is what Apply uses
+    let result = await compute(filterDraftFactor(def, input.w, input.h, coarsePointer()));
+    if (!result) return false;
+    if (result.drafted) {
+      if (!await show(result.outputs)) return false;
+      await new Promise((resolve) => setTimeout(resolve, FILTER_DRAFT_SETTLE_MS));
+      if (stale()) return false;
+      result = await compute(0);
+      if (!result) return false;
+    }
+    if (!await show(result.outputs)) return false;
+    const key = filterResultKey(filter);
+    const { outputs } = result;
+    filterResultRef.current = current
+      ? entries.map(({ item, alphaLocked, source }, index) => ({ item, version: item.version, key, mask, alphaLocked, area, source, output: outputs[index] }))
+      : [];
+    return true;
   };
 
   const computeLayerFilterDialog = async (filter: FilterJob | null, previewOnly: boolean): Promise<boolean> => {
@@ -5233,7 +5397,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       if (!previewOnly && targets.length > 1) {
         const reuseMap = takeFilterResults(targets, filter);
-        clearFilterPreview();
         const groupOpId = `op_filter_group_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         let appliedAny = false;
         scopedUndoRef.current.beginGroup(groupOpId);
@@ -5246,11 +5409,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               () => request === filterRequestRef.current && !filterApplyNewLayerRef.current &&
                 layerManagerRef.current?.getLayerItem(targetItem.model.id) === targetItem,
               reuseMap.get(targetItem.model.id) ?? null,
+              () => endLayerPreview(targetItem),
             );
             if (result === 'ok' || result === 'unchanged') appliedAny = true;
           }
         } finally {
           scopedUndoRef.current.endGroup();
+          if (request === filterRequestRef.current) clearFilterPreview();
         }
         if (appliedAny) {
           updateUndoRedoState();
@@ -5262,11 +5427,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return appliedAny;
       }
       if (!previewOnly && item) {
-        // Taken before the preview goes (putting the layer's own texture back counts as a change)
+        // The preview stays up until the layer holds the result (putting the layer's own texture back counts as a change)
         const reuse = takeFilterResult(item, filter);
-        clearFilterPreview();
         const result = await applyFilterToLayer(item.model.id, filter, () =>
-          request === filterRequestRef.current && !filterApplyNewLayerRef.current && getFilterLayer(defForTargets) === item, reuse);
+          request === filterRequestRef.current && !filterApplyNewLayerRef.current && getFilterLayer(defForTargets) === item, reuse, () => endLayerPreview(item));
+        if (request === filterRequestRef.current) clearFilterPreview();
         if (result === 'ok' || result === 'unchanged') {
           const values = { ...filter.values };
           delete values.currentColor;
@@ -5275,112 +5440,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return result === 'ok' || result === 'unchanged';
       }
       const mask = selectionEngineRef.current?.getMaskArray();
-      if (previewOnly && !toNewLayer && targets.length > 1 && lm.allowFullCanvasTextures) {
-        const cachedMulti = filterSourceRef.current?.kind === 'multi-layer' &&
-          filterSourceRef.current.width === width && filterSourceRef.current.height === height
-          ? new Map(filterSourceRef.current.entries.map((entry) => [entry.item, entry]))
-          : null;
-        const targetSources: Array<{
-          item: FilterPreviewResult['item'];
-          sourceVersion: number | null;
-          alphaLocked: boolean;
-          source: Uint8Array;
-        }> = [];
-        for (const targetItem of targets) {
-          const hit = cachedMulti?.get(targetItem);
-          const pixels = hit && hit.version === targetItem.version
-            ? hit.pixels
-            : (await lm.readAsync(targetItem.model.id, [{ x: 0, y: 0, w: width, h: height }]))[0];
-          if (request !== filterRequestRef.current) return false;
-          targetSources.push({
-            item: targetItem,
-            sourceVersion: targetItem.version,
-            alphaLocked: Boolean(targetItem.model.alphaLocked),
-            source: pixels,
-          });
-        }
-        const def = getFilter(filter.id);
-        const isPluginFilter = def?.source === 'plugin';
-        let wantHistogram = !isPluginFilter && Boolean(def?.histogram) && !filterHistogramRef.current;
-        const targetKeyNow = targets.map((entry) => entry.model.id).join(',');
-        const staleMulti = () => request !== filterRequestRef.current || tileEngineRef.current !== engine ||
-          filterApplyNewLayerRef.current ||
-          getFilterLayers(defForTargets).map((entry) => entry.model.id).join(',') !== targetKeyNow;
-
-        const computeAll = async (draft: number): Promise<Uint8Array[] | null> => {
-          const outputs: Uint8Array[] = [];
-          for (const entry of targetSources) {
-            const needHist = wantHistogram && entry.item === item;
-            const res = await computeLayerFilter(filter, entry.source, width, height, entry.alphaLocked ? undefined : mask, {
-              histogram: needHist, draft, previewOnly: true,
-            });
-            if (!res || staleMulti()) return null;
-            if (res.histogram && request === filterRequestRef.current) {
-              wantHistogram = false;
-              filterHistogramRef.current = res.histogram;
-              setFilterHistogram(res.histogram);
-              setFilterHistogramSample(sampleHistogramSource(entry.source, width, height, entry.alphaLocked ? undefined : mask));
-            }
-            if (entry.alphaLocked) preserveFilteredAlpha(entry.source, res.output, mask);
-            outputs.push(res.output);
-          }
-          return outputs;
-        };
-
-        const showMultiPreview = (outputs: Uint8Array[]) => {
-          const existing = filterPreviewRef.current;
-          const sameTargets = existing?.kind === 'multi-layer' &&
-            existing.entries.length === targetSources.length &&
-            existing.entries.every((entry, idx) => entry.item === targetSources[idx].item);
-          if (!sameTargets) clearFilterPreview();
-          const prevEntries = sameTargets ? (existing as Extract<typeof existing, { kind: 'multi-layer' }>).entries : null;
-          const nextEntries: Array<{ item: FilterPreviewResult['item']; texture: RenderTexture }> = [];
-          const nextSources: Array<{ item: FilterPreviewResult['item']; version: number; pixels: Uint8Array }> = [];
-          for (let idx = 0; idx < targetSources.length; idx++) {
-            const entry = targetSources[idx];
-            const texture = prevEntries?.[idx]?.texture ?? RenderTexture.create({ width, height, resolution: 1 });
-            engine.writeRegion(texture, 0, 0, width, height, outputs[idx]);
-            const unchanged = entry.sourceVersion !== null && entry.item.version === entry.sourceVersion;
-            void entry.item.renderTexture;
-            entry.item.sprite.texture = texture;
-            entry.sourceVersion = unchanged ? entry.item.version : null;
-            nextEntries.push({ item: entry.item, texture });
-            if (unchanged) nextSources.push({ item: entry.item, version: entry.item.version, pixels: entry.source });
-          }
-          filterPreviewRef.current = { kind: 'multi-layer', entries: nextEntries };
-          filterSourceRef.current = nextSources.length === targetSources.length
-            ? { kind: 'multi-layer', entries: nextSources, width, height }
-            : null;
-          syncFilterSplit();
-          requestRenderRef.current();
-        };
-
-        const draft = filterDraftFactor(def, width, height, coarsePointer());
-        if (draft) {
-          const quick = await computeAll(draft);
-          if (!quick || staleMulti()) return false;
-          showMultiPreview(quick);
-          await new Promise((resolve) => setTimeout(resolve, FILTER_DRAFT_SETTLE_MS));
-          if (staleMulti()) return false;
-        }
-        const outputs = await computeAll(0);
-        if (!outputs || staleMulti()) return false;
-        showMultiPreview(outputs);
-        const key = filterResultKey(filter);
-        const read = filterSourceRef.current;
-        filterResultRef.current = read?.kind === 'multi-layer'
-          ? targetSources.map((entry, idx) => ({
-              item: entry.item,
-              version: entry.item.version,
-              key,
-              mask,
-              alphaLocked: entry.alphaLocked,
-              source: entry.source,
-              output: outputs[idx],
-            }))
-          : [];
-        return true;
-      }
+      if (previewOnly && !toNewLayer && lm.allowFullCanvasTextures) return await previewFilterOnLayers(filter, targets, item!, request);
       if (!lm.allowFullCanvasTextures) {
         const compVersion = lm.getVisibleCompositeVersion();
         const layerVersion = item?.version;
@@ -5444,120 +5504,85 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (patch.afterTiles.length) commitTilePatch(created.id, patch.afterTiles, false, label);
         return true;
       }
+      // What is left: a filter of the visible picture, for a new layer
       const cached = filterSourceRef.current;
-      let sourceVersion: number | null = item ? item.version : null;
-      let compVersion = '';
-      let source: Uint8Array;
-      if (toNewLayer) {
-        compVersion = lm.getVisibleCompositeVersion();
-        source = previewOnly && cached?.kind === 'composite' && cached.version === compVersion &&
-          cached.includeBg === includeBg && cached.width === width && cached.height === height
-          ? cached.pixels
-          : await lm.readVisibleCompositeAsync(includeBg, Boolean(memoryPlan?.releaseCompositeAfterRead));
+      const compVersion = lm.getVisibleCompositeVersion();
+      const area = filterAreaFor(filter, mask, engine.tileSize);
+      const { input, rect } = area;
+      let source: FilterSource;
+      if (previewOnly && cached?.kind === 'composite' && cached.version === compVersion && cached.includeBg === includeBg &&
+        cached.mask === mask && sameRect(cached.input, input)) {
+        source = cached.source;
       } else {
-        // Read without stalling the page (and without making a sparse layer one big texture). A preview
-        // reuses the last preview's read while the layer's version shows nothing has changed it.
-        source = previewOnly && cached?.kind === 'layer' && cached.item === item && cached.version === item!.version &&
-          cached.width === width && cached.height === height
-          ? cached.pixels
-          : (await lm.readAsync(item!.model.id, [{ x: 0, y: 0, w: width, h: height }]))[0];
+        const pixels = input.w === width && input.h === height
+          ? await lm.readVisibleCompositeAsync(includeBg, Boolean(memoryPlan?.releaseCompositeAfterRead))
+          : (await lm.readCompositeRegionsAsync([input], includeBg))[0];
+        source = { pixels, width: input.w, height: input.h, mask: maskOver(mask, width, height, input) };
       }
       if (request !== filterRequestRef.current) return false;
       const def = getFilter(filter.id);
-      const alphaLocked = item?.model.alphaLocked ?? false;
-      const isPluginFilter = def?.source === 'plugin';
-      let wantHistogram = !isPluginFilter && previewOnly && Boolean(def?.histogram) && !filterHistogramRef.current;
+      let wantHistogram = previewOnly && Boolean(def?.histogram) && !filterHistogramRef.current;
       const stale = () => request !== filterRequestRef.current || tileEngineRef.current !== engine ||
-        filterApplyNewLayerRef.current !== toNewLayer ||
-        (toNewLayer ? filterIncludeBgRef.current !== includeBg : (activeLayerRef.current?.id !== item!.model.id || getFilterLayer() !== item));
+        filterApplyNewLayerRef.current !== toNewLayer || filterIncludeBgRef.current !== includeBg;
       const compute = async (draft: number) => {
-        const result = await computeLayerFilter(filter, source, width, height, alphaLocked ? undefined : mask, {
-          histogram: wantHistogram, draft, previewOnly,
-        });
+        const result = await computeFilterArea(filter, source, area, { histogram: wantHistogram, draft, previewOnly, keepAlpha: false });
         if (result?.histogram && request === filterRequestRef.current) {
           wantHistogram = false;
           filterHistogramRef.current = result.histogram;
           setFilterHistogram(result.histogram);
-          setFilterHistogramSample(sampleHistogramSource(source, width, height, alphaLocked ? undefined : mask));
+          setFilterHistogramSample(sampleHistogramSource(source.pixels, source.width, source.height, source.mask));
         }
-        if (result && alphaLocked) preserveFilteredAlpha(source, result.output, mask);
-        return result?.output ?? null;
+        return result;
       };
-      const showPreview = (filtered: Uint8Array) => {
-        if (toNewLayer) {
-          if (filterPreviewRef.current?.kind !== 'overlay') clearFilterPreview();
-          const curOverlay = filterPreviewRef.current;
-          const texture = curOverlay?.kind === 'overlay' ? curOverlay.texture : RenderTexture.create({ width, height, resolution: 1 });
-          filterPreviewRef.current = { kind: 'overlay', texture };
-          engine.writeRegion(texture, 0, 0, width, height, filtered);
-          const placement = filterNewLayerPlacement(activeLayerRef.current, layersRef.current);
-          lm.setFilterOverlay(texture, placement.overlayZIndex);
-          syncFilterSplit();
-          filterSourceRef.current = { kind: 'composite', version: compVersion, includeBg, width, height, pixels: source };
-          requestRenderRef.current();
-          return;
+      const showPreview = async (output: Uint8Array) => {
+        const old = filterPreviewRef.current;
+        const reuse = old?.kind === 'overlay' && old.rect && sameRect(old.rect, rect) ? old.texture : null;
+        const texture = reuse ?? RenderTexture.create({ width, height, resolution: 1 });
+        const painted = await paintPreviewArea(lm, texture, rect, output, stale);
+        if (!painted) {
+          if (!reuse && !texture.destroyed) texture.destroy(true);
+          return false;
         }
-        if (filterPreviewRef.current?.kind !== 'layer' || filterPreviewRef.current.item !== item) clearFilterPreview();
-        const curLayer = filterPreviewRef.current;
-        const texture = curLayer?.kind === 'layer' ? curLayer.texture : RenderTexture.create({ width, height, resolution: 1 });
-        filterPreviewRef.current = { kind: 'layer', item: item!, texture };
-        engine.writeRegion(texture, 0, 0, width, height, filtered);
-        // Unchanged since the read: the read stays good for the next preview (taking the texture
-        // below counts as a possible change, so the version after it is the one kept)
-        const unchanged = sourceVersion !== null && item!.version === sourceVersion;
-        void item!.renderTexture; // resident while previewing: its one sprite shows the preview texture
-        item!.sprite.texture = texture;
+        if (!reuse) clearFilterPreview();
+        filterPreviewRef.current = { kind: 'overlay', texture, rect };
+        const placement = filterNewLayerPlacement(activeLayerRef.current, layersRef.current);
+        lm.setFilterOverlay(texture, placement.overlayZIndex);
         syncFilterSplit();
-        // Once something else changed the layer, the read is never kept again
-        sourceVersion = unchanged ? item!.version : null;
-        filterSourceRef.current = unchanged ? { kind: 'layer', item: item!, version: item!.version, width, height, pixels: source } : null;
+        filterSourceRef.current = { kind: 'composite', input, mask, version: compVersion, includeBg, source };
         requestRenderRef.current();
+        return true;
       };
 
-      // A slow filter on a big layer: a draft from a shrunk copy first, then (unless the settings
-      // change again meanwhile) the full preview, which also is what Apply computes
-      let draft = previewOnly ? filterDraftFactor(def, width, height, coarsePointer()) : 0;
-      if (previewOnly && toNewLayer && memoryPlan?.forceDraft && !draft && def?.draft) {
-        draft = Math.max(2, Math.ceil(Math.sqrt((width * height) / 1_500_000)));
+      // A slow filter on a big picture: a draft from a shrunk copy first, then (unless the settings
+      // change again meanwhile) the full preview
+      let draft = previewOnly ? filterDraftFactor(def, input.w, input.h, coarsePointer()) : 0;
+      if (previewOnly && memoryPlan?.forceDraft && !draft && def?.draft && input.w * input.h > 1_500_000) {
+        draft = Math.max(2, Math.ceil(Math.sqrt((input.w * input.h) / 1_500_000)));
       }
-      if (draft) {
-        const quick = await compute(draft);
-        if (!quick || stale()) return false;
-        showPreview(quick);
+      let result = await compute(draft);
+      if (!result || stale()) return false;
+      if (result.draft) {
+        if (!await showPreview(result.output)) return false;
         await new Promise((resolve) => setTimeout(resolve, FILTER_DRAFT_SETTLE_MS));
         if (stale()) return false;
+        result = await compute(0);
+        if (!result || stale()) return false;
       }
-      const pixels = await compute(0);
-      if (!pixels || stale()) return false;
-      if (previewOnly) {
-        showPreview(pixels);
-        // Kept for Apply while the layer stays as read (showPreview keeps the read only then)
-        const read = filterSourceRef.current;
-        filterResultRef.current = !toNewLayer && item && read?.kind === 'layer' && read.item === item && read.pixels === source
-          ? [{ item, version: item.version, key: filterResultKey(filter), mask, alphaLocked, source, output: pixels }]
-          : [];
-        return true;
-      }
+      if (previewOnly) return await showPreview(result.output);
 
       clearFilterPreview();
       if (mask !== selectionEngineRef.current?.getMaskArray()) return false;
-      const bounds = selectionEngineRef.current?.getSelection()?.bounds;
-      const coords = bounds && selectionEngineRef.current?.hasSelection()
-        ? engine.getDirtyTilesForBounds(bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1)
-        : engine.getAllTileCoords();
       const label = def ? filterLabel(def, t, language) : filter.id;
-
-      const nonEmptyCoords = filterNonEmptyTileCoords(pixels, width, height, engine.tileSize, coords);
-      const afterTiles = nonEmptyCoords.length
-        ? await compressTiles(engine.extractMultipleTilesFromBuffer(pixels, nonEmptyCoords, 'raw'))
-        : [];
+      const painted = await changedFilterTiles(null, result.output, rect, engine.tileSize, stale);
+      if (!painted) return false;
+      const afterTiles = await compressTiles(painted.after);
       if (stale() || layerManagerRef.current !== lm || mask !== selectionEngineRef.current?.getMaskArray()) return false;
       const placement = filterNewLayerPlacement(activeLayerRef.current, layersRef.current);
       const baseName = activeLayerRef.current?.name;
       const newName = baseName ? `${baseName} · ${label}` : label;
       const created = await onCreateLayer!(newName, 'normal', 'raster', placement.afterLayerId, placement.parentId);
       if (!created || !(await waitForLayerItem(created.id))) return false;
-      if (nonEmptyCoords.length) lm.writeRegion(created.id, 0, 0, width, height, pixels);
+      if (afterTiles.length) lm.writeRegion(created.id, rect.x, rect.y, rect.w, rect.h, result.output);
       recordLayerCreation(created, afterTiles, { desc: `${label} (${t.filters.newLayerBadge})` });
       if (afterTiles.length) commitTilePatch(created.id, afterTiles, false, label);
       return true;
@@ -12155,6 +12180,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 active={(filterMenuOpen && Boolean(layerFilterId)) || isColorCurvesOpen}
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
+                getSelectionArea={() => {
+                  const engine = selectionEngineRef.current;
+                  const bounds = engine?.hasSelection() ? engine.getSelection()?.bounds : null;
+                  return bounds ? { x: bounds.minX, y: bounds.minY, w: bounds.maxX + 1 - bounds.minX, h: bounds.maxY + 1 - bounds.minY } : null;
+                }}
                 canvasToScreen={(cx, cy) => viewportRef.current?.canvasToScreen(cx, cy) ?? { x: cx, y: cy }}
                 screenToCanvas={(sx, sy) => viewportRef.current?.screenToCanvas(sx, sy) ?? { x: sx, y: sy }}
                 subscribeViewport={subscribeViewport}
