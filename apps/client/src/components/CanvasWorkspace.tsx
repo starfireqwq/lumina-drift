@@ -363,7 +363,7 @@ import { RulerOverlay } from './RulerOverlay';
 import { FilterPointOverlay } from './FilterPointOverlay';
 import { DesktopPopupPalette } from './DesktopPopupPalette';
 import { registerWorkflowHost, type WorkflowHost } from '../engine/workflowPresets';
-import { getBrushLibrary, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
+import { getBrushLibrary, subscribeBrushLibrary, updateBrushLibrary, withBrushPictures } from '../services/brushLibrary';
 import { brushDisplayName } from '../services/brushDisplayNames';
 import { TouchClipboardMenu } from './TouchClipboardMenu';
 import { TouchEyedropperLoupe, type TouchEyedropperState } from './TouchEyedropperLoupe';
@@ -4536,7 +4536,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const picked = getBrushLibrary().brushes.find((brush) => brush.id === selectedBrushId);
     if (picked && brushToolForPreset(picked) === currentTool) {
       // A library brush goes back to its own values and stays the chosen one
-      applyBrushProps(brushPropsFromPreset(picked, { color: brushProps.color, secondaryColor: brushProps.secondaryColor }));
+      withBrushPictures(picked, (preset) => resetBrushRef.current(preset));
       return;
     }
     setSelectedBrushId(null);
@@ -4561,7 +4561,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   };
 
-  const handleApplyPreset = (preset: AtelierBrushPreset) => {
+  // A brush's pictures may have to be read first: by then this has to work with the state of that moment
+  const brushPickSeqRef = useRef(0);
+  const pickBrushRef = useRef<(preset: AtelierBrushPreset) => void>(() => {});
+  const resetBrushRef = useRef<(preset: AtelierBrushPreset) => void>(() => {});
+  const handleApplyPreset = (picked: AtelierBrushPreset, then?: () => void) => {
+    const seq = ++brushPickSeqRef.current;
+    withBrushPictures(picked, (preset) => {
+      if (seq !== brushPickSeqRef.current) return;
+      pickBrushRef.current(preset);
+      then?.();
+    });
+  };
+  resetBrushRef.current = (preset) =>
+    applyBrushProps(brushPropsFromPreset(preset, { color: brushProps.color, secondaryColor: brushProps.secondaryColor }));
+  pickBrushRef.current = (preset) => {
     recordBrushUse(preset.id);
     handleSelectTool(brushToolForPreset(preset), {
       ...brushPropsFromPreset(preset, { color: brushProps.color, secondaryColor: brushProps.secondaryColor }),
@@ -4573,6 +4587,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // 工作流按鈕: the buttons read and put back tool + brush + colour through this host
   const workflowHostRef = useRef<WorkflowHost | null>(null);
+  const finishWorkflowRef = useRef<WorkflowHost['apply']>(() => {});
+  finishWorkflowRef.current = (preset) => {
+    const patch: Partial<BrushProperties> = {};
+    if (preset.color) patch.color = preset.color;
+    if (preset.opacity !== null) patch.opacity = preset.opacity;
+    if (Object.keys(patch).length) handleBrushPropsChange(patch);
+    if (preset.size !== null && isBrushTool(currentToolRef.current)) setSizeValue(preset.size);
+    if (preset.color) recordUsedColor(preset.color);
+  };
   workflowHostRef.current = {
     capture: () => {
       const props = brushPropsRef.current ?? brushProps;
@@ -4586,17 +4609,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     apply: (preset) => {
       const brush = preset.brushId ? getBrushLibrary().brushes.find((item) => item.id === preset.brushId) : undefined;
-      if (brush) handleApplyPreset(brush);
-      else {
-        if (findSubTool(preset.subToolId as SubToolId)) handleSelectSubTool(preset.subToolId as SubToolId);
-        if (preset.brushId) warn(t.quickActions.workflowMissingBrush, 2000);
+      if (brush) {
+        handleApplyPreset(brush, () => finishWorkflowRef.current(preset));
+        return;
       }
-      const patch: Partial<BrushProperties> = {};
-      if (preset.color) patch.color = preset.color;
-      if (preset.opacity !== null) patch.opacity = preset.opacity;
-      if (Object.keys(patch).length) handleBrushPropsChange(patch);
-      if (preset.size !== null && isBrushTool(currentToolRef.current)) setSizeValue(preset.size);
-      if (preset.color) recordUsedColor(preset.color);
+      if (findSubTool(preset.subToolId as SubToolId)) handleSelectSubTool(preset.subToolId as SubToolId);
+      if (preset.brushId) warn(t.quickActions.workflowMissingBrush, 2000);
+      finishWorkflowRef.current(preset);
     },
   };
   useEffect(() => registerWorkflowHost({

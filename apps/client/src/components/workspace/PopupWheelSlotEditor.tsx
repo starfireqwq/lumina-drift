@@ -23,6 +23,7 @@ import {
 import type { AtelierBrushPreset } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
 import { brushDisplayName } from '../../services/brushDisplayNames';
+import { useBrushPicture } from '../../hooks/useBrushPicture';
 import { ALL_SUB_TOOLS, getLocalizedSubTool, type SubToolId } from './toolCatalog';
 import {
   POPUP_WHEEL_ACTION_IDS,
@@ -61,7 +62,9 @@ export const BrushSlotVisual: React.FC<{
   preset: AtelierBrushPreset;
   size?: number;
 }> = ({ preset, size = 24 }) => {
-  const tipUrl = preset.tipDataUrl || preset.tipUrls?.[0];
+  const tip = preset.tipDataUrl || preset.tipUrls?.[0];
+  const tipUrl = useBrushPicture(tip);
+  if (tip && !tipUrl) return <span aria-hidden style={{ width: size, height: size }} />;
   if (tipUrl) {
     return (
       <img

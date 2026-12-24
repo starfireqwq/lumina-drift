@@ -1,4 +1,5 @@
 import {
+  BRUSH_ASSET_PREFIX,
   DEFAULT_COMMUNITY_PRESETS,
   MIN_BRUSH_SPACING,
   brushAssetReferences,
@@ -7,6 +8,10 @@ import {
   type AtelierBrushPreset,
 } from '@atelier/shared';
 
+/**
+ * A brush whose pictures are large keeps references to them (`lumina-asset:<key>`): hundreds of brushes
+ * would otherwise hold hundreds of MB. `withBrushPictures` / `wholeBrush` give the brush with its pictures.
+ */
 export interface BrushLibrary {
   brushes: AtelierBrushPreset[];
   groups: string[];
@@ -151,46 +156,97 @@ function readStoredLibrary(
         row.continue();
         return;
       }
-      const wanted = new Set(saved.ids.flatMap(id => {
+      const keysByBrush = new Map<string, string[]>();
+      const inline = new Set<string>();
+      const brushes = saved.ids.flatMap(id => {
         const record = records.get(id);
-        return record ? brushAssetReferences(record) : [];
-      }));
-      readAssets(store, wanted, (images) => {
-        const keysByBrush = new Map<string, string[]>();
-        const inline = new Set<string>();
-        const intern = new Map<string, string>();
-        const brushes = saved.ids.flatMap(id => {
-          const record = records.get(id);
-          if (!record) return [];
-          const resolved = resolveBrushAssets(record, images, intern);
-          if (resolved.missing.length) console.warn(`Brush ${id} is missing ${resolved.missing.length} stored image(s).`);
-          keysByBrush.set(id, resolved.keys);
-          if (resolved.inline) inline.add(id);
-          return [resolved.brush];
-        });
-        done({ groups: saved.groups, brushes }, saved, { keysByBrush, inline });
+        if (!record) return [];
+        keysByBrush.set(id, brushAssetReferences(record));
+        // Written before pictures were stored by themselves
+        if (externalizeBrushAssets(record).keys.length) inline.add(id);
+        return [record];
       });
+      done({ groups: saved.groups, brushes }, saved, { keysByBrush, inline });
     };
   };
 }
 
-/** Reads only the images the stored brushes reference. */
-function readAssets(store: IDBObjectStore, wanted: Set<string>, done: (images: Map<string, string>) => void) {
-  const images = new Map<string, string>();
-  const keys = Array.from(wanted);
-  if (!keys.length) {
-    done(images);
-    return;
+/** The pictures read last, so going back to a brush does not wait for storage */
+const PICTURE_CACHE_CHARS = 24_000_000;
+const pictures = new Map<string, string>();
+let pictureChars = 0;
+const loading = new Map<string, Promise<string>>();
+
+function rememberPicture(key: string, picture: string) {
+  if (pictures.has(key)) pictures.delete(key);
+  else pictureChars += picture.length;
+  pictures.set(key, picture);
+  for (const [oldest, old] of pictures) {
+    if (pictureChars <= PICTURE_CACHE_CHARS || oldest === key) break;
+    pictures.delete(oldest);
+    pictureChars -= old.length;
   }
-  let pending = keys.length;
-  for (const key of keys) {
-    const request = store.get(`asset/${key}`);
-    request.onsuccess = () => {
-      if (typeof request.result === 'string') images.set(key, request.result);
-      pending -= 1;
-      if (!pending) done(images);
-    };
+}
+
+const assetKeyOf = (url: string) => url.startsWith(BRUSH_ASSET_PREFIX) ? url.slice(BRUSH_ASSET_PREFIX.length) : null;
+
+/** The picture itself when it is at hand; undefined when it has to be loaded */
+export function brushPictureNow(url: string): string | undefined {
+  const key = assetKeyOf(url);
+  if (key === null) return url;
+  const picture = pictures.get(key);
+  if (picture !== undefined) rememberPicture(key, picture);
+  return picture;
+}
+
+function loadAsset(key: string): Promise<string> {
+  const known = pictures.get(key);
+  if (known !== undefined) return Promise.resolve(known);
+  let job = loading.get(key);
+  if (!job) {
+    job = database().then((db) => new Promise<string>((resolve, reject) => {
+      const request = db.transaction('library').objectStore('library').get(`asset/${key}`);
+      request.onsuccess = () => {
+        if (typeof request.result === 'string') {
+          rememberPicture(key, request.result);
+          resolve(request.result);
+        } else reject(new Error('missing'));
+      };
+      request.onerror = () => reject(request.error);
+    })).finally(() => loading.delete(key));
+    loading.set(key, job);
   }
+  return job;
+}
+
+/** The picture behind a reference, or '' when it cannot be read; any other URL as it is */
+export function loadBrushPicture(url: string): Promise<string> {
+  const key = assetKeyOf(url);
+  return key === null ? Promise.resolve(url) : loadAsset(key).catch(() => '');
+}
+
+/** Calls `use` with the brush and its pictures: at once when they are at hand, else when they are read */
+export function withBrushPictures(brush: AtelierBrushPreset, use: (whole: AtelierBrushPreset) => void) {
+  const keys = brushAssetReferences(brush);
+  if (keys.every((key) => pictures.has(key))) use(resolveBrushAssets(brush, pictures).brush);
+  else void wholeBrush(brush).then(use);
+}
+
+/** The brush with its pictures. One that cannot be read is left out, or refused with `strict` (exports) */
+export async function wholeBrush(brush: AtelierBrushPreset, strict = false): Promise<AtelierBrushPreset> {
+  const keys = brushAssetReferences(brush);
+  if (!keys.length) return brush;
+  const found = new Map<string, string>();
+  await Promise.all(keys.map((key) => loadAsset(key).then((picture) => { found.set(key, picture); }, (error) => {
+    if (strict) throw error;
+    console.warn(`Brush ${brush.id} is missing a stored image.`);
+  })));
+  return resolveBrushAssets(brush, found).brush;
+}
+
+/** Every brush with its pictures, or an error when one cannot be read */
+export function wholeBrushes(brushes: AtelierBrushPreset[]): Promise<AtelierBrushPreset[]> {
+  return Promise.all(brushes.map((brush) => wholeBrush(brush, true)));
 }
 
 function withCurrentBuiltInNames(library: BrushLibrary): BrushLibrary {
@@ -260,7 +316,8 @@ export async function updateBrushLibrary(update: (library: BrushLibrary) => Brus
           const storedImages = new Set(index?.assets ?? []);
           const keyCache = new Map<string, string>();
           const keysByBrush = new Map<string, string[]>();
-          for (const brush of next.brushes) {
+          const records = next.brushes.map((brush) => {
+            let kept = brush;
             if (oldBrushes.get(brush.id) !== brush || storedAssets.inline.has(brush.id)) {
               // Each image is stored once, however many brushes or fields use it.
               const { record, assets, keys } = externalizeBrushAssets(brush, keyCache);
@@ -270,12 +327,15 @@ export async function updateBrushLibrary(update: (library: BrushLibrary) => Brus
                 storedImages.add(key);
               }
               store.put(record, `brush/${brush.id}`);
-              keysByBrush.set(brush.id, keys);
+              kept = record;
+              keysByBrush.set(brush.id, Array.from(new Set([...keys, ...brushAssetReferences(record)])));
             } else {
               keysByBrush.set(brush.id, storedAssets.keysByBrush.get(brush.id) ?? []);
             }
             oldBrushes.delete(brush.id);
-          }
+            return kept;
+          });
+          next = { ...next, brushes: records };
           for (const id of oldBrushes.keys()) store.delete(`brush/${id}`);
           const referenced = new Set(Array.from(keysByBrush.values()).flat());
           for (const key of storedImages) if (!referenced.has(key)) store.delete(`asset/${key}`);

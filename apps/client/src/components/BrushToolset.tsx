@@ -12,7 +12,7 @@ import {
   toggleFavoriteBrushId,
 } from '../engine/brushExperiencePrefs';
 import { useI18n } from '../context/I18nContext';
-import { brushGroup, getBrushLibrary, newBrushId, subscribeBrushLibrary, updateBrushLibrary } from '../services/brushLibrary';
+import { brushGroup, getBrushLibrary, loadBrushPicture, newBrushId, subscribeBrushLibrary, updateBrushLibrary, wholeBrushes } from '../services/brushLibrary';
 import { BRUSH_FILE_ACCEPT, importBrushFile } from '../services/brushFileImport';
 import { brushDisplayName, brushGroupLabel } from '../services/brushDisplayNames';
 import {
@@ -126,6 +126,7 @@ export function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isL
       ctx.globalCompositeOperation = 'source-over';
     };
     const image = new Image();
+    let live = true;
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
@@ -134,10 +135,11 @@ export function BrushStroke({ brush, isLight }: { brush: AtelierBrushPreset; isL
       draw(dabs);
       if (!props.customBrushUrl) return;
       image.onload = () => draw(dabs, image);
-      image.src = props.customBrushUrl;
+      void loadBrushPicture(props.customBrushUrl).then((url) => { if (live && url) image.src = url; });
     });
     observer.observe(canvas);
     return () => {
+      live = false;
       observer.disconnect();
       image.onload = null;
     };
@@ -360,7 +362,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     setError('');
     setExporting(true);
     try {
-      const bytes = await BrushPackageManager.exportPresetsToAbr(brushes);
+      const bytes = await BrushPackageManager.exportPresetsToAbr(await wholeBrushes(brushes));
       downloadBlob(new Uint8Array(bytes), 'application/octet-stream', `${sanitizeFileName(baseName, 'Lumina-Drift-Brushes')}.abr`);
     } catch {
       setError(labels.exportError);
@@ -369,12 +371,26 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     }
   };
 
-  const exportAsPack = (brushes: AtelierBrushPreset[], packName: string, fileBaseName: string) => {
+  /** Reads the brushes' pictures, then hands them to `write`; a picture that cannot be read stops the export */
+  const exportWhole = async (brushes: AtelierBrushPreset[], write: (whole: AtelierBrushPreset[]) => void) => {
+    if (exporting || !brushes.length) return;
+    setError('');
+    setExporting(true);
+    try {
+      write(await wholeBrushes(brushes));
+    } catch {
+      setError(labels.exportError);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportAsPack = (list: AtelierBrushPreset[], packName: string, fileBaseName: string) => exportWhole(list, (brushes) => {
     const json = BrushPackageManager.exportPackToJson({
       name: packName, author: 'Lumina Drift', version: '1.0', brushes, createdAt: Date.now(),
     });
     downloadBlob(json, 'application/json', `${sanitizeFileName(fileBaseName, 'Lumina-Drift')}.asbrushpack`);
-  };
+  });
 
   const deleteGroup = async (target: string) => {
     if (!(await atelierConfirm(labels.deleteGroupConfirm.replace('{name}', () => brushGroupLabel(target, t)), { tone: 'danger', targetWindow: panelWin }))) return;
@@ -408,16 +424,16 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     menuItems.push(
       [labels.renameBrush, () => beginEdit({ kind: 'rename', brush: menu.brush })],
       [labels.copyBrush, () => void copyBrush(menu.brush, brushGroup(menu.brush), true)],
-      [labels.exportSingle, () => {
-        const fileBaseName = sanitizeFileName(menu.brush.name, 'Lumina-Drift-Brush');
-        downloadBlob(BrushPackageManager.exportPresetToJson(menu.brush), 'application/json', `${fileBaseName}.asbrush`);
-      }],
+      [labels.exportSingle, () => void exportWhole([menu.brush], ([brush]) => {
+        const fileBaseName = sanitizeFileName(brush.name, 'Lumina-Drift-Brush');
+        downloadBlob(BrushPackageManager.exportPresetToJson(brush), 'application/json', `${fileBaseName}.asbrush`);
+      })],
       [labels.exportSingleAbr, () => void exportAbr([menu.brush], menu.brush.name)],
-      [labels.exportQrCard, () => {
-        const fileBaseName = sanitizeFileName(menu.brush.name, 'Lumina-Drift-Brush');
-        const png = BrushPackageManager.exportPresetToQrCardPng(menu.brush);
+      [labels.exportQrCard, () => void exportWhole([menu.brush], ([brush]) => {
+        const fileBaseName = sanitizeFileName(brush.name, 'Lumina-Drift-Brush');
+        const png = BrushPackageManager.exportPresetToQrCardPng(brush);
         downloadBlob(new Uint8Array(png), 'image/png', `${fileBaseName}-qr.png`);
-      }],
+      })],
       [labels.deleteBrush, () => void mutate((state) => ({ ...state, brushes: state.brushes.filter((brush) => brush.id !== menu.brush.id) }))],
     );
   } else if (menu?.kind === 'group') {
@@ -425,7 +441,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     if (groupBrushes.length) {
       menuItems.push(
         [labels.exportGroupAbr, () => void exportAbr(groupBrushes, menu.group)],
-        [labels.exportGroupPack, () => exportAsPack(groupBrushes, menu.group, menu.group)],
+        [labels.exportGroupPack, () => void exportAsPack(groupBrushes, menu.group, menu.group)],
       );
     }
     menuItems.push([labels.deleteGroup, () => void deleteGroup(menu.group)]);
@@ -433,12 +449,12 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     if (displayGroup && displayed.length) {
       menuItems.push(
         [labels.exportCurrentGroupAbr.replace('{name}', () => groupLabel), () => void exportAbr(displayed, displayGroup)],
-        [labels.exportCurrentGroupPack.replace('{name}', () => groupLabel), () => exportAsPack(displayed, displayGroup, displayGroup)],
+        [labels.exportCurrentGroupPack.replace('{name}', () => groupLabel), () => void exportAsPack(displayed, displayGroup, displayGroup)],
       );
     }
     menuItems.push(
       [labels.exportAllAbr, () => void exportAbr(library.brushes, 'Lumina-Drift-Brushes')],
-      [labels.exportAllPack, () => exportAsPack(library.brushes, 'Lumina Drift', 'Lumina-Drift')],
+      [labels.exportAllPack, () => void exportAsPack(library.brushes, 'Lumina Drift', 'Lumina-Drift')],
     );
   }
   const menuWidth = Math.min(window.innerWidth - 8, 224 * getUiScale());
