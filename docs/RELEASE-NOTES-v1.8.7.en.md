@@ -3,7 +3,7 @@
 #### [繁體中文](RELEASE-NOTES-v1.8.7.md) · [简体中文](RELEASE-NOTES-v1.8.7.zh-CN.md) · **English** · [日本語](RELEASE-NOTES-v1.8.7.ja.md)
 
 - **Foil layers**: one checkbox turns a whole layer into gold, silver or rainbow foil, with a tilt preview of the shine.
-- **Less work in animation**: automatic in-betweens, colouring across frames and spacing charts, plus a timeline that is easier to use on computers and phones.
+- **Less work in animation**: automatic in-betweens, colouring across frames, spacing charts and an easier timeline.
 - **Better brush feel**: cleaner tapered ends, stabilizer from 0 to 100, and mouse lines that are no longer thin and pale.
 - **More 3D**: paint models, add foil or turn them into glass. The perspective ruler and 3D share one camera.
 - **Pages**: draw a whole comic or zine in one file and export numbered pictures.
@@ -17,12 +17,12 @@
 
 | Platform | File |
 | --- | --- |
-| Windows installer | `Lumina-Drift-Paint-Setup-1.8.7.exe` |
-| Windows portable | `Lumina-Drift-Paint-Portable-1.8.7.exe` |
-| macOS (Apple Silicon / Intel) | `Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg`, `Lumina-Drift-Paint-Mac-1.8.7-x64.pkg` |
-| Linux | `Lumina-Drift-Paint-Linux-1.8.7-amd64.deb`, `Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage` |
-| Android | `Lumina-Drift-Paint-Android-1.8.7.apk` |
-| Web offline package | `Lumina-Drift-Paint-Web-1.8.7.zip` |
+| Windows installer | [Lumina-Drift-Paint-Setup-1.8.7.exe](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Setup-1.8.7.exe) |
+| Windows portable | [Lumina-Drift-Paint-Portable-1.8.7.exe](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Portable-1.8.7.exe) |
+| macOS (Apple Silicon / Intel) | [Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg), [Lumina-Drift-Paint-Mac-1.8.7-x64.pkg](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Mac-1.8.7-x64.pkg) |
+| Linux | [Lumina-Drift-Paint-Linux-1.8.7-amd64.deb](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Linux-1.8.7-amd64.deb), [Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage) |
+| Android | [Lumina-Drift-Paint-Android-1.8.7.apk](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Android-1.8.7.apk) |
+| Web offline package | [Lumina-Drift-Paint-Web-1.8.7.zip](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Web-1.8.7.zip) |
 
 You can install it over 1.8.6. Your artwork and settings are kept.
 

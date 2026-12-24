@@ -17,12 +17,12 @@
 
 | プラットフォーム | ファイル |
 | --- | --- |
-| Windows インストーラー版 | `Lumina-Drift-Paint-Setup-1.8.7.exe` |
-| Windows ポータブル版 | `Lumina-Drift-Paint-Portable-1.8.7.exe` |
-| macOS（Apple Silicon／Intel） | `Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg`, `Lumina-Drift-Paint-Mac-1.8.7-x64.pkg` |
-| Linux | `Lumina-Drift-Paint-Linux-1.8.7-amd64.deb`, `Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage` |
-| Android | `Lumina-Drift-Paint-Android-1.8.7.apk` |
-| Web オフライン版 | `Lumina-Drift-Paint-Web-1.8.7.zip` |
+| Windows インストーラー版 | [Lumina-Drift-Paint-Setup-1.8.7.exe](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Setup-1.8.7.exe) |
+| Windows ポータブル版 | [Lumina-Drift-Paint-Portable-1.8.7.exe](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Portable-1.8.7.exe) |
+| macOS（Apple Silicon／Intel） | [Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Mac-1.8.7-arm64.pkg), [Lumina-Drift-Paint-Mac-1.8.7-x64.pkg](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Mac-1.8.7-x64.pkg) |
+| Linux | [Lumina-Drift-Paint-Linux-1.8.7-amd64.deb](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Linux-1.8.7-amd64.deb), [Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Linux-1.8.7-x86_64.AppImage) |
+| Android | [Lumina-Drift-Paint-Android-1.8.7.apk](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Android-1.8.7.apk) |
+| Web オフライン版 | [Lumina-Drift-Paint-Web-1.8.7.zip](https://github.com/starfireqwq/lumina-drift/releases/download/v1.8.7/Lumina-Drift-Paint-Web-1.8.7.zip) |
 
 1.8.6 に上書きインストールできます。作品と設定はそのまま残ります。
 
