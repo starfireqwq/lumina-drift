@@ -2,16 +2,16 @@
 
 #### [繁體中文](RELEASE-NOTES-v1.8.7.md) · [简体中文](RELEASE-NOTES-v1.8.7.zh-CN.md) · **English** · [日本語](RELEASE-NOTES-v1.8.7.ja.md)
 
-- **Foil layers**: one checkbox turns a whole layer into gold, silver or rainbow foil, with a tilt preview of the shine.
-- **Less work in animation**: automatic in-betweens, colouring across frames, spacing charts and an easier timeline.
-- **Better brush feel**: cleaner tapered ends, stabilizer from 0 to 100, and mouse lines that are no longer thin and pale.
+- **Foil layers**: one checkbox turns a layer into gold, silver or rainbow foil.
+- **Less work in animation**: automatic in-betweens and colouring across frames.
+- **Better brush feel**: cleaner tapered ends, fuller mouse lines, stabilizer up to 100.
 - **More 3D**: paint models, add foil or turn them into glass. The perspective ruler and 3D share one camera.
 - **Pages**: draw a whole comic or zine in one file and export numbered pictures.
 - **More dependable**: every change to your artwork can be undone, work comes back after a crash, and big files open faster.
 
 | ![Foil layers: gold, silver and rainbow shine](images/release-1.8.7/foil.jpg)<br>Foil layers: gold, silver and rainbow shine | ![Tilt preview: the shine moves with the angle](images/release-1.8.7/foil-tilt.jpg)<br>Tilt preview: the shine moves with the angle |
 | :---: | :---: |
-| ![Animation: edit several frames at once](images/release-1.8.7/animation.jpg)<br>Animation: edit several frames at once | ![3D models can turn into glass](images/release-1.8.7/glass.jpg)<br>3D models can turn into glass |
+| ![Animation: edit several frames at once](images/release-1.8.7/animation.jpg)<br>**Animation: edit several frames at once** | ![3D models can turn into glass](images/release-1.8.7/glass.jpg)<br>**3D models can turn into glass** |
 
 ### Downloads
 

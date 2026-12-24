@@ -11,7 +11,7 @@
 
 | ![烫金图层：金、银与彩虹光泽](images/release-1.8.7/foil.jpg)<br>烫金图层：金、银与彩虹光泽 | ![倾斜预览：反光跟着角度流动](images/release-1.8.7/foil-tilt.jpg)<br>倾斜预览：反光跟着角度流动 |
 | :---: | :---: |
-| ![动画：多格一起修改](images/release-1.8.7/animation.jpg)<br>动画：多格一起修改 | ![3D 模型可以变成玻璃](images/release-1.8.7/glass.jpg)<br>3D 模型可以变成玻璃 |
+| ![动画：多格一起修改](images/release-1.8.7/animation.jpg)<br>**动画：多格一起修改** | ![3D 模型可以变成玻璃](images/release-1.8.7/glass.jpg)<br>**3D 模型可以变成玻璃** |
 
 ### 下载
 
