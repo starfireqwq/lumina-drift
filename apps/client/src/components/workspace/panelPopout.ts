@@ -9,7 +9,7 @@ import type { PanelId } from './dockStore';
  */
 /** On the main window: the painter pressed something in a panel that has its own window */
 export const POPOUT_PRESS_EVENT = 'atelier:popout-press';
-export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'history', 'layers', 'layerProps', 'reference3d', 'materials'];
+export const POPOUT_PANELS: readonly PanelId[] = ['navigator', 'info', 'subView', 'mirrorView', 'color', 'swatches', 'colorHistory', 'valuePicker', 'history', 'layers', 'layerProps', 'reference3d', 'materials'];
 export const canPopOutPanel = (id: PanelId) => POPOUT_PANELS.includes(id);
 export const POPOUT_NAME_PREFIX = 'atelier-panel-';
 export const popoutWindowName = (id: PanelId) => `${POPOUT_NAME_PREFIX}${id}`;

@@ -5706,7 +5706,7 @@ await (async () => {
   assert.deepEqual(store.getState().history, history);
   unsubscribe();
 
-  assert.equal(COLOR_HISTORY_MAX, 32);
+  assert.equal(COLOR_HISTORY_MAX, 96);
   const colors = Array.from({ length: COLOR_HISTORY_MAX + 3 }, (_, index) => `#2300${(index + 1).toString(16).toUpperCase().padStart(2, '0')}`);
   for (const color of colors) store.recordColor(color);
   assert.deepEqual(store.getState().history, colors.slice(-COLOR_HISTORY_MAX).reverse());

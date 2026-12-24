@@ -5,7 +5,7 @@ export const LOCALIZED_HELP_IDS = [
   'selection', 'quick-mask',
   'layer-props',
   'anim-timeline-view', 'anim-hold', 'anim-spacing', 'anim-multi-edit', 'anim-inbetween', 'anim-cel-color',
-  'theme', 'popup-palette', 'gamepad', 'pen-buttons',
+  'theme', 'swatches', 'popup-palette', 'gamepad', 'pen-buttons',
   'export', 'autosave', 'resize',
 ] as const;
 
