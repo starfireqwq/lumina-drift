@@ -5,7 +5,7 @@
  *   gh release edit v1.8.8 --notes-file body.md
  *
  * Every language has a short page (RELEASE-NOTES-vX[.lang].md) and a detailed one (RELEASE-NOTES-vX.full[.lang].md);
- * the buttons at the top switch between them. The Release shows the short Traditional Chinese page. Links and
+ * the buttons at the top (docs/images/notes-buttons/) switch between them. The Release shows the short Traditional Chinese page. Links and
  * pictures become absolute so they work outside the repository; the files must be on `ref` (default: main) first.
  * A hidden comment at the end gives the in-app update notice its highlights and detailed-notes link per language.
  * It stays at the end because app versions up to 1.8.7 show the first plain lines of the body.
@@ -33,7 +33,7 @@ export function buildReleaseBody(version, ref = 'main', docsDir = fileURLToPath(
 
   const body = read('zh-TW')
     .replace(/(!\[[^\]]*\]\()(?!https?:|#)([^)]+\))/g, `$1https://raw.githubusercontent.com/${REPO}/${ref}/docs/$2`)
-    .replace(/((?<!!)\[[^\]]*\]\()(?!https?:|#)([^)]+\))/g, `$1https://github.com/${REPO}/blob/${ref}/docs/$2`);
+    .replace(/\]\((?!https?:|#)([^)]+\))/g, `](https://github.com/${REPO}/blob/${ref}/docs/$1`);
   // "--" could close the comment early
   const json = JSON.stringify(localized).replace(/--/g, '\\u002d\\u002d');
   return `${body.trimEnd()}\n\n<!-- lumina-update-notes ${json} -->\n`;

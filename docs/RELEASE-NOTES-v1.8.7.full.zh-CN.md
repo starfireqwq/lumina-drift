@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [<kbd>繁體中文</kbd>](RELEASE-NOTES-v1.8.7.full.md) <kbd><b>简体中文</b></kbd> [<kbd>English</kbd>](RELEASE-NOTES-v1.8.7.full.en.md) [<kbd>日本語</kbd>](RELEASE-NOTES-v1.8.7.full.ja.md)
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.full.md) ![简体中文](images/notes-buttons/zh-CN-on.svg) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.full.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
 
-#### [<kbd>精简版</kbd>](RELEASE-NOTES-v1.8.7.zh-CN.md) <kbd><b>详细版</b></kbd>
+#### [![精简版](images/notes-buttons/short-zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) ![详细版](images/notes-buttons/full-zh-CN-on.svg)
 
 跳到：[1. 界面照你的方式摆](#1-界面照你的方式摆) · [2. 自定义主题与背景图片](#2-自定义主题与背景图片) · [3. 用顺手的方式操作](#3-用顺手的方式操作) · [4. 笔刷](#4-笔刷) · [5. 烫金与彩光](#5-烫金与彩光) · [6. 3D](#6-3d) · [7. 更稳定](#7-更稳定) · [8. 选取](#8-选取) · [9. 图层样式](#9-图层样式) · [10. 多页作品](#10-多页作品) · [11. 动画](#11-动画)
 

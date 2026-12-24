@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [<kbd>繁體中文</kbd>](RELEASE-NOTES-v1.8.7.md) [<kbd>简体中文</kbd>](RELEASE-NOTES-v1.8.7.zh-CN.md) <kbd><b>English</b></kbd> [<kbd>日本語</kbd>](RELEASE-NOTES-v1.8.7.ja.md)
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) ![English](images/notes-buttons/en-on.svg) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.ja.md)
 
-#### <kbd><b>Short</b></kbd> [<kbd>Detailed</kbd>](RELEASE-NOTES-v1.8.7.full.en.md)
+#### ![Short](images/notes-buttons/short-en-on.svg) [![Detailed](images/notes-buttons/full-en.svg)](RELEASE-NOTES-v1.8.7.full.en.md)
 
 - **Foil layers**: one checkbox turns a layer into gold, silver or rainbow foil.
 - **Less work in animation**: automatic in-betweens and colouring across frames.
@@ -28,4 +28,4 @@
 
 You can install it over 1.8.6. Your artwork and settings are kept.
 
-#### [<kbd>See the detailed notes</kbd>](RELEASE-NOTES-v1.8.7.full.en.md)
+#### [![See the detailed notes](images/notes-buttons/more-en.svg)](RELEASE-NOTES-v1.8.7.full.en.md)

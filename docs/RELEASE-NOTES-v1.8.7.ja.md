@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [<kbd>繁體中文</kbd>](RELEASE-NOTES-v1.8.7.md) [<kbd>简体中文</kbd>](RELEASE-NOTES-v1.8.7.zh-CN.md) [<kbd>English</kbd>](RELEASE-NOTES-v1.8.7.en.md) <kbd><b>日本語</b></kbd>
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.en.md) ![日本語](images/notes-buttons/ja-on.svg)
 
-#### <kbd><b>かんたん版</b></kbd> [<kbd>詳細版</kbd>](RELEASE-NOTES-v1.8.7.full.ja.md)
+#### ![かんたん版](images/notes-buttons/short-ja-on.svg) [![詳細版](images/notes-buttons/full-ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
 
 - **箔レイヤー**：チェックひとつでレイヤー全体が金、銀、虹色の箔に。傾けて光り方も確認できます。
 - **アニメーションがもっと楽に**：自動中割りと、コマをまたぐ自動彩色を追加。
@@ -28,4 +28,4 @@
 
 1.8.6 に上書きインストールできます。作品と設定はそのまま残ります。
 
-#### [<kbd>詳しい更新内容を見る</kbd>](RELEASE-NOTES-v1.8.7.full.ja.md)
+#### [![詳しい更新内容を見る](images/notes-buttons/more-ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)

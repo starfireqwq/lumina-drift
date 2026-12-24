@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [<kbd>繁體中文</kbd>](RELEASE-NOTES-v1.8.7.full.md) [<kbd>简体中文</kbd>](RELEASE-NOTES-v1.8.7.full.zh-CN.md) [<kbd>English</kbd>](RELEASE-NOTES-v1.8.7.full.en.md) <kbd><b>日本語</b></kbd>
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.full.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.full.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.full.en.md) ![日本語](images/notes-buttons/ja-on.svg)
 
-#### [<kbd>かんたん版</kbd>](RELEASE-NOTES-v1.8.7.ja.md) <kbd><b>詳細版</b></kbd>
+#### [![かんたん版](images/notes-buttons/short-ja.svg)](RELEASE-NOTES-v1.8.7.ja.md) ![詳細版](images/notes-buttons/full-ja-on.svg)
 
 目次：[1. 画面を自分好みに配置](#1-画面を自分好みに配置) · [2. カスタムテーマと背景画像](#2-カスタムテーマと背景画像) · [3. 使いやすい操作方法で](#3-使いやすい操作方法で) · [4. ブラシ](#4-ブラシ) · [5. 箔と虹色の輝き](#5-箔と虹色の輝き) · [6. 3D](#6-3d) · [7. 安定性](#7-安定性) · [8. 選択範囲](#8-選択範囲) · [9. レイヤースタイル](#9-レイヤースタイル) · [10. 複数ページの作品](#10-複数ページの作品) · [11. アニメーション](#11-アニメーション)
 
