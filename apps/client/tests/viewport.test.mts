@@ -121,3 +121,52 @@ test('dynamic displayScale updates actual-size zoom, fit cap, magnetic snap, and
     );
   }
 });
+
+test('a slow pinch passes 100% as far as a fast one, pausing there on the way', () => {
+  for (const scale of [1, 1.5, 3]) {
+    for (const [from, spread] of [[0.7, 2], [1.4, 0.5]]) {
+      for (const moves of [4, 40, 400]) {
+        const viewport = new CanvasViewport(2048, 1024);
+        viewport.setDisplayScale(scale);
+        viewport.setZoom(from / scale);
+        const anchor = viewport.screenToCanvas(120, 160);
+        viewport.beginPinch();
+        let onActualSize = 0;
+        for (let i = 1; i <= moves; i++) {
+          const at = (k: number) => 1 + ((spread - 1) * k) / moves;
+          viewport.pinchAt(120, 160, at(i) / at(i - 1));
+          if (viewport.getState().zoom === 1 / scale) onActualSize++;
+        }
+        assert.ok(Math.abs(viewport.getState().zoom * scale - from * spread) < 1e-9);
+        if (moves > 100) assert.ok(onActualSize > 1);
+        const projected = viewport.canvasToScreen(anchor.x, anchor.y);
+        assert.ok(Math.hypot(projected.x - 120, projected.y - 160) < 1e-7);
+      }
+    }
+  }
+});
+
+test('a pinch from exactly 100% leaves it at the first small move', () => {
+  const viewport = new CanvasViewport(2048, 1024);
+  viewport.beginPinch();
+  viewport.pinchAt(100, 100, 1.004);
+  assert.ok(Math.abs(viewport.getState().zoom - 1.004) < 1e-12);
+});
+
+test('zooming out reaches the whole of a huge canvas on a phone', () => {
+  const viewport = new CanvasViewport(8600, 6000);
+  viewport.setDomElement({
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 412, height: 682 }),
+  } as HTMLElement);
+  viewport.centerInView(412, 682);
+  const fit = viewport.getState().zoom;
+  assert.ok(fit < 0.05);
+  viewport.zoomAt(200, 300, 4);
+  viewport.beginPinch();
+  for (let i = 0; i < 50; i++) viewport.pinchAt(200, 300, 0.9);
+  assert.ok(Math.abs(viewport.getState().zoom - fit) < 1e-12);
+  const state = viewport.getState();
+  viewport.zoomAt(200, 300, 4);
+  viewport.setState(state);
+  assert.ok(Math.abs(viewport.getState().zoom - fit) < 1e-12);
+});

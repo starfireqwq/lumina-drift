@@ -187,3 +187,28 @@ test('reduced motion snaps a target in the actual-size neighborhood immediately'
   assert.deepEqual(zoom.calls, [{ x: 10, y: 20, zoom: 1 }]);
   assert.equal(zoom.pendingFrames(), 0);
 });
+
+test('a touchpad pinch zooms by the finger spread, Ctrl + a mouse notch by one step', () => {
+  let zoom = 1;
+  for (let i = 0; i < 40; i++) zoom *= wheelZoomFactor((-100 * Math.log(2)) / 40, 0, true);
+  assertClose(zoom, 2);
+  assertClose(wheelZoomFactor(-100, 0, true), 1.12);
+});
+
+test('small deltas pass 100% in one gesture and pause on it, with and without motion', () => {
+  for (const immediate of [false, true]) {
+    for (const [from, factor] of [[0.8, 1.01], [1.25, 1 / 1.01]] as const) {
+      const zoom = createHarness(from);
+      let onActualSize = 0;
+      for (let i = 1; i <= 45; i++) {
+        zoom.zoomBy(10, 20, factor, immediate);
+        zoom.frameAt(i * 16);
+        if (zoom.getZoom() === 1) onActualSize++;
+      }
+      zoom.frameAt(2000);
+      const expected = from * factor ** 45;
+      assert.ok(Math.abs(zoom.getZoom() / expected - 1) < 0.036, `${zoom.getZoom()} vs ${expected}`);
+      if (immediate) assert.ok(onActualSize > 0);
+    }
+  }
+});
