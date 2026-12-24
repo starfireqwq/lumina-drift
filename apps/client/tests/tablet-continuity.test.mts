@@ -486,8 +486,12 @@ test('touch simulated pressure modulates touch strokes by speed and taper withou
     try {
       assert.equal(mouseStroke.isPen, false);
       assert.equal(mouseStroke.isTouchSimulated, false);
-      assert.equal(mouseStroke.pressure(mouseDown).normalized, 0.5);
-      assert.equal(mouseStroke.pressure(makePoint({ pointerType: 'mouse', clientX: 250, clientY: 10, timeStamp: 4010, pressure: 0.5 })).normalized, 0.5);
+      // A plain mouse draws at full strength
+      assert.equal(mouseStroke.pressure(mouseDown).normalized, 1);
+      assert.equal(mouseStroke.pressure(makePoint({ pointerType: 'mouse', clientX: 250, clientY: 10, timeStamp: 4010, pressure: 0.5 })).normalized, 1);
+      // … but a pen some driver sends as a mouse keeps its readings, also when one happens to be 0.5
+      const read = (pressure: number) => mouseStroke.pressure(makePoint({ pointerType: 'mouse', clientX: 260, clientY: 10, timeStamp: 4020, pressure })).normalized;
+      assert.deepEqual([read(0.31), read(0.5), read(0.72)], [0.31, 0.5, 0.72]);
     } finally {
       mouseStroke.finish();
     }

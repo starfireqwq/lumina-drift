@@ -226,6 +226,7 @@ export class TabletStroke {
   private unread: WinTabSample[] = [];
   private switched = false;
   private interrupted = false;
+  private mouseReadingVaries = false;
   readonly initialPoint: TabletPoint;
   private latestEvent: TabletPoint;
   private rawPoints: TabletPoint[] = [];
@@ -337,7 +338,10 @@ export class TabletStroke {
         return { raw, normalized: this.pressureSimulator.sample(event, isRelease) };
       }
       if (this.pointerIsTouch) return { raw, normalized: 1 };
-      return { raw, normalized: raw > 0 ? raw : 0.5 };
+      // A plain mouse always reports 0.5: it draws at full strength, like a finger. Some drivers send a
+      // pen as a mouse; once a reading varies, the readings count.
+      if (hasAnalogPressure({ pressure: raw })) this.mouseReadingVaries = true;
+      return { raw, normalized: !this.mouseReadingVaries ? 1 : raw > 0 ? raw : 0.5 };
     }
     const baseP = Number.isFinite(raw) ? raw : 0.02;
     return { raw, normalized: applyLowPass(baseP) };

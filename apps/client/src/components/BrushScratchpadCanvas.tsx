@@ -187,7 +187,7 @@ export const BrushScratchpadCanvas: React.FC<BrushScratchpadCanvasProps> = ({
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
     const dpr = canvas.width / Math.max(1, rect.width);
-    const rawPressure = e.pointerType === 'pen' ? e.pressure : (e.buttons & 1 ? 0.72 : 0.5);
+    const rawPressure = e.pointerType === 'pen' ? e.pressure : 1;
     return {
       x: (e.clientX - rect.left) * dpr,
       y: (e.clientY - rect.top) * dpr,
