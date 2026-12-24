@@ -212,7 +212,10 @@ function strokeWith(pipeline: StrokePipeline, predicted: Array<{ clientX: number
   pipeline.handlePointerUp({ ...pen(140, 1032), type: 'pointerup', buttons: 0, pressure: 0 });
 }
 
-test('pipeline: predictions are shown in canvas space and never stamped into tiles or preview packets', () => {
+test('pipeline: predictions are shown in canvas space and never stamped into tiles or preview packets', (t) => {
+  // Previews are sent by the clock: on a busy computer the same dabs would arrive in a different number of packets
+  const now = performance.now();
+  t.mock.method(performance, 'now', () => now);
   installLocalStorage();
   resetPredictedStrokeCache();
   const withPrediction = createPipeline(0);
