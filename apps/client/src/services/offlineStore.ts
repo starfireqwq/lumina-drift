@@ -30,8 +30,11 @@ import { readyFilterMaskImages, withScaledFilterMasks } from '../engine/filterMa
 import { currentTranslations } from '../locales';
 import { isLoopbackServer } from '../utils/serverLinks';
 import { canvasBusyLock } from './canvasBusyLock';
-import { decodeRawTile, detachOfflineTile, detachTileBytes, resizeLayer, shiftVectorStroke, type LayerResizeJob } from '../engine/resizeTiles';
+import { detachOfflineTile, detachTileBytes, resizeLayer, shiftVectorStroke, type LayerResizeJob } from '../engine/resizeTiles';
 import { resizeLayersOffThread } from '../engine/resizeTilesClient';
+import { normalizeTileBytes } from '../engine/TileEngine';
+import { sampleTiles } from '../engine/commitWorkers';
+import { composeTileSample } from '../engine/tileSample';
 
 export { detachOfflineTile, detachTileBytes, shiftVectorStroke };
 
@@ -163,6 +166,25 @@ function slimOfflineOpPayload(payload: any): any {
     if (payload.vectorStroke) slim.vectorStroke = payload.vectorStroke;
   }
   return slim;
+}
+
+const LARGE_THUMBNAIL_CHARS = 90_000;
+
+async function lighterPicture(dataUrl: string): Promise<string | null> {
+  if (typeof Image === 'undefined' || typeof document === 'undefined') return null;
+  try {
+    const image = new Image();
+    image.src = dataUrl;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext('2d')?.drawImage(image, 0, 0);
+    const lighter = canvas.toDataURL('image/webp', 0.85);
+    return lighter.length < dataUrl.length ? lighter : null;
+  } catch {
+    return null;
+  }
 }
 
 class OfflineSessionStoreImpl {
@@ -484,6 +506,26 @@ class OfflineSessionStoreImpl {
     });
     this.loadingTilesByCanvas.set(canvasId, load);
     return load;
+  }
+
+  /** One layer's tiles, to look at only: a canvas that is not open is not taken into memory for it */
+  private async lookAtLayerTiles(rec: OfflineCanvasRecord, layerId: string): Promise<TileData[]> {
+    const canvasId = rec.canvas.id;
+    await this.loadingTilesByCanvas.get(canvasId);
+    const here = () => rec.tilesByLayer[layerId] ?? {};
+    if (this.loadedTilesFromDb.has(canvasId)) return Object.values(here());
+    const db = await this.getDB();
+    if (!db?.objectStoreNames.contains(IDB_TILE_STORE)) return Object.values(here());
+    const prefix = `${canvasId}\0${layerId}\0`;
+    const rows = await new Promise<OfflineTileRow[]>((resolve, reject) => {
+      const tx = db.transaction([IDB_TILE_STORE], 'readonly');
+      const req = tx.objectStore(IDB_TILE_STORE).getAll(IDBKeyRange.bound(prefix, `${canvasId}\0${layerId}\u0001`, false, true));
+      tx.oncomplete = () => resolve(req.result as OfflineTileRow[]);
+      tx.onabort = () => reject(tx.error ?? new Error('Offline canvas tile load was interrupted.'));
+    });
+    const tiles = new Map(rows.map((row) => [row.tileKey, row.tile]));
+    for (const [key, tile] of Object.entries(here())) tiles.set(key, tile);
+    return [...tiles.values()];
   }
 
   private storeLayerTiles(rec: OfflineCanvasRecord, layerId: string, tiles: TileData[]): TileData[] {
@@ -848,6 +890,13 @@ class OfflineSessionStoreImpl {
     if (!record || record.thumbnail === thumbnail) return;
     record.thumbnail = thumbnail;
     this.schedulePersist(canvasId);
+    if (thumbnail.length <= LARGE_THUMBNAIL_CHARS) return;
+    // The home page reads every canvas's thumbnail at once: keep the same picture in a tenth of the space
+    void lighterPicture(thumbnail).then((lighter) => {
+      if (!lighter || this.records.get(canvasId) !== record || record.thumbnail !== thumbnail) return;
+      record.thumbnail = lighter;
+      this.schedulePersist(canvasId);
+    });
   }
 
   /** The thumbnail kept with a canvas, if there is one: never worked out for this */
@@ -860,16 +909,11 @@ class OfflineSessionStoreImpl {
     const record = this.records.get(canvasId);
     if (!record || record.thumbnail) return record?.thumbnail;
 
-    await this.ensureCanvasTilesLoaded(canvasId);
-    if (this.records.get(canvasId) !== record) return;
-    if (record.thumbnail) return record.thumbnail;
-    const { canvas, layers, tilesByLayer } = record;
+    const { canvas, layers } = record;
     const scale = Math.min(1, 220 / Math.max(canvas.width, canvas.height));
     const width = Math.max(1, Math.round(canvas.width * scale));
     const height = Math.max(1, Math.round(canvas.height * scale));
-    const tileSize = DEFAULT_TILE_SIZE;
-    const stamp = document.createElement('canvas');
-    const stampCtx = stamp.getContext('2d')!;
+    const view = { canvasWidth: canvas.width, canvasHeight: canvas.height, width, height, placement: null };
     const items: LayerCanvasItem[] = [];
 
     for (const layer of layers) {
@@ -878,28 +922,16 @@ class OfflineSessionStoreImpl {
       image.width = width;
       image.height = height;
       const ctx = image.getContext('2d')!;
-      const tiles = Object.values(tilesByLayer[layer.id] ?? {});
-      for (let index = 0; index < tiles.length; index++) {
-        if (index > 0 && index % 16 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-        const tile = tiles[index];
-        const raw = decodeRawTile(tile);
-        if (!raw) continue;
-        stamp.width = tile.width;
-        stamp.height = tile.height;
-        const pixels = stampCtx.createImageData(tile.width, tile.height);
-        for (let offset = 0; offset < raw.length; offset += 4) {
-          const alpha = raw[offset + 3];
-          if (!alpha) continue;
-          for (let channel = 0; channel < 3; channel++) pixels.data[offset + channel] = raw[offset + channel] * 255 / alpha;
-          pixels.data[offset + 3] = alpha;
-        }
-        stampCtx.putImageData(pixels, 0, 0);
-        const x = Math.round(tile.col * tileSize * scale);
-        const y = Math.round(tile.row * tileSize * scale);
-        const right = Math.round((tile.col * tileSize + tile.width) * scale);
-        const bottom = Math.round((tile.row * tileSize + tile.height) * scale);
-        ctx.drawImage(stamp, x, y, right - x, bottom - y);
-      }
+      const tiles = await this.lookAtLayerTiles(record, layer.id);
+      if (this.records.get(canvasId) !== record) return;
+      const samples = await sampleTiles(tiles.map((tile) => ({
+        data: normalizeTileBytes(tile.data),
+        compression: tile.compression === 'lz4' || tile.compression === 'ltile' ? tile.compression : 'raw' as const,
+        w: tile.width, h: tile.height, col: tile.col, row: tile.row,
+      })).filter(({ data, w, h }) => data.length > 0 && w > 0 && h > 0), view);
+      const pixels = ctx.createImageData(width, height);
+      for (const sample of samples) if (sample) composeTileSample(pixels, sample);
+      ctx.putImageData(pixels, 0, 0);
       items.push({ layer, canvas: image });
     }
 

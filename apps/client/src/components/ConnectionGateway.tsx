@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check, ChevronDown, ChevronRight, Cloud, Copy, DoorOpen, Eye, EyeOff, Folder, FolderOpen, Globe, Lock, LogIn, Network, Palette, Plus, QrCode as QrIcon, RefreshCw, Search, X,
 } from 'lucide-react';
@@ -119,21 +119,32 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   useEffect(() => {
     if (gatewayMode !== 'offline') return;
     let active = true;
-    void OfflineSessionStore.listRecentCanvases().then(async (list) => {
+    void OfflineSessionStore.listRecentCanvases().then((list) => {
       if (!active) return;
       setRecentCanvases(list);
+      const kept: Record<string, string> = {};
       for (const canvas of list) {
-        if (!active) break;
-        if (thumbnails?.[canvas.id]) {
-          OfflineSessionStore.saveThumbnail(canvas.id, thumbnails[canvas.id]);
-          continue;
+        if (thumbnails?.[canvas.id]) OfflineSessionStore.saveThumbnail(canvas.id, thumbnails[canvas.id]);
+        else {
+          const thumbnail = OfflineSessionStore.keptThumbnail(canvas.id);
+          if (thumbnail) kept[canvas.id] = thumbnail;
         }
-        const thumbnail = await OfflineSessionStore.getThumbnail(canvas.id);
-        if (active && thumbnail) setOfflineThumbnails((prev) => ({ ...prev, [canvas.id]: thumbnail }));
       }
+      setOfflineThumbnails((prev) => ({ ...prev, ...kept }));
     }).catch((error) => console.warn('[Gateway] Failed to load offline canvases:', error));
     return () => { active = false; };
   }, [gatewayMode, thumbnails]);
+  // A canvas saved without a thumbnail gets one when its card comes into view, one canvas at a time
+  const thumbnailQueue = useRef<Promise<void>>(Promise.resolve());
+  const askedThumbnails = useRef(new Set<string>());
+  const makeThumbnail = useCallback((canvasId: string) => {
+    if (askedThumbnails.current.has(canvasId)) return;
+    askedThumbnails.current.add(canvasId);
+    thumbnailQueue.current = thumbnailQueue.current.then(async () => {
+      const thumbnail = await OfflineSessionStore.getThumbnail(canvasId);
+      if (thumbnail) setOfflineThumbnails((prev) => ({ ...prev, [canvasId]: thumbnail }));
+    }).catch((error) => console.warn('[Gateway] Failed to draw a thumbnail:', error));
+  }, []);
 
   // Where the server is (advanced)
   const [where, setWhere] = useState<Where>(() => isAndroid ? 'internet' : !initialServerUrl || (workspaceIsLocal && isDesktop) ? 'here' : 'internet');
@@ -951,6 +962,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
             <GalleryStacksSection
               canvases={recentCanvases}
               thumbnails={{ ...offlineThumbnails, ...(thumbnails ?? {}) }}
+              onNeedThumbnail={makeThumbnail}
               onOpenCanvas={(id) => startSoloOffline(id)}
               onApplyPresetSize={(w, h) => {
                 setPreset('custom');

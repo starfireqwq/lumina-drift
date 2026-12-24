@@ -8,7 +8,7 @@
  * - Custom canvas size presets (save current dimensions, apply with one click, remove)
  */
 
-import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowUpDown,
   CheckSquare,
@@ -40,6 +40,8 @@ import { useI18n } from '../context/I18nContext';
 interface GalleryStacksSectionProps {
   canvases: readonly CanvasModel[];
   thumbnails: Record<string, string>;
+  /** Asked once for a canvas in view that has no thumbnail yet */
+  onNeedThumbnail?: (canvasId: string) => void;
   onOpenCanvas: (canvasId: string) => void;
   onApplyPresetSize: (width: number, height: number, dpi: number) => void;
   currentWidth: number;
@@ -49,9 +51,28 @@ interface GalleryStacksSectionProps {
 
 const DRAG_CANVAS_MIME = 'application/x-lumina-gallery-canvas';
 
+/** The picture on a card; decoded, and drawn if there is none, only once it can be seen */
+const CardPicture: React.FC<{ canvasId: string; src?: string; onNeed?: (canvasId: string) => void; children: React.ReactNode }> = ({ canvasId, src, onNeed, children }) => {
+  const place = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (src || !onNeed || !place.current) return;
+    if (typeof IntersectionObserver === 'undefined') return onNeed(canvasId);
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      onNeed(canvasId);
+    });
+    observer.observe(place.current);
+    return () => observer.disconnect();
+  }, [canvasId, src, onNeed]);
+  if (src) return <img className="h-full w-full object-cover object-center" src={src} alt="" loading="lazy" decoding="async" />;
+  return <span ref={place}>{children}</span>;
+};
+
 export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
   canvases,
   thumbnails,
+  onNeedThumbnail,
   onOpenCanvas,
   onApplyPresetSize,
   currentWidth,
@@ -316,7 +337,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                     className="w-full text-left"
                   >
                     <span className="flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900">
-                      {thumbnail ? <img className="h-full w-full object-cover" src={thumbnail} alt="" /> : <Palette className="h-5 w-5 text-neutral-500" />}
+                      <CardPicture canvasId={canvas.id} src={thumbnail} onNeed={onNeedThumbnail}><Palette className="h-5 w-5 text-neutral-500" /></CardPicture>
                     </span>
                     <span className="mt-1 block truncate text-xs font-semibold text-neutral-100">{canvas.title}</span>
                     <span className="block text-[11px] text-neutral-400">{canvas.width} × {canvas.height}</span>
@@ -351,7 +372,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                   className="atelier-gallery-item relative min-w-0 rounded-lg border border-indigo-500/50 bg-indigo-950/35 p-2 text-left hover:border-indigo-300"
                 >
                   <span className="relative flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900 ring-1 ring-indigo-400/40">
-                    {cover ? <img className="h-full w-full object-cover" src={cover} alt="" /> : <Layers className="h-5 w-5 text-indigo-300" />}
+                    <CardPicture canvasId={stack.resolved[0].id} src={cover} onNeed={onNeedThumbnail}><Layers className="h-5 w-5 text-indigo-300" /></CardPicture>
                     <span className="absolute right-1 top-1 rounded-full bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white">
                       {stack.resolved.length}
                     </span>
@@ -386,7 +407,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                   }`}
                 >
                   <span className="flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900">
-                    {thumbnail ? <img className="h-full w-full object-cover object-center" src={thumbnail} alt="" /> : <Palette className="h-5 w-5 text-neutral-500" aria-hidden="true" />}
+                    <CardPicture canvasId={canvas.id} src={thumbnail} onNeed={onNeedThumbnail}><Palette className="h-5 w-5 text-neutral-500" aria-hidden="true" /></CardPicture>
                   </span>
                   <span className="mt-1 block truncate text-xs font-semibold text-neutral-100" title={canvas.title}>{canvas.title}</span>
                   <span className="block text-[11px] text-neutral-400">{canvas.width} × {canvas.height}</span>
