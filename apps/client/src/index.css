@@ -439,7 +439,8 @@ html[data-motion="on"] .atelier-filter-point[data-closing='false'] .atelier-filt
   background: linear-gradient(90deg, transparent, rgb(var(--a-400) / .9) 40%, rgb(251 113 133 / .9) 60%, transparent) no-repeat;
   background-size: 40% 100%; background-position: -60% 0; opacity: 0;
 }
-html[data-motion="on"] .atelier-filter-refine[data-on='true'] { animation: atelierLightSweep 1.1s cubic-bezier(.3, .1, .2, 1) infinite; }
+/* In steps: with a new picture every frame, reading a big layer back from the GPU waits for each one (6 s instead of 0.3) */
+html[data-motion="on"] .atelier-filter-refine[data-on='true'] { animation: atelierLightSweep 1.4s steps(8, end) infinite; }
 /* v1.6 ColorDrop threshold bar and the Simple Mode pill: the streak of light runs along the top as they appear */
 .atelier-colordrop-bar, .atelier-simple-pill { position: relative; overflow: hidden; }
 .atelier-colordrop-bar::before, .atelier-simple-pill::before {

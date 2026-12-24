@@ -146,20 +146,34 @@ function texture(gl: WebGL2RenderingContext, format: number, width: number, heig
   return tex;
 }
 
-/** Kernel reads per ms of the last sizeable blur (0 = not measured yet, or no GPU here) */
-let speed = 0;
-const PROBE_SIDE = 512;
+/** ms per pixel for moving it to the GPU and back, and per kernel read; null = not measured yet */
+let cost: { move: number; read: number } | null = null;
+/** How the last sizeable blur compared with what `cost` said */
+let correction = 1;
+const PROBE_W = 1024;
+const PROBE_H = 512;
 
-/** About how long gpuGaussianBlur takes for this size here, from the last blur or else a small trial; Infinity without a GPU */
+const taps = (radius: number) => kernelRadius(radius) * 2 + 1;
+const expectedMs = (pixels: number, radius: number) => (cost ? pixels * (cost.move + cost.read * taps(radius)) : Infinity);
+
+/** About how long gpuGaussianBlur takes for this size here, from small trials and the last blur; Infinity without a GPU */
 export function gpuGaussianMs(width: number, height: number, radius: number): number {
   const s = setup();
   if (!s || width > s.maxSize) return Infinity;
-  if (!speed) {
-    const probe = new Uint8Array(PROBE_SIDE * PROBE_SIDE * 4);
-    // The first run also compiles the shaders: only the second one is timed
-    for (let run = 0; run < 2; run++) if (!gpuGaussianBlur(probe, PROBE_SIDE, PROBE_SIDE, 8)) return Infinity;
+  if (!cost) {
+    const probe = new Uint8Array(PROBE_W * PROBE_H * 4);
+    const time = (r: number) => {
+      const started = performance.now();
+      return gpuGaussianBlur(probe, PROBE_W, PROBE_H, r) ? performance.now() - started : NaN;
+    };
+    time(1); // compiles the shaders
+    const least = Math.min(time(1), time(1));
+    const most = Math.min(time(32), time(32));
+    if (Number.isNaN(least + most)) return Infinity;
+    const read = Math.max(0, most - least) / (taps(32) - taps(1));
+    cost = { move: Math.max(0.01, least - read * taps(1)) / (PROBE_W * PROBE_H), read: read / (PROBE_W * PROBE_H) };
   }
-  return speed ? width * height * (kernelRadius(radius) * 2 + 1) / speed : Infinity;
+  return expectedMs(width * height, radius) * correction;
 }
 
 /** Rows per strip (plus the reach above and below): about 50 MB of textures for a 6000-wide picture */
@@ -221,7 +235,10 @@ export function gpuGaussianBlur(pixels: Uint8Array, width: number, height: numbe
       for (const t of made.splice(0)) gl.deleteTexture(t);
     }
     if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) return null;
-    if (width * height >= PROBE_SIDE * PROBE_SIDE) speed = width * height * (rad * 2 + 1) / Math.max(0.1, performance.now() - started);
+    // Small pictures say little about big ones (their fixed cost weighs more)
+    if (cost && width * height >= PROBE_W * PROBE_H * 2) {
+      correction = Math.max(0.1, Math.min(10, (performance.now() - started) / expectedMs(width * height, radius)));
+    }
     return output;
   } catch {
     return null;

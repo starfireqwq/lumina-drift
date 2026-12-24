@@ -33,14 +33,17 @@ type Job = {
 type Source = { pixels: Uint8Array<ArrayBuffer>; mask: Uint8Array | null };
 type Ready = Job & { pixels: Uint8Array<ArrayBuffer> };
 
-/** A full blur on the GPU this quick is shown straight away: a draft first would only hold it up */
-const NO_DRAFT_MS = 300;
+/**
+ * A full blur on the GPU this quick is shown straight away: a draft first would only hold it up.
+ * Shrinking and enlarging a big layer for the draft takes its own time, about 1 ms per 50,000 px.
+ */
+const noDraftMs = (width: number, height: number) => Math.max(300, width * height / 50_000);
 
 /** 高斯模糊 at full size on the GPU (tens of times faster on a big layer); null = use the CPU */
 function gpuFilter(job: Ready, mask: Uint8Array | null | undefined): Uint8Array | null {
   if (job.cpu || job.id !== 'gaussian') return null;
   const radius = filterNumber(job.values, 'radius', 8);
-  if (job.draft && gpuGaussianMs(job.width, job.height, radius) > NO_DRAFT_MS) return null;
+  if (job.draft && gpuGaussianMs(job.width, job.height, radius) > noDraftMs(job.width, job.height)) return null;
   const output = gpuGaussianBlur(job.pixels, job.width, job.height, radius);
   if (output) blendFiltered(job.pixels, output, mask, false);
   return output;

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PIXEL_FILTER_RUNNERS, runPixelFilter, type FilterValues } from '@atelier/shared';
 import { changedFilterTiles, cutPixels, filterArea, filterReach, filterUsesLocalPixels, sameBytes, strips } from '../src/engine/filterArea.ts';
+import { layerAreaIs, readLayerArea } from '../src/engine/filterLayerIo.ts';
 import { splitLineInView, visibleSplitX } from '../src/engine/filterSplit.ts';
 import { BUILTIN_FILTERS, defaultFilterValues } from '../src/utils/filterRegistry.ts';
 
@@ -103,4 +105,46 @@ test('the before | after line and its knob stay on what the view shows', () => {
     assert.ok(line.knob.x >= 20 && line.knob.x <= 980 && line.knob.y >= 20 && line.knob.y <= 680, `${degrees}`);
   }
   assert.equal(visibleSplitX(picked, view(1, 5000, 0), 1000, 700), null);
+});
+
+test('a big layer is read in tile-high strips, a few at a time, and given up when it changes', async () => {
+  const w = 8600, h = 1300;
+  const pixels = new Uint8Array(w * h * 4);
+  for (let i = 0; i < pixels.length; i += 997) pixels[i] = (i % 251) + 1;
+  const item = { version: 1 };
+  let open = 0, most = 0, whole = 0;
+  const read: number[][] = [];
+  const lm = {
+    getLayerItem: () => item,
+    readAsync: async (_id: string, [r]: [{ x: number; y: number; w: number; h: number }]) => {
+      if (r.h === h) whole++; else read.push([r.y, r.h]);
+      most = Math.max(most, ++open);
+      const out = pixels.slice(r.y * w * 4, (r.y + r.h) * w * 4);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      open--;
+      return [out];
+    },
+  } as never;
+  const rect = { x: 0, y: 0, w, h };
+  const got = await readLayerArea(lm, 'a', rect, () => false);
+  assert.ok(got && sameBytes(got, pixels));
+  assert.ok(read.every(([y]) => y % 256 === 0), 'strips start on tile edges');
+  assert.equal(most, 3);
+  assert.equal(whole, 0);
+  assert.equal(await layerAreaIs(lm, 'a', rect, pixels, () => false), true);
+  const other = pixels.slice();
+  other[other.length - 1] ^= 1;
+  assert.equal(await layerAreaIs(lm, 'a', rect, other, () => false), false);
+  assert.equal(await layerAreaIs(lm, 'a', rect, pixels, () => true), null);
+  // Edited half-way: read again in one go, so all of it is of one moment
+  read.length = 0;
+  setTimeout(() => { item.version++; }, 0);
+  const again = await readLayerArea(lm, 'a', rect, () => false);
+  assert.ok(again && sameBytes(again, pixels));
+  assert.equal(whole, 1);
+});
+
+test('the light over a filter window moves in steps while pixels are read back', () => {
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+  assert.match(css, /\.atelier-filter-refine\[data-on='true'\] \{ animation: atelierLightSweep [\d.]+s steps\(/);
 });

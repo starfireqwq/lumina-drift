@@ -116,9 +116,9 @@ export function pageTurns() {
   };
 }
 
-/** Rects of `rect` cut into strips of at most `pixels` */
-export function strips(rect: Rect, pixels: number): Rect[] {
-  const rows = Math.max(1, Math.floor(pixels / Math.max(1, rect.w)));
+/** Rects of `rect` cut into strips of about `pixels` at most, each a multiple of `step` rows high (but at least one step) */
+export function strips(rect: Rect, pixels: number, step = 1): Rect[] {
+  const rows = Math.max(1, Math.floor(pixels / Math.max(1, rect.w) / step)) * step;
   const out: Rect[] = [];
   for (let y = 0; y < rect.h; y += rows) out.push({ x: rect.x, y: rect.y + y, w: rect.w, h: Math.min(rows, rect.h - y) });
   return out;
