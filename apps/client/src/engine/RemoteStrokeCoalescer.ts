@@ -32,8 +32,8 @@ export function computeRemoteActiveTileQuota(
 function isSimpleTilePatchOp(op: OpBroadcastPacket): boolean {
   if (!op.layerId) return false;
   if (op.opType !== 'TILE_PATCH') return false;
-  const payload = op.payload as { tiles?: unknown; clearFirst?: boolean; isUndo?: boolean } | null | undefined;
-  return Boolean(payload && Array.isArray(payload.tiles) && !payload.clearFirst && !payload.isUndo);
+  const payload = op.payload as { tiles?: unknown; clearFirst?: boolean; isUndo?: boolean; ackOf?: string } | null | undefined;
+  return Boolean(payload && Array.isArray(payload.tiles) && !payload.clearFirst && !payload.isUndo && !payload.ackOf);
 }
 
 /**

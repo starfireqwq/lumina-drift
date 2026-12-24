@@ -79,6 +79,7 @@ import {
   type PaletteColorDisplayMode,
   resolveEffectivePaletteColor,
   tileToRgba,
+  UnconfirmedTileEdits,
   type TransformKeyframe,
   rasterizeLassoMask,
   OpBroadcastPacket,
@@ -778,6 +779,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     subscribeOps,
     subscribePreviewDabs,
     getLatestSeq,
+    getTileOrder,
     subscribeOwnOpSeq,
     canvasResizedEvent,
     stickers,
@@ -1537,6 +1539,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   useEffect(() => {
     recentLocalCommitsRef.current = [];
+    directRoomRef.current = null;
     pendingRecoveryOpsRef.current = [];
     localClientOpsRef.current.clear();
     appliedClientOpsRef.current.clear();
@@ -1557,6 +1560,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     });
   }, [subscribeOwnOpSeq]);
+
+  // In a direct room: the own edits it has not confirmed, and the last edit in its order that is on screen
+  const directRoomRef = useRef<{ room: string; canvasId: string; shownSeq: number; edits: UnconfirmedTileEdits } | null>(null);
+  const directRoom = () => {
+    const order = getTileOrder(canvas?.id);
+    if (!order || !canvas) return directRoomRef.current = null;
+    const current = directRoomRef.current;
+    if (current?.room === order.room && current.canvasId === canvas.id) return current;
+    return directRoomRef.current = { room: order.room, canvasId: canvas.id, shownSeq: order.baseSeq, edits: new UnconfirmedTileEdits() };
+  };
+  /** The tiles before the edit that is being committed, if that is what this undo step holds */
+  const tilesBefore = (tiles: readonly TileData[], step: ScopedUndoOp | undefined) =>
+    step?.beforeTiles?.length && tiles.every((tile) => step.afterTiles.includes(tile)) ? step.beforeTiles : undefined;
 
   const trackLocalCommit = (
     layerId: string,
@@ -1587,7 +1603,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Every committed edit is the layer's new baseline. Tools that skipped this left the ping-pong
   // buffer (the "before" state of the next stroke) stale, so the next undo or two-finger gesture
   // wiped what they had just done; the layer thumbnail went stale the same way.
-  const commitOp = (layerId: string, opType: string, payload: unknown, alreadySynced = false) => {
+  const commitOp = (layerId: string, opType: string, payload: unknown, alreadySynced = false, explicitBefore?: TileData[]) => {
     if (webglRecoveryCanvasIdRef.current === canvas?.id || layerManagerRef.current?.isContextLost()) return;
     // A brush commit finished off the main thread synced when it read its tiles; syncing now would
     // copy the stroke that may have started since into the next stroke's before-state
@@ -1599,7 +1615,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ? pObj.clientOpId
       : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
-    const baseSeq = typeof pObj?.baseSeq === 'number' ? pObj.baseSeq : getLatestSeq();
+    const room = directRoom();
+    const baseSeq = room?.shownSeq ?? (typeof pObj?.baseSeq === 'number' ? pObj.baseSeq : getLatestSeq());
     const tiles = Array.isArray(pObj?.tiles) ? (pObj!.tiles as TileData[]) : null;
     if (tiles?.length) liveLayersRef.current?.noteTiles(layerId, tiles);
     if (tiles?.length) {
@@ -1614,7 +1631,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     const targetLayer = layersRef.current.find((l) => l.id === layerId);
     const layerMeta = targetLayer?.layerType === 'mask' ? { layerType: 'mask' as const } : {};
-    emitOp(layerId, opType, pObj ? { ...pObj, ...layerMeta, baseSeq, clientOpId } : payload);
+    const before = room && tiles ? explicitBefore ?? tilesBefore(tiles, scopedUndoRef.current.peekLatestForLayer(layerId)) : undefined;
+    if (room && tiles?.length) room.edits.add(layerId, clientOpId, before, tiles, pObj?.isUndo === true);
+    emitOp(layerId, opType, pObj ? { ...pObj, ...layerMeta, baseSeq, clientOpId } : payload, before);
   };
   const commitTilePatch = (
     layerId: string,
@@ -1632,7 +1651,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!isReplayingRef.current && canvas?.id) onCanvasDirtyRef.current?.(canvas.id);
     const clientOpId = `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     if (!OfflineSessionStore.isOfflineCanvas(canvas?.id)) rememberOpId(localClientOpsRef.current, clientOpId);
-    const baseSeq = getLatestSeq();
+    const room = directRoom();
+    const baseSeq = room?.shownSeq ?? getLatestSeq();
     if (tiles?.length) liveLayersRef.current?.noteTiles(layerId, tiles);
     if (tiles?.length) {
       const latestUndo = !isUndo && actionDesc !== 'REDO' ? scopedUndoRef.current.peekLatestForLayer(layerId) : undefined;
@@ -1644,9 +1664,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     }
     const targetLayer = layersRef.current.find((l) => l.id === layerId);
+    const before = room ? explicitBeforeTiles ?? tilesBefore(tiles, scopedUndoRef.current.peekLatestForLayer(layerId)) : undefined;
+    if (room && tiles?.length) room.edits.add(layerId, clientOpId, before, tiles, isUndo);
     emitTilePatch(layerId, tiles, isUndo, actionDesc, {
       baseSeq,
       clientOpId,
+      before,
       ...(targetLayer?.layerType === 'mask' ? { layerType: 'mask' as const } : {}),
       ...history,
     });
@@ -5793,7 +5816,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         data: normalizeTileBytes(tile.data), compression: tile.compression === 'ltile' ? 'ltile' : 'lz4', w: tile.width, h: tile.height,
       }))).then((pixels) => new WeakMap(compressed.map((tile, i) => [tile, pixels[i]])));
     };
-    if (OfflineSessionStore.isOfflineCanvas(canvas?.id)) {
+    if (OfflineSessionStore.isOfflineCanvas(canvas?.id) && !directRoom()) {
       const decoding = decodeLargeBatch(target);
       const decoded = decoding && await decoding;
       if (layerManagerRef.current !== lm || lm.getLayerItem(layerId) !== item) return;
@@ -6399,7 +6422,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 vectorAdded: op.vectorRemovedStrokes || [],
               };
               applyVectorPayload(op.layerId, payload);
-              commitOp(op.layerId, 'VECTOR_EDIT', payload);
+              commitOp(op.layerId, 'VECTOR_EDIT', payload, false, before);
             } else {
               // Broadcast compensation Op to room
               commitTilePatch(op.layerId, undoTiles, true, 'UNDO', false, before,
@@ -6566,7 +6589,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 vectorAdded: [...(op.vectorAddedStrokes || []), ...(op.vectorStroke ? [op.vectorStroke] : [])],
               };
               applyVectorPayload(op.layerId, payload);
-              commitOp(op.layerId, 'VECTOR_EDIT', payload);
+              commitOp(op.layerId, 'VECTOR_EDIT', payload, false, before);
             } else {
               commitTilePatch(op.layerId, redoTiles, false, 'REDO', false, before,
                 op.seq ? { targetOpSeq: op.seq, historyTiles } : undefined);
@@ -6916,8 +6939,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Ops come from another socket (our own echo is dropped in SocketContext), which may well be
   // this same account on a second device.
   const wasCheckpointReplayed = (op: OpBroadcastPacket) => {
-    const seq = op.storedSeq ?? op.seq;
+    // The order of a direct room is not the one of the stored canvas
+    const seq = op.storedSeq ?? ((op.payload as { roomOrdered?: boolean } | null)?.roomOrdered ? 0 : op.seq);
     return seq > 0 && seq <= Math.max(replayedSeqRef.current, op.layerId ? recoveredSeqByLayerRef.current.get(op.layerId) ?? 0 : 0);
+  };
+
+  /** The payload of an edit or a confirmation of a direct room, with our own unconfirmed edits on top of its tiles */
+  const placeInDirectRoom = (op: OpBroadcastPacket): unknown => {
+    const payload = op.payload as { tiles: TileData[]; roomOrdered?: boolean; ackOf?: string } | null;
+    const room = payload?.roomOrdered && op.layerId ? directRoom() : null;
+    if (!room || !payload || !op.layerId) return op.payload;
+    room.shownSeq = Math.max(room.shownSeq, op.seq);
+    const tiles = payload.ackOf
+      ? room.edits.confirm(op.layerId, payload.ackOf, payload.tiles)
+      : room.edits.receive(op.layerId, payload.tiles);
+    // Stored without our edits on arrival
+    const changed = tiles.filter((tile, i) => tile !== payload.tiles[i]);
+    if (changed.length) {
+      void OfflineSessionStore.writeLayerTiles(op.canvasId, op.layerId, changed)
+        .catch((err) => console.warn('[P2P] Merged tiles not stored:', err));
+    }
+    return { ...payload, tiles };
   };
 
   const applyRemoteOp = (latestBroadcastOp: OpBroadcastPacket, predecoded?: WeakMap<TileData, Uint8Array | null>) => {
@@ -6937,7 +6979,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } else {
       dropRemotePreview(painter);
     }
-    if (wasCheckpointReplayed(latestBroadcastOp)) return;
+    if (wasCheckpointReplayed(latestBroadcastOp)) {
+      placeInDirectRoom(latestBroadcastOp);
+      return;
+    }
 
     if (latestBroadcastOp.layerId) {
       const layerItem = layerManagerRef.current.getLayerItem(latestBroadcastOp.layerId);
@@ -6950,7 +6995,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         waiting.set(latestBroadcastOp.layerId, list);
         return;
       }
-      const payload = latestBroadcastOp.payload as any;
+      const payload = placeInDirectRoom(latestBroadcastOp) as any;
+      if (payload?.ackOf && !payload.tiles.length) return;
       const clientOpId = typeof payload?.clientOpId === 'string' ? payload.clientOpId : null;
       const incomingSeq = latestBroadcastOp.seq || 0;
       if (clientOpId && localClientOpsRef.current.has(clientOpId)) {

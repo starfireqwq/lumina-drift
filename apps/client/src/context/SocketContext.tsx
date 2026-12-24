@@ -74,7 +74,8 @@ import { UnsyncedOutbox, indexedDbOutboxStorage, type OutboxRow, type OutboxScop
 import { currentTranslations } from '../locales';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
 import { P2PTileManager, P2PStats } from '../engine/P2PTileManager';
-import { P2PStarSession, type P2PRoomSnapshot, type P2PSharedRoomState } from '../engine/p2p/P2PStarSession';
+import { ownTilePatchConfirmation } from '../engine/p2p/p2pStarProtocol';
+import { P2PStarSession, type OwnTilePatch, type P2PRoomSnapshot, type P2PSharedRoomState } from '../engine/p2p/P2PStarSession';
 import { getUserColor } from '../utils/userColors';
 import { sharedRoomFromLocation } from '../utils/serverLinks';
 import { resolveInitialActiveCanvasId, sanitizeOnlineGuestName } from '../utils/roomJoinGuard';
@@ -93,6 +94,8 @@ type TilePatchMeta = Pick<TilePatchPacket, 'targetOpSeq' | 'historyTiles'> & {
   baseSeq?: number;
   clientOpId?: string;
   layerType?: LayerModel['layerType'];
+  /** The same tiles before the edit */
+  before?: TileData[];
 };
 
 /** Delay of one other painter's live previews (ms, last ~200 packets) */
@@ -146,6 +149,8 @@ interface SocketContextType {
   takeBroadcastOps: () => OpBroadcastPacket[]; // drains every remote op received since the last call
   /** Latest canvas op sequence number observed by this client */
   getLatestSeq: () => number;
+  /** Set while edits of this canvas are merged and confirmed by a direct room (see P2PStarSession.getTileOrder) */
+  getTileOrder: (canvasId: string | null | undefined) => { room: string; baseSeq: number } | null;
   /** Called when the server assigns a seq number to an op this socket committed */
   subscribeOwnOpSeq: (cb: (clientOpId: string, seq: number, layerId: string) => void) => () => void;
   layerUpdateEvent: { layer: LayerModel; action: string; byUser: string } | null;
@@ -165,7 +170,8 @@ interface SocketContextType {
     isEraser?: boolean,
     quickShapePreviewId?: number
   ) => void;
-  commitOp: (layerId: string, opType: string, payload: unknown) => void;
+  /** `before`: the payload's tiles before the edit */
+  commitOp: (layerId: string, opType: string, payload: unknown, before?: TileData[]) => void;
   flushCanvasWrites: () => Promise<void>;
   commitTilePatch: (
     layerId: string,
@@ -393,6 +399,12 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return () => { opListenersRef.current.delete(cb); };
     },
     getLatestSeq: () => latestSeqRef.current,
+    getTileOrder: (canvasId: string | null | undefined) => {
+      const session = p2pStarSessionRef.current;
+      return canvasId && OfflineSessionStore.isOfflineCanvas(canvasId) && session.getSnapshot().canvasId === canvasId
+        ? session.getTileOrder()
+        : null;
+    },
     subscribeOwnOpSeq: (cb: (clientOpId: string, seq: number, layerId: string) => void) => {
       ownOpSeqListenersRef.current.add(cb);
       return () => { ownOpSeqListenersRef.current.delete(cb); };
@@ -1332,7 +1344,16 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   };
 
-  const commitOp = (layerId: string, opType: string, payload: unknown) => {
+  const sendOwnTilePatch = (canvasId: string, own: OwnTilePatch, clientOpId: string) => {
+    const session = p2pStarSessionRef.current;
+    session.sendTilePatch(own);
+    // The host's own edits are in the order at once; its canvas hears so in turn with everyone else's edits
+    if (session.getSnapshot().role !== 'host') return;
+    const { layerId, seq, tiles } = own.packet;
+    enqueueOp(ownTilePatchConfirmation(canvasId, layerId, clientOpId, seq, own.merged ? tiles : []));
+  };
+
+  const commitOp = (layerId: string, opType: string, payload: unknown, before?: TileData[]) => {
     const canvasId = activeCanvasIdRef.current;
     if (!canvasId) return;
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
@@ -1340,29 +1361,25 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         payload && typeof payload === 'object' && typeof (payload as any).clientOpId === 'string'
           ? (payload as any).clientOpId
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const seq = OfflineSessionStore.commitLocalOp(canvasId, layerId, opType, payload);
-      if (
-        isP2PCanvas(canvasId) &&
-        payload &&
-        typeof payload === 'object' &&
-        Array.isArray((payload as any).tiles) &&
-        (payload as any).tiles.length > 0
-      ) {
-        const p = payload as Record<string, any>;
-        p2pStarSessionRef.current.sendTilePatch({
-          canvasId,
-          layerId,
-          tiles: p.tiles,
-          isUndo: false,
-          actionDesc: opType,
-          clientOpId,
-          baseSeq: typeof p.baseSeq === 'number' ? p.baseSeq : latestSeqRef.current,
-          layerType: p.layerType,
-          ...(Array.isArray(p.samplePoints) && typeof p.size === 'number'
-            ? { samplePoints: p.samplePoints, size: p.size }
-            : {}),
-        });
-      }
+      const p = payload && typeof payload === 'object' ? payload as Record<string, any> : null;
+      const own = isP2PCanvas(canvasId) && Array.isArray(p?.tiles)
+        ? p2pStarSessionRef.current.orderTilePatch({
+            canvasId,
+            layerId,
+            tiles: p.tiles,
+            before,
+            isUndo: p.isUndo === true,
+            actionDesc: opType,
+            clientOpId,
+            baseSeq: typeof p.baseSeq === 'number' ? p.baseSeq : latestSeqRef.current,
+            layerType: p.layerType,
+            ...(Array.isArray(p.samplePoints) && typeof p.size === 'number'
+              ? { samplePoints: p.samplePoints, size: p.size }
+              : {}),
+          })
+        : null;
+      const seq = OfflineSessionStore.commitLocalOp(canvasId, layerId, opType, own ? { ...p, tiles: own.packet.tiles } : payload);
+      if (own) sendOwnTilePatch(canvasId, own, clientOpId);
       const tel = OfflineSessionStore.recordLocalStroke(canvasId, true);
       const lvl = calculatePainterLevel(tel.strokeCount).level;
       latestSeqRef.current = seq;
@@ -1389,7 +1406,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         typeof p.clientOpId === 'string'
           ? p.clientOpId
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      p2pStarSessionRef.current.sendTilePatch({
+      const own = p2pStarSessionRef.current.orderTilePatch({
         canvasId,
         layerId,
         tiles: p.tiles,
@@ -1402,6 +1419,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? { samplePoints: p.samplePoints, size: p.size }
           : {}),
       });
+      if (own) p2pStarSessionRef.current.sendTilePatch(own);
     }
     if (!socketRef.current) return;
     if (isGuestRef.current) {
@@ -1461,26 +1479,28 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         typeof meta?.clientOpId === 'string'
           ? meta.clientOpId
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const own = isP2PCanvas(canvasId)
+        ? p2pStarSessionRef.current.orderTilePatch({
+            canvasId,
+            layerId,
+            tiles,
+            before: meta?.before,
+            isUndo,
+            actionDesc,
+            clientOpId,
+            baseSeq: meta?.baseSeq ?? latestSeqRef.current,
+            layerType: meta?.layerType,
+          })
+        : null;
       const seq = OfflineSessionStore.commitLocalTilePatch(
         canvasId,
         layerId,
-        tiles,
+        own?.packet.tiles ?? tiles,
         actionDesc,
         isUndo,
         meta?.layerType
       );
-      if (isP2PCanvas(canvasId)) {
-        p2pStarSessionRef.current.sendTilePatch({
-          canvasId,
-          layerId,
-          tiles,
-          isUndo,
-          actionDesc,
-          clientOpId,
-          baseSeq: meta?.baseSeq ?? latestSeqRef.current,
-          layerType: meta?.layerType,
-        });
-      }
+      if (own) sendOwnTilePatch(canvasId, own, clientOpId);
       latestSeqRef.current = seq;
       ownOpSeqListenersRef.current.forEach((cb) => cb(clientOpId, seq, layerId));
       if (!isUndo) {
@@ -1502,7 +1522,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         typeof meta?.clientOpId === 'string'
           ? meta.clientOpId
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      p2pStarSessionRef.current.sendTilePatch({
+      const own = p2pStarSessionRef.current.orderTilePatch({
         canvasId,
         layerId,
         tiles,
@@ -1512,6 +1532,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         baseSeq: typeof meta?.baseSeq === 'number' ? meta.baseSeq : latestSeqRef.current,
         layerType: meta?.layerType,
       });
+      if (own) p2pStarSessionRef.current.sendTilePatch(own);
     }
     if (!socketRef.current) return;
     if (isGuestRef.current) {

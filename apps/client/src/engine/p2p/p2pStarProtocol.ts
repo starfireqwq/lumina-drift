@@ -17,9 +17,11 @@ import type {
   LayerMeta,
   LayerModel,
   LayerType,
+  OpBroadcastPacket,
   RoomPollState,
   RoomTimerAction,
   RoomTimerState,
+  TileBase,
   TileData,
   Room3DAnswer,
   Room3DMessage,
@@ -215,6 +217,11 @@ export type P2PStarPacket =
       epoch?: number;
       /** The host changed the canvas size: this takes the place of the copy the painter has */
       resized?: boolean;
+      /**
+       * The host merges edits of the same tile and confirms them (TILE_ACK). Edits up to this one are in the tiles
+       * sent along. Missing from versions that only pass tiles on.
+       */
+      tileSeq?: number;
     }
   | {
       type: 'SYNC_LAYER_TILES';
@@ -249,6 +256,21 @@ export type P2PStarPacket =
       size?: number;
       /** Which canvas size a painter drew this on (see WELCOME_MANIFEST) */
       epoch?: number;
+      /** The painter waits for a TILE_ACK, and `baseSeq` counts in the host's order */
+      ordered?: boolean;
+      /** What `tiles` looked like before this edit, for merging with edits the painter had not seen */
+      bases?: TileBase[];
+      /** Sent again after a reconnect, so the painter's new copy may lack it */
+      resent?: boolean;
+    }
+  | {
+      /** To the painter of an edit, in the same order as everyone else's edits */
+      type: 'TILE_ACK';
+      layerId: string;
+      clientOpId: string;
+      seq: number;
+      /** The tiles as they are now, when they are not simply what the painter sent */
+      tiles?: TileData[];
     }
   | {
       type: 'OP_LAYER_ADD_REQ';
@@ -670,4 +692,22 @@ export class HostAuthoritySequencer {
       byName: senderName,
     };
   }
+}
+
+/** Queued with everyone else's edits, because the order between them and a confirmation matters */
+export function ownTilePatchConfirmation(
+  canvasId: string, layerId: string, clientOpId: string, seq: number, tiles: TileData[], storedSeq?: number,
+): OpBroadcastPacket {
+  return {
+    type: 'OP_BROADCAST',
+    canvasId,
+    seq,
+    storedSeq,
+    userId: 'p2p-host',
+    displayName: '',
+    layerId,
+    opType: 'TILE_PATCH',
+    payload: { tiles, ackOf: clientOpId, roomOrdered: true },
+    timestamp: Date.now(),
+  };
 }
