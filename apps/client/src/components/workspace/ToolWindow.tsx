@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { VH_UNIT } from '../../utils/viewportUnits';
 import { PanelLeft, PanelRight, X } from 'lucide-react';
 import { dragDockableTool, EDGE_HANDLES, Edge, resizeRect, startDrag } from './DockSystem';
@@ -6,6 +6,7 @@ import { dockActions, type ToolDockPanelId, usePhoneLayout } from './dockStore';
 import { useI18n } from '../../context/I18nContext';
 import { POPOUT_HEADER_PX, usePanelWindow } from './panelPopout';
 import { getUiScale, onUiRescale } from '../../theme/uiScale';
+import { placeOnPage } from './windowPlacement';
 
 interface Rect { x: number; y: number; w: number; h: number }
 interface StoredRect extends Rect { uiScale?: number }
@@ -30,6 +31,8 @@ interface ToolWindowProps {
   dockPanel?: ToolDockPanelId;
   embedded?: boolean;
   fitViewport?: boolean;
+  /** Until the user moves it, it opens where it covers the least (default true); false = always at `initial` */
+  autoPlace?: boolean;
   dataAttributes?: Record<`data-${string}`, string>;
 }
 
@@ -38,6 +41,11 @@ let nextToolWindowZ = 60;
 const claimTopZ = () => {
   nextToolWindowZ = nextToolWindowZ >= 78 ? 61 : nextToolWindowZ + 1;
   return nextToolWindowZ;
+};
+
+/** The user has moved or resized this window before */
+const hasSavedRect = (id: string) => {
+  try { return localStorage.getItem(KEY(id)) !== null; } catch { return false; }
 };
 
 const loadRect = (id: string, initial: Rect, view: Window = window): Rect => {
@@ -98,7 +106,7 @@ const clampTo = (r: Rect, minW: number, minH: number, keepInside = false, fitVie
  */
 export const ToolWindow: React.FC<ToolWindowProps> = ({
   id, title, icon, onClose, children, footer, actions, initial, minW = 260, minH = 160, closeOnEsc = true, bodyClassName = 'p-3',
-  dockPanel, embedded = false, fitViewport = false, dataAttributes,
+  dockPanel, embedded = false, fitViewport = false, autoPlace = true, dataAttributes,
 }) => {
   const phone = usePhoneLayout();
   const { t } = useI18n();
@@ -114,6 +122,17 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   const boxRef = useRef<HTMLElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  /** The window's usual place, or a better one when that covers the drawing */
+  const freePlace = (usual: Rect): Rect => {
+    if (!autoPlace || phone || embedded || inPanelWindow) return usual;
+    const height = usual.h || Math.max(boxRef.current?.offsetHeight ?? 0, Math.round(minH * getUiScale()));
+    return clampTo({ ...usual, ...placeOnPage({ w: usual.w, h: height }, usual, Math.round(48 * getUiScale()), boxRef.current) }, minW, minH, true, fitViewport, view);
+  };
+  useLayoutEffect(() => {
+    if (!hasSavedRect(id)) setRect(freePlace);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it opens
+  }, []);
 
   useEffect(() => {
     if (!closeOnEsc) return;
@@ -187,7 +206,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   };
 
   const header = (
-    <div onPointerDown={move} onDoubleClick={() => { if (!phone && !embedded) { setRect(clampTo(loadRect('__none__', initial, view), minW, minH, false, fitViewport, view)); if (!inPanelWindow) { try { localStorage.removeItem(KEY(id)); } catch { /* ignore */ } } } }}
+    <div onPointerDown={move} onDoubleClick={() => { if (!phone && !embedded) { setRect(freePlace(clampTo(loadRect('__none__', initial, view), minW, minH, false, fitViewport, view))); if (!inPanelWindow) { try { localStorage.removeItem(KEY(id)); } catch { /* ignore */ } } } }}
       style={{ touchAction: 'none' }}
       className={`flex h-9 shrink-0 items-center gap-2 border-b border-neutral-700/70 bg-neutral-800/60 pl-3 pr-1 ${phone || embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}>
       {icon && <span className="shrink-0 text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{icon}</span>}

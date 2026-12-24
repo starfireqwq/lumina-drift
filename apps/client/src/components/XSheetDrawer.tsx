@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Download, Hash, TableProperties, X } from 'lucide-react';
 import {
   formatAudioCueBadge,
@@ -15,6 +15,29 @@ import {
 import { triggerBlobDownload } from '../engine/storyboardExport';
 import { sanitizeFileNameSegment } from '../engine/animationExport';
 import { exportTracksToXdts } from '../engine/xdtsCodec';
+
+const FULL_WIDTH = 460;
+/** Below this window width the full drawer would reach over the canvas */
+const ROOMY_WIDTH = 1600;
+
+/** On a computer the drawer lies over the right panels: below the bars at the top, and in a small window no wider than they are */
+function useDrawerPlace(open: boolean): React.CSSProperties | undefined {
+  const [place, setPlace] = useState<React.CSSProperties>();
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const docks = [...document.querySelectorAll('[data-dock-side="right"]')].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+      const center = document.querySelector('[data-dock-center]')?.getBoundingClientRect();
+      if (!docks.length || !center) return setPlace(undefined);
+      const beside = window.innerWidth - Math.min(...docks.map((r) => r.left));
+      setPlace({ top: center.top, bottom: Math.max(0, window.innerHeight - center.bottom), width: window.innerWidth >= ROOMY_WIDTH ? Math.max(FULL_WIDTH, beside) : Math.max(300, beside) });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [open]);
+  return place;
+}
 
 export interface XSheetDrawerProps {
   open: boolean;
@@ -52,6 +75,7 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
   canvasTitle,
 }) => {
   const { t } = useI18n();
+  const place = useDrawerPlace(open);
   const xs = t.xsheet;
   const activeRowRef = useRef<HTMLTableRowElement | null>(null);
 
@@ -108,28 +132,29 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
   return (
     <aside
       data-testid="xsheet-drawer"
+      style={place}
       className="fixed inset-y-12 right-0 z-[68] flex w-[min(460px,94vw)] flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl backdrop-blur-md"
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-800 bg-neutral-900/90 px-3 py-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-white">
-          <TableProperties className="h-4 w-4 text-indigo-400" />
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-neutral-800 bg-neutral-900/90 px-3 py-2">
+        <div className="flex items-center gap-2 whitespace-nowrap text-xs font-semibold text-white">
+          <TableProperties className="h-4 w-4 shrink-0 text-indigo-400" />
           <span>{xs.title}</span>
           <span className="rounded bg-neutral-800 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
             {fps} fps
           </span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="ml-auto flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">
           {activeFolderId && (
             <button
               type="button"
               data-testid="xsheet-renumber-btn"
               onClick={() => onRenameInOrder(activeFolderId)}
               title={xs.renumberCels}
-              className="atelier-btn !h-7 gap-1 px-2 text-[11px]"
+              className="atelier-btn !h-7 min-w-0 !shrink gap-1 px-2 text-[11px]"
             >
               <Hash className="h-3 w-3" />
-              <span className="hidden sm:inline">{xs.renumberCels}</span>
+              <span className="hidden truncate sm:inline">{xs.renumberCels}</span>
             </button>
           )}
           <button
@@ -158,7 +183,7 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
             type="button"
             data-testid="xsheet-close-btn"
             onClick={onClose}
-            className="atelier-icon-btn h-7 w-7"
+            className="atelier-icon-btn h-7 w-7 shrink-0"
             aria-label={t.common.close}
           >
             <X className="h-4 w-4" />

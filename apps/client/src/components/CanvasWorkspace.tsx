@@ -381,6 +381,7 @@ import { LayerCompsPopover } from './workspace/LayerCompsPopover';
 import { ShotStripPanel } from './workspace/ShotStripPanel';
 import { usePages } from './workspace/usePages';
 import type { ShotThumbSource } from './workspace/useShotThumbnails';
+import { setPaperOnScreen } from './workspace/windowPlacement';
 import { loadCurrentShot, saveCurrentShot, subscribeCurrentShot } from '../services/shotStore';
 import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
 import { exportLayerCompsZip } from '../engine/layerCompsExport';
@@ -9247,6 +9248,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     height: canvas.height,
     bgColor: canvas.bgColor || '#FFFFFF',
   } : null), [canvas, soloFolders.length, layers]);
+  // Tool windows open beside the drawing where there is room for that
+  useEffect(() => setPaperOnScreen(() => {
+    const vp = viewportRef.current, view = containerRef.current?.getBoundingClientRect(), size = canvasNowRef.current;
+    if (!vp || !view || !size) return null;
+    const corners = [[0, 0], [size.width, 0], [0, size.height], [size.width, size.height]].map(([x, y]) => vp.canvasToScreen(x, y));
+    const left = Math.min(...corners.map((c) => c.x)), top = Math.min(...corners.map((c) => c.y));
+    return { x: view.x + left, y: view.y + top, w: Math.max(...corners.map((c) => c.x)) - left, h: Math.max(...corners.map((c) => c.y)) - top };
+  }), []);
   const shotFrames = useMemo(() => {
     const out = new Map<string, number>();
     for (const folder of layers) {

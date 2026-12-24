@@ -388,6 +388,7 @@ export const PluginPanelWindow: React.FC<PluginPanelWindowProps> = ({
       icon={renderPanelIcon(panel.icon)}
       onClose={onClose}
       initial={{ x: -24 - stackIndex * 24, y: 68 + stackIndex * 24, w: initialW, h: 0 }}
+      autoPlace={false}
       minW={240}
       minH={160}
       footer={footer}
