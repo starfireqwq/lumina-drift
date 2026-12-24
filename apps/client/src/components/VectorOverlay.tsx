@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { VectorStroke, ToolType } from '@atelier/shared';
 import { CanvasViewport } from '../engine/Viewport';
-import { isCornerAnchor, PenPoint, shownHandles, type VectorPreviewStore } from '../engine/vectorEditing';
+import { isCornerAnchor, PenPoint, pointsInBox, shownHandles, type VectorBox, type VectorPoint, type VectorPreviewStore } from '../engine/vectorEditing';
 import { MIN_HANDLE_PX } from './workspace/tools/useVectorTools';
 
 interface VectorOverlayProps {
@@ -15,8 +15,12 @@ interface VectorOverlayProps {
   /** Additional / multi-selected strokes highlighted for batch alignment or editing */
   selectedStrokeIds?: readonly string[];
   selectedAnchorIndex?: number;
-  /** Stroke being dragged (node edit) or the pen path in progress, drawn as a guide line */
-  preview: VectorPreviewStore;
+  /** vector_edit: every picked point */
+  pickedPoints?: readonly VectorPoint[];
+  /** Strokes being dragged (node edit) or the pen path in progress, drawn as guide lines */
+  preview: VectorPreviewStore<readonly VectorStroke[]>;
+  /** The selection box being pulled open */
+  box: VectorPreviewStore<VectorBox>;
   /** vector_bezier: the points placed so far */
   penPoints?: PenPoint[];
 }
@@ -33,11 +37,14 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
   selectedStrokeId = null,
   selectedStrokeIds = [],
   selectedAnchorIndex = -1,
+  pickedPoints = [],
   preview,
+  box,
   penPoints = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const previewStroke = useSyncExternalStore(preview.subscribe, preview.get);
+  const previewStrokes = useSyncExternalStore(preview.subscribe, preview.get);
+  const pulled = useSyncExternalStore(box.subscribe, box.get);
 
   const show = isVectorLayer && NODE_TOOLS.includes(currentTool);
 
@@ -111,7 +118,7 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
     // Outline of selected stroke(s), so it is clear which line(s) are targeted
     const multiSelected = new Set<string>(selectedStrokeIds);
     if (selectedStrokeId) multiSelected.add(selectedStrokeId);
-    if (multiSelected.size > 0 && !previewStroke) {
+    if (multiSelected.size > 0 && !previewStrokes) {
       for (const s of strokes) {
         if (!multiSelected.has(s.id)) continue;
         tracePath(s);
@@ -121,9 +128,9 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
       }
     }
 
-    // Guide line of a stroke being edited or drawn with the pen
-    if (previewStroke) {
-      tracePath(previewStroke);
+    // Guide lines of the strokes being edited or drawn with the pen
+    for (const line of previewStrokes ?? []) {
+      tracePath(line);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
       ctx.lineWidth = 3;
       ctx.stroke();
@@ -142,27 +149,43 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
         drawAnchor(p.x, p.y, true, i === 0 && penPoints.length >= 3, i === 0 ? 9 : 7);
       });
     } else {
-      const edited = previewStroke && currentTool === 'vector_edit' ? previewStroke : null;
+      const edited = new Map((currentTool === 'vector_edit' && previewStrokes ? previewStrokes : []).map((s) => [s.id, s]));
+      const inBox = pulled ? pointsInBox(strokes, pulled, S) : [];
+      const picks = new Set([...pickedPoints, ...inBox].map((p) => `${p.strokeId} ${p.index}`));
       for (const stroke of strokes) {
-        const s = edited && edited.id === stroke.id ? edited : stroke;
+        const s = edited.get(stroke.id) ?? stroke;
         const isSel = s.id === selectedStrokeId;
         const isMulti = multiSelected.has(s.id);
         if (currentTool === 'vector_edit' && isSel) {
           const zoom = viewport.getState().zoom || 1;
-          for (const h of shownHandles(s, selectedAnchorIndex, MIN_HANDLE_PX / zoom)) {
+          for (const h of shownHandles(s, pickedPoints.length > 1 ? -1 : selectedAnchorIndex, MIN_HANDLE_PX / zoom)) {
             drawHandle(s.anchors[h.index].x, s.anchors[h.index].y, h.x, h.y);
           }
         }
         s.anchors.forEach((a, i) => {
-          const picked = isSel && i === selectedAnchorIndex;
+          const picked = picks.has(`${s.id} ${i}`);
           drawAnchor(a.x, a.y, isCornerAnchor(a), picked, picked ? 11 : isMulti ? 8 : 5);
         });
       }
     }
+    if (pulled) {
+      const a = S(pulled.from.x, pulled.from.y);
+      const b = S(pulled.to.x, pulled.to.y);
+      ctx.beginPath();
+      ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.12)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
     ctx.restore();
     // viewportState is a dependency on purpose: the viewport object itself never changes on
     // zoom / pan, so without it the anchors stayed where they were drawn before the view moved
-  }, [viewport, viewportState, strokes, currentTool, show, selectedStrokeId, selectedStrokeIds, selectedAnchorIndex, previewStroke, penPoints]);
+  }, [viewport, viewportState, strokes, currentTool, show, selectedStrokeId, selectedStrokeIds, selectedAnchorIndex, pickedPoints, previewStrokes, pulled, penPoints]);
 
   if (!show) return null;
 

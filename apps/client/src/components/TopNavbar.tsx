@@ -172,6 +172,8 @@ const getPanelTitle = (id: PanelId, t: Translations): string => {
     case 'oplog': return t.navbar.opLog;
     case 'quickKeys': return t.settings.tabShortcuts;
     case 'valuePicker': return t.valuePicker.title;
+    case 'swatches':
+    case 'colorHistory': return t.dock.panelNames[id];
     case 'reference3d': return t.reference3d.title;
     case 'materials': return t.materials.title;
     case 'info': return t.dock.panelNames.info;

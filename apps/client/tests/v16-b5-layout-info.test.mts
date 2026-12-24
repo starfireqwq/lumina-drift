@@ -23,7 +23,7 @@ test('batch 5: the default layout is the Clip Studio style arrangement', () => {
   const d = loadDockLayout({ getItem: () => null });
   assert.equal(d.version, LAYOUT_VERSION);
   assert.equal(d.railSide, 'left', 'tool rail far left');
-  assert.deepEqual(dockOf(d, 'left'), ['brushToolset', 'toolProps', 'color'], 'sub tools + tool properties, then the colour wheel');
+  assert.deepEqual(dockOf(d, 'left'), ['brushToolset', 'toolProps', 'color', 'swatches', 'colorHistory'], 'sub tools + tool properties, the colour wheel, then the swatches');
   assert.deepEqual(dockOf(d, 'right'), ['navigator', 'info', 'layers', 'layerProps'], 'navigator / info on top, layers with layer properties as a tab below');
   assert.equal(d.panels.brushToolset.group, d.panels.toolProps.group, 'sub tools and tool properties share a tab strip');
   assert.equal(d.panels.info.group, d.panels.navigator.group, 'info is a tab beside the navigator');
@@ -45,7 +45,7 @@ test('batch 5: a stored layout still in the old default moves to the new default
   assert.equal(isPreV7DefaultArrangement(old.panels), true);
   const migrated = loadDockLayout({ getItem: () => JSON.stringify(old) });
   assert.equal(migrated.version, 7);
-  assert.deepEqual(dockOf(migrated, 'left'), ['brushToolset', 'toolProps', 'color']);
+  assert.deepEqual(dockOf(migrated, 'left'), ['brushToolset', 'toolProps', 'color', 'swatches', 'colorHistory']);
   assert.ok(dockOf(migrated, 'right').slice(0, 2).join() === 'navigator,info');
   assert.equal(migrated.panels.history.visible, true, 'what was open stays open');
   assert.deepEqual(migrated.dockSize, old.dockSize);

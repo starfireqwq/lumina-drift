@@ -1178,14 +1178,14 @@ html[data-surface] .atelier-chat-backdrop {
   background: var(--surface-modal-backdrop);
   backdrop-filter: var(--surface-modal-backdrop-blur);
 }
+/* No backdrop-filter on gateway cards: they sit on one flat colour, so a blur shows nothing, and one
+   blurred layer per card inside the scroller leaves blank areas while scrolling on Android tablets */
 html[data-surface] .atelier-gateway-card:not([aria-pressed='true']):not([data-state='ready']) {
   background: var(--surface-card-bg);
   border-color: var(--surface-border);
   box-shadow: var(--surface-shadow);
-  backdrop-filter: var(--surface-backdrop);
 }
 html[data-surface] .atelier-gateway-card:is([aria-pressed='true'], [data-state='ready']) {
-  backdrop-filter: var(--surface-backdrop);
   box-shadow: var(--surface-shadow);
 }
 html[data-surface] .atelier-field {

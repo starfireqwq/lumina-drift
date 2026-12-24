@@ -235,13 +235,13 @@ export const evenWidth = (stroke: VectorStroke): VectorStroke =>
   stroke.anchors.every((a) => a.width === stroke.baseWidth) ? stroke
     : withBounds({ ...stroke, anchors: stroke.anchors.map((a) => ({ ...a, width: stroke.baseWidth, pressure: 1 })) });
 
-/** The guide line of the drag or pen path in progress; only the overlay follows it, not the whole workspace */
-export const createPreviewStore = () => {
-  let value: VectorStroke | null = null;
+/** What a drag shows (guide lines, the selection box); only the overlay follows it, not the whole workspace */
+export const createPreviewStore = <T>() => {
+  let value: T | null = null;
   const listeners = new Set<() => void>();
   return {
     get: () => value,
-    set: (next: VectorStroke | null) => {
+    set: (next: T | null) => {
       if (next === value) return;
       value = next;
       listeners.forEach((cb) => cb());
@@ -252,7 +252,10 @@ export const createPreviewStore = () => {
     },
   };
 };
-export type VectorPreviewStore = ReturnType<typeof createPreviewStore>;
+export interface VectorPreviewStore<T> { get: () => T | null; set: (next: T | null) => void; subscribe: (cb: () => void) => () => void }
+
+/** A selection box: two opposite corners in canvas coordinates, upright on the screen */
+export interface VectorBox { from: Pt; to: Pt }
 
 /** Corner -> smooth handles along the neighbours' direction; smooth -> collapsed (sharp) corner. */
 export const toggleCorner = (stroke: VectorStroke, index: number): VectorStroke => {
@@ -274,9 +277,58 @@ export const toggleCorner = (stroke: VectorStroke, index: number): VectorStroke 
 };
 
 /** Removes one anchor; returns null when fewer than two remain (the stroke should be deleted). */
-export const deleteAnchor = (stroke: VectorStroke, index: number): VectorStroke | null => {
-  if (stroke.anchors.length <= 2) return null;
-  return withBounds({ ...stroke, anchors: stroke.anchors.filter((_, i) => i !== index) });
+/** One picked control point. `of` is how many the line had then: a line that lost or won points since has other indexes */
+export interface VectorPoint { strokeId: string; index: number; of: number }
+
+export const samePoint = (a: VectorPoint, b: VectorPoint) => a.strokeId === b.strokeId && a.index === b.index;
+
+/** The picked points that still exist */
+export const pointsLeft = (strokes: readonly VectorStroke[], points: readonly VectorPoint[]): VectorPoint[] => {
+  if (points.length === 0) return [];
+  const count = new Map(strokes.map((s) => [s.id, s.anchors.length]));
+  return points.filter((p) => count.get(p.strokeId) === p.of);
+};
+
+/** Picked indexes line by line, in the order of `strokes` */
+export const pointsByStroke = (strokes: readonly VectorStroke[], points: readonly VectorPoint[]): Array<{ stroke: VectorStroke; indexes: Set<number> }> => {
+  const by = new Map<string, Set<number>>();
+  for (const p of points) (by.get(p.strokeId) ?? by.set(p.strokeId, new Set()).get(p.strokeId)!).add(p.index);
+  return strokes.filter((s) => by.has(s.id)).map((stroke) => ({ stroke, indexes: by.get(stroke.id)! }));
+};
+
+export const pointsInBox = (strokes: readonly VectorStroke[], box: VectorBox, toScreen: (x: number, y: number) => Pt): VectorPoint[] => {
+  const a = toScreen(box.from.x, box.from.y);
+  const b = toScreen(box.to.x, box.to.y);
+  const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+  return strokes.flatMap((s) => s.anchors.flatMap((anchor, index) => {
+    const p = toScreen(anchor.x, anchor.y);
+    return p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 ? [{ strokeId: s.id, index, of: s.anchors.length }] : [];
+  }));
+};
+
+const isRing = (s: VectorStroke) => Boolean(s.closed) && s.anchors.length > 2 && dist(s.anchors[0], s.anchors[s.anchors.length - 1]) <= 0.01;
+
+/** Moves several points by the same distance; the two ends of a closed line stay together */
+export const movePoints = (stroke: VectorStroke, indexes: ReadonlySet<number>, dx: number, dy: number): VectorStroke => {
+  const last = stroke.anchors.length - 1;
+  const ends = isRing(stroke) && (indexes.has(0) || indexes.has(last));
+  const by = (v: number | undefined, d: number) => (v === undefined ? undefined : v + d);
+  return withBounds({
+    ...stroke,
+    anchors: stroke.anchors.map((a, i) => (indexes.has(i) || (ends && (i === 0 || i === last))
+      ? { ...a, x: a.x + dx, y: a.y + dy, cp1x: by(a.cp1x, dx), cp1y: by(a.cp1y, dy), cp2x: by(a.cp2x, dx), cp2y: by(a.cp2y, dy) }
+      : a)),
+  });
+};
+
+/** Takes points out of a line; null when too little is left to draw. A closed line stays closed. */
+export const deletePoints = (stroke: VectorStroke, indexes: ReadonlySet<number>): VectorStroke | null => {
+  const last = stroke.anchors.length - 1;
+  const ring = isRing(stroke);
+  const gone = (i: number) => indexes.has(i) || (ring && i === 0 && indexes.has(last));
+  const left = (ring ? stroke.anchors.slice(0, last) : stroke.anchors).filter((_, i) => !gone(i));
+  if (left.length < 2) return null;
+  return withBounds({ ...stroke, anchors: ring ? [...left, { ...left[0] }] : left });
 };
 
 /**

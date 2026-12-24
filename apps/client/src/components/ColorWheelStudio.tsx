@@ -15,18 +15,7 @@ function gamutGaps(ranges: Array<[number, number]>): Array<[number, number]> {
   if (at < 1 - 1e-6) gaps.push([at, 1]);
   return gaps;
 }
-import {
-  ImagePlus,
-  Pipette,
-  RotateCcw,
-  Palette,
-  PencilLine,
-  Pin,
-  Plus,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import { Pipette, Palette } from 'lucide-react';
 import { ColorMixingPad } from './ColorMixingPad';
 import { DigitalMixingStrip } from './DigitalMixingStrip';
 import { ToolWindow } from './workspace/ToolWindow';
@@ -34,13 +23,9 @@ import { startColorDrop } from './workspace/ColorDropController';
 import { BrushProperties } from '../engine/BrushRenderer';
 import { useUiScale } from '../theme/uiScale';
 import { useI18n } from '../context/I18nContext';
-import { useSocket } from '../context/SocketContext';
-import { useAuth } from '../context/AuthContext';
-import { OfflineSessionStore } from '../services/offlineStore';
-import { canEditRoomCollab, canManageRoomCollab } from '@atelier/shared';
-import { colorHistoryStore, recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
-import { paletteFromPixels } from '../utils/paletteFromImage';
-import { isValidAseHeader, normalizeHexColor, parseAcoPalette, parseAsePalette, parseGplPalette, serializeAcoPalette, serializeGplPalette } from '../utils/colorPaletteIO';
+import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
+import { DEFAULT_COLORS, setColorSlot as setActiveSlot, slotColor, slotPatch, swappedColors, useColorSlot } from './color/activeColorSlot';
+import { normalizeHexColor } from '../utils/colorPaletteIO';
 import {
   type ColorWheelMode,
   type TriangleVerts,
@@ -76,9 +61,8 @@ interface ColorWheelStudioProps {
   onUpdateBrushProps: (props: Partial<BrushProperties>) => void;
   onActivateCanvasEyedropper?: () => void;
   embedded?: boolean;
-  /** Edits one colour only (e.g. the outline colour): no background slot, no X / D keys */
+  /** Edits one colour only (e.g. the outline colour): no background slot */
   single?: boolean;
-  canvasOwnerId?: string;
 }
 
 const CHECKER_BG_STYLE: React.CSSProperties = {
@@ -91,12 +75,6 @@ const CHECKER_BG_STYLE: React.CSSProperties = {
 
 const WHEEL_MODE_STORAGE_KEY = 'atelier_color_wheel_mode';
 
-function isEmptyAcoPalette(bytes: ArrayBuffer): boolean {
-  const view = new DataView(bytes);
-  if (view.byteLength === 4) return view.getUint32(0) === 0x00010000 || view.getUint32(0) === 0x00020000;
-  return view.byteLength === 8 && view.getUint32(0) === 0x00010000 && view.getUint32(4) === 0x00020000;
-}
-
 export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   isOpen,
   onClose,
@@ -105,30 +83,15 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   onActivateCanvasEyedropper,
   embedded = false,
   single = false,
-  canvasOwnerId,
 }) => {
   const { t } = useI18n();
   const panelWin = usePanelWindow();
   const studio = t.studio;
-  const { user, isGuest } = useAuth();
-  const { activeCanvasId, members, roomSwatches, addRoomSwatch, removeRoomSwatch } = useSocket();
-  const isOfflineCanvas = !activeCanvasId || OfflineSessionStore.isOfflineCanvas(activeCanvasId);
-  const selfMember = user ? members.find((m) => m.userId === user.id) : undefined;
-  const roomRole = isOfflineCanvas
-    ? { isCanvasOwner: true, canvasRole: 'owner', isGuest: false }
-    : {
-        serverRole: user?.serverRole,
-        canvasRole: selfMember?.canvasRole ?? (canvasOwnerId && user?.id === canvasOwnerId ? 'owner' : undefined),
-        isCanvasOwner: Boolean(canvasOwnerId && user?.id === canvasOwnerId),
-        isGuest,
-      };
-  const canEditRoomSwatches = canEditRoomCollab(roomRole);
-  const canManageRoomSwatches = canManageRoomCollab(roomRole);
-  const fgColor = brushProps.color || '#000000';
-  const bgColor = brushProps.secondaryColor || '#FFFFFF';
+  const fgColor = slotColor(brushProps, 'fg');
+  const bgColor = slotColor(brushProps, 'bg');
 
-  // Which swatch is currently actively picked: 'fg' (foreground) or 'bg' (background)
-  const [selectedSlot, setActiveSlot] = useState<'fg' | 'bg'>('fg');
+  // Which of the two is being picked; the swatch and history panels change the same one
+  const selectedSlot = useColorSlot();
   const activeSlot = single ? 'fg' : selectedSlot;
   const [wheelMode, setWheelMode] = useState<ColorWheelMode>(() => {
     try {
@@ -138,7 +101,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     }
   });
   const isTransparent = !single && Boolean(brushProps.isEraser);
-  const currentColor = activeSlot === 'fg' ? fgColor : bgColor;
+  const currentColor = slotColor(brushProps, activeSlot);
 
   // HSV state
   const [hsv, setHsv] = useState<[number, number, number]>(() => {
@@ -154,16 +117,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
 
   const [hexInput, setHexInput] = useState(currentColor);
   const [tab, setTab] = useState<'wheel' | 'mixing'>('wheel');
-  // Inline naming of a palette set: right after "New Palette", or from the rename button
-  const [renamingSet, setRenamingSet] = useState<{ id: string; draft: string } | null>(null);
-  const [paletteStatus, setPaletteStatus] = useState<'imported' | 'importError' | 'exportError' | null>(null);
-  const { history, pinnedSets, activeSetId } = useColorHistoryState();
-  const activeSet = pinnedSets.find((set) => set.id === activeSetId) ?? pinnedSets[0];
-  // The built-in set shows a localized name until the user renames it
-  const setDisplayName = (set: { id: string; name: string }) => (set.id === 'default-favorites' && set.name === 'Favorites' ? studio.paletteSetDefault : set.name);
-  const activeSetName = setDisplayName(activeSet);
-  const paletteInput = useRef<HTMLInputElement>(null);
-  const paletteImageInput = useRef<HTMLInputElement>(null);
+  const { history } = useColorHistoryState();
   const showWheel = single || tab === 'wheel';
 
   const wheelCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -208,11 +162,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     if (normHex !== currentColor.toUpperCase()) {
       lastEmittedRef.current = { hex: normHex, slot: activeSlot };
     }
-    if (activeSlot === 'fg') {
-      onUpdateBrushProps({ color: hex, isEraser: false });
-    } else {
-      onUpdateBrushProps({ secondaryColor: hex });
-    }
+    onUpdateBrushProps(slotPatch(activeSlot, hex));
   }, [activeSlot, currentColor, onUpdateBrushProps]);
 
   // Commit color to brushProps & push to history swatches on pointer release
@@ -234,41 +184,13 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const handleSwapSlots = useCallback(() => {
     const { fg, bg } = slotHueRef.current;
     slotHueRef.current = { fg: bg, bg: fg };
-    onUpdateBrushProps({
-      color: bgColor,
-      secondaryColor: fgColor,
-      isEraser: false,
-    });
+    onUpdateBrushProps(swappedColors({ color: fgColor, secondaryColor: bgColor }));
   }, [fgColor, bgColor, onUpdateBrushProps]);
 
   // Reset to default Black & White (Key D)
   const handleResetDefaultColors = useCallback(() => {
-    onUpdateBrushProps({
-      color: '#000000',
-      secondaryColor: '#FFFFFF',
-      isEraser: false,
-    });
+    onUpdateBrushProps(DEFAULT_COLORS);
   }, [onUpdateBrushProps]);
-
-  // Global Keyboard shortcuts X and D
-  useEffect(() => {
-    if (!isOpen || single) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-      if (document.querySelector('[aria-modal="true"]')) return; // an open dialog owns the keyboard
-      // Plain X / D only: Ctrl+D (deselect) used to reset the colours too
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'x' || e.key === 'X') {
-        e.preventDefault();
-        handleSwapSlots();
-      } else if (e.key === 'd' || e.key === 'D') {
-        e.preventDefault();
-        handleResetDefaultColors();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, single, handleSwapSlots, handleResetDefaultColors]);
 
   const uiScale = useUiScale();
 
@@ -612,122 +534,10 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     }
   };
 
-  const createPalette = () => {
-    const base = studio.paletteSetUntitled;
-    let name = base;
-    let suffix = 2;
-    while (pinnedSets.some((set) => set.name === name)) name = base + ' ' + suffix++;
-    const set = colorHistoryStore.createPinnedSet(name);
-    setPaletteStatus(null);
-    setRenamingSet({ id: set.id, draft: set.name });
-  };
-  const commitRename = () => {
-    if (!renamingSet) return;
-    colorHistoryStore.renamePinnedSet(renamingSet.id, renamingSet.draft);
-    setRenamingSet(null);
-  };
-
-  const importPalette = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = '';
-    if (!file) return;
-    setPaletteStatus(null);
-    const fallbackName = file.name.replace(/\.(aco|gpl|ase)$/i, '').trim() || studio.paletteSetUntitled;
-
-    try {
-      if (/\.gpl$/i.test(file.name)) {
-        const lines = (await file.text()).trim().split(/\r\n?|\n/);
-        if (lines.shift()?.trim() !== 'GIMP Palette') throw new Error();
-        const { name, colors } = parseGplPalette(lines.join('\n'));
-        const swatchLines = lines.some((line) => /^(?!#|Name:|Columns:)\S/.test(line.trim()));
-        if (!colors.length && swatchLines) throw new Error();
-        const hasName = lines.some((line) => /^Name:\s*\S/.test(line.trim()));
-        colorHistoryStore.importPaletteSet(hasName ? name : fallbackName, colors);
-      } else if (/\.aco$/i.test(file.name)) {
-        const bytes = await file.arrayBuffer();
-        const colors = parseAcoPalette(bytes);
-        if (!colors.length && !isEmptyAcoPalette(bytes)) throw new Error();
-        colorHistoryStore.importPaletteSet(fallbackName, colors);
-      } else if (/\.ase$/i.test(file.name)) {
-        const bytes = await file.arrayBuffer();
-        if (!isValidAseHeader(bytes)) throw new Error();
-        const { name, colors } = parseAsePalette(bytes);
-        if (!colors.length) throw new Error();
-        colorHistoryStore.importPaletteSet(name || fallbackName, colors);
-      } else {
-        throw new Error();
-      }
-      setPaletteStatus('imported');
-    } catch {
-      setPaletteStatus('importError');
-    }
-  };
-
-  /** A new palette set from the colours of a picture (up to 16, most used first) */
-  const importPaletteFromImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = '';
-    if (!file) return;
-    setPaletteStatus(null);
-    try {
-      const bitmap = await createImageBitmap(file);
-      const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
-      const w = Math.max(1, Math.round(bitmap.width * scale));
-      const h = Math.max(1, Math.round(bitmap.height * scale));
-      const off = document.createElement('canvas');
-      off.width = w;
-      off.height = h;
-      const ctx = off.getContext('2d', { willReadFrequently: true });
-      if (!ctx) throw new Error();
-      ctx.drawImage(bitmap, 0, 0, w, h);
-      bitmap.close();
-      const colors = paletteFromPixels(ctx.getImageData(0, 0, w, h).data, 16);
-      if (!colors.length) throw new Error();
-      colorHistoryStore.importPaletteSet(file.name.replace(/\.[^.]+$/, '').trim() || studio.paletteSetUntitled, colors);
-      setPaletteStatus('imported');
-    } catch {
-      setPaletteStatus('importError');
-    }
-  };
-
-  const exportPalette = (format: 'gpl' | 'aco') => {
-    setPaletteStatus(null);
-    try {
-      const contents = format === 'gpl'
-        ? serializeGplPalette(activeSetName, activeSet.colors)
-        : new Uint8Array(serializeAcoPalette(activeSet.colors));
-      const blob = new Blob([contents], { type: format === 'gpl' ? 'text/plain;charset=utf-8' : 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      try {
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = activeSetName.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_') + '.' + format;
-        link.click();
-      } finally {
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
-    } catch {
-      setPaletteStatus('exportError');
-    }
-  };
-
   if (!isOpen && !embedded) return null;
 
   const compactEmbedded = embedded && !single;
   const normalizedCurrentColor = normalizeHexColor(currentColor);
-  const swatchGrid = 'grid grid-cols-8 ' + (compactEmbedded ? 'gap-1' : 'gap-1.5');
-  const swatchClass = (hex: string) => 'w-full aspect-square rounded-md border transition hover:scale-105 active:scale-95 ' + (
-    normalizedCurrentColor === hex ? 'border-indigo-400 ring-1 ring-indigo-400' : 'border-neutral-600'
-  );
-  const recentColors = (
-    <div className={swatchGrid} data-testid="color-history-list">
-      {(single ? history.slice(0, 16) : showWheel ? history : history.slice(0, 8)).map((color) => (
-        <button key={color} type="button" onClick={() => applyColor(color)} data-color-swatch={color}
-          style={{ backgroundColor: color }} title={color} aria-label={color} className={swatchClass(color)} />
-      ))}
-    </div>
-  );
-
   const innerContent = (
     <div className={`flex w-full flex-col ${compactEmbedded ? 'gap-2' : 'gap-2.5'} text-white`}
       data-grayscale-wheel={grayWheel || undefined} style={{ filter: grayscaleFilterStyle(grayWheel) }}>
@@ -814,22 +624,14 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
           <ColorMixingPad currentColor={currentColor} onPickColor={applyColor} compact={compactEmbedded} />
         )}
 
-        {single || !showWheel ? recentColors : (
-          <section aria-label={studio.recentColors} className="flex flex-col gap-1">
-            <div className="flex items-center gap-1">
-              <h3 className="mr-auto text-[11px] font-medium text-neutral-200">{studio.recentColors}</h3>
-              <button type="button" data-testid="color-pin-current" onClick={() => colorHistoryStore.pinColorToActiveSet(currentColor)}
-                disabled={!normalizedCurrentColor || activeSet.colors.some((swatch) => swatch.hex === normalizedCurrentColor)}
-                title={studio.pinCurrentColor} aria-label={studio.pinCurrentColor} className="atelier-icon-btn h-7 w-7 disabled:opacity-40">
-                <Pin className="h-3.5 w-3.5" />
-              </button>
-              <button type="button" data-testid="color-clear-history" onClick={() => colorHistoryStore.clearHistory()}
-                disabled={!history.length} title={studio.clearHistory} aria-label={studio.clearHistory} className="atelier-icon-btn h-7 w-7 disabled:opacity-40">
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {recentColors}
-          </section>
+        {single && (
+          <div className="grid grid-cols-8 gap-1.5" data-testid="color-history-list">
+            {history.slice(0, 16).map((color) => (
+              <button key={color} type="button" onClick={() => applyColor(color)} data-color-swatch={color}
+                style={{ backgroundColor: color }} title={color} aria-label={color}
+                className={`w-full aspect-square rounded-md border transition hover:scale-105 active:scale-95 ${normalizeHexColor(currentColor) === color ? 'border-indigo-400 ring-1 ring-indigo-400' : 'border-neutral-600'}`} />
+            ))}
+          </div>
         )}
 
         {!single && (
@@ -872,162 +674,6 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         {showWheel && !single && <GamutMaskControls hsv={hsv} />}
         {!single && <DigitalMixingStrip currentColor={currentColor} onPickColor={applyColor} />}
 
-        {showWheel && !single && (
-          <>
-            <section data-testid="color-pinned-section" aria-label={studio.pinnedSwatches} className="flex flex-col gap-1 border-t border-neutral-800 pt-2">
-              <h3 className="text-[11px] font-medium text-neutral-200">{studio.pinnedSwatches}</h3>
-              <div className="flex items-center gap-1">
-                {renamingSet ? (
-                  <input data-testid="color-set-name-input" autoFocus value={renamingSet.draft} maxLength={60}
-                    aria-label={studio.paletteSetName} placeholder={studio.paletteSetName}
-                    onFocus={(event) => event.currentTarget.select()}
-                    onChange={(event) => { const draft = event.currentTarget.value; setRenamingSet((prev) => prev && { ...prev, draft }); }}
-                    onKeyDown={(event) => {
-                      event.stopPropagation();
-                      if (event.key === 'Enter') { event.preventDefault(); commitRename(); }
-                      else if (event.key === 'Escape') { event.preventDefault(); setRenamingSet(null); }
-                    }}
-                    onBlur={commitRename}
-                    className="atelier-field h-7 min-w-0 flex-1 px-1.5 text-[11px]" />
-                ) : (
-                <select data-testid="color-set-select" value={activeSetId} aria-label={studio.pinnedSwatches}
-                  onChange={(event) => { colorHistoryStore.setActiveSet(event.currentTarget.value); setPaletteStatus(null); }}
-                  className="atelier-field h-7 min-w-0 flex-1 px-1.5 text-[11px]">
-                  {pinnedSets.map((set) => (
-                    <option key={set.id} value={set.id}>{setDisplayName(set)}</option>
-                  ))}
-                </select>
-                )}
-                <button type="button" data-testid="color-add-current-to-set" onClick={() => colorHistoryStore.pinColorToActiveSet(currentColor)}
-                  disabled={!normalizedCurrentColor || activeSet.colors.some((swatch) => swatch.hex === normalizedCurrentColor)}
-                  title={studio.addCurrentColorToSet} aria-label={studio.addCurrentColorToSet} className="atelier-icon-btn relative h-7 w-7 disabled:opacity-40">
-                  <span aria-hidden="true" className="block h-3.5 w-3.5 rounded-sm border border-white/60 shadow-inner" style={{ backgroundColor: normalizedCurrentColor ?? 'transparent' }} />
-                  <span aria-hidden="true" className="absolute bottom-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-indigo-600 text-white ring-1 ring-neutral-900">
-                    <Plus className="h-2 w-2" strokeWidth={3} />
-                  </span>
-                </button>
-                <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-neutral-700" />
-                <button type="button" data-testid="color-rename-set" disabled={Boolean(renamingSet)}
-                  onClick={() => setRenamingSet({ id: activeSet.id, draft: activeSetName })}
-                  title={studio.renamePaletteSet} aria-label={studio.renamePaletteSet} className="atelier-icon-btn h-7 w-7 disabled:opacity-40">
-                  <PencilLine className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" data-testid="color-new-set" onClick={createPalette}
-                  title={studio.newPaletteSet} aria-label={studio.newPaletteSet} className="atelier-icon-btn h-7 w-7">
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" data-testid="color-delete-set" disabled={pinnedSets.length <= 1}
-                  onClick={() => { colorHistoryStore.deletePinnedSet(activeSetId); setPaletteStatus(null); }}
-                  title={studio.deletePaletteSet} aria-label={studio.deletePaletteSet} className="atelier-icon-btn h-7 w-7 disabled:opacity-40">
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <input ref={paletteInput} type="file" accept=".gpl,.aco,.ase" data-testid="color-palette-import-input" onChange={importPalette} hidden />
-                <button type="button" data-testid="color-import-palette" onClick={() => paletteInput.current?.click()}
-                  title={studio.importPalette} className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]">
-                  <Upload className="h-3.5 w-3.5" /> {studio.importPalette}
-                </button>
-                <input ref={paletteImageInput} type="file" accept="image/*" data-testid="color-palette-image-input" onChange={importPaletteFromImage} hidden />
-                <button type="button" data-testid="color-palette-from-image" onClick={() => paletteImageInput.current?.click()}
-                  title={studio.paletteFromImageTitle} className="atelier-icon-btn h-7 gap-1 px-1.5 text-[11px]">
-                  <ImagePlus className="h-3.5 w-3.5" /> {studio.paletteFromImage}
-                </button>
-                <button type="button" data-testid="color-export-gpl" onClick={() => exportPalette('gpl')}
-                  title={studio.exportGpl} aria-label={studio.exportGpl} className="atelier-icon-btn h-7 px-1.5 text-[11px]">GPL</button>
-                <button type="button" data-testid="color-export-aco" onClick={() => exportPalette('aco')}
-                  title={studio.exportAco} aria-label={studio.exportAco} className="atelier-icon-btn h-7 px-1.5 text-[11px]">ACO</button>
-              </div>
-              {paletteStatus && (
-                <p role={paletteStatus === 'imported' ? 'status' : 'alert'} className={`text-[11px] ${paletteStatus === 'imported' ? 'text-neutral-300' : 'text-red-300'}`}>
-                  {{ imported: studio.importPaletteSuccess, importError: studio.importPaletteError, exportError: studio.exportPaletteError }[paletteStatus]}
-                </p>
-              )}
-              <div className={swatchGrid}>
-                {activeSet.colors.map(({ hex, name }) => {
-                  const label = name ? `${name} (${hex})` : hex;
-                  return (
-                    <div key={hex} className="group relative">
-                      <button type="button" data-pinned-swatch={hex} style={{ backgroundColor: hex }} title={label} aria-label={label}
-                        onClick={() => applyColor(hex)}
-                        onContextMenu={(event) => { event.preventDefault(); colorHistoryStore.unpinColorFromActiveSet(hex); }}
-                        className={`block ${swatchClass(hex)}`} />
-                      <button type="button" onClick={() => colorHistoryStore.unpinColorFromActiveSet(hex)}
-                        title={studio.removePinnedColor} aria-label={`${studio.removePinnedColor} ${label}`}
-                        className="pointer-events-none absolute -right-1 -top-1 rounded-full bg-neutral-900 p-0.5 text-white opacity-0 outline-offset-1 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Phase 5.3: Shared Room Swatches */}
-            <section data-testid="room-swatches-section" aria-label={t.collab.roomSwatchesTitle} className="flex flex-col gap-1 border-t border-neutral-800 pt-2">
-              <div className="flex items-center gap-1">
-                <h3 className="text-[11px] font-medium text-neutral-200">{t.collab.roomSwatchesTitle}</h3>
-                <span className="mr-auto rounded bg-indigo-950/80 px-1.5 py-0.5 text-[9px] text-indigo-300 border border-indigo-800/70">
-                  {isOfflineCanvas ? t.collab.roomSwatchesLocal : t.collab.roomSwatchesSynced}
-                </span>
-                <button
-                  type="button"
-                  data-testid="room-swatch-add-current"
-                  disabled={
-                    !canEditRoomSwatches ||
-                    !normalizedCurrentColor ||
-                    roomSwatches.some((sw) => sw.hex === normalizedCurrentColor)
-                  }
-                  onClick={() => {
-                    if (normalizedCurrentColor) addRoomSwatch(normalizedCurrentColor);
-                  }}
-                  title={t.collab.roomSwatchesAdd}
-                  aria-label={t.collab.roomSwatchesAdd}
-                  className="atelier-icon-btn h-7 w-7 disabled:opacity-40"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              {roomSwatches.length === 0 ? (
-                <p className="text-[10px] text-neutral-500">
-                  {canEditRoomSwatches ? t.collab.roomSwatchesEmpty : t.collab.roomSwatchesReadOnly}
-                </p>
-              ) : (
-                <div className={swatchGrid} data-testid="room-swatches-list">
-                  {roomSwatches.map((sw) => {
-                    const label = sw.name ? `${sw.name} (${sw.hex}) · ${sw.addedByName}` : `${sw.hex} · ${sw.addedByName}`;
-                    const canDelete = canEditRoomSwatches && (sw.addedBy === user?.id || canManageRoomSwatches || isOfflineCanvas);
-                    return (
-                      <div key={sw.id} className="group relative">
-                        <button
-                          type="button"
-                          data-room-swatch={sw.hex}
-                          style={{ backgroundColor: sw.hex }}
-                          title={label}
-                          aria-label={label}
-                          onClick={() => applyColor(sw.hex)}
-                          className={`block ${swatchClass(sw.hex)}`}
-                        />
-                        {canDelete && (
-                          <button
-                            type="button"
-                            data-testid={`room-swatch-remove-${sw.hex}`}
-                            onClick={() => removeRoomSwatch(sw.id)}
-                            title={t.collab.roomSwatchesRemove}
-                            aria-label={`${t.collab.roomSwatchesRemove} ${sw.hex}`}
-                            className="pointer-events-none absolute -right-1 -top-1 rounded-full bg-neutral-900 p-0.5 text-white opacity-0 outline-offset-1 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </>
-        )}
     </div>
   );
 

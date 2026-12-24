@@ -232,6 +232,6 @@ test('four languages: vector cleanup strings and help topic', () => {
     const topic = getHelpTopics(t).find((x) => x.id === 'vector-simplify-connect');
     assert.ok(topic);
     assert.equal(topic!.category, 'vector');
-    assert.equal(topic!.steps?.length, 5);
+    assert.equal(topic!.steps?.length, 6);
   }
 });

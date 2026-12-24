@@ -1501,6 +1501,8 @@ export interface Translations {
     tabWheel: string;
     tabMixingPad: string;
     clearHistory: string;
+    historyEmpty: string;
+    paletteSetEmpty: string;
     pinnedSwatches: string;
     pinCurrentColor: string;
     addCurrentColorToSet: string;
@@ -2847,6 +2849,8 @@ export interface Translations {
       oplog: string;
       quickKeys: string;
       valuePicker: string;
+      swatches: string;
+      colorHistory: string;
       filters: string;
       align: string;
       onion: string;
@@ -2992,6 +2996,7 @@ export interface Translations {
       canvasSize: string;
       scene3d: string;
       ruler: string;
+      swatches: string;
       snapshot: string;
       pixelEdit: string;
       plugin: string;
@@ -4819,6 +4824,8 @@ export interface Translations {
       pointsMany: string;
       addPoint: string;
       addPointTooltip: string;
+      pickMany: string;
+      pickManyTooltip: string;
       splitHandles: string;
       splitHandlesTooltip: string;
       evenWidth: string;
@@ -4843,6 +4850,7 @@ export interface Translations {
     vectorHelp: {
       line: string;
       edit: string;
+      many: string;
       title: string;
       summary: string;
       simplify: string;
@@ -5263,6 +5271,7 @@ export interface Translations {
     title: string;
     desc: string;
     planeAria: string;
+    planeEdge: string;
     current: string;
     grayCopy: string;
     gray: string;

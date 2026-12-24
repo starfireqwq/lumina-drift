@@ -909,6 +909,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
     steps: ['快捷鍵面板上方是「工作流按鈕」：先調好工具、筆刷、顏色、大小與不透明度，按「存目前組合」就變成一顆按鈕，之後一按就切回這組設定（例如灰色＋鉛筆打草稿、黑色＋沾水筆描線）。', '按鉛筆圖示可改按鈕名稱、調順序、用目前狀態覆蓋或刪除；也能新增分頁，把草稿、描線、上色各放一頁。'],
     keywords: ['指令列', '快捷鍵面板', '自訂按鈕', '常用', '工作流', '組合', '預設', 'command', 'quick', 'workflow'],
   },
+  { localized: 'swatches', category: 'ui' },
   { localized: 'popup-palette', category: 'ui' },
   { localized: 'gamepad', category: 'ui' },
   { localized: 'pen-buttons', category: 'ui' },
@@ -1026,8 +1027,8 @@ export function getVectorCleanupHelpTopic(t: Translations): HelpTopic {
     category: 'vector',
     title: h.title,
     summary: h.summary,
-    steps: [h.line, h.edit, h.simplify, h.connect, h.auto],
-    keywords: [h.title, v.pressure, v.points, v.addPoint, v.splitHandles, v.evenWidth, v.simplify, v.connect, v.autoConnect, v.tolerance, 'simplify', 'connect', 'anchor', 'vector', '簡化', '简化', '接線', '接线', '錨點', '锚点', '簡略化', 'アンカー'],
+    steps: [h.line, h.edit, h.many, h.simplify, h.connect, h.auto],
+    keywords: [h.title, v.pressure, v.points, v.addPoint, v.pickMany, v.splitHandles, v.evenWidth, v.simplify, v.connect, v.autoConnect, v.tolerance, 'simplify', 'connect', 'anchor', 'vector', '簡化', '简化', '接線', '接线', '錨點', '锚点', '簡略化', 'アンカー'],
   };
 }
 
