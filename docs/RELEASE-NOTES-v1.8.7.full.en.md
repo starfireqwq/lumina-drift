@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.full.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.full.zh-CN.md) ![English](images/notes-buttons/en-on.svg) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.full.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.full.zh-CN.md) [![English](images/notes-buttons/en-on.svg)](RELEASE-NOTES-v1.8.7.full.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
 
-#### [![Short](images/notes-buttons/short-en.svg)](RELEASE-NOTES-v1.8.7.en.md) ![Detailed](images/notes-buttons/full-en-on.svg)
+#### [![Short](images/notes-buttons/short-en.svg)](RELEASE-NOTES-v1.8.7.en.md) [![Detailed](images/notes-buttons/full-en-on.svg)](RELEASE-NOTES-v1.8.7.full.en.md)
 
 Jump to: [1. Arrange the interface your way](#1-arrange-the-interface-your-way) · [2. Your own theme and background picture](#2-your-own-theme-and-background-picture) · [3. Work with the controls you like](#3-work-with-the-controls-you-like) · [4. Brushes](#4-brushes) · [5. Foil and rainbow shine](#5-foil-and-rainbow-shine) · [6. 3D](#6-3d) · [7. More dependable](#7-more-dependable) · [8. Selections](#8-selections) · [9. Layer styles](#9-layer-styles) · [10. Pages](#10-pages) · [11. Animation](#11-animation)
 

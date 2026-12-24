@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.en.md) ![日本語](images/notes-buttons/ja-on.svg)
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.en.md) [![日本語](images/notes-buttons/ja-on.svg)](RELEASE-NOTES-v1.8.7.ja.md)
 
-#### ![かんたん版](images/notes-buttons/short-ja-on.svg) [![詳細版](images/notes-buttons/full-ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
+#### [![かんたん版](images/notes-buttons/short-ja-on.svg)](RELEASE-NOTES-v1.8.7.ja.md) [![詳細版](images/notes-buttons/full-ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
 
 - **箔レイヤー**：チェックひとつでレイヤー全体が金、銀、虹色の箔に。傾けて光り方も確認できます。
 - **アニメーションがもっと楽に**：自動中割りと、コマをまたぐ自動彩色を追加。

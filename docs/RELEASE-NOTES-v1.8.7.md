@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### ![繁體中文](images/notes-buttons/zh-TW-on.svg) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.ja.md)
+#### [![繁體中文](images/notes-buttons/zh-TW-on.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.ja.md)
 
-#### ![精簡版](images/notes-buttons/short-zh-TW-on.svg) [![詳細版](images/notes-buttons/full-zh-TW.svg)](RELEASE-NOTES-v1.8.7.full.md)
+#### [![精簡版](images/notes-buttons/short-zh-TW-on.svg)](RELEASE-NOTES-v1.8.7.md) [![詳細版](images/notes-buttons/full-zh-TW.svg)](RELEASE-NOTES-v1.8.7.full.md)
 
 - **燙金圖層**：一勾就讓整個圖層變成金、銀或彩虹光澤，還能傾斜預覽反光。
 - **動畫更省力**：自動畫中割、跨格自動上色和間距表，時間軸在電腦和手機上都更順手。

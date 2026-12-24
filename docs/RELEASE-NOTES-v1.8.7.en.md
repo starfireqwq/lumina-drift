@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) ![English](images/notes-buttons/en-on.svg) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.ja.md)
+#### [![繁體中文](images/notes-buttons/zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.zh-CN.md) [![English](images/notes-buttons/en-on.svg)](RELEASE-NOTES-v1.8.7.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.ja.md)
 
-#### ![Short](images/notes-buttons/short-en-on.svg) [![Detailed](images/notes-buttons/full-en.svg)](RELEASE-NOTES-v1.8.7.full.en.md)
+#### [![Short](images/notes-buttons/short-en-on.svg)](RELEASE-NOTES-v1.8.7.en.md) [![Detailed](images/notes-buttons/full-en.svg)](RELEASE-NOTES-v1.8.7.full.en.md)
 
 - **Foil layers**: one checkbox turns a layer into gold, silver or rainbow foil.
 - **Less work in animation**: automatic in-betweens and colouring across frames.

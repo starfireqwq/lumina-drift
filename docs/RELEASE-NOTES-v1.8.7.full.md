@@ -1,8 +1,8 @@
 # Lumina Drift v1.8.7
 
-#### ![繁體中文](images/notes-buttons/zh-TW-on.svg) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.full.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.full.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
+#### [![繁體中文](images/notes-buttons/zh-TW-on.svg)](RELEASE-NOTES-v1.8.7.full.md) [![简体中文](images/notes-buttons/zh-CN.svg)](RELEASE-NOTES-v1.8.7.full.zh-CN.md) [![English](images/notes-buttons/en.svg)](RELEASE-NOTES-v1.8.7.full.en.md) [![日本語](images/notes-buttons/ja.svg)](RELEASE-NOTES-v1.8.7.full.ja.md)
 
-#### [![精簡版](images/notes-buttons/short-zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) ![詳細版](images/notes-buttons/full-zh-TW-on.svg)
+#### [![精簡版](images/notes-buttons/short-zh-TW.svg)](RELEASE-NOTES-v1.8.7.md) [![詳細版](images/notes-buttons/full-zh-TW-on.svg)](RELEASE-NOTES-v1.8.7.full.md)
 
 跳到：[1. 介面照你的方式擺](#1-介面照你的方式擺) · [2. 自訂主題與背景圖片](#2-自訂主題與背景圖片) · [3. 用順手的方式操作](#3-用順手的方式操作) · [4. 筆刷](#4-筆刷) · [5. 燙金與彩光](#5-燙金與彩光) · [6. 3D](#6-3d) · [7. 更穩定](#7-更穩定) · [8. 選取](#8-選取) · [9. 圖層樣式](#9-圖層樣式) · [10. 多頁作品](#10-多頁作品) · [11. 動畫](#11-動畫)
 
