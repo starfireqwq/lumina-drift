@@ -24,6 +24,7 @@ import { BrushProperties } from '../engine/BrushRenderer';
 import { useUiScale } from '../theme/uiScale';
 import { useI18n } from '../context/I18nContext';
 import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
+import { pickedColor } from './color/grayLock';
 import { DEFAULT_COLORS, setColorSlot as setActiveSlot, slotColor, slotPatch, swappedColors, useColorSlot } from './color/activeColorSlot';
 import { normalizeHexColor } from '../utils/colorPaletteIO';
 import {
@@ -523,7 +524,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         const eyeDropper = new (window as any).EyeDropper();
         const result = await eyeDropper.open();
         if (result && result.sRGBHex) {
-          applyColor(result.sRGBHex.toUpperCase());
+          applyColor(pickedColor(result.sRGBHex.toUpperCase(), currentColor));
         }
       } catch {}
     } else if (onActivateCanvasEyedropper) {

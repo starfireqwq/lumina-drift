@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { pickedColor, withGrayOf } from '../src/components/color/grayLock.ts';
+import { GRAY_MODELS, grayToDisplay, rgbToHdg, type Vec3 } from '../src/engine/color/constantGray.ts';
+import { createColorHistoryStore, TEMP_SET_NAME } from '../src/services/colorHistoryStore.ts';
+import { hexToRgb } from '../src/utils/colorWheelMath.ts';
 import {
   BRUSH_STEP_DEG, DEFAULT_GAMEPAD_SETTINGS, GAMEPAD_BUTTONS, GamepadInterpreter, normalizeGamepadSettings, radialDirection,
   type GamepadSettings,
 } from '../src/engine/input/gamepadMapping.ts';
 import {
-  averageSampleBlock, normalizeValuePickerSettings, sampleRect, withTempColor, TEMP_PALETTE_MAX,
+  averageSampleBlock, normalizeValuePickerSettings, sampleRect, moveTempColors, updateValuePickerSettings, VALUE_PICKER_STORE_KEY,
 } from '../src/components/valuePicker/valuePickerSettings.ts';
 import { oklchToRgb, rgbToOklch } from '../src/engine/color/oklch.ts';
 import { zhTW } from '../src/locales/zh-TW.ts';
@@ -82,15 +86,59 @@ test('area sampling averages a circle, gaussian favours the centre, clipped at e
   assert.deepEqual(sampleRect(50.4, 50.6, 0, 100, 100), { x: 50, y: 51, w: 1, h: 1, cx: 0, cy: 0 });
 });
 
-test('value picker settings and temporary palette', () => {
-  const n = normalizeValuePickerSettings({ sampleRadius: 999, grayModel: 'x' as never, tempColors: ['#abcdef', '#ABCDEF', 'bad', '#000000'] });
+test('value picker settings', () => {
+  const n = normalizeValuePickerSettings({ sampleRadius: 999, grayModel: 'x' as never, openSections: ['sample', 'nope', 'sample'] as never });
   assert.equal(n.sampleRadius, 50);
   assert.equal(n.grayModel, 'luminance');
-  assert.deepEqual(n.tempColors, ['#ABCDEF', '#000000']);
-  let colors: string[] = [];
-  for (let i = 0; i < TEMP_PALETTE_MAX + 3; i++) colors = withTempColor(colors, `#0000${i.toString(16).padStart(2, '0')}`);
-  assert.equal(colors.length, TEMP_PALETTE_MAX);
-  assert.equal(withTempColor(['#111111', '#222222'], '#222222')[0], '#222222');
+  assert.equal(n.lockGray, false);
+  assert.deepEqual(n.openSections, ['sample']);
+  assert.deepEqual(normalizeValuePickerSettings({ openSections: [] }).openSections, [], 'all folded stays so');
+  assert.deepEqual(normalizeValuePickerSettings({}).openSections, ['harmony']);
+});
+
+test('the old temporary colours become a palette once, and are kept when that cannot be saved', () => {
+  const stored = JSON.stringify({ harmony: 'triad', tempColors: ['#ABCDEF', '#112233'] });
+  const box = new Map([[VALUE_PICKER_STORE_KEY, stored]]);
+  let full = true;
+  const storage = {
+    getItem: (key: string) => box.get(key) ?? null,
+    setItem: (key: string, value: string) => { if (full) throw new Error('full'); box.set(key, value); },
+  };
+  const palettes = createColorHistoryStore(storage);
+  const inUse = palettes.getState().activeSetId;
+  moveTempColors(storage, palettes);
+  assert.equal(palettes.getState().pinnedSets.length, 1);
+  assert.equal(box.get(VALUE_PICKER_STORE_KEY), stored);
+  full = false;
+  moveTempColors(storage, palettes);
+  moveTempColors(storage, palettes);
+  assert.deepEqual(palettes.getState().pinnedSets.slice(1).map(({ name, colors }) => [name, colors.map(({ hex }) => hex)]), [[TEMP_SET_NAME, ['#ABCDEF', '#112233']]]);
+  assert.equal(palettes.getState().activeSetId, inUse);
+  assert.deepEqual(JSON.parse(box.get(VALUE_PICKER_STORE_KEY)!), { harmony: 'triad' });
+});
+
+test('lock grey: a pick changes hue and colourfulness, never the grey, and does not drift', () => {
+  for (const model of GRAY_MODELS) {
+    const grayOf = (hex: string) => grayToDisplay(rgbToHdg(hexToRgb(hex) as Vec3, model).gray, model);
+    const start = '#8A5A3C';
+    let current = start;
+    for (let i = 0; i < 300; i++) {
+      const picked = `#${((i * 7919 * 31) % 0xffffff).toString(16).padStart(6, '0')}`;
+      const out = withGrayOf(picked, current, model);
+      assert.ok(Math.abs(grayOf(out) - grayOf(start)) < 1.5 / 255, `${model} ${picked} on ${current}: ${out}`);
+      current = out;
+    }
+    const blue = rgbToHdg(hexToRgb(withGrayOf('#2040FF', start, model)) as Vec3, model);
+    assert.ok(Math.abs(blue.hue - rgbToHdg(hexToRgb('#2040FF') as Vec3, model).hue) < 3);
+  }
+  assert.equal(withGrayOf('#8a5a3c', '#8A5A3C', 'luminance'), '#8A5A3C');
+  assert.equal(withGrayOf('#FF0000', '#000000', 'luminance'), '#000000');
+
+  updateValuePickerSettings({ lockGray: false });
+  assert.equal(pickedColor('#2040FF', '#8A5A3C'), '#2040FF');
+  updateValuePickerSettings({ lockGray: true });
+  assert.equal(pickedColor('#2040FF', '#8A5A3C'), withGrayOf('#2040FF', '#8A5A3C', 'luminance'));
+  updateValuePickerSettings({ lockGray: false });
 });
 
 test('oklch round trip', () => {

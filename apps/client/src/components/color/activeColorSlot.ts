@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { BrushProperties } from '../../engine/BrushRenderer';
 import { recordUsedColor } from '../../services/colorHistoryStore';
+import { pickedColor } from './grayLock';
 
 /**
  * Which colour every colour panel changes: the foreground (drawing) or the background one. The wheel,
@@ -41,14 +42,19 @@ export interface ColorPanelProps {
   onUpdateBrushProps: (props: Partial<BrushProperties>) => void;
 }
 
-/** The colour in the chosen slot, and a setter for it (`record` also puts the colour into the history) */
+/**
+ * The colour in the chosen slot, and setters for it (`record` also puts the colour into the history):
+ * `pick` as it is, `pickSwatch` for a ready-made colour, which 鎖定灰度 holds to the current grey
+ */
 export function useSlotColor({ brushProps, onUpdateBrushProps }: ColorPanelProps) {
   const active = useColorSlot();
   const pick = (hex: string, record = true) => {
     onUpdateBrushProps(slotPatch(active, hex));
     if (record) recordUsedColor(hex);
   };
-  return { slot: active, color: slotColor(brushProps, active), pick };
+  const color = slotColor(brushProps, active);
+  const pickSwatch = (hex: string, record = true) => pick(pickedColor(hex, color), record);
+  return { slot: active, color, pick, pickSwatch };
 }
 
 /** X swaps the two colours, D puts back black and white. For the workspace: the colour panel may be behind another tab. */

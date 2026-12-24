@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react';
+import { slotColor } from '../../color/activeColorSlot';
+import { pickedColor } from '../../color/grayLock';
 import { averageSampleBlock, getValuePickerSettings, sampleRect } from '../../valuePicker/valuePickerSettings';
 import { compositeOver, loadReferenceLayerIds } from '../../../engine/color/eyedropperSample';
 import { Sprite, Texture } from 'pixi.js';
@@ -618,8 +620,9 @@ export function useBrushTool(ctx: ToolContext) {
       pick.select(pick.back);
       return;
     }
-    ctx.setBrushProps((prev) => ({ ...prev, color: hex, isEraser: false }));
-    recordUsedColor(hex);
+    const color = pickedColor(hex, slotColor(ctx.brushPropsRef.current ?? ctx.brushProps, 'fg'));
+    ctx.setBrushProps((prev) => ({ ...prev, color, isEraser: false }));
+    recordUsedColor(color);
   };
 
   return {

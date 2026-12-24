@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pipette, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Pipette } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import { useUiScale } from '../../theme/uiScale';
 import {
@@ -19,16 +19,19 @@ import { oklchToRgb, rgbToOklch } from '../../engine/color/oklch';
 import { useColorWheelLayout } from '../../engine/color/colorWheelLayout';
 import { paintSlice, sliceGeometry } from '../../engine/color/valueSlice';
 import { useSlotColor, type ColorPanelProps } from '../color/activeColorSlot';
-import { ColorSlotChips } from '../color/SwatchGrid';
+import { GrayLockToggle } from '../color/GrayLockControls';
+import { isGrayEdge } from '../color/grayLock';
+import { ColorSlotChips, PinColorButton } from '../color/SwatchGrid';
+import type { SwatchChange } from '../../services/colorHistoryStore';
 import { usePanelWindow } from '../workspace/panelPopout';
 import { hexToRgb, hslToRgb, rgbToHex, rgbToHsl } from '../../utils/colorWheelMath';
 import {
   EYEDROPPER_RADIUS_MAX,
   SLIDER_SETS,
+  type PickerSection,
   type SliderSet,
   updateValuePickerSettings,
   useValuePickerSettings,
-  withTempColor,
 } from './valuePickerSettings';
 
 const PLANE_SIZE = 200;
@@ -36,6 +39,8 @@ const PLANE_PAD = 6;
 
 interface ValuePickerPanelProps extends ColorPanelProps {
   onEyedropper?: () => void;
+  /** A colour was added to the palette in use, for undo */
+  onSwatchChange: (change: SwatchChange, desc: string) => void;
 }
 
 const toHex = (rgb: Vec3) => rgbToHex(rgb[0], rgb[1], rgb[2]).toUpperCase();
@@ -66,12 +71,33 @@ function readChannels(rgb: Vec3, set: SliderSet, kept: { hue: { hsl: number; okl
   return rgb;
 }
 
+/** A part of the panel that folds; which ones are open is remembered */
+const Section: React.FC<{ id: PickerSection; title: string; extra?: React.ReactNode; children: React.ReactNode }> = ({ id, title, extra, children }) => {
+  const { openSections } = useValuePickerSettings();
+  const open = openSections.includes(id);
+  const bodyId = useId();
+  return (
+    <section className="border-t border-neutral-800" aria-label={title} data-value-picker-section={id}>
+      <div className="flex items-center gap-2">
+        <button type="button" aria-expanded={open} aria-controls={bodyId}
+          onClick={() => updateValuePickerSettings({ openSections: open ? openSections.filter((s) => s !== id) : [...openSections, id] })}
+          className="flex min-w-0 flex-1 items-center gap-1 py-1.5 text-left font-bold text-neutral-200 hover:text-white [@media(pointer:coarse)]:py-2.5">
+          <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden />
+          {title}
+        </button>
+        {open && extra}
+      </div>
+      <div id={bodyId} hidden={!open} className={open ? 'flex flex-col gap-1.5 pb-2' : ''}>{open && children}</div>
+    </section>
+  );
+};
+
 /** A range slider whose track shows the colours it moves through */
 const GradientSlider: React.FC<{
-  label: string; value: number; min: number; max: number; step?: number; display: string; stops: string[];
+  label: string; hint?: string; value: number; min: number; max: number; step?: number; display: string; stops: string[];
   onChange: (v: number) => void; onCommit: () => void; testId: string;
-}> = ({ label, value, min, max, step = 1, display, stops, onChange, onCommit, testId }) => (
-  <label className="flex flex-col gap-0.5 text-[11px] text-neutral-300">
+}> = ({ label, hint, value, min, max, step = 1, display, stops, onChange, onCommit, testId }) => (
+  <label className="flex flex-col gap-0.5 text-[11px] text-neutral-300" title={hint}>
     <span className="flex items-center justify-between gap-2">
       <span>{label}</span>
       <span className="tabular-nums text-neutral-400">{display}</span>
@@ -89,7 +115,7 @@ const GradientSlider: React.FC<{
 );
 
 /** 固定灰度取色板: a dockable / floating panel (v1.6.9) */
-export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, onUpdateBrushProps, onEyedropper }) => {
+export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, onUpdateBrushProps, onEyedropper, onSwatchChange }) => {
   const { t } = useI18n();
   const v = t.valuePicker;
   const { color, pick: onPick } = useSlotColor({ brushProps, onUpdateBrushProps });
@@ -179,9 +205,7 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, 
   const harmonies = harmonyColors(hdg, settings.harmony, model).map(toHex);
 
   return (
-    <div className="flex flex-col gap-3 p-2 text-xs text-neutral-200" data-value-picker>
-      <p className="text-[11px] text-neutral-400">{v.desc}</p>
-
+    <div className="flex flex-col gap-2 p-2 text-xs text-neutral-200" data-value-picker>
       <div className="flex items-center gap-2">
         <ColorSlotChips brushProps={brushProps} onUpdateBrushProps={onUpdateBrushProps} />
         <span title={v.current} aria-label={`${v.current} ${currentHex}`} role="img"
@@ -189,14 +213,26 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, 
         <span title={v.grayCopy} aria-label={`${v.grayCopy} ${Math.round(grayDisplay * 100)}%`} role="img"
           className="h-7 w-7 shrink-0 rounded-md border border-white/30" style={{ backgroundColor: grayHex(grayDisplay) }} />
         <span className="font-mono tabular-nums text-neutral-300" data-value-picker-hex>{currentHex}</span>
-        <label className="ml-auto flex items-center gap-1 text-[11px] text-neutral-300">
+        <span className="ml-auto flex items-center">
+          {onEyedropper && (
+            <button type="button" onClick={onEyedropper} data-value-picker-eyedropper title={v.useEyedropper} aria-label={v.useEyedropper}
+              className="atelier-icon-btn h-7 w-7 shrink-0">
+              <Pipette className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          )}
+          <PinColorButton color={currentHex} onChange={onSwatchChange} />
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <GrayLockToggle color={color} warn={false} />
+        <label className="flex items-center gap-1.5 text-[11px] text-neutral-300">
           <input type="checkbox" checked={settings.grayPreview} data-value-picker-gray-preview
             onChange={(e) => updateValuePickerSettings({ grayPreview: e.target.checked })} className="accent-indigo-400" />
           {v.grayPreview}
         </label>
       </div>
 
-      <div className="relative mx-auto shrink-0" style={{ width: PLANE_SIZE * uiScale, height: PLANE_SIZE * uiScale }}>
+      <div className="relative mx-auto shrink-0" title={v.desc} style={{ width: PLANE_SIZE * uiScale, height: PLANE_SIZE * uiScale }}>
         <canvas
           ref={canvasRef}
           role="slider"
@@ -212,7 +248,7 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, 
         <span aria-hidden data-value-picker-marker style={markerAt}
           className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_#000,inset_0_0_0_1px_#000]" />
       </div>
-      {(grayDisplay < 0.02 || grayDisplay > 0.98) && (
+      {isGrayEdge(grayDisplay) && (
         <p role="status" data-value-picker-edge className="text-center text-[11px] text-amber-300">{v.planeEdge}</p>
       )}
 
@@ -223,97 +259,57 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, 
         <GradientSlider testId="hue" label={v.hue} min={0} max={359} value={Math.round(hdg.hue)}
           display={`${Math.round(hdg.hue)}°`} stops={hueStops}
           onChange={(val) => emit({ ...hdg, hue: val }, false)} onCommit={commit} />
-        <GradientSlider testId="deviation" label={v.deviation} min={0} max={100} value={Math.round(hdg.deviation * 100)}
+        <GradientSlider testId="deviation" label={v.deviation} hint={v.deviationDesc} min={0} max={100} value={Math.round(hdg.deviation * 100)}
           display={`${Math.round(hdg.deviation * 100)}%`} stops={devStops}
           onChange={(val) => emit({ ...hdg, deviation: val / 100 }, false)} onCommit={commit} />
-        <p className="text-[10px] text-neutral-500">{v.deviationDesc}</p>
       </div>
 
-      <label className="flex flex-col gap-1 text-[11px]">
-        <span className="text-neutral-300">{v.grayModel}</span>
-        <select value={model} data-value-picker-model
-          onChange={(e) => updateValuePickerSettings({ grayModel: e.target.value as typeof model })}
-          className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-100">
-          {GRAY_MODELS.map((m) => (
-            <option key={m} value={m}>{m === 'luminance' ? v.grayModelLuminance : v.grayModelRec601}</option>
-          ))}
-        </select>
-      </label>
-
-      <section className="flex flex-col gap-1.5 rounded-lg border border-neutral-800 p-2" aria-label={v.sampleTitle}>
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="font-bold text-neutral-100">{v.sampleTitle}</h4>
-          {onEyedropper && (
-            <button type="button" onClick={onEyedropper} data-value-picker-eyedropper
-              className="flex items-center gap-1 rounded-md border border-neutral-700 px-2 py-0.5 text-[11px] hover:bg-neutral-800">
-              <Pipette className="h-3 w-3" aria-hidden />{v.useEyedropper}
-            </button>
-          )}
-        </div>
-        <label className="flex flex-col gap-0.5 text-[11px]">
-          <span className="flex items-center justify-between gap-2">
-            <span>{v.sampleRadius}</span>
-            <span className="tabular-nums text-neutral-400">{settings.sampleRadius ? `${settings.sampleRadius} px` : v.samplePixel}</span>
-          </span>
-          <input type="range" min={0} max={EYEDROPPER_RADIUS_MAX} step={1} value={settings.sampleRadius} data-value-picker-radius
-            onChange={(e) => updateValuePickerSettings({ sampleRadius: e.target.valueAsNumber })} className="w-full accent-indigo-400" />
-        </label>
-        <label className="flex items-center gap-1 text-[11px] text-neutral-300">
-          <input type="checkbox" checked={settings.sampleGaussian} disabled={!settings.sampleRadius}
-            onChange={(e) => updateValuePickerSettings({ sampleGaussian: e.target.checked })} className="accent-indigo-400" />
-          {v.sampleGaussian}
-        </label>
-        <p className="text-[10px] text-neutral-500">{v.sampleRadiusDesc}</p>
-      </section>
-
-      <section className="flex flex-col gap-1.5 rounded-lg border border-neutral-800 p-2" aria-label={v.harmonyTitle}>
-        <h4 className="font-bold text-neutral-100">{v.harmonyTitle}</h4>
-        <div role="radiogroup" aria-label={v.harmonyTitle} className="flex flex-wrap gap-1">
-          {HARMONY_KINDS.map((kind) => (
-            <button key={kind} type="button" role="radio" aria-checked={settings.harmony === kind}
-              onClick={() => updateValuePickerSettings({ harmony: kind })}
-              className={`rounded-md px-1.5 py-0.5 text-[11px] ${settings.harmony === kind ? 'bg-indigo-500/30 text-white ring-1 ring-indigo-400/70' : 'bg-neutral-800 text-neutral-300 hover:text-white'}`}>
-              {v.harmonies[kind]}
-            </button>
-          ))}
-        </div>
-        <div className="flex gap-1" data-value-picker-harmony>
-          {harmonies.map((hex, i) => (
-            <button key={`${hex}-${i}`} type="button" title={v.useColor.replace('{hex}', hex)} aria-label={v.useColor.replace('{hex}', hex)}
-              onClick={() => { lastEmitted.current = null; onPick(hex, true); }}
-              className="h-6 flex-1 rounded border border-white/20" style={{ backgroundColor: hex }} />
-          ))}
-        </div>
-        <p className="text-[10px] text-neutral-500">{v.harmonyDesc}</p>
-      </section>
-
-      <ColorSliders hex={currentHex} set={settings.sliderSet} onPick={(hex, commitPick) => { lastEmitted.current = null; onPick(hex, commitPick); }} />
-
-      <section className="flex flex-col gap-1.5 rounded-lg border border-neutral-800 p-2" aria-label={v.tempTitle}>
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="font-bold text-neutral-100">{v.tempTitle}</h4>
-          <div className="flex gap-1">
-            <button type="button" data-value-picker-temp-add title={v.tempAdd} aria-label={v.tempAdd}
-              onClick={() => updateValuePickerSettings({ tempColors: withTempColor(settings.tempColors, currentHex) })}
-              className="rounded-md border border-neutral-700 p-1 hover:bg-neutral-800"><Plus className="h-3 w-3" aria-hidden /></button>
-            <button type="button" title={v.tempClear} aria-label={v.tempClear} disabled={!settings.tempColors.length}
-              onClick={() => updateValuePickerSettings({ tempColors: [] })}
-              className="rounded-md border border-neutral-700 p-1 hover:bg-neutral-800 disabled:opacity-40"><Trash2 className="h-3 w-3" aria-hidden /></button>
-          </div>
-        </div>
-        {settings.tempColors.length ? (
-          <div className="grid grid-cols-8 gap-1" data-value-picker-temp>
-            {settings.tempColors.map((hex) => (
-              <button key={hex} type="button" title={`${v.useColor.replace('{hex}', hex)} · ${v.tempHint}`} aria-label={v.useColor.replace('{hex}', hex)}
-                onClick={() => { lastEmitted.current = null; onPick(hex, true); }}
-                onContextMenu={(e) => { e.preventDefault(); updateValuePickerSettings({ tempColors: settings.tempColors.filter((c) => c !== hex) }); }}
-                className="aspect-square rounded border border-white/20" style={{ backgroundColor: hex }} />
+      <div className="flex flex-col">
+        <Section id="harmony" title={v.harmonyTitle}>
+          <div role="radiogroup" aria-label={v.harmonyTitle} className="flex flex-wrap gap-1">
+            {HARMONY_KINDS.map((kind) => (
+              <button key={kind} type="button" role="radio" aria-checked={settings.harmony === kind}
+                onClick={() => updateValuePickerSettings({ harmony: kind })}
+                className={`rounded-md px-1.5 py-0.5 text-[11px] ${settings.harmony === kind ? 'bg-indigo-500/30 text-white ring-1 ring-indigo-400/70' : 'bg-neutral-800 text-neutral-300 hover:text-white'}`}>
+                {v.harmonies[kind]}
+              </button>
             ))}
           </div>
-        ) : (
-          <p className="text-[10px] text-neutral-500">{v.tempEmpty}</p>
-        )}
-      </section>
+          <div className="flex gap-1" title={v.harmonyDesc} data-value-picker-harmony>
+            {harmonies.map((hex, i) => (
+              <button key={`${hex}-${i}`} type="button" title={v.useColor.replace('{hex}', hex)} aria-label={v.useColor.replace('{hex}', hex)}
+                onClick={() => { lastEmitted.current = null; onPick(hex, true); }}
+                className="h-6 flex-1 rounded border border-white/20" style={{ backgroundColor: hex }} />
+            ))}
+          </div>
+        </Section>
+        <ColorSliders hex={currentHex} set={settings.sliderSet} onPick={(hex, commitPick) => { lastEmitted.current = null; onPick(hex, commitPick); }} />
+        <Section id="sample" title={v.sampleTitle}>
+          <label className="flex flex-col gap-0.5 text-[11px]">
+            <span className="flex items-center justify-between gap-2">
+              <span>{v.sampleRadius}</span>
+              <span className="tabular-nums text-neutral-400">{settings.sampleRadius ? `${settings.sampleRadius} px` : v.samplePixel}</span>
+            </span>
+            <input type="range" min={0} max={EYEDROPPER_RADIUS_MAX} step={1} value={settings.sampleRadius} data-value-picker-radius
+              onChange={(e) => updateValuePickerSettings({ sampleRadius: e.target.valueAsNumber })} className="w-full accent-indigo-400" />
+          </label>
+          <label className="flex items-center gap-1 text-[11px] text-neutral-300">
+            <input type="checkbox" checked={settings.sampleGaussian} disabled={!settings.sampleRadius}
+              onChange={(e) => updateValuePickerSettings({ sampleGaussian: e.target.checked })} className="accent-indigo-400" />
+            {v.sampleGaussian}
+          </label>
+          <p className="text-[10px] text-neutral-500">{v.sampleRadiusDesc}</p>
+        </Section>
+        <Section id="formula" title={v.grayModel}>
+          <select value={model} aria-label={v.grayModel} data-value-picker-model
+            onChange={(e) => updateValuePickerSettings({ grayModel: e.target.value as typeof model })}
+            className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-100">
+            {GRAY_MODELS.map((m) => (
+              <option key={m} value={m}>{m === 'luminance' ? v.grayModelLuminance : v.grayModelRec601}</option>
+            ))}
+          </select>
+        </Section>
+      </div>
     </div>
   );
 };
@@ -355,9 +351,7 @@ const ColorSliders: React.FC<{ hex: string; set: SliderSet; onPick: (hex: string
     { key: label.toLowerCase(), label, max: 255, step: 1, scale: 1, display: String(values[i]), stops: stops(i, 1, 255) }
   ));
   return (
-    <section className="flex flex-col gap-1.5 rounded-lg border border-neutral-800 p-2" aria-label={v.slidersTitle}>
-      <div className="flex items-center justify-between gap-2">
-        <h4 className="font-bold text-neutral-100">{v.slidersTitle}</h4>
+    <Section id="sliders" title={v.slidersTitle} extra={
         <div role="radiogroup" aria-label={v.slidersTitle} className="flex gap-1">
           {SLIDER_SETS.map((s) => (
             <button key={s} type="button" role="radio" aria-checked={set === s} data-value-picker-slider-set={s}
@@ -367,12 +361,12 @@ const ColorSliders: React.FC<{ hex: string; set: SliderSet; onPick: (hex: string
             </button>
           ))}
         </div>
-      </div>
+      }>
       {channels.map((ch, i) => (
         <GradientSlider key={`${set}-${ch.key}`} testId={`${set}-${ch.key}`} label={ch.label} min={0} max={ch.max} step={ch.step}
           value={Math.round(values[i] / ch.scale / ch.step) * ch.step} display={ch.display} stops={ch.stops}
           onChange={(val) => slide(i, val * ch.scale)} onCommit={commit} />
       ))}
-    </section>
+    </Section>
   );
 };

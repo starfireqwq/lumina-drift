@@ -1,8 +1,8 @@
 /**
- * 固定灰度取色板 settings and 臨時色板 (per viewer, localStorage). Also the eyedropper's sample
- * radius, which the panel shows and the eyedropper tool reads.
+ * 固定灰度取色板 settings (per viewer, localStorage), with those the eyedropper shares: its sample radius and 鎖定灰度.
  */
 import { useSyncExternalStore } from 'react';
+import { colorHistoryStore, getDefaultStorage, TEMP_SET_NAME } from '../../services/colorHistoryStore';
 import { GRAY_MODELS, HARMONY_KINDS, type GrayModel, type HarmonyKind } from '../../engine/color/constantGray';
 
 export const SLIDER_SETS = ['rgb', 'hsl', 'oklch'] as const;
@@ -14,7 +14,9 @@ export const SAMPLE_SOURCES = ['canvas', 'reference', 'layer'] as const;
 export type SampleSource = (typeof SAMPLE_SOURCES)[number];
 export type SliderSet = (typeof SLIDER_SETS)[number];
 export const EYEDROPPER_RADIUS_MAX = 50;
-export const TEMP_PALETTE_MAX = 24;
+/** The parts of the panel that fold */
+export const PICKER_SECTIONS = ['harmony', 'sliders', 'sample', 'formula'] as const;
+export type PickerSection = (typeof PICKER_SECTIONS)[number];
 
 export interface ValuePickerSettings {
   grayModel: GrayModel;
@@ -32,8 +34,10 @@ export interface ValuePickerSettings {
   sampleIgnoreBlend: boolean;
   /** Canvas picks draw every layer and folder at 100% opacity */
   sampleIgnoreOpacity: boolean;
-  /** 臨時色板: #RRGGBB, newest first */
-  tempColors: string[];
+  /** 鎖定灰度: picks from the canvas and from swatches keep the current grey */
+  lockGray: boolean;
+  /** Sections shown unfolded */
+  openSections: PickerSection[];
 }
 
 export const DEFAULT_VALUE_PICKER_SETTINGS: ValuePickerSettings = {
@@ -46,19 +50,15 @@ export const DEFAULT_VALUE_PICKER_SETTINGS: ValuePickerSettings = {
   sampleSource: 'canvas',
   sampleIgnoreBlend: false,
   sampleIgnoreOpacity: false,
-  tempColors: [],
+  lockGray: false,
+  openSections: ['harmony'],
 };
-
-const HEX = /^#[0-9A-F]{6}$/;
 
 export function normalizeValuePickerSettings(raw?: Partial<ValuePickerSettings> | null): ValuePickerSettings {
   const d = DEFAULT_VALUE_PICKER_SETTINGS;
-  if (!raw || typeof raw !== 'object') return { ...d, tempColors: [] };
+  if (!raw || typeof raw !== 'object') return { ...d };
   const radius = typeof raw.sampleRadius === 'number' && Number.isFinite(raw.sampleRadius)
     ? Math.max(0, Math.min(EYEDROPPER_RADIUS_MAX, Math.round(raw.sampleRadius))) : d.sampleRadius;
-  const colors = Array.isArray(raw.tempColors)
-    ? [...new Set(raw.tempColors.filter((c): c is string => typeof c === 'string').map((c) => c.toUpperCase()).filter((c) => HEX.test(c)))].slice(0, TEMP_PALETTE_MAX)
-    : [];
   return {
     grayModel: GRAY_MODELS.includes(raw.grayModel as GrayModel) ? raw.grayModel as GrayModel : d.grayModel,
     grayPreview: raw.grayPreview === true,
@@ -69,18 +69,30 @@ export function normalizeValuePickerSettings(raw?: Partial<ValuePickerSettings> 
     sampleSource: (SAMPLE_SOURCES as readonly string[]).includes(raw.sampleSource as string) ? raw.sampleSource as SampleSource : d.sampleSource,
     sampleIgnoreBlend: raw.sampleIgnoreBlend === true,
     sampleIgnoreOpacity: raw.sampleIgnoreOpacity === true,
-    tempColors: colors,
+    lockGray: raw.lockGray === true,
+    openSections: Array.isArray(raw.openSections) ? PICKER_SECTIONS.filter((id) => raw.openSections!.includes(id)) : d.openSections,
   };
 }
 
-/** Put a colour first in the temporary palette (moves it if already there, drops the oldest past the cap) */
-export function withTempColor(colors: readonly string[], hex: string): string[] {
-  const c = hex.toUpperCase();
-  if (!HEX.test(c)) return [...colors];
-  return [c, ...colors.filter((x) => x !== c)].slice(0, TEMP_PALETTE_MAX);
-}
-
 export const VALUE_PICKER_STORE_KEY = 'atelier_value_picker_v1';
+
+/** Up to 1.8.7 the panel had a temporary palette of its own: its colours become one of the painter's palettes */
+export function moveTempColors(storage: ReturnType<typeof getDefaultStorage>, palettes: Pick<typeof colorHistoryStore, 'getState' | 'replacePinnedSets' | 'setActiveSet'>): void {
+  try {
+    const { tempColors, ...rest } = JSON.parse(storage?.getItem(VALUE_PICKER_STORE_KEY) || '{}');
+    if (!tempColors) return;
+    if (Array.isArray(tempColors) && tempColors.length) {
+      const { activeSetId } = palettes.getState();
+      palettes.replacePinnedSets([], [{ name: TEMP_SET_NAME, colors: tempColors }]);
+      palettes.setActiveSet(activeSetId);
+    }
+    storage?.setItem(VALUE_PICKER_STORE_KEY, JSON.stringify(rest));
+  } catch {
+    // Not saved: they stay where they are until next time
+  }
+}
+moveTempColors(getDefaultStorage(), colorHistoryStore);
+
 const listeners = new Set<() => void>();
 let cached: ValuePickerSettings | null = null;
 

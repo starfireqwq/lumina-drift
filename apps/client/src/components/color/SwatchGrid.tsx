@@ -1,8 +1,10 @@
 import React from 'react';
-import { X } from 'lucide-react';
+import { Pin, X } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 import { useColorWheelLayout } from '../../engine/color/colorWheelLayout';
 import { grayscaleFilterStyle } from '../../engine/color/grayscaleView';
+import { colorHistoryStore, useColorHistoryState, type SwatchChange } from '../../services/colorHistoryStore';
+import { normalizeHexColor } from '../../utils/colorPaletteIO';
 import { setColorSlot, slotColor, useColorSlot, type ColorPanelProps } from './activeColorSlot';
 
 /** Swatches keep their size: a wider panel shows more of them in a row */
@@ -54,5 +56,24 @@ export const ColorSlotChips: React.FC<ColorPanelProps> = ({ brushProps, onUpdate
       {chip('bg', t.studio.backgroundColor, 'bottom-0 right-0')}
       {chip('fg', t.studio.foregroundColor, 'left-0 top-0')}
     </div>
+  );
+};
+
+/** Keeps a colour in the palette in use */
+export const PinColorButton: React.FC<{ color: string; onChange: (change: SwatchChange, desc: string) => void }> = ({ color, onChange }) => {
+  const { t } = useI18n();
+  const { pinnedSets, activeSetId } = useColorHistoryState();
+  const hex = normalizeHexColor(color);
+  const inUse = pinnedSets.find((set) => set.id === activeSetId) ?? pinnedSets[0];
+  const label = t.studio.pinCurrentColor;
+  const pin = () => {
+    const before = colorHistoryStore.getState();
+    if (colorHistoryStore.pinColorToActiveSet(color)) onChange({ kind: 'palettes', before, after: colorHistoryStore.getState() }, label);
+  };
+  return (
+    <button type="button" data-testid="color-pin-current" onClick={pin} disabled={!hex || inUse.colors.some((swatch) => swatch.hex === hex)}
+      title={label} aria-label={label} className="atelier-icon-btn h-7 w-7 shrink-0 disabled:opacity-40">
+      <Pin className="h-3.5 w-3.5" />
+    </button>
   );
 };

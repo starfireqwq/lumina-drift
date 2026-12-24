@@ -1520,6 +1520,7 @@ export interface Translations {
     paletteFromImageTitle: string;
     exportPaletteError: string;
     paletteSetDefault: string;
+    paletteSetTemporary: string;
     paletteSetUntitled: string;
     mixingPaint: string;
     mixingSmudge: string;
@@ -5297,13 +5298,12 @@ export interface Translations {
       hsl: string;
       oklch: string;
     };
-    tempTitle: string;
-    tempAdd: string;
-    tempClear: string;
-    tempEmpty: string;
-    tempRemove: string;
+    lockGray: string;
+    lockGrayHint: string;
+    lockGrayOn: string;
+    lockGrayOff: string;
+    lockGrayEdge: string;
     useColor: string;
-    tempHint: string;
   };
   gamepad: {
     title: string;

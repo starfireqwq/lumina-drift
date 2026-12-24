@@ -195,6 +195,7 @@ export const enUSHelp: HelpTexts = {
       'The + color button adds the current color to the palette; right-click or long-press a swatch to remove it. Import .gpl, .aco or .ase files, or make a palette from a picture',
       'Adding, removing, renaming, deleting a palette and clearing the history can all be undone with Ctrl+Z',
       'Value-Locked Picker in the Window menu: every color on its slice is equally light, so changing the color keeps your values',
+      'Turn on Lock grey (in that picker or the eyedropper options) and the eyedropper, swatches and history change only hue and colorfulness, never the lightness. While it is on, a note shows above the swatches: its × turns it off',
     ],
     keywords: 'swatches palette color history recent colors foreground background value grey picker gpl aco ase',
   },
