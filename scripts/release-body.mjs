@@ -5,8 +5,9 @@
  *   gh release edit v1.8.8 --notes-file body.md
  *
  * Every language has a short page (RELEASE-NOTES-vX[.lang].md) and a detailed one (RELEASE-NOTES-vX.full[.lang].md);
- * the buttons at the top (docs/images/notes-buttons/) switch between them. The Release shows the short Traditional Chinese page. Links and
- * pictures become absolute so they work outside the repository; the files must be on `ref` (default: main) first.
+ * the buttons at the top (docs/images/notes-buttons/) switch between them. The Release shows the short Traditional
+ * Chinese page. Links and pictures become absolute so they work outside the repository; the files must be on
+ * `ref` (default: main) first.
  * A hidden comment at the end gives the in-app update notice its highlights and detailed-notes link per language.
  * It stays at the end because app versions up to 1.8.7 show the first plain lines of the body.
  */
