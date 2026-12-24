@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  Box, Camera, Film, Flag, Grid3X3, History, Move, PaintBucket, Pencil, Plus, Puzzle, Settings2, SlidersHorizontal,
+  Box, Camera, Film, Flag, Grid3X3, Palette, History, Move, PaintBucket, Pencil, Plus, Puzzle, Settings2, SlidersHorizontal,
   Layers, Sparkles, Spline, SquareDashed, StickyNote, Trash2, Type, WandSparkles, Paintbrush, Ruler, Scaling,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
@@ -53,6 +53,7 @@ const OP_ICONS: Record<UndoLabelKey, ReactNode> = {
   paper: <StickyNote className="h-3 w-3" aria-hidden />,
   canvasSize: <Scaling className="h-3 w-3" aria-hidden />,
   ruler: <Ruler className="h-3 w-3" aria-hidden />,
+  swatches: <Palette className="h-3 w-3" aria-hidden />,
   edit: <Pencil className="h-3 w-3" aria-hidden />,
 };
 

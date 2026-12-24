@@ -186,6 +186,18 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'theme dark light color accent tint wallpaper background picture image interface',
   },
+  swatches: {
+    title: 'Swatches, color history and the value-locked picker',
+    summary: 'Swatches and Color History are panels of their own, shown as two tabs under the color wheel by default.',
+    steps: [
+      'Drag a tab to split them, add it to another panel, dock it on the other side or float it as a window. Reopen a closed one from the Window menu',
+      'The two chips at the bottom left are the foreground and background colors: click the one to change, then a swatch. The wheel, swatches, history and value-locked picker all change the same one',
+      'The + color button adds the current color to the palette; right-click or long-press a swatch to remove it. Import .gpl, .aco or .ase files, or make a palette from a picture',
+      'Adding, removing, renaming, deleting a palette and clearing the history can all be undone with Ctrl+Z',
+      'Value-Locked Picker in the Window menu: every color on its slice is equally light, so changing the color keeps your values',
+    ],
+    keywords: 'swatches palette color history recent colors foreground background value grey picker gpl aco ase',
+  },
   'popup-palette': {
     title: 'Right-click wheel',
     summary: 'Right-click the canvas on a computer, or long-press it on a phone, to open a round menu: colors in the middle, brushes, tools and actions around it.',

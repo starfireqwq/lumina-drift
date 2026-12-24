@@ -5,12 +5,10 @@ import { useUiScale } from '../../theme/uiScale';
 import {
   GRAY_MODELS,
   HARMONY_KINDS,
-  fromWorking,
   grayFromDisplay,
   grayToDisplay,
   harmonyColors,
   hdgToRgb,
-  hdgToWorking,
   rgbToHdg,
   hexPointToHueDev,
   hueDevToHexPoint,
@@ -19,10 +17,15 @@ import {
 } from '../../engine/color/constantGray';
 import { oklchToRgb, rgbToOklch } from '../../engine/color/oklch';
 import { useColorWheelLayout } from '../../engine/color/colorWheelLayout';
+import { paintSlice, sliceGeometry } from '../../engine/color/valueSlice';
+import { useSlotColor, type ColorPanelProps } from '../color/activeColorSlot';
+import { ColorSlotChips } from '../color/SwatchGrid';
+import { usePanelWindow } from '../workspace/panelPopout';
 import { hexToRgb, hslToRgb, rgbToHex, rgbToHsl } from '../../utils/colorWheelMath';
 import {
   EYEDROPPER_RADIUS_MAX,
   SLIDER_SETS,
+  type SliderSet,
   updateValuePickerSettings,
   useValuePickerSettings,
   withTempColor,
@@ -31,10 +34,7 @@ import {
 const PLANE_SIZE = 200;
 const PLANE_PAD = 6;
 
-interface ValuePickerPanelProps {
-  /** Foreground colour (#RRGGBB) */
-  color: string;
-  onPick: (hex: string, commit: boolean) => void;
+interface ValuePickerPanelProps extends ColorPanelProps {
   onEyedropper?: () => void;
 }
 
@@ -43,6 +43,28 @@ const grayHex = (display: number) => {
   const v = Math.round(display * 255);
   return toHex([v, v, v]);
 };
+
+const CHANNELS_TO_RGB: Record<SliderSet, (values: Vec3) => Vec3> = {
+  rgb: (values) => values,
+  hsl: ([h, s, l]) => hslToRgb(h, s, l) as Vec3,
+  oklch: oklchToRgb,
+};
+
+/** The slider values of a colour; what it cannot tell (the hue of a grey) comes from `kept`, updated here */
+function readChannels(rgb: Vec3, set: SliderSet, kept: { hue: { hsl: number; oklch: number }; saturation: number }): Vec3 {
+  if (set === 'hsl') {
+    const [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+    if (s > 0) kept.hue.hsl = h;
+    if (l > 0 && l < 1) kept.saturation = s;
+    return [kept.hue.hsl, kept.saturation, l];
+  }
+  if (set === 'oklch') {
+    const [l, c, h] = rgbToOklch(rgb);
+    if (c > 0.002) kept.hue.oklch = h;
+    return [l, c, kept.hue.oklch];
+  }
+  return rgb;
+}
 
 /** A range slider whose track shows the colours it moves through */
 const GradientSlider: React.FC<{
@@ -67,9 +89,11 @@ const GradientSlider: React.FC<{
 );
 
 /** 固定灰度取色板: a dockable / floating panel (v1.6.9) */
-export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ color, onPick, onEyedropper }) => {
+export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ brushProps, onUpdateBrushProps, onEyedropper }) => {
   const { t } = useI18n();
   const v = t.valuePicker;
+  const { color, pick: onPick } = useSlotColor({ brushProps, onUpdateBrushProps });
+  const panelWin = usePanelWindow();
   const settings = useValuePickerSettings();
   const model = settings.grayModel;
   const { hueOffset } = useColorWheelLayout();
@@ -105,55 +129,32 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ color, onPic
     onPick(hex, commit);
   };
 
-  // Draw the slice: hue angle clockwise from the right, turned like the colour ring
+  // The slice changes with the grey only; the marker moves over it. Hue angle clockwise from the right,
+  // turned like the colour ring.
+  const dpr = Math.min(panelWin.devicePixelRatio || 1, 2);
+  const side = Math.round(PLANE_SIZE * uiScale * dpr);
+  const geometry = useMemo(() => sliceGeometry(side, side / 2 - PLANE_PAD * uiScale * dpr, hueOffset), [side, uiScale, dpr, hueOffset]);
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const side = Math.round(PLANE_SIZE * uiScale * dpr);
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
     if (canvas.width !== side || canvas.height !== side) { canvas.width = side; canvas.height = side; }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
     const image = ctx.createImageData(side, side);
-    const c = side / 2;
-    const radius = c - PLANE_PAD * uiScale * dpr;
-    const rot = (-hueOffset * Math.PI) / 180;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    const gv = Math.round(grayDisplay * 255);
-    for (let y = 0; y < side; y++) {
-      for (let x = 0; x < side; x++) {
-        const sx = (x + 0.5 - c) / radius;
-        const sy = (y + 0.5 - c) / radius;
-        const px = sx * cos - sy * sin;
-        const py = sx * sin + sy * cos;
-        const hd = hexPointToHueDev(px, py);
-        if (hd.deviation > 1) continue;
-        const i = (y * side + x) * 4;
-        if (settings.grayPreview) {
-          image.data[i] = gv; image.data[i + 1] = gv; image.data[i + 2] = gv;
-        } else {
-          const [r, g, b] = fromWorking(hdgToWorking({ gray: hdg.gray, hue: hd.hue, deviation: hd.deviation }, model), model);
-          image.data[i] = r; image.data[i + 1] = g; image.data[i + 2] = b;
-        }
-        image.data[i + 3] = 255;
-      }
+    paintSlice(geometry, hdg.gray, model, image.data);
+    if (settings.grayPreview) {
+      const gv = Math.round(grayDisplay * 255);
+      for (let i = 0; i < image.data.length; i += 4) image.data[i] = image.data[i + 1] = image.data[i + 2] = gv;
     }
     ctx.putImageData(image, 0, 0);
-    // Marker
-    const p = hueDevToHexPoint(hdg.hue, hdg.deviation);
-    const ang = (hueOffset * Math.PI) / 180;
-    const mx = c + (p.x * Math.cos(ang) - p.y * Math.sin(ang)) * radius;
-    const my = c + (p.x * Math.sin(ang) + p.y * Math.cos(ang)) * radius;
-    ctx.beginPath();
-    ctx.arc(mx, my, 5 * uiScale * dpr, 0, Math.PI * 2);
-    ctx.lineWidth = 3 * dpr;
-    ctx.strokeStyle = '#000';
-    ctx.stroke();
-    ctx.lineWidth = 1.5 * dpr;
-    ctx.strokeStyle = '#fff';
-    ctx.stroke();
-  }, [hdg, model, settings.grayPreview, hueOffset, uiScale, grayDisplay]);
+  }, [geometry, side, hdg.gray, grayDisplay, model, settings.grayPreview]);
+
+  const marker = hueDevToHexPoint(hdg.hue, hdg.deviation);
+  const turn = (hueOffset * Math.PI) / 180;
+  const reach = 50 - (PLANE_PAD / PLANE_SIZE) * 100;
+  const markerAt = {
+    left: `${50 + (marker.x * Math.cos(turn) - marker.y * Math.sin(turn)) * reach}%`,
+    top: `${50 + (marker.x * Math.sin(turn) + marker.y * Math.cos(turn)) * reach}%`,
+  };
 
   const pickFromPointer = (e: React.PointerEvent<HTMLCanvasElement>, commit: boolean) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -182,6 +183,7 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ color, onPic
       <p className="text-[11px] text-neutral-400">{v.desc}</p>
 
       <div className="flex items-center gap-2">
+        <ColorSlotChips brushProps={brushProps} onUpdateBrushProps={onUpdateBrushProps} />
         <span title={v.current} aria-label={`${v.current} ${currentHex}`} role="img"
           className="h-7 w-7 shrink-0 rounded-md border border-white/30" style={{ backgroundColor: currentHex }} />
         <span title={v.grayCopy} aria-label={`${v.grayCopy} ${Math.round(grayDisplay * 100)}%`} role="img"
@@ -194,19 +196,25 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ color, onPic
         </label>
       </div>
 
-      <canvas
-        ref={canvasRef}
-        role="slider"
-        aria-label={v.planeAria}
-        aria-valuetext={currentHex}
-        data-value-picker-plane
-        className="mx-auto touch-none select-none"
-        style={{ width: PLANE_SIZE * uiScale, height: PLANE_SIZE * uiScale }}
-        onPointerDown={(e) => { dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); pickFromPointer(e, false); }}
-        onPointerMove={(e) => { if (dragging.current) pickFromPointer(e, false); }}
-        onPointerUp={(e) => { if (dragging.current) pickFromPointer(e, true); dragging.current = false; }}
-        onPointerCancel={() => { dragging.current = false; }}
-      />
+      <div className="relative mx-auto shrink-0" style={{ width: PLANE_SIZE * uiScale, height: PLANE_SIZE * uiScale }}>
+        <canvas
+          ref={canvasRef}
+          role="slider"
+          aria-label={v.planeAria}
+          aria-valuetext={currentHex}
+          data-value-picker-plane
+          className="block h-full w-full touch-none select-none"
+          onPointerDown={(e) => { dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); pickFromPointer(e, false); }}
+          onPointerMove={(e) => { if (dragging.current) pickFromPointer(e, false); }}
+          onPointerUp={(e) => { if (dragging.current) pickFromPointer(e, true); dragging.current = false; }}
+          onPointerCancel={() => { dragging.current = false; }}
+        />
+        <span aria-hidden data-value-picker-marker style={markerAt}
+          className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_#000,inset_0_0_0_1px_#000]" />
+      </div>
+      {(grayDisplay < 0.02 || grayDisplay > 0.98) && (
+        <p role="status" data-value-picker-edge className="text-center text-[11px] text-amber-300">{v.planeEdge}</p>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <GradientSlider testId="gray" label={v.gray} min={0} max={100} step={0.5} value={Math.round(grayDisplay * 200) / 2}
@@ -311,35 +319,41 @@ export const ValuePickerPanel: React.FC<ValuePickerPanelProps> = ({ color, onPic
 };
 
 /** RGB / HSL / OKLCH channel sliders */
-const ColorSliders: React.FC<{ hex: string; set: (typeof SLIDER_SETS)[number]; onPick: (hex: string, commit: boolean) => void }> = ({ hex, set, onPick }) => {
+const ColorSliders: React.FC<{ hex: string; set: SliderSet; onPick: (hex: string, commit: boolean) => void }> = ({ hex, set, onPick }) => {
   const { t } = useI18n();
   const v = t.valuePicker;
-  const rgb = hexToRgb(hex) as Vec3;
-  const stops = (fn: (k: number) => Vec3, n = 8) => Array.from({ length: n + 1 }, (_, i) => toHex(fn(i / n)));
-  type Channel = { key: string; label: string; min: number; max: number; step: number; value: number; display: string; make: (val: number) => Vec3; stops: string[] };
-  let channels: Channel[];
-  if (set === 'hsl') {
-    const [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
-    const mk = (hh: number, ss: number, ll: number) => hslToRgb(hh, ss, ll) as Vec3;
-    channels = [
-      { key: 'h', label: 'H', min: 0, max: 359, step: 1, value: Math.round(h), display: `${Math.round(h)}°`, make: (x) => mk(x, s, l), stops: stops((k) => mk(k * 360, Math.max(s, 0.5), 0.5)) },
-      { key: 's', label: 'S', min: 0, max: 100, step: 1, value: Math.round(s * 100), display: `${Math.round(s * 100)}%`, make: (x) => mk(h, x / 100, l), stops: stops((k) => mk(h, k, l), 2) },
-      { key: 'l', label: 'L', min: 0, max: 100, step: 1, value: Math.round(l * 100), display: `${Math.round(l * 100)}%`, make: (x) => mk(h, s, x / 100), stops: stops((k) => mk(h, s, k), 4) },
-    ];
-  } else if (set === 'oklch') {
-    const [L, C, H] = rgbToOklch(rgb);
-    channels = [
-      { key: 'l', label: 'L', min: 0, max: 100, step: 0.5, value: Math.round(L * 200) / 2, display: `${Math.round(L * 100)}%`, make: (x) => oklchToRgb([x / 100, C, H]), stops: stops((k) => oklchToRgb([k, C, H])) },
-      { key: 'c', label: 'C', min: 0, max: 37, step: 0.5, value: Math.round(C * 200) / 2, display: C.toFixed(3), make: (x) => oklchToRgb([L, x / 100, H]), stops: stops((k) => oklchToRgb([L, k * 0.37, H])) },
-      { key: 'h', label: 'H', min: 0, max: 359, step: 1, value: Math.round(H), display: `${Math.round(H)}°`, make: (x) => oklchToRgb([L, C, x]), stops: stops((k) => oklchToRgb([L, Math.max(C, 0.08), k * 360]), 12) },
-    ];
-  } else {
-    channels = (['R', 'G', 'B'] as const).map((label, i) => ({
-      key: label.toLowerCase(), label, min: 0, max: 255, step: 1, value: rgb[i], display: String(rgb[i]),
-      make: (x: number) => rgb.map((c, j) => (j === i ? x : c)) as Vec3,
-      stops: [0, 255].map((x) => toHex(rgb.map((c, j) => (j === i ? x : c)) as Vec3)),
-    }));
-  }
+  // While a slider moves, the values are the ones it set: read back from 8-bit colours the others would shake
+  const [held, setHeld] = useState<{ set: string; hex: string; values: Vec3 } | null>(null);
+  // A grey has no hue, black and white no saturation: those sliders stay where they were
+  const kept = useRef({ hue: { hsl: 0, oklch: 0 }, saturation: 0 });
+  const values = held?.set === set && held.hex === hex ? held.values : readChannels(hexToRgb(hex) as Vec3, set, kept.current);
+
+  const slide = (index: number, value: number) => {
+    const next = values.map((c, i) => (i === index ? value : c)) as Vec3;
+    if (set === 'hsl') kept.current = { hue: { ...kept.current.hue, hsl: next[0] }, saturation: next[1] };
+    else if (set === 'oklch') kept.current.hue.oklch = next[2];
+    const out = toHex(CHANNELS_TO_RGB[set](next));
+    setHeld({ set, hex: out, values: next });
+    onPick(out, false);
+  };
+  const commit = () => { setHeld(null); onPick(hex, true); };
+
+  const stops = (index: number, n: number, max: number, from: Vec3 = values) =>
+    Array.from({ length: n + 1 }, (_, k) => toHex(CHANNELS_TO_RGB[set](from.map((c, i) => (i === index ? (k / n) * max : c)) as Vec3)));
+  const [a, b, c] = values;
+  // `scale`: channel value per slider unit
+  type Channel = { key: string; label: string; max: number; step: number; scale: number; display: string; stops: string[] };
+  const channels: Channel[] = set === 'hsl' ? [
+    { key: 'h', label: 'H', max: 359, step: 1, scale: 1, display: `${Math.round(a)}°`, stops: stops(0, 8, 360, [a, Math.max(b, 0.5), 0.5]) },
+    { key: 's', label: 'S', max: 100, step: 1, scale: 0.01, display: `${Math.round(b * 100)}%`, stops: stops(1, 2, 1) },
+    { key: 'l', label: 'L', max: 100, step: 1, scale: 0.01, display: `${Math.round(c * 100)}%`, stops: stops(2, 4, 1) },
+  ] : set === 'oklch' ? [
+    { key: 'l', label: 'L', max: 100, step: 0.5, scale: 0.01, display: `${Math.round(a * 100)}%`, stops: stops(0, 8, 1) },
+    { key: 'c', label: 'C', max: 37, step: 0.5, scale: 0.01, display: b.toFixed(3), stops: stops(1, 8, 0.37) },
+    { key: 'h', label: 'H', max: 359, step: 1, scale: 1, display: `${Math.round(c)}°`, stops: stops(2, 12, 360, [a, Math.max(b, 0.08), c]) },
+  ] : (['R', 'G', 'B'] as const).map((label, i) => (
+    { key: label.toLowerCase(), label, max: 255, step: 1, scale: 1, display: String(values[i]), stops: stops(i, 1, 255) }
+  ));
   return (
     <section className="flex flex-col gap-1.5 rounded-lg border border-neutral-800 p-2" aria-label={v.slidersTitle}>
       <div className="flex items-center justify-between gap-2">
@@ -354,10 +368,10 @@ const ColorSliders: React.FC<{ hex: string; set: (typeof SLIDER_SETS)[number]; o
           ))}
         </div>
       </div>
-      {channels.map((ch) => (
-        <GradientSlider key={`${set}-${ch.key}`} testId={`${set}-${ch.key}`} label={ch.label} min={ch.min} max={ch.max} step={ch.step}
-          value={ch.value} display={ch.display} stops={ch.stops}
-          onChange={(val) => onPick(toHex(ch.make(val)), false)} onCommit={() => onPick(hex, true)} />
+      {channels.map((ch, i) => (
+        <GradientSlider key={`${set}-${ch.key}`} testId={`${set}-${ch.key}`} label={ch.label} min={0} max={ch.max} step={ch.step}
+          value={Math.round(values[i] / ch.scale / ch.step) * ch.step} display={ch.display} stops={ch.stops}
+          onChange={(val) => slide(i, val * ch.scale)} onCommit={commit} />
       ))}
     </section>
   );

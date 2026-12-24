@@ -3,7 +3,7 @@ import type { StorageLike } from '../components/workspace/subToolStore';
 import { normalizeHexColor, type PaletteSwatch } from '../utils/colorPaletteIO.ts';
 
 export const COLOR_HISTORY_STORAGE_KEY = 'atelier_color_history_v1';
-export const COLOR_HISTORY_MAX = 32;
+export const COLOR_HISTORY_MAX = 96;
 
 export const DEFAULT_RECENT_COLORS = [
   '#000000', '#FFFFFF', '#EF4444', '#F97316', '#FBBF24', '#10B981',
@@ -21,6 +21,15 @@ export interface ColorHistoryState {
   pinnedSets: PinnedColorSet[];
   activeSetId: string;
 }
+
+type PaletteState = Pick<ColorHistoryState, 'pinnedSets' | 'activeSetId'>;
+
+/** One change to the painter's palettes, colour history or the room's shared swatches, as undo keeps it */
+export type SwatchChange =
+  | { kind: 'palettes'; before: PaletteState; after: PaletteState }
+  /** The history was cleared: the colours that were in it */
+  | { kind: 'history'; colors: readonly string[] }
+  | { kind: 'room'; hex: string; name?: string; added: boolean };
 
 function getDefaultStorage(): StorageLike | undefined {
   try {
@@ -141,6 +150,24 @@ export function createColorHistoryStore(storage: StorageLike | undefined = getDe
     },
     clearHistory(): void {
       if (state.history.length > 0) commit({ ...state, history: [] });
+    },
+    /** Puts cleared colours back, behind those used since */
+    restoreHistory(colors: readonly string[]): void {
+      const history = [...new Set([...state.history, ...colors])].slice(0, COLOR_HISTORY_MAX);
+      if (history.length !== state.history.length) commit({ ...state, history });
+    },
+    /** Makes the change that led `from` to `to`; palettes it did not touch stay as they are now */
+    applyPaletteChange(from: PaletteState, to: PaletteState): void {
+      const pinnedSets = state.pinnedSets.filter((set) => to.pinnedSets.some(({ id }) => id === set.id) || !from.pinnedSets.some(({ id }) => id === set.id));
+      to.pinnedSets.forEach((set, index) => {
+        if (from.pinnedSets.includes(set)) return;
+        const at = pinnedSets.findIndex(({ id }) => id === set.id);
+        if (at >= 0) pinnedSets[at] = set;
+        else pinnedSets.splice(Math.min(index, pinnedSets.length), 0, set);
+      });
+      if (!pinnedSets.length) pinnedSets.push(defaultSet());
+      const shown = [to.activeSetId, state.activeSetId].find((id) => pinnedSets.some((set) => set.id === id));
+      commit({ ...state, pinnedSets, activeSetId: shown ?? pinnedSets[0].id });
     },
     setActiveSet,
     createPinnedSet(name: string, colors: ReadonlyArray<PaletteSwatch | string> = []): PinnedColorSet {

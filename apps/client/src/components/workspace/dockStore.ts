@@ -7,7 +7,7 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
 export type ToolDockPanelId = 'filters' | 'align' | 'onion';
-export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'layerProps' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | 'reference3d' | 'materials' | 'shots' | ToolDockPanelId;
+export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'layerProps' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | 'swatches' | 'colorHistory' | 'reference3d' | 'materials' | 'shots' | ToolDockPanelId;
 export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align' || id === 'onion';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
@@ -88,13 +88,13 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
-export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layerProps', 'layers', 'members', 'oplog', 'quickKeys', 'valuePicker', 'reference3d', 'materials', 'shots'];
+export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layerProps', 'layers', 'members', 'oplog', 'quickKeys', 'swatches', 'colorHistory', 'valuePicker', 'reference3d', 'materials', 'shots'];
 const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion'];
 /**
  * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
- * wheel with swatches and history; right dock = navigator + info tabs on top, layers below
+ * wheel, then swatches with colour history as a tab; right dock = navigator + info tabs on top, layers below
  */
-const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'navigator', 'info', 'layers', 'layerProps'];
+const DEFAULT_ORDER: PanelId[] = ['brushToolset', 'toolProps', 'color', 'swatches', 'colorHistory', 'navigator', 'info', 'layers', 'layerProps'];
 const defaultOrder = (): PanelId[] => [...DEFAULT_ORDER, ...LAYOUT_PANEL_IDS.filter((id) => !DEFAULT_ORDER.includes(id))];
 
 /**
@@ -144,6 +144,10 @@ export const getSideDockTotalWidth = (layout: DockLayoutState, side: 'left' | 'r
 const defaultSlidersDock = (railSide: DockLayoutState['railSide']): SlidersDock =>
   ({ edge: railSide, slot: 'outer' });
 
+const SWATCHES_WEIGHT = 0.8;
+/** The colour panel keeps room for the wheel and its shape switch */
+const COLOR_MIN_WEIGHT = 1.22;
+
 const defaultLayout = (): DockLayoutState => ({
   version: LAYOUT_VERSION,
   panels: {
@@ -151,6 +155,9 @@ const defaultLayout = (): DockLayoutState => ({
     // 資訊: memory, drawing time, canvas size and cursor X / Y, a tab beside the navigator
     info: { visible: true, place: 'right', collapsed: false, weight: 0.85, float: { x: -300, y: 120, w: 280, h: 240 }, group: 'navigator' },
     color: { visible: true, place: 'left', collapsed: false, weight: 1.28, float: { x: 120, y: 120, w: 280, h: 430 }, group: 'color' },
+    // 常用色票組, with 顏色歷史 as a tab: right under the colour wheel
+    swatches: { visible: true, place: 'left', collapsed: false, weight: SWATCHES_WEIGHT, float: { x: 408, y: 120, w: 280, h: 320 }, group: 'swatches' },
+    colorHistory: { visible: true, place: 'left', collapsed: false, weight: SWATCHES_WEIGHT, float: { x: 408, y: 120, w: 280, h: 320 }, group: 'swatches' },
     subView: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 100, y: 120, w: 300, h: 360 }, group: 'subView' },
     // New View: opens floating near the top right, off until opened from 視窗
     mirrorView: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 112, w: 320, h: 300 }, group: 'mirrorView' },
@@ -257,6 +264,34 @@ function placeLayerPropsByLayers(panels: Record<PanelId, PanelLayout>, order: Pa
   order.splice(order.indexOf('layers') + 1, 0, 'layerProps');
 }
 
+/**
+ * A layout from when the swatches and the colour history were part of the colour panel: they open right
+ * under it (beside it when it floats), so they are still where the painter looks for them.
+ */
+function placeSwatchesByColor(panels: Record<PanelId, PanelLayout>, order: PanelId[]): void {
+  const { color } = panels;
+  // Three panels above one another leave no height for a fourth: there they become tabs of the colour panel
+  const column = order.filter((id) => panels[id].visible && panels[id].place === color.place && panelColOf(panels[id]) === panelColOf(color)
+    && id !== 'swatches' && id !== 'colorHistory');
+  const asTabs = color.place !== 'float' && new Set(column.map((id) => panels[id].group)).size >= 3;
+  // A colour panel pulled tall to show its swatches shares that height with them
+  const weight = Math.max(SWATCHES_WEIGHT, color.weight * 0.38);
+  if (!asTabs && color.weight - weight >= COLOR_MIN_WEIGHT) panels.color = { ...color, weight: color.weight - weight };
+  const { x, y, w } = color.float;
+  for (const id of ['swatches', 'colorHistory'] as const) {
+    const { col: _col, ...base } = panels[id];
+    panels[id] = {
+      ...base, visible: color.visible, place: color.place, collapsed: color.collapsed, group: asTabs ? color.group : 'swatches', weight,
+      float: { ...base.float, x: x < 0 ? x - w - 8 : x + w + 8, y },
+      ...(color.col ? { col: color.col } : {}),
+    };
+    const at = order.indexOf(id);
+    if (at >= 0) order.splice(at, 1);
+  }
+  const beside = order.reduce((last, id, i) => (panels[id].place === color.place && panels[id].group === color.group ? i : last), order.indexOf('color'));
+  order.splice(beside + 1, 0, 'swatches', 'colorHistory');
+}
+
 /** True when a stored layout still has the pre-v7 default places (navigator left; colour, tool settings, layers right) */
 export function isPreV7DefaultArrangement(panels: Partial<Record<PanelId, PanelLayout>>): boolean {
   const at = (id: PanelId, place: PanelPlace) => (panels[id]?.place ?? place) === place;
@@ -298,11 +333,12 @@ export const loadDockLayout = (storage?: Pick<Storage, 'getItem'>): DockLayoutSt
       order.splice(Math.max(0, order.indexOf('toolProps')), 0, 'brushToolset');
     }
     if (!parsed.panels.layerProps) placeLayerPropsByLayers(mergedPanels, order);
+    if (!parsed.panels.swatches) placeSwatchesByColor(mergedPanels, order);
     // Ensure color wheel panel preserves enough vertical space for HLS/HSV toggle + transparent swatch
     if (mergedPanels.color) {
       mergedPanels.color = {
         ...mergedPanels.color,
-        weight: Math.max(1.22, mergedPanels.color.weight || 1.28),
+        weight: Math.max(COLOR_MIN_WEIGHT, mergedPanels.color.weight || 1.28),
         float: {
           ...mergedPanels.color.float,
           h: Math.max(Math.round(410 * scale), mergedPanels.color.float?.h || 430),
@@ -977,6 +1013,8 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   oplog: '操作日誌',
   quickKeys: '快捷鍵面板',
   valuePicker: '固定灰度取色板',
+  swatches: '常用色票組',
+  colorHistory: '顏色歷史',
   reference3d: '3D 參考',
   materials: '素材庫',
   shots: '鏡頭列',
@@ -1019,6 +1057,9 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       set('onion', { place: 'right', weight: 1.3 });
       // 多鏡頭專案: the shot strip opens on the left, under the tool settings
       set('shots', { visible: true, place: 'left', weight: 1 });
+      // The left dock is full: the swatches and the colour history are tabs of the colour panel
+      set('swatches', { group: 'color' });
+      set('colorHistory', { group: 'color' });
       base.order = [...base.order.filter((p) => p !== 'history' && p !== 'onion' && p !== 'shots')];
       base.order.splice(base.order.indexOf('info') + 1, 0, 'history', 'onion');
       base.order.splice(base.order.indexOf('toolProps') + 1, 0, 'shots');
@@ -1085,6 +1126,7 @@ export function sanitizeDockLayout(raw: unknown): DockLayoutState | null {
   }
   order.push(...LAYOUT_PANEL_IDS.filter((id) => !order.includes(id)));
   if (!isRecord(ownValue(rawPanels, 'layerProps'))) placeLayerPropsByLayers(panels, order);
+  if (!isRecord(ownValue(rawPanels, 'swatches'))) placeSwatchesByColor(panels, order);
   const dockSize = isRecord(raw.dockSize) ? raw.dockSize : {};
   const activeTab = Object.fromEntries(Object.entries(isRecord(raw.activeTab) ? raw.activeTab : {})
     .filter(([group, id]) => !UNSAFE_KEYS.has(group) && group.length <= 64 && typeof id === 'string' && LAYOUT_PANEL_IDS.includes(id as PanelId))) as Record<string, PanelId>;

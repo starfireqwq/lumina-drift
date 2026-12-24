@@ -232,6 +232,10 @@ import { GridSlotsPopover } from './GridSlotsPopover';
 import { OverlayPresence } from './OverlayPresence';
 import { CanvasStickersOverlay } from './CanvasStickersOverlay';
 import { ColorWheelStudio } from './ColorWheelStudio';
+import { ColorHistoryPanel } from './color/ColorHistoryPanel';
+import { SwatchesPanel } from './color/SwatchesPanel';
+import { useColorKeys } from './color/activeColorSlot';
+import { useSwatchHistory } from './workspace/useSwatchHistory';
 import { NavigatorPanel } from './NavigatorPanel';
 import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
 import { HistoryPanel } from './HistoryPanel';
@@ -2263,6 +2267,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   }, []);
 
+  const { recordSwatchChange, applySwatchChange } = useSwatchHistory(
+    (op) => { scopedUndoRef.current.push(op); updateUndoRedoState(); },
+    () => userRef.current?.id || user?.id || 'guest',
+  );
   const updateUndoRedoState = () => {
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
@@ -4139,6 +4147,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setBrushProps(next);
     brushRendererRef.current?.setProperties(next);
   };
+  useColorKeys({ brushProps, onUpdateBrushProps: handleBrushPropsChange });
 
   // 筆刷隨機變化: nudge the current brush and colour; every press starts from the same base, revert goes back
   const brushVariationSessionRef = useRef<BrushVariationSession | null>(null);
@@ -6265,7 +6274,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
       if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
-      if (candidate?.savedSelections) return true;
+      if (candidate?.savedSelections || candidate?.swatches) return true;
       if (candidate?.paperBefore !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D' || candidate?.opType === 'RULER')) return true;
       if (
@@ -6297,6 +6306,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       if (op.layoutBefore) return applyLayerLayout(layoutDeps, op.layoutBefore);
       if (op.savedSelections) return void (canvas && await savedSelections.replace(canvas.id, op.savedSelections.before));
+      if (op.swatches) return applySwatchChange(op.swatches, 'undo');
       if (op.paperBefore !== undefined) return void await onUpdateCanvasBgColor?.(op.paperBefore);
       if (op.paint3d) return swap3DPaint(op);
       if (op.canvasSize) return swapCanvasSize(op);
@@ -6431,7 +6441,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
       if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
-      if (candidate?.savedSelections) return true;
+      if (candidate?.savedSelections || candidate?.swatches) return true;
       if (candidate?.paperAfter !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D' || candidate?.opType === 'RULER')) return true;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
@@ -6463,6 +6473,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       if (op.layoutAfter) return applyLayerLayout(layoutDeps, op.layoutAfter);
       if (op.savedSelections) return void (canvas && await savedSelections.replace(canvas.id, op.savedSelections.after));
+      if (op.swatches) return applySwatchChange(op.swatches, 'redo');
       if (op.paperAfter !== undefined) return void await onUpdateCanvasBgColor?.(op.paperAfter);
       if (op.paint3d) return swap3DPaint(op);
       if (op.canvasSize) return swapCanvasSize(op);
@@ -10638,9 +10649,28 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       render: () => (
         <div className="p-2">
           <ColorWheelStudio isOpen onClose={() => {}} brushProps={brushProps} onUpdateBrushProps={handleBrushPropsChange}
-            onActivateCanvasEyedropper={() => handleSelectTool('eyedropper')} canvasOwnerId={canvas.ownerId} embedded />
+            onActivateCanvasEyedropper={() => handleSelectTool('eyedropper')} embedded />
+          {/* A sheet shows one panel at a time: there the history and the swatches stay with the wheel */}
+          {!showDesktopDocks && (
+            <div className="mt-2 flex flex-col gap-2">
+              <ColorHistoryPanel brushProps={brushProps} onUpdateBrushProps={handleBrushPropsChange} onChange={recordSwatchChange} inline />
+              <SwatchesPanel brushProps={brushProps} onUpdateBrushProps={handleBrushPropsChange} onChange={recordSwatchChange} canvasOwnerId={canvas.ownerId} inline />
+            </div>
+          )}
         </div>
       ),
+    },
+    {
+      id: 'swatches',
+      title: getPanelDisplayTitle('swatches', t),
+      icon: renderPanelIcon('swatches'),
+      render: () => <SwatchesPanel brushProps={brushProps} onUpdateBrushProps={handleBrushPropsChange} onChange={recordSwatchChange} canvasOwnerId={canvas.ownerId} />,
+    },
+    {
+      id: 'colorHistory',
+      title: getPanelDisplayTitle('colorHistory', t),
+      icon: renderPanelIcon('colorHistory'),
+      render: () => <ColorHistoryPanel brushProps={brushProps} onUpdateBrushProps={handleBrushPropsChange} onChange={recordSwatchChange} />,
     },
     {
       id: 'subView',
@@ -10997,11 +11027,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       icon: renderPanelIcon('valuePicker'),
       render: () => (
         <ValuePickerPanel
-          color={brushProps.color || '#3B82F6'}
-          onPick={(hex, commit) => {
-            handleBrushPropsChange({ color: hex, isEraser: false });
-            if (commit) recordUsedColor(hex);
-          }}
+          brushProps={brushProps}
+          onUpdateBrushProps={handleBrushPropsChange}
           onEyedropper={() => handleSelectTool('eyedropper')}
         />
       ),
@@ -13080,7 +13107,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         brushProps={brushProps}
         onUpdateBrushProps={handleBrushPropsChange}
         onActivateCanvasEyedropper={() => handleSelectTool('eyedropper')}
-        canvasOwnerId={canvas.ownerId}
       />
 
       {isRulerModalOpen && (
