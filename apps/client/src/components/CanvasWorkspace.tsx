@@ -3130,10 +3130,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (deltaRad) viewportRef.current?.rotateAt(event.clientX, event.clientY, deltaRad);
         return;
       }
-      const { deltaMode, deltaY, clientX, clientY } = event;
+      const { deltaMode, deltaY, clientX, clientY, ctrlKey } = event;
       if (!deltaY || !viewportRef.current) return;
       const reduceMotion = resolveEffectiveMotion(getMotionMode(), getSystemPrefersReducedMotion()) === 'off';
-      wheelZoom.zoomBy(clientX, clientY, wheelZoomFactor(deltaY, deltaMode), reduceMotion);
+      wheelZoom.zoomBy(clientX, clientY, wheelZoomFactor(deltaY, deltaMode, ctrlKey), reduceMotion);
     };
     container.addEventListener('wheel', handleWheel, { passive: false });
 

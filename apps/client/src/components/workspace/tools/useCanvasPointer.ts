@@ -445,6 +445,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         const pts = Array.from(activePointersRef.current.values());
         const initDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         touchInitialDistRef.current = initDist;
+        viewportRef.current?.beginPinch();
         touchLastMidRef.current = {
           x: (pts[0].x + pts[1].x) / 2,
           y: (pts[0].y + pts[1].y) / 2,
@@ -887,7 +888,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           if (touchInitialDistRef.current && touchInitialDistRef.current > 10) {
             const zoomDelta = currentDist / touchInitialDistRef.current;
             const anchor = touchLastMidRef.current ?? currentMid;
-            viewportRef.current.zoomAt(anchor.x, anchor.y, zoomDelta);
+            viewportRef.current.pinchAt(anchor.x, anchor.y, zoomDelta);
             touchInitialDistRef.current = currentDist;
           }
 

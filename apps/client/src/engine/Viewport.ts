@@ -33,6 +33,9 @@ export class CanvasViewport {
     mirrorY: false,
   };
 
+  /** Two-finger zoom in progress: the zoom it began at, and where the fingers are before snapping to 100 % */
+  private pinch: { startZoom: number; rawZoom: number } | null = null;
+
   private onChangeCallback?: (state: ViewportState) => void;
 
   constructor(canvasWidth: number, canvasHeight: number) {
@@ -59,7 +62,7 @@ export class CanvasViewport {
 
   public setState(next: Partial<ViewportState>) {
     if (next.zoom !== undefined && Number.isFinite(next.zoom)) {
-      this.state.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next.zoom));
+      this.state.zoom = Math.max(this.minZoom(), Math.min(MAX_ZOOM, next.zoom));
     }
     if (next.panX !== undefined && Number.isFinite(next.panX)) this.state.panX = next.panX;
     if (next.panY !== undefined && Number.isFinite(next.panY)) this.state.panY = next.panY;
@@ -127,6 +130,12 @@ export class CanvasViewport {
     return Math.min(scaleX, scaleY, 1.5 / this.displayScale);
   }
 
+  /** Smallest zoom: 5 %, or the whole canvas in view when that is smaller (a huge canvas on a phone) */
+  private minZoom() {
+    const rect = this.domElement?.getBoundingClientRect();
+    return rect && rect.width > 0 && rect.height > 0 ? Math.min(MIN_ZOOM, this.fitZoom(rect.width, rect.height)) : MIN_ZOOM;
+  }
+
   /** Where the canvas centre goes when the view is centred */
   private centeredPanX(viewWidth: number, zoom: number) {
     const shift = this.facing === 'left' ? 1 : this.facing === 'right' ? -1 : 0;
@@ -179,13 +188,30 @@ export class CanvasViewport {
    */
   public zoomAt(clientX: number, clientY: number, factor: number) {
     const oldZoom = this.state.zoom;
-    const minZoom = Math.min(MIN_ZOOM, oldZoom);
+    const minZoom = Math.min(this.minZoom(), oldZoom);
     const targetZoom = Math.max(minZoom, Math.min(MAX_ZOOM, oldZoom * factor));
     this.applyZoomAt(clientX, clientY, this.snapWheelTarget(oldZoom, targetZoom));
   }
 
+  public beginPinch() {
+    this.pinch = { startZoom: this.state.zoom, rawZoom: this.state.zoom };
+  }
+
+  /**
+   * One move of a two-finger zoom. Snapping to 100 % compares where the fingers are with where the
+   * pinch began: judged move by move, every small step away from 100 % was pulled straight back and
+   * a slow pinch never got past it.
+   */
+  public pinchAt(clientX: number, clientY: number, factor: number) {
+    if (!this.pinch) this.beginPinch();
+    const pinch = this.pinch!;
+    const minZoom = Math.min(this.minZoom(), this.state.zoom);
+    pinch.rawZoom = Math.max(minZoom, Math.min(MAX_ZOOM, pinch.rawZoom * factor));
+    this.applyZoomAt(clientX, clientY, this.snapWheelTarget(pinch.startZoom, pinch.rawZoom));
+  }
+
   public zoomToAt(clientX: number, clientY: number, zoom: number) {
-    const minZoom = Math.min(MIN_ZOOM, this.state.zoom);
+    const minZoom = Math.min(this.minZoom(), this.state.zoom);
     this.applyZoomAt(clientX, clientY, Math.max(minZoom, Math.min(MAX_ZOOM, zoom)));
   }
 
