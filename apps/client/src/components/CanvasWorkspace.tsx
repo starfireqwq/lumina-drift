@@ -4665,6 +4665,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     filterSourceRef.current = null;
     filterResultRef.current = [];
     filterSplitViewRef.current?.detach();
+    if (layerManagerRef.current) layerManagerRef.current.comparedTexture = null;
     const preview = filterPreviewRef.current;
     if (!preview) return;
     filterPreviewRef.current = null;
@@ -4706,6 +4707,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const preview = filterPreviewRef.current;
     const split = filterSplit.get();
     const view = (filterSplitViewRef.current ??= new FilterSplitView());
+    if (lm) lm.comparedTexture = null;
     if (!lm || lm.isContextLost() || !preview || (preview.kind === 'layers' && preview.entries.length > 1) || !split.enabled) {
       if (view.attached) {
         view.detach();
@@ -4723,6 +4725,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // Asked for as `rt`: taking renderTexture counts as a change, and the next preview would read it all again
       const { item } = preview.entries[0];
       before = item.rt ?? item.renderTexture;
+      lm.comparedTexture = before;
     } else if (preview.beforePixels) {
       const { width: w, height: h } = preview.texture;
       if (!preview.before || preview.before.destroyed || preview.before.width !== w || preview.before.height !== h) {

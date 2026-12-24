@@ -381,6 +381,8 @@ export class LayerManager {
   public readonly allowFullCanvasTextures: boolean;
   private readonly maxScopePixels: number;
   private mips: MipmapView;
+  /** A layer's own texture while it is shown beside its filter preview (before | after split) */
+  comparedTexture: RenderTexture | null = null;
   private reader: RegionReader | null = null;
   private onFlushReads?: () => void;
   private pendingReadCount = 0;
@@ -1565,6 +1567,11 @@ export class LayerManager {
       if (item.rt && item.sprite.parent === item.display && item.sprite.visible && item.display.visible) {
         const source = item.sprite.texture.source;
         targets.push({ source, levels: fullMipLevels(source.pixelWidth, source.pixelHeight), slotPitch: 0 });
+        // The untouched side of a filter's before | after split, else it looks rougher than the filtered one
+        const own = item.rt.source;
+        if (item.rt === this.comparedTexture && own !== source) {
+          targets.push({ source: own, levels: fullMipLevels(own.pixelWidth, own.pixelHeight), slotPitch: 0 });
+        }
       }
     }
     for (const rt of this.atlas.pageTextures(pages)) {
