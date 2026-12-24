@@ -444,7 +444,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       desc: t.export.kraDesc,
       icon: <Layers className="w-5 h-5 text-fuchsia-400" />,
       ext: '.kra',
-      badge: 'Krita',
+      badge: 'KRA',
     },
     {
       id: 'svg',

@@ -1069,7 +1069,7 @@ ipcMain.handle('atelier:autosave-write-shot-folder', async (event, payload: Shot
 const projectSaveFilters: Record<ProjectSaveFormat, Electron.FileFilter> = {
   lumina: { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
   luminaproj: { name: 'Lumina Drift Animation Project (.luminaproj)', extensions: ['luminaproj'] },
-  psd: { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
+  psd: { name: 'PSD (.psd)', extensions: ['psd'] },
   ora: { name: 'OpenRaster (.ora)', extensions: ['ora'] },
 };
 
@@ -1396,8 +1396,8 @@ ipcMain.handle(
         { name: 'Lumina Drift Project (.lumina)', extensions: ['lumina'] },
         projectSaveFilters.luminaproj,
         { name: 'Lumina Drift 動畫專案資料夾 (project.json)', extensions: ['json'] },
-        { name: 'Adobe Photoshop (.psd)', extensions: ['psd'] },
-        { name: 'Krita Document (.kra)', extensions: ['kra'] },
+        { name: 'PSD (.psd)', extensions: ['psd'] },
+        { name: 'KRA (.kra)', extensions: ['kra'] },
         projectSaveFilters.ora,
         { name: '.clip 專案（非官方相容） (.clip)', extensions: ['clip'] },
         { name: 'Scalable Vector Graphics (.svg)', extensions: ['svg'] },
