@@ -1,6 +1,6 @@
-import { MIN_BRUSH_SPACING, type AtelierBrushPreset } from '@atelier/shared';
+import { DEFAULT_COMMUNITY_PRESETS, MIN_BRUSH_SPACING, type AtelierBrushPreset } from '@atelier/shared';
 import type { BrushProperties } from '../engine/BrushRenderer';
-import { BRUSH_TOOL_DEFAULTS, type BrushToolId } from '../engine/brushToolSettings';
+import { BRUSH_TOOL_DEFAULTS, giveStartBrush, type BrushToolId } from '../engine/brushToolSettings';
 
 type BrushPresetBase = Pick<AtelierBrushPreset, 'id' | 'name' | 'createdAt'> & Partial<AtelierBrushPreset>;
 
@@ -30,6 +30,14 @@ export function brushPresetFromProps(props: BrushProperties, base: BrushPresetBa
 /** The brush tool a library brush belongs to */
 export function brushToolForPreset(preset: AtelierBrushPreset): BrushToolId {
   return preset.properties.isEraser ? 'eraser' : preset.properties.brushType === 'pencil' ? 'pencil' : 'brush';
+}
+
+/** The brush a new painter starts with: 俐落勾線筆 */
+export const START_BRUSH_ID = 'preset_csp_gpen';
+
+export function offerStartBrush() {
+  const preset = DEFAULT_COMMUNITY_PRESETS.find((item) => item.id === START_BRUSH_ID);
+  if (preset) giveStartBrush(preset.id, () => brushPropsFromPreset(preset, { color: '#000000', secondaryColor: '#FFFFFF' }));
 }
 
 /**

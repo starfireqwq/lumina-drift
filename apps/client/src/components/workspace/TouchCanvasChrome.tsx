@@ -456,6 +456,8 @@ export interface TouchToolIslandProps {
   onSelectCategory?: (categoryId: ToolCategoryId) => void;
   /** The brush button, pressed while a brush is already in hand */
   onPickBrush?: (anchor: HTMLElement) => void;
+  /** The library brush in hand, shown in place of the plain tool name */
+  brushName?: string;
   onSelectSubTool?: (subToolId: SubToolId) => void;
   color: string;
   activeSheet: MobilePanelDef['id'] | null;
@@ -489,6 +491,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   activeSubToolId,
   onSelectCategory,
   onPickBrush,
+  brushName,
   onSelectSubTool,
   color,
   activeSheet,
@@ -506,6 +509,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   const currentSubTool = (activeSubToolId ? findSubTool(activeSubToolId) : undefined) ?? findSubToolForTool(currentTool);
   const categoryId = activeCategoryId ?? currentSubTool?.categoryId;
   const category = categoryId ? findCategory(categoryId) : undefined;
+  const currentName = currentSubTool && ((categoryId === 'paint' && brushName) || getLocalizedSubTool(currentSubTool.id, t).label);
   const showSubTools = Boolean(category && category.subTools.length > 1 && (
     subToolDisclosure?.categoryId === category.id ? subToolDisclosure.expanded : category.id !== 'paint'
   ));
@@ -576,6 +580,13 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
           >
             <span className="h-5 w-5 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
           </button>
+          {currentSubTool && (
+            <button type="button" data-testid="dock-current-tool" onClick={toggleCollapsed} aria-label={`${currentName} · ${t.touchUi.expandToolIsland}`}
+              className="atelier-icon-btn h-8 gap-1.5 !rounded-full bg-indigo-500/30 px-2.5 text-xs text-white ring-1 ring-indigo-400/80">
+              <currentSubTool.icon className="h-4 w-4 shrink-0" />
+              <span className="max-w-32 truncate">{currentName}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleCollapsed}
@@ -665,7 +676,8 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
           const activeSubTool = active && currentSubTool?.categoryId === id ? currentSubTool : undefined;
           const Icon = activeSubTool?.icon ?? icon;
           const categoryLabel = getLocalizedCategoryLabel(id, t);
-          const subToolLabel = hasSubTools && activeSubTool ? getLocalizedSubTool(activeSubTool.id, t).label : undefined;
+          const subToolLabel = hasSubTools && activeSubTool
+            ? (id === 'paint' && brushName) || getLocalizedSubTool(activeSubTool.id, t).label : undefined;
           const label = subToolLabel ? `${categoryLabel} · ${subToolLabel}` : categoryLabel;
           return (
             <button key={id} type="button" data-touch-category={id}

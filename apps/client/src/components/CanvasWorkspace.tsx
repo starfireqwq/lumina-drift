@@ -259,7 +259,7 @@ import {
   usePhoneLayout, useTouchTabletLayout, type SlidersDock, type SlidersSlot,
 } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
-import { brushPresetFromProps, brushPropsFromPreset, brushToolForPreset } from '../utils/brushPresetSnapshot';
+import { brushPresetFromProps, brushPropsFromPreset, brushToolForPreset, offerStartBrush } from '../utils/brushPresetSnapshot';
 import { ColorDropOverlay, SimpleModePill, TouchSelectionBar, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
 import { QuickCapsuleBar } from './workspace/QuickCapsuleBar';
 import { PocketChrome } from './workspace/PocketChrome';
@@ -1898,7 +1898,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   }, [canvasResizedEvent, canvas?.id, canvas?.width, canvas?.height]);
   // The library brush each brush tool last used is remembered across restarts
-  const [selectedBrushId, setSelectedBrushId] = useState<string | null>(() => loadSelectedBrushPreset('brush'));
+  const [selectedBrushId, setSelectedBrushId] = useState<string | null>(() => {
+    offerStartBrush();
+    return loadSelectedBrushPreset('brush');
+  });
+  const libraryBrushes = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary).brushes;
   const [isColorStudioOpen, setIsColorStudioOpen] = useState<boolean>(false);
 
   // Shape / gradient / vector-pen preview graphic (above the layers)
@@ -4445,6 +4449,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const resetBrushTool = () => {
     if (!isBrushTool(currentTool)) return;
     if (selectedBrushId) clearBrushPresetAdjustments(selectedBrushId);
+    const picked = getBrushLibrary().brushes.find((brush) => brush.id === selectedBrushId);
+    if (picked && brushToolForPreset(picked) === currentTool) {
+      // A library brush goes back to its own values and stays the chosen one
+      applyBrushProps(brushPropsFromPreset(picked, { color: brushProps.color, secondaryColor: brushProps.secondaryColor }));
+      return;
+    }
     setSelectedBrushId(null);
     applyBrushProps({ ...brushProps, ...BRUSH_TOOL_DEFAULTS[currentTool], color: brushProps.color } as BrushProperties);
   };
@@ -11182,9 +11192,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       onSelectPluginTool={(tool, key) => { setMobileSheet(null); selectPluginTool(tool, key); }} />,
   } : panelDefs.find((p) => p.id === mobileSheet) ?? null;
 
+  const brushInHand = selectedBrushId && isBrushTool(currentTool) ? libraryBrushes.find((brush) => brush.id === selectedBrushId) : undefined;
+  const activeBrushName = brushInHand && brushDisplayName(brushInHand, t);
   const renderToolOptions = (inPanel = false) => (
       <ToolOptionsBar
         currentTool={currentTool}
+        brushName={activeBrushName}
         markedReferenceCount={fill.referenceLayerIds.filter((id) => layers.some((l) => l.id === id)).length}
         textVertical={textEdit?.meta.vertical ?? defaultTextVertical}
         textFontFamily={textEdit?.meta.fontFamily ?? defaultTextFontFamily}
@@ -12295,6 +12308,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     barsShown={landscapeBars}
                     onToggleBars={shortLandscape ? () => setLandscapeBars(!landscapeBars) : undefined}
                     onPickBrush={toggleBrushPicker}
+                    brushName={activeBrushName}
                     isTablet={isTouchTablet}
                     currentTool={currentTool}
                     color={brushProps.color}

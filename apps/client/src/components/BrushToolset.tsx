@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpDown, Clock, Download, FolderPlus, MoreHorizontal, Plus, Search, Shield, Star, Upload, X } from 'lucide-react';
 import { BrushPackageManager, type AtelierBrushPreset } from '@atelier/shared';
@@ -178,7 +178,13 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const isLight = resolveTheme(themeId, customTheme).base === 'light';
   const labels = t.brushPreset;
   const library = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
-  const [group, setGroup] = useState(activeGroup);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Opening the list shows the brush in hand: a remembered group without it gives way to all brushes
+  const [group, setGroup] = useState(() => {
+    const picked = library.brushes.find((brush) => brush.id === selectedId);
+    if (picked && activeGroup && activeGroup !== RECENT_TAB && brushGroup(picked) !== activeGroup) activeGroup = null;
+    return activeGroup;
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const usage = useSyncExternalStore(subscribeBrushUsage, getBrushUsage);
   const brushExp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
@@ -227,6 +233,21 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
   const displayed = showingRecent
     ? filtered
     : [...filtered].sort((a, b) => Number(favoriteSet.has(b.id)) - Number(favoriteSet.has(a.id)));
+
+  useEffect(() => {
+    const picked = getBrushLibrary().brushes.find((brush) => brush.id === selectedId);
+    if (picked && activeGroup && activeGroup !== RECENT_TAB && brushGroup(picked) !== activeGroup) selectGroup(null);
+  }, [selectedId]);
+  // The brush in hand stays in sight, also when it was picked elsewhere (shortcut, palette, another tool)
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[data-brush-selected]');
+    if (!list || !row) return;
+    const above = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (above < 0 || above + row.offsetHeight > list.clientHeight) {
+      list.scrollTop += above - (list.clientHeight - row.offsetHeight) / 2;
+    }
+  }, [selectedId, group]);
 
   useEffect(() => {
     if (edit) editInput.current?.focus();
@@ -540,14 +561,15 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           </button>
         ))}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {!displayed.length && (
           <p className="px-3 py-4 text-neutral-400">
             {normalizedQuery ? labels.searchEmpty : labels.emptyGroup}
           </p>
         )}
         {displayed.map((brush) => (
-          <div key={brush.id} className={`group flex min-w-0 items-center border-b border-neutral-700/60 ${selectedId === brush.id ? 'bg-indigo-600/30' : 'hover:bg-neutral-800/70'}`}
+          <div key={brush.id} data-brush-selected={selectedId === brush.id || undefined}
+            className={`group flex min-w-0 items-center border-b border-neutral-700/60 ${selectedId === brush.id ? 'bg-indigo-600/50 font-semibold shadow-[inset_3px_0_0_#818cf8]' : 'hover:bg-neutral-800/70'}`}
             onContextMenu={(e) => {
               e.preventDefault();
               setMenu({ kind: 'brush', brush, x: e.clientX, y: e.clientY, anchor: e.currentTarget.querySelector('button')! });

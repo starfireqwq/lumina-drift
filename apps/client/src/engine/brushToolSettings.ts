@@ -136,7 +136,11 @@ const strip = (p: Partial<BrushProperties>): Partial<BrushProperties> => {
   return rest;
 };
 
-type SavedTools = Partial<Record<BrushToolId, Partial<BrushProperties>>> & { brushDefaultsVersion?: number };
+type SavedTools = Partial<Record<BrushToolId, Partial<BrushProperties>>> & {
+  brushDefaultsVersion?: number;
+  /** The library brush new painters start with was offered once; later choices are the painter's */
+  startBrushGiven?: boolean;
+};
 
 const readAll = (): SavedTools => {
   try {
@@ -242,6 +246,34 @@ const pickAdjustments = (props: Partial<BrushProperties>): PresetAdjustments => 
 export const loadSelectedBrushPreset = (tool: BrushToolId): string | null => {
   const id = readPresetState().selected[tool];
   return typeof id === 'string' && id ? id : null;
+};
+
+const sameSetting = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * Starts the brush tool with a library brush, once, for a painter who never picked a brush nor changed how the
+ * plain one draws. A size, stabilizer or anti-aliasing they did set goes along.
+ */
+export const giveStartBrush = (presetId: string, presetProps: () => Partial<BrushProperties>) => {
+  const saved = readAll();
+  if (saved.startBrushGiven) return;
+  const own = saved.brush ?? {};
+  const base = BRUSH_TOOL_DEFAULTS.brush;
+  const adjustable: readonly string[] = PRESET_ADJUSTMENT_KEYS;
+  const tuned = (key: keyof BrushProperties) => key in own && key in base && !sameSetting(own[key], base[key]);
+  const ownKeys = Object.keys(own) as Array<keyof BrushProperties>;
+  const untouched = !loadSelectedBrushPreset('brush') && !ownKeys.some((key) => !adjustable.includes(key) && tuned(key));
+  try {
+    if (untouched) {
+      const props = { ...presetProps(), ...loadBrushPresetAdjustments(presetId) };
+      for (const key of PRESET_ADJUSTMENT_KEYS) if (tuned(key)) Object.assign(props, { [key]: own[key] });
+      saveBrushPresetState('brush', presetId, props);
+      saveBrushTool('brush', props);
+    }
+    localStorage.setItem(KEY, JSON.stringify({ ...readAll(), startBrushGiven: true }));
+  } catch {
+    // storage blocked: the plain brush stays
+  }
 };
 
 export const loadBrushPresetAdjustments = (presetId: string): PresetAdjustments => {
