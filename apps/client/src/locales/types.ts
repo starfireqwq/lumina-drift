@@ -3707,6 +3707,12 @@ export interface Translations {
     expandToolIsland: string;
     moveSideIsland: string;
     landscapeBars: string;
+    toolStripTop: string;
+    toolStripTopDesc: string;
+    toolStripTitle: string;
+    toolStripPick: string;
+    toolStripPickDesc: string;
+    toolStripMove: string;
   };
 
   simulatedPressure: {

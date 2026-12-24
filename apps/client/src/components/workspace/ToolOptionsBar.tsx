@@ -65,6 +65,7 @@ import { useI18n } from '../../context/I18nContext';
 import { useRulerState, useScene3D, useSurfacePaintActive } from '../reference3d/scene3dHooks';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { dockActions } from './dockStore';
+import { toolStripRows } from './toolStripRows';
 import { RulerManager } from '../../engine/RulerManager';
 import { AtelierSwitch } from '../AtelierSwitch';
 import { VECTOR_CONNECT_TOLERANCE, type VectorCleanupSettings, type VectorPointDensity } from '../../engine/vectorEditing';
@@ -545,6 +546,10 @@ export interface ToolOptionsBarProps {
   pluginToolOptions?: Record<string, string | number | boolean>;
   onPluginToolOptionChange?: (key: string, value: string | number | boolean) => void;
   onExitPluginTool?: () => void;
+  /** Touch tablets: the tools, when they sit in this row instead of floating over the canvas */
+  toolStrip?: React.ReactNode;
+  /** The row above already has undo / redo */
+  hideHistory?: boolean;
 }
 
 export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
@@ -577,7 +582,9 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const selBtn = 'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-neutral-100 hover:bg-indigo-600/40';
 
   const barRef = useRef<HTMLDivElement>(null);
-  const { viewportWidth } = useEffectiveWidth(barRef);
+  const { viewportWidth, uiScale } = useEffectiveWidth(barRef);
+  // Every tool stays in view: too narrow for one row, the tools get a second one
+  const toolRows = p.toolStrip ? toolStripRows(viewportWidth, uiScale) : undefined;
   const isNarrowMobile = !p.inPanel && viewportWidth < 600;
   const historyButtons = (
     <>
@@ -590,20 +597,28 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
     </>
   );
 
-  if (p.onOpenOptions && (t !== 'text' || p.activePluginTool)) {
-    return (
+  if (p.onOpenOptions && (t !== 'text' || p.activePluginTool || p.toolStrip)) {
+    // One row, or a phone: the pressed button in the strip already names the tool
+    const nameInStrip = p.toolStrip && !p.activePluginTool && (toolRows === 1 || viewportWidth / uiScale < 700);
+    const row = (
       <div role="toolbar" aria-label={tr.toolOptions.title} data-workspace-entry="options"
-        className="atelier-chrome flex h-10 min-w-0 shrink-0 items-center gap-1 border-b px-2">
+        data-tool-rows={toolRows}
+        className={`atelier-chrome flex min-w-0 shrink-0 items-center gap-1 border-b px-2 ${p.toolStrip ? 'touch-top-bar min-h-11' : 'h-10'}`}>
         {historyButtons}
+        {p.toolStrip && <><Sep />{p.toolStrip}</>}
         <button type="button" onClick={p.onOpenOptions} aria-haspopup="dialog" aria-label={tr.toolOptions.title}
           className="atelier-icon-btn ml-auto flex h-8 min-w-0 items-center gap-1.5 px-2 text-xs">
           <SlidersHorizontal className="h-4 w-4 shrink-0" />
-          <span className="truncate">{p.activePluginTool
+          <span className={nameInStrip ? 'hidden' : 'truncate'}>{p.activePluginTool
             ? resolvePluginText(p.activePluginTool.tool.label, p.activePluginTool.tool.i18nLabel, language)
             : toolTitle}</span>
         </button>
       </div>
     );
+    // Text keeps its options in view, in a row of their own when the tools take this one
+    return p.toolStrip && t === 'text' && !p.activePluginTool
+      ? <>{row}<ToolOptionsBar {...p} toolStrip={undefined} hideHistory /></>
+      : row;
   }
 
   if (p.activePluginTool) {
@@ -740,7 +755,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       className={`atelier-chrome flex shrink-0 items-center gap-1.5 border-b px-2 text-xs ${
         isNarrowMobile ? 'h-11 overflow-x-auto no-scrollbar touch-pan-x' : 'min-h-11 flex-wrap py-1 content-center'
       }`}>
-      {!p.inPanel && <>{historyButtons}<Sep /></>}
+      {!p.inPanel && !p.hideHistory && <>{historyButtons}<Sep /></>}
 
       {Icon && (
         <div className="flex shrink-0 items-center gap-1.5 pr-1" title={locTool.hint}>

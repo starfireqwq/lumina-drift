@@ -3,6 +3,7 @@ import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
 import { ColorWheelSettingsSection } from './workspace/ColorWheelSettingsSection';
 import { GamepadSettingsSection } from './gamepad/GamepadSettingsSection';
 import { TabletExpressKeysSection } from './tablet/TabletExpressKeysSection';
+import { TouchToolStripSection } from './workspace/TouchToolStripSection';
 import { SimulatedPressureSettingsSection } from './workspace/SimulatedPressureSettingsSection';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -2158,6 +2159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
               </section>
+              <div data-settings-section="touch-tool-strip"><TouchToolStripSection /></div>
             </div>
           )}
 

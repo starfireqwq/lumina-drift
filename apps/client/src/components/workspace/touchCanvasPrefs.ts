@@ -4,6 +4,7 @@
  * of the side sliders.
  */
 
+import { useSyncExternalStore } from 'react';
 import { MAX_BRUSH_SIZE } from '@atelier/shared';
 
 export type SliderBookmarkKind = 'size' | 'opacity';
@@ -15,6 +16,7 @@ export interface SliderBookmarks {
 export const SLIDER_BOOKMARKS_KEY = 'atelier_slider_bookmarks_v1';
 export const SIMPLE_MODE_KEY = 'atelier_touch_simple_mode_v1';
 export const SLIDER_SIDE_FLIP_KEY = 'atelier_slider_side_flip_v1';
+export const TOOL_STRIP_TOP_KEY = 'atelier_touch_tool_strip_top_v1';
 /** Size sliders run on a log scale (0–1), so 1–20 px stays easy to hit while the range reaches the maximum */
 const LOG_MAX_SIZE = Math.log(MAX_BRUSH_SIZE);
 export const sizeToSliderPos = (size: number) => Math.log(Math.max(1, Math.min(MAX_BRUSH_SIZE, size))) / LOG_MAX_SIZE;
@@ -162,11 +164,18 @@ function booleanPreference(key: string) {
 const simpleMode = booleanPreference(SIMPLE_MODE_KEY);
 const sliderSideFlip = booleanPreference(SLIDER_SIDE_FLIP_KEY);
 const landscapeBars = booleanPreference('atelier_touch_landscape_bars');
+const toolStripTop = booleanPreference(TOOL_STRIP_TOP_KEY);
 
 /** A phone held sideways in the professional layout: keep the bars above and below the canvas. */
 export const getLandscapeBars = landscapeBars.get;
 export const setLandscapeBars = landscapeBars.set;
 export const subscribeLandscapeBars = landscapeBars.subscribe;
+
+/** Touch layouts, professional mode: the tools sit in the row above the canvas instead of floating over it. */
+export const getToolStripTop = toolStripTop.get;
+export const setToolStripTop = toolStripTop.set;
+export const subscribeToolStripTop = toolStripTop.subscribe;
+export const useToolStripTop = () => useSyncExternalStore(subscribeToolStripTop, getToolStripTop, getToolStripTop);
 
 /** Simple Mode: the touch canvas keeps only the side sliders and a small pill (canvas > 90% visible). */
 export const getSimpleMode = simpleMode.get;
@@ -206,5 +215,6 @@ export function resetTouchCanvasPrefsCache(): void {
   bookmarks = EMPTY;
   simpleMode.reset();
   sliderSideFlip.reset();
+  toolStripTop.reset();
   simpleActive = false;
 }

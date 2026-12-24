@@ -22,6 +22,7 @@ import {
   LogIn,
   LogOut,
   Maximize2,
+  PanelTop,
   Menu,
   MessageSquare,
   Minimize2,
@@ -87,8 +88,9 @@ import { useWorkspaceModeState, workspaceModeActions } from './workspace/workspa
 import { getUserColor } from '../utils/userColors';
 import {
   BUILTIN_WORKSPACE_IDS, dockActions, PANEL_IDS, PANEL_TITLES, PanelId, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
-  usePhoneLayout, workspaceActions,
+  usePhoneLayout, useTouchCanvasMode, workspaceActions,
 } from './workspace/dockStore';
+import { setToolStripTop, useToolStripTop } from './workspace/touchCanvasPrefs';
 import { useAnchoredPopover } from '../utils/popoverPosition';
 import { useEffectiveWidth } from '../hooks/useEffectiveWidth';
 
@@ -302,6 +304,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const modeState = useWorkspaceModeState();
   const desktopModeAvailable = useDesktopModeAvailable();
   const phoneLayout = usePhoneLayout();
+  const touchCanvas = useTouchCanvasMode();
+  const toolStripTop = useToolStripTop();
   const busyLocked = useIsCanvasBusyLocked();
   const importInputRef = useRef<HTMLInputElement>(null);
   const headerRef = useRef<HTMLElement>(null);
@@ -438,6 +442,15 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       testId: 'window-edge-to-edge',
       onSelect: () => workspaceModeActions.setEdgeToEdgeCanvas(!modeState.edgeToEdgeCanvas),
     },
+    ...(touchCanvas && modeState.mode === 'professional' ? [{
+      kind: 'item' as const,
+      label: t.touchUi.toolStripTop,
+      icon: <PanelTop />,
+      checked: toolStripTop,
+      title: t.touchUi.toolStripTopDesc,
+      testId: 'window-tool-strip-top',
+      onSelect: () => setToolStripTop(!toolStripTop),
+    }] : []),
     { kind: 'sep' },
     { kind: 'title', label: t.navbar.window },
     ...(onToggleWrapAround ? [{
