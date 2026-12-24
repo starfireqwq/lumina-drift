@@ -829,11 +829,13 @@ function fillStrokeShape(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderin
 }
 
 /**
- * High-quality 2D vector rasterization of Cubic Bézier strokes onto a CanvasRenderingContext2D
+ * High-quality 2D vector rasterization of Cubic Bézier strokes onto a CanvasRenderingContext2D.
+ * `area` (in the stroke's coordinates): only these pixels are wanted, pieces that miss them are skipped.
  */
 export function renderVectorStrokeToCanvas(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  stroke: VectorStroke
+  stroke: VectorStroke,
+  area?: { x: number; y: number; w: number; h: number }
 ) {
   const { anchors, color, opacity } = stroke;
   if (anchors.length === 0) return;
@@ -860,6 +862,12 @@ export function renderVectorStrokeToCanvas(
     return;
   }
 
+  const misses = (minX: number, minY: number, maxX: number, maxY: number, width: number) => {
+    if (!area) return false;
+    const r = Math.max(1, width) / 2 + 2; // and the anti-aliased edge
+    return maxX + r < area.x || minX - r > area.x + area.w || maxY + r < area.y || minY - r > area.y + area.h;
+  };
+
   // Draw segment by segment with variable stroke widths
   for (let i = 0; i < anchors.length - 1; i++) {
     const a0 = anchors[i];
@@ -869,6 +877,9 @@ export function renderVectorStrokeToCanvas(
     const cp1y = a0.cp2y ?? a0.y;
     const cp2x = a1.cp1x ?? a1.x;
     const cp2y = a1.cp1y ?? a1.y;
+
+    if (misses(Math.min(a0.x, cp1x, cp2x, a1.x), Math.min(a0.y, cp1y, cp2y, a1.y),
+      Math.max(a0.x, cp1x, cp2x, a1.x), Math.max(a0.y, cp1y, cp2y, a1.y), Math.max(a0.width, a1.width))) continue;
 
     const widthDelta = a1.width - a0.width;
     if (Math.abs(widthDelta) < 0.75) {
@@ -895,10 +906,12 @@ export function renderVectorStrokeToCanvas(
       steps
     );
     for (let k = 0; k < steps; k++) {
+      const p = pieces[k], q = pieces[k + 1];
+      if (misses(Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y), Math.max(a0.width, a1.width))) continue;
       ctx.lineWidth = Math.max(1, a0.width + widthDelta * ((k + 0.5) / steps));
       ctx.beginPath();
-      ctx.moveTo(pieces[k].x, pieces[k].y);
-      ctx.lineTo(pieces[k + 1].x, pieces[k + 1].y);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
       ctx.stroke();
     }
   }

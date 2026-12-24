@@ -218,7 +218,7 @@ import { resetPluginEasingsForTests } from '../src/plugins/pluginEasingRegistry'
 import { createHeadlessSelectionBridge } from '../src/plugins/pluginSelectionBridge';
 import type { LayerModel } from '@atelier/shared';
 import { verticalRuns } from '../src/engine/textLayer';
-import { deleteAnchor, isCornerAnchor, moveHandle, penPointsToAnchors, toggleCorner } from '../src/engine/vectorEditing';
+import { deletePoints, isCornerAnchor, moveHandle, penPointsToAnchors, toggleCorner } from '../src/engine/vectorEditing';
 import {
   barycentricToHsv,
   clampPointToTriangleBarycentric,
@@ -603,8 +603,8 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
   assert.ok(isCornerAnchor(broken.anchors[1]), 'Alt breaks the tangent');
   assert.ok(isCornerAnchor(toggleCorner(stroke, 1).anchors[1]));
   assert.ok(!isCornerAnchor(toggleCorner(toggleCorner(stroke, 1), 1).anchors[1]));
-  assert.equal(deleteAnchor(stroke, 1)?.anchors.length, 2);
-  assert.equal(deleteAnchor({ ...stroke, anchors: anchors.slice(0, 2) }, 0), null);
+  assert.equal(deletePoints(stroke, new Set([1]))?.anchors.length, 2);
+  assert.equal(deletePoints({ ...stroke, anchors: anchors.slice(0, 2) }, new Set([0])), null);
 }
 
 // Outline brush: same colour merges under one ring; the ring paints over other colours

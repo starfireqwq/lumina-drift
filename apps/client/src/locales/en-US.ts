@@ -5090,6 +5090,8 @@ export const enUS: Translations = {
       pointsMany: 'Many',
       addPoint: 'Add Point',
       addPointTooltip: 'Adds a point next to the selected one. Double-clicking the line does the same',
+      pickMany: 'Pick many',
+      pickManyTooltip: 'Tap to add or remove, drag to box-select. Holding Shift does the same',
       splitHandles: 'One side only',
       splitHandlesTooltip: 'Moves one handle by itself to make a corner. Off: both turn together and the line stays smooth',
       evenWidth: 'Even Width',
@@ -5114,6 +5116,7 @@ export const enUS: Translations = {
     vectorHelp: {
       line: 'Turn off Pressure width on the vector pen for a line of one width. Points (Few, Some, Many) sets how many points a new line keeps; both also apply to brushes on a vector layer.',
       edit: 'With the node tool, tap a line and drag a point, a handle or the line itself to bend it; the line follows as you move. The Points slider adds or removes points, double-clicking the line adds one, One side only moves a single handle, and Even Width removes the thick and thin from pressure.',
+      many: 'To pick several points, drag a box on an empty spot, or add them one by one with Shift (on a phone, turn on Pick many). They move, turn into corners and delete together.',
       title: 'Vector lines: points, width and joining',
       summary: 'Change the width and bend of vector lines, or tidy line art: thin out lines with too many anchors and join ends that do not quite meet, ready for colouring and edits.',
       simplify: 'With the Vector Edit tool, press Simplify in the tool options. Corners and pressure changes are kept; smooth lines usually lose more than half of their anchors. Selected lines only, or the whole layer when none is selected; a higher strength removes more.',

@@ -4813,6 +4813,8 @@ export interface Translations {
       pointsMany: string;
       addPoint: string;
       addPointTooltip: string;
+      pickMany: string;
+      pickManyTooltip: string;
       splitHandles: string;
       splitHandlesTooltip: string;
       evenWidth: string;
@@ -4837,6 +4839,7 @@ export interface Translations {
     vectorHelp: {
       line: string;
       edit: string;
+      many: string;
       title: string;
       summary: string;
       simplify: string;

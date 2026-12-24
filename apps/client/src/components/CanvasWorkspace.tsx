@@ -337,7 +337,6 @@ import { findContentBounds } from '../utils/pixelBounds';
 import { VectorEditResult } from '../engine/VectorEngine';
 import {
   buildPenStroke,
-  deleteAnchor,
   hitTestNodes,
   moveAnchor,
   moveHandle,
@@ -468,6 +467,7 @@ import {
   VectorWidthMode,
 } from '@atelier/shared';
 import { VectorOverlay } from './VectorOverlay';
+import { VectorPointBar } from './workspace/VectorPointBar';
 import { VectorEngine } from '../engine/VectorEngine';
 import { SoftProofController } from '../engine/color/SoftProofController';
 import { grayscaleFilterStyle, toggleGrayscaleView, useGrayscaleView } from '../engine/color/grayscaleView';
@@ -11387,6 +11387,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onVectorEvenWidth={vector.evenVectorWidth}
         vectorSplitHandles={vector.splitHandles}
         onVectorSplitHandles={vector.setSplitHandles}
+        vectorPickMany={vector.pickMany}
+        onVectorPickMany={vector.setPickMany}
         onVectorSimplify={() => void runVectorSimplify()}
         onVectorConnect={runVectorConnect}
         onStartTransform={() => startTransformMode()}
@@ -12245,7 +12247,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               subscribe={subscribeViewport}
               getSnapshot={getViewportSnapshot}
             >
-              {(viewportState) => (
+              {(viewportState) => (<>
                 <VectorOverlay
                   viewport={viewportRef.current}
                   viewportState={viewportState}
@@ -12255,10 +12257,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   selectedStrokeId={vectorSel?.strokeId ?? null}
                   selectedStrokeIds={selectedStrokeIds}
                   selectedAnchorIndex={vectorSel?.index ?? -1}
+                  pickedPoints={vector.pickedPoints}
                   preview={vector.preview}
+                  box={vector.box}
                   penPoints={currentTool === 'vector_bezier' ? penPoints : []}
                 />
-              )}
+                {activeLayer && vector.byHand && vector.pickedPoints.length > 0 && (
+                  <VectorPointBar
+                    t={t}
+                    viewport={viewportRef.current}
+                    viewportState={viewportState}
+                    strokes={vectorEngineRef.current?.getStrokes(activeLayer.id) ?? vectorStrokesList}
+                    points={vector.pickedPoints}
+                    many={vector.pickMany}
+                    onMany={vector.setPickMany}
+                    onToggleCorner={toggleSelectedAnchorCorner}
+                    onDelete={deleteSelectedAnchor}
+                    preview={vector.preview}
+                    box={vector.box}
+                  />
+                )}
+              </>)}
             </ConditionalViewportConsumer>
             {webglRecoveryState !== 'idle' && (
               <div

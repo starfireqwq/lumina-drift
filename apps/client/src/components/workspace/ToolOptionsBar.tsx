@@ -530,6 +530,8 @@ export interface ToolOptionsBarProps {
   onVectorEvenWidth?: () => void;
   vectorSplitHandles?: boolean;
   onVectorSplitHandles?: (on: boolean) => void;
+  vectorPickMany?: boolean;
+  onVectorPickMany?: (on: boolean) => void;
   onVectorSimplify?: () => void;
   onVectorConnect?: () => void;
   // transform
@@ -1433,6 +1435,8 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       {t === 'vector_edit' && (
         <>
           <Sep />
+          <AtelierSwitch checked={Boolean(p.vectorPickMany)} label={tr.animPro.vector.pickMany} title={tr.animPro.vector.pickManyTooltip} showLabel
+            testId="vector-pick-many-switch" onChange={(on) => p.onVectorPickMany?.(on)} />
           <AtelierSwitch disabled={!p.vectorAnchorSelected} checked={Boolean(p.vectorSplitHandles)} label={tr.animPro.vector.splitHandles} title={tr.animPro.vector.splitHandlesTooltip} showLabel
             testId="vector-split-handles" onChange={(on) => p.onVectorSplitHandles?.(on)} />
           <button type="button" disabled={!p.vectorAnchorSelected} onClick={p.onVectorToggleCorner} className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 transition hover:bg-neutral-800 disabled:opacity-40">{tr.toolOptions.vectorToggleCorner}</button>
