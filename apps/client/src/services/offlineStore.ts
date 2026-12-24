@@ -13,14 +13,9 @@ import {
   TileData,
   UpdateCanvasDto,
   UpdateLayerDto,
-  VectorAnchor,
   VectorStroke,
-  compressTileBuffer,
   computeTidiedAscendingNonMaskIds,
-  decompressTileBuffer,
-  getTileBounds,
   isPixelOrVectorOp,
-  parseTileKey,
   convertLayerType,
   restoreCanvasCut,
   takeCanvasCut,
@@ -35,6 +30,10 @@ import { readyFilterMaskImages, withScaledFilterMasks } from '../engine/filterMa
 import { currentTranslations } from '../locales';
 import { isLoopbackServer } from '../utils/serverLinks';
 import { canvasBusyLock } from './canvasBusyLock';
+import { decodeRawTile, detachOfflineTile, detachTileBytes, resizeLayer, shiftVectorStroke, type LayerResizeJob } from '../engine/resizeTiles';
+import { resizeLayersOffThread } from '../engine/resizeTilesClient';
+
+export { detachOfflineTile, detachTileBytes, shiftVectorStroke };
 
 export const LOCAL_ARTIST_ID = 'local-artist';
 export const LOCAL_OFFLINE_CANVAS_PREFIX = 'local_';
@@ -164,204 +163,6 @@ function slimOfflineOpPayload(payload: any): any {
     if (payload.vectorStroke) slim.vectorStroke = payload.vectorStroke;
   }
   return slim;
-}
-
-function toUint8Array(data: unknown): Uint8Array {
-  if (!data) return new Uint8Array(0);
-  if (data instanceof Uint8Array) return data;
-  if (data instanceof ArrayBuffer) return new Uint8Array(data);
-  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  if (typeof data === 'object' && Array.isArray((data as { data?: unknown }).data)) {
-    return new Uint8Array((data as { data: number[] }).data);
-  }
-  if (Array.isArray(data)) return new Uint8Array(data);
-  return new Uint8Array(0);
-}
-
-export function detachTileBytes(data: unknown): Uint8Array {
-  const u8 = toUint8Array(data);
-  if (u8.byteOffset !== 0 || u8.byteLength !== u8.buffer.byteLength) {
-    // IndexedDB clones the whole backing buffer. Buffer.slice would keep a view into it.
-    return Uint8Array.prototype.slice.call(u8);
-  }
-  return u8;
-}
-
-export function detachOfflineTile(tile: TileData): TileData {
-  const data = detachTileBytes(tile.data);
-  return { ...tile, data, byteLength: data.byteLength };
-}
-
-function decodeRawTile(tile: TileData): Uint8Array | null {
-  if (!tile || tile.width <= 0 || tile.height <= 0) return null;
-  const bytes = toUint8Array(tile.data);
-  const expectedLen = tile.width * tile.height * 4;
-  if (bytes.length === 0 || expectedLen <= 0) return null;
-  try {
-    const raw =
-      tile.compression === 'lz4' || tile.compression === 'ltile'
-        ? decompressTileBuffer(bytes, tile.compression, expectedLen)
-        : bytes.subarray(0, expectedLen);
-    return raw.length >= expectedLen ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function hasAnyPixel(buf: Uint8Array): boolean {
-  for (let i = 0; i < buf.length; i++) {
-    if (buf[i] !== 0) return true;
-  }
-  return false;
-}
-
-/** A vector stroke moved by (offsetX, offsetY): anchors, Bézier handles and bounds (canvas resize, layer alignment) */
-export function shiftVectorStroke(stroke: VectorStroke, offsetX: number, offsetY: number): VectorStroke {
-  const shiftAnchor = (a: VectorAnchor): VectorAnchor => ({
-    ...a,
-    x: a.x + offsetX,
-    y: a.y + offsetY,
-    ...(a.cp1x !== undefined ? { cp1x: a.cp1x + offsetX } : {}),
-    ...(a.cp1y !== undefined ? { cp1y: a.cp1y + offsetY } : {}),
-    ...(a.cp2x !== undefined ? { cp2x: a.cp2x + offsetX } : {}),
-    ...(a.cp2y !== undefined ? { cp2y: a.cp2y + offsetY } : {}),
-  });
-  return {
-    ...stroke,
-    anchors: stroke.anchors.map(shiftAnchor),
-    bounds: stroke.bounds
-      ? {
-          minX: stroke.bounds.minX + offsetX,
-          minY: stroke.bounds.minY + offsetY,
-          maxX: stroke.bounds.maxX + offsetX,
-          maxY: stroke.bounds.maxY + offsetY,
-        }
-      : stroke.bounds,
-  };
-}
-
-function strokeOverlapsCanvas(stroke: VectorStroke, width: number, height: number): boolean {
-  const b = stroke.bounds;
-  if (!b) return true;
-  return b.maxX >= 0 && b.minX <= width && b.maxY >= 0 && b.minY <= height;
-}
-
-function shiftOfflineLayerSnapshot(
-  layer: LayerTileSnapshot,
-  offsetX: number,
-  offsetY: number,
-  newWidth: number,
-  newHeight: number,
-  tileSize: number = DEFAULT_TILE_SIZE
-): LayerTileSnapshot {
-  const passThrough = new Map<string, TileData>();
-  const touched = new Map<string, Uint8Array>();
-
-  const ensureDestTile = (col: number, row: number) => {
-    const tb = getTileBounds(col, row, tileSize, newWidth, newHeight);
-    if (tb.width <= 0 || tb.height <= 0) return null;
-    const key = tileKey(col, row);
-    let buf = touched.get(key);
-    if (!buf) {
-      buf = new Uint8Array(tb.width * tb.height * 4);
-      const existing = passThrough.get(key);
-      if (existing) {
-        const rawExisting = decodeRawTile(existing);
-        if (rawExisting && rawExisting.length >= tb.width * tb.height * 4) {
-          buf.set(rawExisting.subarray(0, tb.width * tb.height * 4));
-        }
-        passThrough.delete(key);
-      }
-      touched.set(key, buf);
-    }
-    return { buf, tw: tb.width, th: tb.height, tx0: tb.x, ty0: tb.y };
-  };
-
-  for (const srcTile of layer.tiles || []) {
-    if (!srcTile || srcTile.width <= 0 || srcTile.height <= 0) continue;
-    const dx0 = srcTile.col * tileSize + offsetX;
-    const dy0 = srcTile.row * tileSize + offsetY;
-    const ix0 = Math.max(0, dx0);
-    const iy0 = Math.max(0, dy0);
-    const ix1 = Math.min(newWidth, dx0 + srcTile.width);
-    const iy1 = Math.min(newHeight, dy0 + srcTile.height);
-    if (ix0 >= ix1 || iy0 >= iy1) continue;
-
-    if (offsetX === 0 && offsetY === 0) {
-      const tb = getTileBounds(srcTile.col, srcTile.row, tileSize, newWidth, newHeight);
-      if (
-        tb.width === srcTile.width &&
-        tb.height === srcTile.height &&
-        dx0 + srcTile.width <= newWidth &&
-        dy0 + srcTile.height <= newHeight
-      ) {
-        const key = tileKey(srcTile.col, srcTile.row);
-        if (!touched.has(key)) {
-          passThrough.set(key, srcTile);
-          continue;
-        }
-      }
-    }
-
-    const srcRaw = decodeRawTile(srcTile);
-    if (!srcRaw) continue;
-
-    const minCol = Math.floor(ix0 / tileSize);
-    const maxCol = Math.floor((ix1 - 1) / tileSize);
-    const minRow = Math.floor(iy0 / tileSize);
-    const maxRow = Math.floor((iy1 - 1) / tileSize);
-
-    for (let row = minRow; row <= maxRow; row++) {
-      for (let col = minCol; col <= maxCol; col++) {
-        const dst = ensureDestTile(col, row);
-        if (!dst) continue;
-        const cx0 = Math.max(ix0, dst.tx0);
-        const cy0 = Math.max(iy0, dst.ty0);
-        const cx1 = Math.min(ix1, dst.tx0 + dst.tw);
-        const cy1 = Math.min(iy1, dst.ty0 + dst.th);
-        const copyW = cx1 - cx0;
-        const copyH = cy1 - cy0;
-        if (copyW <= 0 || copyH <= 0) continue;
-
-        const srcX = cx0 - dx0;
-        const dstX = cx0 - dst.tx0;
-        const rowBytes = copyW * 4;
-        for (let r = 0; r < copyH; r++) {
-          const srcOff = ((cy0 + r - dy0) * srcTile.width + srcX) * 4;
-          const dstOff = ((cy0 + r - dst.ty0) * dst.tw + dstX) * 4;
-          dst.buf.set(srcRaw.subarray(srcOff, srcOff + rowBytes), dstOff);
-        }
-      }
-    }
-  }
-
-  const shiftedTiles: TileData[] = Array.from(passThrough.values());
-  for (const [key, buf] of touched.entries()) {
-    if (!hasAnyPixel(buf)) continue;
-    const { col, row } = parseTileKey(key);
-    const tb = getTileBounds(col, row, tileSize, newWidth, newHeight);
-    const { compression, data } = compressTileBuffer(buf, 'lz4');
-    shiftedTiles.push({
-      col,
-      row,
-      width: tb.width,
-      height: tb.height,
-      compression,
-      data,
-      byteLength: data.byteLength,
-    });
-  }
-
-  const shiftedVectors = (layer.vectorStrokes || [])
-    .map((s) => shiftVectorStroke(s, offsetX, offsetY))
-    .filter((s) => strokeOverlapsCanvas(s, newWidth, newHeight));
-
-  return {
-    layerId: layer.layerId,
-    name: layer.name,
-    tiles: shiftedTiles,
-    ...(shiftedVectors.length > 0 ? { vectorStrokes: shiftedVectors } : {}),
-  };
 }
 
 class OfflineSessionStoreImpl {
@@ -1549,37 +1350,32 @@ class OfflineSessionStoreImpl {
     await this.ensureCanvasTilesLoaded(canvasId);
     let cut: CanvasCut | null = null;
     const sameDimensions = width === rec.canvas.width && height === rec.canvas.height && offsetX === 0 && offsetY === 0;
+    const jobFor = (layer: LayerModel): LayerResizeJob | null => {
+      const tiles = Object.values(rec.tilesByLayer[layer.id] || {});
+      const vectorStrokes = rec.vectorsByLayer[layer.id] || [];
+      const part = restore?.layers.find((p) => p.layerId === layer.id);
+      const moves = !sameDimensions && layer.layerType !== 'adjustment' && (tiles.length > 0 || vectorStrokes.length > 0);
+      if (!moves && !part) return null;
+      return { layer: { layerId: layer.id, name: layer.name, tiles, vectorStrokes }, move: moves ? { offsetX, offsetY } : null, width, height, ...(part ? { part, kept: restore!.kept } : {}) };
+    };
+    // Repacking every tile of a big canvas takes a second or more: other threads do it
+    const early = new Map(rec.layers.flatMap((layer) => { const job = jobFor(layer); return job ? [[layer.id, job] as const] : []; }));
+    const ready = await resizeLayersOffThread([...early.values()]);
+    if (this.records.get(canvasId) !== rec) throw new Error('Canvas was closed while it was being resized.');
     const before = { width: rec.canvas.width, height: rec.canvas.height, drawnLayers: new Set(rec.layers.filter((layer) => Object.keys(rec.tilesByLayer[layer.id] || {}).length > 0).map((layer) => layer.id)) };
+    // From here to the save nothing waits: what changed in a layer meanwhile is taken from the layer as it is now
+    const resized = rec.layers.flatMap((layer) => {
+      const job = jobFor(layer);
+      if (!job) return [];
+      const was = early.get(layer.id), made = ready?.get(layer.id);
+      const same = was && made && Boolean(was.move) === Boolean(job.move) && was.layer.tiles!.length === job.layer.tiles!.length && was.layer.tiles!.every((tile, i) => tile === job.layer.tiles![i])
+        && was.layer.vectorStrokes!.length === job.layer.vectorStrokes!.length && was.layer.vectorStrokes!.every((stroke, i) => stroke === job.layer.vectorStrokes![i]);
+      return [same ? made : resizeLayer(job)];
+    });
     if (!sameDimensions) {
       cut = takeCanvasCut(rec.layers.filter((layer) => layer.layerType !== 'adjustment').map((layer) => ({
         layerId: layer.id, name: layer.name, tiles: Object.values(rec.tilesByLayer[layer.id] || {}), vectorStrokes: rec.vectorsByLayer[layer.id] || [],
       })), rec.canvas, { width, height, offsetX, offsetY });
-      for (const layer of rec.layers) {
-        if (layer.layerType === 'adjustment') continue;
-        const tileMap = rec.tilesByLayer[layer.id] || {};
-        const existingTiles = Object.values(tileMap);
-        const existingVectors = rec.vectorsByLayer[layer.id] || [];
-        if (existingTiles.length > 0 || existingVectors.length > 0) {
-          const shifted = shiftOfflineLayerSnapshot(
-            {
-            layerId: layer.id,
-            name: layer.name,
-            tiles: existingTiles,
-            vectorStrokes: existingVectors,
-          },
-          offsetX,
-          offsetY,
-          width,
-          height
-        );
-        const nextMap: Record<string, TileData> = {};
-        for (const t of shifted.tiles) {
-          nextMap[`${t.col}_${t.row}`] = detachOfflineTile(t);
-        }
-        rec.tilesByLayer[layer.id] = nextMap;
-        rec.vectorsByLayer[layer.id] = shifted.vectorStrokes || [];
-      }
-    }
       const move = { dx: offsetX, dy: offsetY, from: { width: rec.canvas.width, height: rec.canvas.height }, to: { width, height } };
       for (const layer of rec.layers) layer.meta = resizedLayerMeta(layer.meta, move) ?? layer.meta;
     }
@@ -1592,14 +1388,9 @@ class OfflineSessionStoreImpl {
       updatedAt: Date.now(),
     };
     rec.updatedAt = Date.now();
-    for (const part of restore?.layers ?? []) {
-      const layer = rec.layers.find((l) => l.id === part.layerId);
-      if (!layer) continue;
-      const back = restoreCanvasCut({
-        layerId: layer.id, name: layer.name, tiles: Object.values(rec.tilesByLayer[layer.id] || {}), vectorStrokes: rec.vectorsByLayer[layer.id] || [],
-      }, part, restore!.kept, width, height);
-      rec.tilesByLayer[layer.id] = Object.fromEntries(back.tiles.map((t) => [tileKey(t.col, t.row), detachOfflineTile(t)]));
-      rec.vectorsByLayer[layer.id] = back.vectorStrokes || [];
+    for (const layer of resized) {
+      rec.tilesByLayer[layer.layerId] = Object.fromEntries((layer.tiles ?? []).map((t) => [tileKey(t.col, t.row), detachOfflineTile(t)]));
+      rec.vectorsByLayer[layer.layerId] = layer.vectorStrokes || [];
     }
     if (!sameDimensions) this.recordResizeOps(rec, before, offsetX, offsetY);
     this.dirtyFullRewrite.add(canvasId);
