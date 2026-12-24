@@ -389,16 +389,17 @@ export function useBrushTool(ctx: ToolContext) {
       return undefined;
     });
     const { canvas, tileEngineRef, layerManagerRef, activeLayerRef, userRef, brushPropsRef, currentToolRef, scopedUndoRef } = ctx;
-    const currentLayer = activeLayerRef.current;
+    // The layer the pen painted on: a frame or layer change may already have selected another one
+    const layerId = strokeData.layerId ?? activeLayerRef.current?.id;
     const currentUser = userRef.current;
     const currentProps = brushPropsRef.current || ctx.brushProps;
     const te = tileEngineRef.current;
     const lm = layerManagerRef.current;
-    if (!currentLayer || !canvas || !te || !lm) {
+    if (!layerId || !canvas || !te || !lm) {
       notifyStrokeSettled();
       return clearOutlinePreview();
     }
-    const layerItem = lm.getLayerItem(currentLayer.id);
+    const layerItem = lm.getLayerItem(layerId);
     if (!layerItem) {
       notifyStrokeSettled();
       return clearOutlinePreview();
@@ -437,7 +438,6 @@ export function useBrushTool(ctx: ToolContext) {
       }
     }
     strokeTouchedTileCoordsRef.current.clear();
-    const layerId = currentLayer.id;
     const stillHere = () => ctx.tileEngineRef.current === te && ctx.layerManagerRef.current === lm && lm.getLayerItem(layerId) === layerItem;
 
     /** Reads before / after (GPU, here), makes this the next stroke's baseline, compresses off the thread, sends in order */
@@ -479,7 +479,7 @@ export function useBrushTool(ctx: ToolContext) {
           scopedUndoRef.current.push(undoOp);
           ctx.updateUndoRedoState();
           // The ping-pong copy was synced when the tiles were read (a newer stroke may be under way now)
-          const { originalPoints: _originalPoints, originalTiles: _originalTiles, wrapAround: _wrapAround, redrawn: _redrawn, ...roomPayload } = strokeData;
+          const { originalPoints: _originalPoints, originalTiles: _originalTiles, wrapAround: _wrapAround, redrawn: _redrawn, layerId: _layerId, ...roomPayload } = strokeData;
           const { allPoints: _allPoints, quickShapePreviewId: _previewId, ...offlinePayload } = roomPayload;
           const commitPayload = OfflineSessionStore.isOfflineCanvas(canvas.id) ? offlinePayload : roomPayload;
           ctx.commitOp(layerId, opType, { ...commitPayload, tiles: afterTiles, inkTiles }, true);

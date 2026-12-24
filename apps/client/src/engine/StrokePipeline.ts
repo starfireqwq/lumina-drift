@@ -81,6 +81,8 @@ export interface StrokeCommitData {
   pointsCount: number;
   samplePoints: StrokePoint[];
   allPoints?: StrokePoint[];
+  /** The layer the stroke was painted on (another one may be selected by the time it ends) */
+  layerId?: string;
   quickShapeKind?: QuickShapeKind;
   quickShapePreviewId?: number;
   originalTiles?: TileCoord[];
@@ -121,6 +123,8 @@ export class StrokePipeline {
   private strokeId = 0;
   private cancelledThroughStrokeId = 0;
   private activeLayerId: string | null = null;
+  /** Selected while a stroke was under way: the stroke stays on its layer, this one is next */
+  private nextLayer?: { id: string | null };
   private wrapAroundEnabled = false;
   private strokeWrapAroundEnabled = false;
   private currentStrokePoints: StrokePoint[] = [];
@@ -260,7 +264,12 @@ export class StrokePipeline {
   }
 
   public setActiveLayer(layerId: string | null) {
+    this.nextLayer = undefined;
     if (this.activeLayerId !== layerId) {
+      if (this.isDrawing && this.activeLayerId && !this.quickShapeCurrent) {
+        this.nextLayer = { id: layerId };
+        return;
+      }
       if (this.quickShapeEditing) {
         this.commitQuickShapeEdit();
       } else if (this.quickShapeCurrent && this.activeLayerId) {
@@ -276,6 +285,11 @@ export class StrokePipeline {
     this.brushRenderer.setMixerTileReader(
       layerId ? (col, row) => this.layerManager.readTileSync(layerId, col, row, 'after') : null
     );
+  }
+
+  private takeNextLayer() {
+    const next = this.nextLayer;
+    if (next) this.setActiveLayer(next.id);
   }
 
   public setCallbacks(callbacks: StrokePipelineCallbacks) {
@@ -460,6 +474,7 @@ export class StrokePipeline {
       if (this.callbacks.onCommitStroke && this.currentStrokePoints.length > 0) {
         this.callbacks.onCommitStroke({
           brush: props.customBrushUrl ? 'CustomBrush' : 'StandardBrush',
+          layerId: this.activeLayerId ?? undefined,
           color: props.color,
           size: props.size,
           opacity: props.opacity,
@@ -496,6 +511,7 @@ export class StrokePipeline {
       this.eraserProps = undefined;
       this.springSolver = null;
       this.clearQuickShape();
+      this.takeNextLayer();
     }
   }
 
@@ -1451,6 +1467,7 @@ export class StrokePipeline {
     this.strokeRawPoints = [];
     this.strokeHadGap = false;
     this.resetTailTaperState();
+    this.takeNextLayer();
   }
 
   /** Points stamped so far in the stroke being drawn (live outline preview); not a copy */
