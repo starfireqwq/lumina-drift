@@ -674,7 +674,7 @@ export const surfacePaint3d = {
   /** Back to how the object looked before any paint (can be undone) */
   clear(target: PaintTarget) {
     const s = surfaces.get(target.objId);
-    if (!s) return;
+    if (!s || s.blank) return;
     surfacePaint3d.fill(target, { color: target.baseColor, opacity: 1, eraser: true, material: { enabled: false, metallic: 0, smoothness: 0, bump: 0, iridescence: 0, envPreset: 'studio_window', bands: 1 } });
     if (s.coarse) return;
     s.blank = true;
