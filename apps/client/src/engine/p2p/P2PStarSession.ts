@@ -38,6 +38,9 @@ import {
   type RoomTimerAction,
   type RoomTimerState,
   type TileData,
+  ConcurrentTileMerger,
+  tileToRgba,
+  unpackTileBase,
   normalizeRoom3DMessage,
   type Room3DAnswer,
   type Room3DMessage,
@@ -52,6 +55,7 @@ import {
   setPrefersInviteCode,
   type NatDiagnosisResult,
 } from './p2pSettings';
+import { packTileBases } from '../commitWorkers';
 import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
 import { SHARED_SCENE3D_MAX_CHARS } from '../reference3d/scene3d';
 import {
@@ -147,6 +151,16 @@ export interface StoredP2PCanvas {
   tilesByLayer: Map<string, TileData[]>;
 }
 
+export type P2PTilePatch = Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }>;
+
+/** An edit of this painter, ready to store and send */
+export interface OwnTilePatch {
+  packet: P2PTilePatch;
+  /** Host: another painter's edit was merged in, so `packet.tiles` are not the tiles that were passed */
+  merged: boolean;
+  before?: TileData[];
+}
+
 export interface P2PCanvasBridge {
   /** 讀取目前畫布與圖層（房主開房或新成員加入時調用） */
   getCurrentCanvas: () => CanvasModel | null;
@@ -167,6 +181,8 @@ export interface P2PCanvasBridge {
   applyRemoteTilePatch: (packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }>, localCanvasId: string) => void;
   /** 套用初始同步瓦片（寫入 OfflineSessionStore 與推進渲染管線） */
   applyInitialSyncTiles: (localCanvasId: string, layerId: string, tiles: TileData[]) => void;
+  /** One of our own edits got its place in the room's order (or was refused): `tiles` replace what we have */
+  confirmTilePatch: (localCanvasId: string, layerId: string, clientOpId: string, seq: number, tiles?: TileData[]) => void;
   /** 收到遠端游標 */
   onRemoteCursor?: (packet: Extract<P2PStarPacket, { type: 'CURSOR' }>) => void;
   /** 收到遠端即時預覽筆畫 */
@@ -301,6 +317,14 @@ export class P2PStarSession {
   private localDisplayName = 'Painter';
   private syncBusyHandle: CanvasBusyHandle | null = null;
   private guestPendingOutbound: P2PStarPacket[] = [];
+  /** Host: merges edits of the same tile by painters who had not seen each other's */
+  private readonly tileMerger = new ConcurrentTileMerger();
+  /** Host: edits already in the order, by painter and edit id. A painter sends unconfirmed ones again after a reconnect */
+  private orderedEdits = new Map<string, number>();
+  /** Guest: the host's order at the first sync; null when the host only passes tiles on */
+  private guestTileSeq: number | null = null;
+  /** Guest: sent, not confirmed yet */
+  private unconfirmedPatches = new Map<string, OwnTilePatch>();
   private guestSyncReceivedTiles = 0;
   private guestSyncTotalTiles = 0;
   private pendingOfflineHostPeerId: string | null = null;
@@ -403,6 +427,8 @@ export class P2PStarSession {
     this.localDisplayName = params.displayName || 'Host';
     this.localCanvasId = canvas.id;
     this.hostCanvasId = canvas.id;
+    this.tileMerger.clear();
+    this.orderedEdits.clear();
 
     this.authority = new HostAuthoritySequencer({
       canvas,
@@ -728,6 +754,10 @@ export class P2PStarSession {
     this.localCanvasId = null;
     this.hostCanvasId = null;
     this.guestPendingOutbound = [];
+    this.tileMerger.clear();
+    this.orderedEdits.clear();
+    this.guestTileSeq = null;
+    this.unconfirmedPatches.clear();
     this.pendingOfflineHostPeerId = null;
 
     const keepBanner = Boolean(opts?.preserveBanner);
@@ -741,12 +771,25 @@ export class P2PStarSession {
   // ==================== 繪圖與圖層同步 API ====================
 
   /**
-   * 發送本地筆畫／橡皮擦／局部修改瓦片
+   * Edits of the same tile are merged and confirmed in this room. `room` changes with every room, `baseSeq` is the
+   * place in the order that the canvas had when we got it. Null outside a room, or when the host's version only
+   * passes tiles on.
    */
-  public sendTilePatch(params: {
+  public getTileOrder(): { room: string; baseSeq: number } | null {
+    if (!this.snapshot.active) return null;
+    const baseSeq = this.snapshot.role === 'host' ? 0 : this.guestTileSeq;
+    return baseSeq === null ? null : { room: this.snapshot.localPeerId, baseSeq };
+  }
+
+  /**
+   * 發送本地筆畫／橡皮擦／局部修改瓦片。先取得順序（房主會在此合併他人剛畫的內容），存檔後再以 sendTilePatch 送出
+   */
+  public orderTilePatch(params: {
     canvasId: string;
     layerId: string;
     tiles: TileData[];
+    /** The same tiles before the edit */
+    before?: TileData[];
     isUndo?: boolean;
     actionDesc?: string;
     clientOpId?: string;
@@ -754,56 +797,74 @@ export class P2PStarSession {
     layerType?: LayerModel['layerType'];
     samplePoints?: Array<{ x: number; y: number; pressure?: number }>;
     size?: number;
-  }): void {
-    if (!this.snapshot.active || params.tiles.length === 0) return;
+  }): OwnTilePatch | null {
+    if (!this.snapshot.active || params.tiles.length === 0) return null;
+    const { before, ...edit } = params;
+    const packet: P2PTilePatch = {
+      ...edit,
+      type: 'OP_TILE_PATCH',
+      seq: 0,
+      canvasId: this.hostCanvasId ?? params.canvasId,
+      senderPeerId: this.snapshot.localPeerId,
+      senderUserId: this.localUserId,
+      senderName: this.localDisplayName,
+      timestamp: Date.now(),
+    };
 
     if (this.snapshot.role === 'host' && this.authority) {
-      const sequenced = this.authority.assignTilePatchSeq({
-        type: 'OP_TILE_PATCH',
-        canvasId: this.hostCanvasId ?? params.canvasId,
+      const sequenced = this.authority.assignTilePatchSeq(packet);
+      const old = new Map(before?.map((tile) => [`${tile.col}_${tile.row}`, tile]));
+      const { tiles, merged } = this.tileMerger.order({
         layerId: params.layerId,
+        sender: this.snapshot.localPeerId,
+        baseSeq: params.baseSeq ?? 0,
+        seq: sequenced.seq,
         tiles: params.tiles,
-        senderPeerId: this.snapshot.localPeerId,
-        senderUserId: this.localUserId,
-        senderName: this.localDisplayName,
-        timestamp: Date.now(),
+        baseOf: (tile) => {
+          const own = old.get(`${tile.col}_${tile.row}`);
+          return own ? tileToRgba(own) : null;
+        },
         isUndo: params.isUndo,
-        actionDesc: params.actionDesc,
-        clientOpId: params.clientOpId,
-        baseSeq: params.baseSeq,
-        layerType: params.layerType,
-        samplePoints: params.samplePoints,
-        size: params.size,
       });
-      this.emitSnapshot({ hostSeq: sequenced.seq });
-      this.broadcastFromHost(sequenced);
-      return;
+      return { packet: { ...sequenced, tiles }, merged };
     }
 
     if (this.snapshot.role === 'guest') {
       // Finished on a copy that a resized canvas has replaced
-      if (this.localCanvasId && params.canvasId !== this.localCanvasId) return;
-      const packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }> = {
-        type: 'OP_TILE_PATCH',
-        seq: 0,
-        canvasId: this.hostCanvasId ?? params.canvasId,
-        layerId: params.layerId,
-        tiles: params.tiles,
-        senderPeerId: this.snapshot.localPeerId,
-        senderUserId: this.localUserId,
-        senderName: this.localDisplayName,
-        timestamp: Date.now(),
-        isUndo: params.isUndo,
-        actionDesc: params.actionDesc,
-        clientOpId: params.clientOpId,
-        baseSeq: params.baseSeq,
-        layerType: params.layerType,
-        samplePoints: params.samplePoints,
-        size: params.size,
-        epoch: this.canvasEpoch,
+      if (this.localCanvasId && params.canvasId !== this.localCanvasId) return null;
+      return {
+        packet: { ...packet, epoch: this.canvasEpoch, ...(this.guestTileSeq !== null ? { ordered: true } : null) },
+        merged: false,
+        before,
       };
+    }
+    return null;
+  }
+
+  public sendTilePatch(patch: OwnTilePatch): void {
+    const { packet } = patch;
+    if (this.snapshot.role === 'host') {
+      this.emitSnapshot({ hostSeq: packet.seq });
+      this.broadcastFromHost(packet);
+    } else if (packet.ordered && packet.clientOpId) {
+      this.unconfirmedPatches.set(packet.clientOpId, patch);
+      this.sendUnconfirmedPatch(patch);
+    } else {
       this.sendFromGuestToHost(packet);
     }
+  }
+
+  private sendUnconfirmedPatch(patch: OwnTilePatch): void {
+    const link = this.hostLink();
+    // Still in unconfirmedPatches when the connection comes back
+    if (link?.dc?.readyState === 'open') void this.sendPacketToLink(link, () => this.withTileBases(patch)).catch(() => {});
+  }
+
+  private async withTileBases(patch: OwnTilePatch): Promise<P2PTilePatch> {
+    if (!patch.before) return patch.packet;
+    patch.packet.bases = await packTileBases(patch.before, patch.packet.tiles);
+    patch.before = undefined;
+    return patch.packet;
   }
 
   /**
@@ -1199,6 +1260,10 @@ export class P2PStarSession {
             void this.sendPacketToLink(link, pkt).catch(() => {});
           }
         }
+        for (const patch of this.unconfirmedPatches.values()) {
+          patch.packet.resent = true;
+          this.sendUnconfirmedPatch(patch);
+        }
       } else if (this.snapshot.role === 'host') {
         this.authority?.markMemberConnected(link.peerId, true);
         if (this.authority) {
@@ -1366,6 +1431,12 @@ export class P2PStarSession {
             await this.rejectTilePatch(link, packet, paint.reason);
             return;
           }
+          const editKey = packet.ordered && packet.clientOpId ? `${senderId}\0${packet.clientOpId}` : null;
+          const already = editKey ? this.orderedEdits.get(editKey) : undefined;
+          if (already !== undefined) {
+            this.ackTilePatch(link, packet, already);
+            return;
+          }
           const sequenced = this.authority.assignTilePatchSeq({
             type: 'OP_TILE_PATCH',
             canvasId: this.hostCanvasId ?? packet.canvasId,
@@ -1383,6 +1454,23 @@ export class P2PStarSession {
             samplePoints: packet.samplePoints,
             size: packet.size,
           });
+          const bases = new Map(packet.bases?.map((base) => [`${base.col}_${base.row}`, base]));
+          const { tiles, merged } = this.tileMerger.order({
+            layerId: packet.layerId,
+            sender: link.peerId,
+            // Older versions do not count in our order and cannot be merged
+            baseSeq: packet.ordered ? packet.baseSeq ?? 0 : Infinity,
+            seq: sequenced.seq,
+            tiles: packet.tiles,
+            baseOf: (tile, after) => unpackTileBase(bases.get(`${tile.col}_${tile.row}`), after),
+            isUndo: packet.isUndo,
+          });
+          sequenced.tiles = tiles;
+          if (editKey) {
+            this.orderedEdits.set(editKey, sequenced.seq);
+            if (this.orderedEdits.size > 1000) this.orderedEdits.delete(this.orderedEdits.keys().next().value!);
+            this.ackTilePatch(link, packet, sequenced.seq, merged || packet.resent ? tiles : undefined);
+          }
           this.emitSnapshot({ hostSeq: sequenced.seq });
           // 套用到房主自己本地畫布
           if (this.localCanvasId && this.bridge) {
@@ -1671,6 +1759,9 @@ export class P2PStarSession {
           if (this.bridge) {
             this.localCanvasId = await this.bridge.prepareGuestCanvas(packet.canvas, packet.layers, packet.resized ? this.localCanvasId ?? undefined : undefined);
           }
+          this.guestTileSeq = packet.tileSeq ?? null;
+          // What was drawn on the canvas at its old size is not taken by the host any more
+          if ((packet.epoch ?? 0) !== this.canvasEpoch) this.unconfirmedPatches.clear();
           this.canvasEpoch = packet.epoch ?? 0;
           this.emitSnapshot({
             status: 'syncing',
@@ -1713,6 +1804,13 @@ export class P2PStarSession {
           }
           if (this.localCanvasId && this.bridge && packet.senderPeerId !== this.snapshot.localPeerId) {
             this.bridge.applyRemoteTilePatch(packet, this.localCanvasId);
+          }
+          return;
+        }
+        case 'TILE_ACK': {
+          this.unconfirmedPatches.delete(packet.clientOpId);
+          if (this.localCanvasId && this.bridge) {
+            this.bridge.confirmTilePatch(this.localCanvasId, packet.layerId, packet.clientOpId, packet.seq, packet.tiles);
           }
           return;
         }
@@ -1788,7 +1886,9 @@ export class P2PStarSession {
           return;
         }
         case 'OP_REJECTED': {
-          if (packet.revertTiles?.length && this.localCanvasId && this.bridge) {
+          if (packet.clientOpId && this.unconfirmedPatches.delete(packet.clientOpId) && this.localCanvasId && this.bridge) {
+            this.bridge.confirmTilePatch(this.localCanvasId, packet.layerId, packet.clientOpId, 0, packet.revertTiles);
+          } else if (packet.revertTiles?.length && this.localCanvasId && this.bridge) {
             this.bridge.applyInitialSyncTiles(this.localCanvasId, packet.layerId, packet.revertTiles);
           }
           for (const cb of this.rejectListeners) {
@@ -1815,6 +1915,8 @@ export class P2PStarSession {
 
     if (!link.syncing) link.queuedDuringSync = [];
     link.syncing = true;
+
+    const tileSeq = this.authority.getSeq(); // edits from here on may be missing from the tiles read below
 
     try {
       // 更新權威圖層清單至最新
@@ -1853,6 +1955,7 @@ export class P2PStarSession {
         totalTileCount,
         layerTileCounts,
         epoch: this.canvasEpoch,
+        tileSeq,
         ...(stored ? { resized: true } : null),
       });
 
@@ -1925,6 +2028,7 @@ export class P2PStarSession {
   public holdForResize(): void {
     if (this.snapshot.role !== 'host' || !this.authority) return;
     this.canvasEpoch += 1;
+    this.tileMerger.clear();
   }
 
   /** Host: gives every painter the canvas again after its size changed */
@@ -2442,6 +2546,12 @@ export class P2PStarSession {
     void this.sendPacketToLink(link, { type: 'OP_REJECTED', requestType, layerId, reason }).catch(() => {});
   }
 
+  private ackTilePatch(link: PeerLink, packet: P2PTilePatch, seq: number, tiles?: TileData[]): void {
+    const ack: P2PStarPacket = { type: 'TILE_ACK', layerId: packet.layerId, clientOpId: packet.clientOpId!, seq, ...(tiles ? { tiles } : null) };
+    if (link.syncing) link.queuedDuringSync.push(ack);
+    else void this.sendPacketToLink(link, ack).catch(() => {});
+  }
+
   /** Refuses a stroke and sends the member the host's copy of the tiles it touched, so it snaps back */
   private async rejectTilePatch(
     link: PeerLink,
@@ -2645,11 +2755,14 @@ export class P2PStarSession {
     }
   }
 
-  private sendFromGuestToHost(packet: P2PStarPacket, queueIfReconnecting = true): void {
-    const hostLink =
-      (this.snapshot.hostPeerId ? this.peers.get(this.snapshot.hostPeerId) : null) ??
+  private hostLink(): PeerLink | null {
+    return (this.snapshot.hostPeerId ? this.peers.get(this.snapshot.hostPeerId) : null) ??
       Array.from(this.peers.values())[0] ??
       null;
+  }
+
+  private sendFromGuestToHost(packet: P2PStarPacket, queueIfReconnecting = true): void {
+    const hostLink = this.hostLink();
     if (hostLink?.dc?.readyState === 'open') {
       void this.sendPacketToLink(hostLink, packet).catch(() => {
         if (queueIfReconnecting && this.guestPendingOutbound.length < 120) {
@@ -2661,11 +2774,12 @@ export class P2PStarSession {
     }
   }
 
-  private async sendPacketToLink(link: PeerLink, packet: P2PStarPacket): Promise<void> {
+  private async sendPacketToLink(link: PeerLink, packet: P2PStarPacket | (() => Promise<P2PStarPacket>)): Promise<void> {
     const job = link.outboundQueue.then(async () => {
+      const message = typeof packet === 'function' ? await packet() : packet;
       if (!link.dc || link.dc.readyState !== 'open') return;
       const msgId = this.nextMessageId++;
-      const result = await sendChunkedWithBackpressure(link.dc, msgId, packet);
+      const result = await sendChunkedWithBackpressure(link.dc, msgId, message);
       this.emitSnapshot({ bytesSent: this.snapshot.bytesSent + result.wireBytesSent });
     });
     link.outboundQueue = job.catch(() => {});

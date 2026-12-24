@@ -23,6 +23,7 @@ import {
   CanvasSticker,
   claimGridSlot,
   closeRoomPoll,
+  ConcurrentTileMerger,
   createRoomPoll,
   CursorPacket,
   decodePacket,
@@ -60,7 +61,10 @@ import {
   RoomTimerState,
   RoomTimerUpdatePayload,
   sanitizeViewportCamera,
+  TileBase,
+  TileData,
   TilePatchPacket,
+  unpackTileBase,
   UserPayload,
   ViewportCameraState,
   normalizeChatAttachment,
@@ -185,6 +189,7 @@ export class RealtimeRoomManager {
   // canvasId -> Map<stickerId, CanvasSticker>
   private canvasStickers = new Map<string, Map<string, CanvasSticker>>();
   // canvasId -> Set<socketId> of users currently in WebRTC Voice Room
+  private readonly tileMerger = new ConcurrentTileMerger(64 * 1024 * 1024);
   private voiceRooms = new Map<string, Map<string, { isMuted: boolean; isSpeaking: boolean }>>();
   // canvasId -> Map<followerSocketId, targetUserId>
   private roomFollowTargets = new Map<string, Map<string, string>>();
@@ -1232,6 +1237,8 @@ export class RealtimeRoomManager {
   ): number | null {
     const { isGuest, user } = origin;
     if (!data || typeof data.layerId !== 'string' || typeof data.opType !== 'string') return null;
+    const sentId = (data.payload as { clientOpId?: unknown } | null | undefined)?.clientOpId;
+    const clientOpId = typeof sentId === 'string' ? sentId : undefined;
 
     // 1. Guest check
     if (isGuest) {
@@ -1239,6 +1246,8 @@ export class RealtimeRoomManager {
         type: 'OP_REJECTED',
         canvasId: data.canvasId,
         clientSeq: data.clientSeq,
+        layerId: data.layerId,
+        clientOpId,
         reason: '訪客（匿名用戶）僅具備即時檢視畫布權限，無法進行繪圖或編輯，請先登入帳號。',
       };
       origin.reject(rejected, true);
@@ -1252,6 +1261,8 @@ export class RealtimeRoomManager {
         type: 'OP_REJECTED',
         canvasId: data.canvasId,
         clientSeq: data.clientSeq,
+        layerId: data.layerId,
+        clientOpId,
         reason: '目標圖層不存在或與當前畫布不匹配。',
       });
       return null;
@@ -1261,6 +1272,8 @@ export class RealtimeRoomManager {
         type: 'OP_REJECTED',
         canvasId: data.canvasId,
         clientSeq: data.clientSeq,
+        layerId: data.layerId,
+        clientOpId,
         reason: ADJUSTMENT_PIXEL_WRITE_ERROR,
       });
       return null;
@@ -1294,6 +1307,8 @@ export class RealtimeRoomManager {
         type: 'OP_REJECTED',
         canvasId: data.canvasId,
         clientSeq: data.clientSeq,
+        layerId: data.layerId,
+        clientOpId,
         reason: check.reason || '無權限在該圖層執行操作。',
       };
       origin.reject(rejected);
@@ -1326,31 +1341,38 @@ export class RealtimeRoomManager {
       payload = { ...(payload as Record<string, unknown>), layerType: 'mask' };
     }
 
-    // 5. Encode payload as binary MessagePack blob for SQLite canvas_ops table
     const now = Date.now();
-    const payloadBytes = Buffer.from(encodePacket({
-      type: 'OP_COMMIT',
-      canvasId: data.canvasId,
-      layerId: data.layerId,
-      opType: data.opType,
-      payload,
-      clientSeq: data.clientSeq,
-    } as any));
-
-    // 6. Sequence + persist atomically, so a failed insert never burns a seq that replay would miss
-    const seq = sqlite.transaction(() => {
-      const nextSeq = incrementCanvasSeq(data.canvasId);
-      db.insert(canvasOps).values({
-        canvasId: data.canvasId,
-        seq: nextSeq,
-        userId: user.id,
-        layerId: data.layerId,
-        opType: data.opType,
-        payloadBlob: payloadBytes,
-        createdAt: now,
-      }).run();
-      return nextSeq;
-    })();
+    let tilesMerged = false;
+    let seq: number;
+    try {
+      // 5. Sequence + persist atomically, so a failed insert never burns a seq that replay would miss
+      seq = sqlite.transaction(() => {
+        const nextSeq = incrementCanvasSeq(data.canvasId);
+        ({ payload, merged: tilesMerged } = this.orderTiles(data.layerId, origin.socketId ?? user.id, nextSeq, upperOp, payload));
+        // 6. Encode payload as binary MessagePack blob for SQLite canvas_ops table
+        const payloadBytes = Buffer.from(encodePacket({
+          type: 'OP_COMMIT',
+          canvasId: data.canvasId,
+          layerId: data.layerId,
+          opType: data.opType,
+          payload,
+          clientSeq: data.clientSeq,
+        } as any));
+        db.insert(canvasOps).values({
+          canvasId: data.canvasId,
+          seq: nextSeq,
+          userId: user.id,
+          layerId: data.layerId,
+          opType: data.opType,
+          payloadBlob: payloadBytes,
+          createdAt: now,
+        }).run();
+        return nextSeq;
+      })();
+    } catch (err) {
+      this.tileMerger.forgetLayer(data.layerId);
+      throw err;
+    }
 
     // 7. Authoritative Broadcast to all room participants
     const broadcastPacket: OpBroadcastPacket = {
@@ -1364,6 +1386,7 @@ export class RealtimeRoomManager {
       opType: data.opType,
       payload,
       timestamp: now,
+      ...(tilesMerged ? { tilesMerged } : {}),
     };
 
     emitCanvasOpBroadcast(this.io, broadcastPacket);
@@ -1433,6 +1456,38 @@ export class RealtimeRoomManager {
       }
     });
     return seq;
+  }
+
+  /**
+   * Tiles as they are after this op. When someone else changed the same tiles without the painter having seen it,
+   * `tileBases` (their tiles before the edit) tell what the op itself changed. Clients that send none (older
+   * versions) replace the tile, as they always did.
+   */
+  private orderTiles(layerId: string, sender: string, seq: number, opType: string, payload: unknown): { payload: unknown; merged: boolean } {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { payload, merged: false };
+    const { tileBases, ...rest } = payload as {
+      tileBases?: unknown; tiles?: unknown; baseSeq?: unknown; isUndo?: unknown; clearFirst?: unknown; [key: string]: unknown;
+    };
+    const hasTiles = Array.isArray(rest.tiles) && rest.tiles.length > 0;
+    if (rest.clearFirst || (!hasTiles && isPixelOrVectorOp(opType, payload))) this.tileMerger.forgetLayer(layerId);
+    if (!hasTiles) return { payload: rest, merged: false };
+    const bases = new Map((Array.isArray(tileBases) ? tileBases as TileBase[] : []).map((base) => [`${base?.col}_${base?.row}`, base]));
+    try {
+      const { tiles, merged } = this.tileMerger.order({
+        layerId,
+        sender,
+        seq,
+        baseSeq: typeof rest.baseSeq === 'number' ? rest.baseSeq : Infinity,
+        tiles: rest.tiles as TileData[],
+        baseOf: (tile, after) => unpackTileBase(bases.get(`${tile.col}_${tile.row}`), after),
+        isUndo: rest.isUndo === true,
+      });
+      return { payload: { ...rest, tiles }, merged };
+    } catch (err) {
+      console.warn('[Collab] Tiles stored without merging:', err);
+      this.tileMerger.forgetLayer(layerId);
+      return { payload: rest, merged: false };
+    }
   }
 
   private handleTilePatch(socket: Socket, data: TilePatchPacket) {
@@ -1733,6 +1788,7 @@ export class RealtimeRoomManager {
 
   /** Tells everyone in the room (the resizer's other tabs too) to rebuild the canvas at its new size */
   public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false, offset?: { x: number; y: number }) {
+    for (const layer of getLayersByCanvasId(canvasId)) this.tileMerger.forgetLayer(layer.id);
     broadcastCanvasResizedEvent(this.io, canvasId, width, height, shifted, offset);
   }
 

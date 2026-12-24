@@ -238,7 +238,7 @@ async function runTest() {
       const clientSeq = index + 1;
       const rejected = nextEvent<OpRejectedPacket>(sa, 'op_rejected');
       sa.emit('op_commit', { canvasId, layerId: adjustmentId, opType, payload, clientSeq });
-      assert.deepEqual(await rejected, { type: 'OP_REJECTED', canvasId, clientSeq, reason });
+      assert.deepEqual(await rejected, { type: 'OP_REJECTED', canvasId, layerId: adjustmentId, clientSeq, reason });
     }
     const nonPixel = nextEvent<OpBroadcastPacket>(sb, 'op_broadcast');
     sa.emit('op_commit', { canvasId, layerId: adjustmentId, opType: 'LAYER_OP', payload: { name: 'HSL' } });

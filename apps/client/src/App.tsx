@@ -11,6 +11,7 @@ import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleV
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
 import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { ApiService } from './services/api';
+import { ownTilePatchConfirmation } from './engine/p2p/p2pStarProtocol';
 import { OfflineSessionStore } from './services/offlineStore';
 import { sessionJournal } from './services/sessionJournal';
 import { useLayerAttachmentSync } from './hooks/useLayerAttachmentSync';
@@ -1155,13 +1156,14 @@ const AppContent: React.FC = () => {
       getCurrentLayers: () => layersRef.current,
       exportLayerTiles: async (layerId: string, targetCanvasId?: string) => {
         const cid = targetCanvasId ?? canvasIdRef.current;
-        const access = projectAccessRef.current;
-        if (access?.ready && access.canvasId === cid && access.readLayerTiles) {
-          return access.readLayerTiles(layerId);
-        }
+        // The stored copy has every ordered edit; the screen may still be behind on the last ones
         if (cid && OfflineSessionStore.isOfflineCanvas(cid)) {
           const snap = await OfflineSessionStore.getSnapshot(cid);
           return snap.bundle.layers.find((l) => l.layerId === layerId)?.tiles ?? [];
+        }
+        const access = projectAccessRef.current;
+        if (access?.ready && access.canvasId === cid && access.readLayerTiles) {
+          return access.readLayerTiles(layerId);
         }
         return [];
       },
@@ -1233,6 +1235,7 @@ const AppContent: React.FC = () => {
               tiles: packet.tiles,
               clientOpId: packet.clientOpId,
               baseSeq: packet.baseSeq,
+              ...(p2pStarSession.getTileOrder() ? { roomOrdered: true } : {}),
               ...(packet.layerType ? { layerType: packet.layerType } : {}),
               ...(packet.samplePoints?.length && packet.size
                 ? { samplePoints: packet.samplePoints, size: packet.size }
@@ -1258,6 +1261,14 @@ const AppContent: React.FC = () => {
             payload: { tiles },
             timestamp: Date.now(),
           });
+        }
+      },
+      confirmTilePatch: (localCid, layerId, clientOpId, seq, tiles = []) => {
+        const storedSeq = tiles.length && OfflineSessionStore.isOfflineCanvas(localCid)
+          ? OfflineSessionStore.commitLocalTilePatch(localCid, layerId, tiles)
+          : undefined;
+        if (canvasIdRef.current === localCid) {
+          enqueueP2PRemoteOp(ownTilePatchConfirmation(localCid, layerId, clientOpId, seq, tiles, { storedSeq }));
         }
       },
       onRemoteCursor: (packet) => {

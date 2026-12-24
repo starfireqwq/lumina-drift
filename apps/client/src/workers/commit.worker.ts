@@ -3,6 +3,7 @@ import {
   compressTileBuffer,
   decodeLTileAsync,
   decompressTileBuffer,
+  packTileBases,
   readSolidLTileColor,
   type StoredTileCompression,
   type TileData,
@@ -20,6 +21,8 @@ type Request =
   | { id: number; kind: 'decode'; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }> }
   /** Tiles shrunk to their place in a thumbnail or low-resolution preview; null = nothing to show */
   | { id: number; kind: 'sample'; view: TileSampleView; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number; col: number; row: number }> }
+  /** Tiles before and after an edit → what a room needs to merge it (concurrent-merge.ts) */
+  | { id: number; kind: 'bases'; before: TileData[]; after: TileData[] }
   /** Resident snapshot tiles: returns Uint8Array (mixed), packed RGBA uint32 (solid uniform), or null (empty) */
   | { id: number; kind: 'decodeSnapshot'; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }> }
   | {
@@ -108,6 +111,11 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         return { col: t.col, row: t.row, width: t.width, height: t.height, compression, data: bytes, byteLength: bytes.byteLength };
       });
       self.postMessage({ id: data.id, result: tiles }, { transfer: tiles.map((t) => t.data.buffer as ArrayBuffer) });
+      return;
+    }
+    if (data.kind === 'bases') {
+      const result = packTileBases(data.before, data.after);
+      self.postMessage({ id: data.id, result }, { transfer: result.flatMap((base) => (base.data ? [base.data.buffer as ArrayBuffer] : [])) });
       return;
     }
     if (data.kind === 'decode') {

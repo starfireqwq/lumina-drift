@@ -11,6 +11,7 @@ export * from './tiles/tile-compress';
 export * from './tiles/tile-lru-pool';
 export * from './tiles/tile-stream';
 export * from './tiles/undo-merge';
+export * from './tiles/concurrent-merge';
 export * from './tiles/canvas-cut';
 export * from './permissions/layer-acl';
 export * from './permissions/member-role';

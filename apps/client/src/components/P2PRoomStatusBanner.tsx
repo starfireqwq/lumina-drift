@@ -123,7 +123,7 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
       data-testid="p2p-room-status-banner"
       className={slot
         ? 'flex flex-col gap-1 px-2 py-1'
-        : 'pointer-events-none fixed left-1/2 top-14 z-[60] flex w-[min(94vw,640px)] -translate-x-1/2 flex-col gap-2'}
+        : 'pointer-events-none fixed left-[var(--atelier-canvas-middle,50%)] top-[max(3.5rem,calc(var(--atelier-canvas-top,0px)+0.5rem))] z-[60] flex w-[min(94vw,640px,calc(var(--atelier-canvas-width,100vw)-1rem))] -translate-x-1/2 flex-col gap-2'}
     >
       {/* 主狀態膠囊 */}
       <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-neutral-950/90 px-3 py-1.5 text-xs text-neutral-100 shadow-lg backdrop-blur-md">
