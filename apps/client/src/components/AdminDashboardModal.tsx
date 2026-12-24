@@ -309,7 +309,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
                   className={`flex flex-col sm:flex-row sm:items-center justify-between p-3.5 rounded-xl border transition gap-3 ${
                     isAdmin
                       ? 'bg-amber-950/15 border-amber-800/40'
-                      : 'bg-neutral-850/60 border-neutral-800/80 hover:border-neutral-700'
+                      : 'bg-neutral-800/60 border-neutral-800/80 hover:border-neutral-700'
                   }`}
                 >
                   {/* Left: User Info */}

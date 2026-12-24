@@ -108,7 +108,7 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
   return (
     <aside
       data-testid="xsheet-drawer"
-      className="fixed inset-y-12 right-0 z-[68] flex w-[min(460px,94vw)] flex-col border-l border-neutral-800 bg-neutral-950/98 shadow-2xl backdrop-blur-md"
+      className="fixed inset-y-12 right-0 z-[68] flex w-[min(460px,94vw)] flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl backdrop-blur-md"
     >
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-800 bg-neutral-900/90 px-3 py-2">

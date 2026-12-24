@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -136,6 +136,25 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     [doc.cuts, sketchCutId],
   );
 
+  // Esc closes what is on top: a window of the storyboard first, then the storyboard (a docked one stays).
+  // A sketch being drawn is left alone, and a text field only loses the focus.
+  useEffect(() => {
+    if (!open || dockMode !== 'float') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || sketchCutId || applying) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      e.preventDefault();
+      const field = e.target instanceof HTMLElement && e.target.matches('input, textarea, select') ? e.target : null;
+      if (field) field.blur();
+      else if (applyDialogOpen) setApplyDialogOpen(false);
+      else if (animaticOpen) setAnimaticOpen(false);
+      else if (exportMenuOpen) setExportMenuOpen(false);
+      else onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, dockMode, sketchCutId, applying, applyDialogOpen, animaticOpen, exportMenuOpen, onClose]);
+
   if (!open) return null;
 
   const summaryText = sb.totalSummary
@@ -262,7 +281,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
 
   const containerClass =
     dockMode === 'docked'
-      ? 'fixed inset-y-12 right-0 z-[72] flex w-[min(640px,95vw)] flex-col border-l border-neutral-800 bg-neutral-950/98 shadow-2xl backdrop-blur-md'
+      ? 'fixed inset-y-12 right-0 z-[72] flex w-[min(640px,95vw)] flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl backdrop-blur-md'
       : 'fixed inset-0 z-[72] flex items-center justify-center bg-black/65 p-3 sm:p-5 backdrop-blur-xs';
 
   const panelClass =

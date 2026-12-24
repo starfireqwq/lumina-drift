@@ -188,7 +188,7 @@ export const HelpCenter: React.FC<{ onClose: () => void; onOpenShortcutSettings?
   const catLabel = categories.find((c) => c.id === cat)?.label;
 
   return (
-    <div className="atelier-modal-backdrop fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={h.title}
+    <div className="atelier-modal-backdrop fixed inset-0 z-[97] flex items-end justify-center sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={h.title}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="atelier-modal atelier-menu-in flex h-[calc(100dvh-0.5rem)] w-full flex-col overflow-hidden rounded-b-none sm:h-[min(720px,calc(100dvh-2rem))] sm:max-w-[980px] sm:rounded-b-[14px]">
         {/* Header: title + the one search box */}

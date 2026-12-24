@@ -101,7 +101,7 @@ export const TabletExpressKeysLayer: React.FC = () => {
       aria-live="polite"
       className="pointer-events-none fixed inset-x-0 bottom-20 z-[72] flex justify-center"
     >
-      <div className="rounded-full border border-white/15 bg-neutral-900/92 px-3.5 py-1.5 text-xs font-medium text-neutral-100 shadow-xl backdrop-blur-md">
+      <div className="rounded-full border border-white/15 bg-neutral-900/90 px-3.5 py-1.5 text-xs font-medium text-neutral-100 shadow-xl backdrop-blur-md">
         {toast}
       </div>
     </div>

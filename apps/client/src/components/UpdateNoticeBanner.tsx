@@ -104,7 +104,7 @@ export const UpdateNoticeBanner: React.FC = () => {
       data-testid="update-notice-banner"
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-indigo-400/35 bg-neutral-950/92 p-3.5 text-neutral-100 shadow-2xl backdrop-blur-xl"
+      className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-indigo-400/35 bg-neutral-950/95 p-3.5 text-neutral-100 shadow-2xl backdrop-blur-xl"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
