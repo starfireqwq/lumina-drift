@@ -569,9 +569,9 @@ test('simulation settings control speed response, entry, bounds, smoothing, and 
   const immediate = new TouchPressureSimulator(start, { intensity: 0, leadInLength: 0 });
   const gradual = new TouchPressureSimulator(start, { intensity: 0, leadInLength: 80, smoothing: 0 });
   assert.equal(immediate.pressure, immediate.maxPressure);
-  assert.equal(gradual.pressure, gradual.minPressure);
+  assert.equal(gradual.pressure, 0.24, 'a fine point, below the pressure of quick lines');
   const quarter = gradual.sample({ ...start, clientX: 20, timeStamp: 20 });
-  assert.ok(quarter > gradual.minPressure && quarter < gradual.maxPressure - 0.3);
+  assert.ok(quarter > 0.24 && quarter < gradual.maxPressure - 0.3);
   assert.ok(gradual.sample({ ...start, clientX: 80, timeStamp: 100 }) > 0.91);
 
   const bounds = { minPressure: 0.38, maxPressure: 0.67, smoothing: 0, leadInLength: 0 };
@@ -598,10 +598,15 @@ test('simulation settings control speed response, entry, bounds, smoothing, and 
     assert.equal(evaluateSimulatedPressureCurve(2, preset), 1);
     assert.equal(evaluateSimulatedPressureCurve(speed, preset), curves[preset]);
     const sim = new TouchPressureSimulator(start, { leadInLength: 0, smoothing: 0, curvePreset: preset });
-    const step = (0.14 + (2.1 - 0.14) * speed) * 24;
+    const step = (0.14 + (3 - 0.14) * speed) * 24;
     for (let i = 1; i <= 8; i++) sim.sample({ ...start, clientX: step * i, timeStamp: i * 24 });
-    assert.ok(Math.abs(sim.pressure - (0.92 - (0.92 - 0.24) * curves[preset])) < 0.001);
+    assert.ok(Math.abs(sim.pressure - (1 - (1 - 0.5) * curves[preset])) < 0.001);
   }
+
+  // A very quick line stays firm enough to see, thinner than a slow one
+  const quick = new TouchPressureSimulator(start);
+  for (let i = 1; i <= 20; i++) quick.sample({ ...start, clientX: i * 40, timeStamp: i * 8 });
+  assert.ok(quick.pressure > 0.49 && quick.pressure < 0.55, `got ${quick.pressure}`);
 });
 
 test('release taper follows arc length and never raises pressure or mutates its input', () => {

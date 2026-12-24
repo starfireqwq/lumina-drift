@@ -29,7 +29,7 @@
 - **紙紋與噴槍**：紙紋可隨筆壓變深淺、跟著筆畫拖曳；噴槍停住不動也能持續噴。
 - 停筆變形會保留原本粗細、可以復原，並認得愛心和星星。
 - **向量線更好改**：筆壓粗細可以關掉，新畫的線點數大幅減少，也能用滑桿加減點。拖點、拖把手或直接拖線條，線都會即時跟著動。
-- **滑鼠畫線不再又細又淡**：沒有開「純滑鼠模擬感壓」時，滑鼠現在以全力道作畫。開啟時照原本的設定，依速度變化粗細。
+- **滑鼠畫線不再又細又淡**：沒有開「純滑鼠模擬感壓」時，滑鼠現在以全力道作畫。開啟時依速度變化：慢筆飽滿，快筆變細，但不再淡到看不見（手指的模擬感壓也一樣）。
 
 ### 5. 燙金與彩光
 - **燙金圖層**：在圖層屬性的「樣式」勾選「燙金」，整個圖層就變成燙金：亮面金、霧面金、銀、拉絲，還有帶彩虹光澤的銀、白、黑。顏色、粗糙度、打凸或打凹、光源方向隨時能改，關掉就回到原本的顏色。
@@ -194,7 +194,7 @@
 - **纸纹与喷枪**：纸纹可随笔压变深浅、跟着笔画拖曳；喷枪停住不动也能持续喷。
 - 停笔变形会保留原本粗细、可以撤销，并认得爱心和星星。
 - **矢量线更好改**：笔压粗细可以关掉，新画的线点数大幅减少，也能用滑杆加减点。拖点、拖手柄或直接拖线条，线都会即时跟着动。
-- **鼠标画线不再又细又淡**：没有开“纯鼠标模拟压感”时，鼠标现在以全力度作画。开启时照原本的设置，依速度变化粗细。
+- **鼠标画线不再又细又淡**：没有开“纯鼠标模拟压感”时，鼠标现在以全力度作画。开启时依速度变化：慢笔饱满，快笔变细，但不再淡到看不见（手指的模拟压感也一样）。
 
 ### 5. 烫金与彩光
 - **烫金图层**：在图层属性的“样式”勾选“烫金”，整个图层就变成烫金：亮面金、雾面金、银、拉丝，还有带彩虹光泽的银、白、黑。颜色、粗糙度、打凸或打凹、光源方向随时能改，关掉就回到原本的颜色。
@@ -359,7 +359,7 @@
 - **Grain and airbrush**: grain can deepen with pressure or drag along with the stroke, and an airbrush can keep spraying while you hold still.
 - Hold-to-shape keeps the width you drew, can be undone, and recognises hearts and stars.
 - **Vector lines are easier to adjust**: pressure width can be turned off, new lines have far fewer points, and a slider adds or removes them. The line follows at once as you drag a point, a handle or the line itself.
-- **Mouse lines are no longer thin and pale**: with simulated pressure for the mouse turned off, the mouse now draws at full strength. With it on, lines still follow your speed as before.
+- **Mouse lines are no longer thin and pale**: with simulated pressure for the mouse turned off, the mouse now draws at full strength. With it on, lines follow your speed: slow lines are full and quick lines are thinner, but they no longer fade until you can hardly see them. Simulated pressure for fingers works the same way.
 
 ### 5. Foil and rainbow shine
 - **Foil layers**: tick Foil in the Style tab of Layer Properties and everything on the layer turns to foil: gold, matte gold, silver, brushed, or silver, white and black with a rainbow shine. Colour, roughness, raised or pressed edges and the light can be changed at any time. Turn it off and your own colours are back.
@@ -524,7 +524,7 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - **質感とエアブラシ**：質感を筆圧で濃淡させたり線に追従させたりでき、エアブラシは止めている間も噴き続けられます。
 - 図形補正は描いた太さを保ち、取り消しができ、ハートと星も認識します。
 - **ベクター線の調整がしやすく**：筆圧による太さをオフにでき、新しい線の点が大幅に減り、スライダーで点を増減できます。点・ハンドル・線そのもののどれをドラッグしても、線がすぐに追従します。
-- **マウスの線が細く薄くならないように**：マウスの疑似筆圧がオフのとき、マウスは最大の強さで描くようになりました。オンのときは、これまでどおり速さに応じて太さが変わります。
+- **マウスの線が細く薄くならないように**：マウスの疑似筆圧がオフのとき、マウスは最大の強さで描くようになりました。オンのときは速さに応じて変わり、ゆっくり描くとしっかり、速く描くと細くなりますが、見えないほど薄くはなりません（指の疑似筆圧も同じです）。
 
 ### 5. 箔と虹色の輝き
 - **箔押しレイヤー**：レイヤープロパティの「スタイル」で「箔押し」にチェックを入れると、レイヤー全体が箔になります。金、マットゴールド、銀、ヘアラインのほか、虹色に輝く銀、白、黒があります。色、粗さ、浮き出しや型押し、光の向きはいつでも変えられ、オフにすれば元の色に戻ります。

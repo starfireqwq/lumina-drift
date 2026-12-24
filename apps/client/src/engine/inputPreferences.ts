@@ -42,11 +42,16 @@ export const DEFAULT_SIMULATED_PRESSURE_SETTINGS: Readonly<SimulatedPressureSett
   intensity: 1,
   leadInLength: 26,
   leadOutLength: 28,
-  minPressure: 0.24,
-  maxPressure: 0.92,
+  minPressure: 0.5,
+  maxPressure: 1,
   smoothing: 0.45,
   curvePreset: 'natural',
 });
+
+/** Range up to 1.8.6: brushes thin and fade with pressure at once, so quick lines were all but invisible */
+const OLD_DEFAULT_RANGE = { minPressure: 0.24, maxPressure: 0.92 };
+/** Lines begin at a fine point, however firm their quick parts are */
+const ENTRY_PRESSURE = 0.24;
 
 type PointerLike = {
   clientX: number;
@@ -114,7 +119,14 @@ function readBooleanPreference(key: string, defaultValue: boolean): boolean {
 function readSimulatedPressureSettings(): Readonly<SimulatedPressureSettings> {
   try {
     const saved = JSON.parse(readPreference(SIMULATED_PRESSURE_SETTINGS_KEY) ?? 'null');
-    if (saved && typeof saved === 'object') return Object.freeze(normalizeSimulatedPressureSettings(saved));
+    if (saved && typeof saved === 'object') {
+      // All settings are saved together, so an untouched range still holds the old defaults
+      if (saved.minPressure === OLD_DEFAULT_RANGE.minPressure && saved.maxPressure === OLD_DEFAULT_RANGE.maxPressure) {
+        delete saved.minPressure;
+        delete saved.maxPressure;
+      }
+      return Object.freeze(normalizeSimulatedPressureSettings(saved));
+    }
   } catch {
     // A malformed saved setting falls back to the defaults.
   }
@@ -457,7 +469,7 @@ export function shouldOpenDesktopPopupOnContextMenu(
 /** Estimates pressure for touch and mouse strokes from travel distance and movement speed. */
 export class TouchPressureSimulator {
   private static readonly SLOW_SPEED = 0.14; // px/ms
-  private static readonly FAST_SPEED = 2.1; // px/ms
+  private static readonly FAST_SPEED = 3; // px/ms
 
   private readonly settings: Readonly<SimulatedPressureSettings>;
   private readonly speedTau: number;
@@ -476,12 +488,13 @@ export class TouchPressureSimulator {
     this.lastX = initial.clientX;
     this.lastY = initial.clientY;
     this.lastTime = initial.timeStamp;
-    this.currentPressure = this.settings.leadInLength > 0 ? this.minPressure : this.velocityPressure(this.smoothedSpeed);
+    this.currentPressure = this.settings.leadInLength > 0 ? this.entryPressure : this.velocityPressure(this.smoothedSpeed);
   }
 
   get leadOutLength(): number { return this.settings.leadOutLength; }
   get minPressure(): number { return this.settings.minPressure; }
   get maxPressure(): number { return this.settings.maxPressure; }
+  private get entryPressure(): number { return Math.min(this.minPressure, ENTRY_PRESSURE); }
 
   get distance(): number {
     return this.totalDistance;
@@ -529,12 +542,12 @@ export class TouchPressureSimulator {
     const leadInLength = this.settings.leadInLength;
     const smoothLead = leadInLength > 0 ? smoothstep(clamp(this.totalDistance / leadInLength, 0, 1)) : 1;
     const speedTarget = this.velocityPressure(this.smoothedSpeed);
-    const targetPressure = this.minPressure + (speedTarget - this.minPressure) * smoothLead;
+    const targetPressure = this.entryPressure + (speedTarget - this.entryPressure) * smoothLead;
 
     const pressureAlpha = 1 - Math.exp(-Math.max(dt, 8) / this.pressureTau);
     this.currentPressure = clamp(
       this.currentPressure + (targetPressure - this.currentPressure) * pressureAlpha,
-      this.minPressure,
+      this.entryPressure,
       this.maxPressure,
     );
     return this.currentPressure;
