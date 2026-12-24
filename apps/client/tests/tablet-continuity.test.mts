@@ -1209,3 +1209,20 @@ for (const [name, extra] of [
     assert.ok(snapped > drawn * 0.8 && snapped < drawn * 1.25, `drawn ${drawn.toFixed(1)} px, snapped ${snapped.toFixed(1)} px`);
   });
 }
+
+test('a finger line reaches the lift when the last move came early, also on a zoomed-out canvas', (t) => {
+  mockDesktop(t, false);
+  for (const [zoom, gap, reaches] of [[0.15, 25, true], [0.15, 60, true], [1, 60, true], [1, 200, false]] as const) {
+    const { pipeline, stampedDabs } = createPipelineFixture(4, 14, zoom);
+    const at = (type: string, clientX: number, time: number) => ({
+      ...makePoint({ pointerType: 'touch', clientX, clientY: 100, timeStamp: time, pressure: 0.5 }), type,
+    }) as PointerEvent;
+    pipeline.handlePointerDown(at('pointerdown', 100, 1000));
+    for (let i = 1; i <= 20; i++) pipeline.handlePointerMove(at('pointermove', 100 + i * 8, 1000 + i * 16));
+    pipeline.renderFrame();
+    pipeline.handlePointerUp({ ...at('pointerup', 260 + gap, 1336), buttons: 0 } as PointerEvent);
+    const end = Math.max(...stampedDabs.map((dab) => dab.x)) * zoom;
+    const from = stampedDabs[0].x * zoom - 100;
+    assert.ok(Math.abs(end - from - (260 + (reaches ? gap : 0))) < 3, `zoom ${zoom}, gap ${gap}: the line ends at ${end - from}`);
+  }
+});

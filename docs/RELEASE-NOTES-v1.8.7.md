@@ -32,7 +32,7 @@
 - **滑鼠畫線不再又細又淡**：沒有開「純滑鼠模擬感壓」時，滑鼠現在以全力道作畫。開啟時依速度變化：慢筆飽滿，快筆變細，但不再淡到看不見（手指的模擬感壓也一樣）。按住停一下再快速移動，線也不會斷成一顆一顆的點。
 - **勾線的起筆和收尖更漂亮**：線的兩端平順變尖，墨色從頭到尾都是實的；手抖修正開高、滑鼠或手指的模擬感壓也一樣，快速的短筆不再一頭粗一頭細。
 - **預設筆刷改成「俐落勾線筆」**：只影響還沒選過筆刷的人。選中的筆刷和工具會清楚亮起，工具列也會寫出筆刷名稱，重開後一樣找得到。
-- **手抖修正改成 0–100**：刻度更細，30 左右平順又跟手，往上越來越穩、也越慢。舊筆刷的手感不變，只是數字換算過（原本的 4 顯示 12）。快速畫的彎線不會再在尾端變直。
+- **手抖修正改成 0–100**：刻度更細，30 左右平順又跟手，往上越來越穩、也越慢。舊筆刷的手感不變，只是數字換算過（原本的 4 顯示 12）。快速畫的彎線不會再在尾端變直，手機縮小畫布時線尾也不會少一小段。
 
 ### 5. 燙金與彩光
 - **燙金圖層**：在圖層屬性的「樣式」勾選「燙金」，整個圖層就變成燙金：亮面金、霧面金、銀、拉絲，還有帶彩虹光澤的銀、白、黑。顏色、粗糙度、打凸或打凹、光源方向隨時能改，關掉就回到原本的顏色。
@@ -200,7 +200,7 @@
 - **鼠标画线不再又细又淡**：没有开“纯鼠标模拟压感”时，鼠标现在以全力度作画。开启时依速度变化：慢笔饱满，快笔变细，但不再淡到看不见（手指的模拟压感也一样）。按住停一下再快速移动，线也不会断成一颗一颗的点。
 - **勾线的起笔和收尖更漂亮**：线的两端平顺变尖，墨色从头到尾都是实的；手抖修正开高、鼠标或手指的模拟压感也一样，快速的短笔不再一头粗一头细。
 - **默认笔刷改成“利落勾线笔”**：只影响还没选过笔刷的人。选中的笔刷和工具会清楚亮起，工具栏也会写出笔刷名称，重开后一样找得到。
-- **手抖修正改成 0–100**：刻度更细，30 左右平顺又跟手，往上越来越稳、也越慢。旧笔刷的手感不变，只是数字换算过（原本的 4 显示 12）。快速画的弯线不会再在尾端变直。
+- **手抖修正改成 0–100**：刻度更细，30 左右平顺又跟手，往上越来越稳、也越慢。旧笔刷的手感不变，只是数字换算过（原本的 4 显示 12）。快速画的弯线不会再在尾端变直，手机缩小画布时线尾也不会少一小段。
 
 ### 5. 烫金与彩光
 - **烫金图层**：在图层属性的“样式”勾选“烫金”，整个图层就变成烫金：亮面金、雾面金、银、拉丝，还有带彩虹光泽的银、白、黑。颜色、粗糙度、打凸或打凹、光源方向随时能改，关掉就回到原本的颜色。
@@ -368,7 +368,7 @@
 - **Mouse lines are no longer thin and pale**: with simulated pressure for the mouse turned off, the mouse now draws at full strength. With it on, lines follow your speed: slow lines are full and quick lines are thinner, but they no longer fade until you can hardly see them. Simulated pressure for fingers works the same way. Holding still for a moment and then moving on quickly no longer breaks the line into dots.
 - **Better starts and ends for ink lines**: both ends of a line narrow smoothly to a point and the ink stays solid all the way. This also holds with strong stabilization and with simulated pressure for the mouse or a finger, and quick short strokes no longer have a thick head and a thin tail.
 - **The Crisp Inking Pen is now the default brush**, only for people who have not picked a brush yet. The brush and tool in use are clearly highlighted, the toolbar shows the name of the brush, and you still find it after a restart.
-- **Stabilization now runs from 0 to 100**: finer steps, smooth and still quick around 30, steadier and slower above that. Old brushes feel the same and only show a new number (4 is now 12). Quick curves no longer end in a straight line.
+- **Stabilization now runs from 0 to 100**: finer steps, smooth and still quick around 30, steadier and slower above that. Old brushes feel the same and only show a new number (4 is now 12). Quick curves no longer end in a straight line, and finger lines on a zoomed-out canvas no longer lose their last bit.
 
 ### 5. Foil and rainbow shine
 - **Foil layers**: tick Foil in the Style tab of Layer Properties and everything on the layer turns to foil: gold, matte gold, silver, brushed, or silver, white and black with a rainbow shine. Colour, roughness, raised or pressed edges and the light can be changed at any time. Turn it off and your own colours are back.
@@ -536,7 +536,7 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - **マウスの線が細く薄くならないように**：マウスの疑似筆圧がオフのとき、マウスは最大の強さで描くようになりました。オンのときは速さに応じて変わり、ゆっくり描くとしっかり、速く描くと細くなりますが、見えないほど薄くはなりません（指の疑似筆圧も同じです）。押したまま少し止まってから速く動かしても、線が点々に途切れなくなりました。
 - **ペン入れの入りと抜きがきれいに**：線の両端がなめらかに細くなり、インクは最後まで濃いままです。手ぶれ補正を強くしたときや、マウスと指の疑似筆圧でも同じで、速く短い線の頭だけが太くなることもなくなりました。
 - **最初のブラシが「くっきり線画ペン」になりました**：まだブラシを選んだことがない場合だけです。使用中のブラシとツールがはっきり光り、ツールバーにブラシ名が出て、再起動後もすぐ見つかります。
-- **手ぶれ補正が 0〜100 に**：より細かく調整でき、30前後がなめらかで反応も良く、上げるほど安定して追従は遅くなります。今までのブラシの描き味は同じで、数字だけが変わります（4 は 12 と表示）。速い曲線の終わりが直線になることもなくなりました。
+- **手ぶれ補正が 0〜100 に**：より細かく調整でき、30前後がなめらかで反応も良く、上げるほど安定して追従は遅くなります。今までのブラシの描き味は同じで、数字だけが変わります（4 は 12 と表示）。速い曲線の終わりが直線になることも、縮小表示で指の線の終わりが少し欠けることもなくなりました。
 
 ### 5. 箔と虹色の輝き
 - **箔押しレイヤー**：レイヤープロパティの「スタイル」で「箔押し」にチェックを入れると、レイヤー全体が箔になります。金、マットゴールド、銀、ヘアラインのほか、虹色に輝く銀、白、黒があります。色、粗さ、浮き出しや型押し、光の向きはいつでも変えられ、オフにすれば元の色に戻ります。

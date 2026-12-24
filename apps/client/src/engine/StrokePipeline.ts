@@ -1249,9 +1249,11 @@ export class StrokePipeline {
     let finishPoint: RawPoint | undefined;
     if (this.lastValidPoint) {
       const dist = Math.hypot(snapped.point.x - this.lastValidPoint.x, snapped.point.y - this.lastValidPoint.y);
-      const maxJump = Math.max(24, (props.size || 24) * 1.5);
+      // A finger can move on between its last move and the lift. Zoomed out, a few screen pixels are many canvas
+      // pixels, so the distance that counts as a stray lift is at least 80 px on screen.
+      const maxLiftJump = Math.max(48, (props.size || 24) * 3, 80 / Math.max(0.01, this.viewport.getState().zoom));
       const endPressure = releasePressure !== undefined ? releasePressure : this.lastValidPoint.pressure;
-      if (dist > maxJump * 2) {
+      if (dist > maxLiftJump) {
         finishPoint = {
           ...this.lastValidPoint,
           pressure: endPressure,
