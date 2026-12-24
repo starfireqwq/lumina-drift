@@ -78,7 +78,18 @@ export interface StrokePoint {
  */
 const STAGE_TAU_MS = [0, 1.5, 3, 5, 7.5, 10.5, 14, 18.5, 24, 31, 40, 52, 66, 82, 100, 120];
 export const MAX_STABILIZER_LEVEL = STAGE_TAU_MS.length - 1;
-export const STABILIZER_LEVEL_STEP = 0.5;
+export const STABILIZER_LEVEL_STEP = 0.01;
+
+/**
+ * Stabilization is shown as 0–100 while brushes and files keep the level (0–15), so old work feels the same.
+ * The curve follows what a level does to a shaky line: 30 (level 7) takes out about a third of the tremor for
+ * 20 ms of delay, 50 half of it, and 100 is the steadiest and slowest.
+ */
+const STABILIZER_CURVE = Math.log(7 / 15) / Math.log(0.3);
+export const stabilizerPercentToLevel = (percent: number): number =>
+  Math.round(MAX_STABILIZER_LEVEL * Math.pow(Math.max(0, Math.min(100, Number(percent) || 0)) / 100, STABILIZER_CURVE) * 100) / 100;
+export const stabilizerLevelToPercent = (level: number): number =>
+  Math.round(100 * Math.pow(Math.max(0, Math.min(MAX_STABILIZER_LEVEL, Number(level) || 0)) / MAX_STABILIZER_LEVEL, 1 / STABILIZER_CURVE));
 /** Event spacing assumed for points without a timestamp, and the step `settle` simulates */
 const DEFAULT_DT_MS = 1000 / 120;
 /** Minimum positive dt when coalesced browser events arrive in the same frame with equal timestamps */
@@ -160,6 +171,9 @@ export class DynamicStabilizer {
   private bty = 0;
   private lastTime: number | undefined;
   private isInitialized = false;
+  /** Pen travel in canvas px with the place and pressure measured there, from the drawn tip up to the pen */
+  private travel = 0;
+  private trail: Array<{ at: number; x: number; y: number; pressure: number }> = [];
 
   constructor(level: number = 3) {
     this.setLevel(level);
@@ -314,6 +328,8 @@ export class DynamicStabilizer {
       this.atx = this.btx = tx;
       this.aty = this.bty = ty;
       this.lastTime = initialPoint.time;
+      this.travel = 0;
+      this.trail = [{ at: 0, x: initialPoint.x, y: initialPoint.y, pressure: p }];
       this.isInitialized = true;
     } else {
       this.lastTime = undefined;
@@ -321,8 +337,117 @@ export class DynamicStabilizer {
     }
   }
 
-  private smoothPressureAndTilt(raw: StrokePoint, dt: number) {
-    const rawP = raw.pressure ?? 0.5;
+  /** Pressure the pen had after `at` px of travel */
+  private pressureAlongTrail(at: number): number {
+    const trail = this.trail;
+    let i = trail.length - 1;
+    while (i > 0 && trail[i].at > at) i--;
+    const from = trail[i];
+    const to = trail[i + 1];
+    if (!to || to.at <= from.at) return from.pressure;
+    return from.pressure + (to.pressure - from.pressure) * Math.max(0, Math.min(1, (at - from.at) / (to.at - from.at)));
+  }
+
+  /**
+   * The drawn tip trails behind the pen. Its width must come from the pressure the pen had at that place, not from
+   * the pressure of this moment: otherwise a quick start is drawn at full width at once (a blunt head) and a quick
+   * end thins long before the pen really lifted (a thread). The pressure filter has its own delay, which is allowed for.
+   */
+  private pressureAtTip(raw: StrokePoint): number {
+    if (this.usesCustomPressure && this.pressureSmoothing === 0) return raw.pressure ?? 0.5;
+    const lag = Math.hypot(raw.x - this.bx, raw.y - this.by);
+    const filterDelay = (this.speed / this.screenScale) * this.pressureTau;
+    const at = this.travel - Math.max(0, lag - filterDelay);
+    while (this.trail.length > 2 && this.trail[1].at < this.travel - lag * 3 - 1) this.trail.shift();
+    return this.pressureAlongTrail(at);
+  }
+
+  /** How far the pen has travelled since it was closest to the drawn tip */
+  private travelAheadOfTip(): number {
+    let ahead = 0;
+    let nearest = Infinity;
+    for (let i = 1; i < this.trail.length; i++) {
+      const a = this.trail[i - 1];
+      const b = this.trail[i];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 0 ? Math.max(0, Math.min(1, ((this.bx - a.x) * dx + (this.by - a.y) * dy) / len2)) : 1;
+      const dist = Math.hypot(a.x + dx * t - this.bx, a.y + dy * t - this.by);
+      if (dist < nearest) {
+        nearest = dist;
+        ahead = this.travel - (a.at + (b.at - a.at) * t);
+      }
+    }
+    return ahead;
+  }
+
+  /**
+   * The way the pen took from the drawn tip to the lift, evened out like the rest of the line. Pulling the tip straight
+   * to the lift instead cut the last part of every quick curve into a straight line.
+   */
+  private pathStillOwed(raw: StrokePoint, ahead: number): Array<{ x: number; y: number }> {
+    const steps = Math.max(8, Math.min(96, Math.ceil(ahead / 3)));
+    const trail = this.trail;
+    let k = 0;
+    const way = Array.from({ length: steps + 1 }, (_, i) => {
+      const at = this.travel - ahead * (1 - i / steps);
+      while (k < trail.length - 2 && trail[k + 1].at < at) k++;
+      const a = trail[k];
+      const b = trail[k + 1];
+      const t = b.at > a.at ? Math.max(0, Math.min(1, (at - a.at) / (b.at - a.at))) : 1;
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    });
+    const reach = Math.round((steps / 3) * Math.min(1, this.level / 8));
+    const offX = this.bx - way[0].x;
+    const offY = this.by - way[0].y;
+    const endX = raw.x - way[steps].x;
+    const endY = raw.y - way[steps].y;
+    return way.slice(1).map((_, j) => {
+      const i = j + 1;
+      const r = Math.min(reach, i, steps - i);
+      let x = 0;
+      let y = 0;
+      for (let n = i - r; n <= i + r; n++) {
+        x += way[n].x;
+        y += way[n].y;
+      }
+      const ease = i / steps;
+      return { x: x / (r * 2 + 1) + offX * (1 - ease) + endX * ease, y: y / (r * 2 + 1) + offY * (1 - ease) + endY * ease };
+    });
+  }
+
+  /**
+   * What the pen pressed between the drawn tip and the lift: a short quick line may still have to reach its full width
+   * there. Averaged like the rest of the line; past its strongest place it only falls, down to the lifting pressure.
+   */
+  private pressureStillOwed(raw: StrokePoint, startP: number, lag: number): (u: number) => number {
+    const steps = 24;
+    const reach = Math.max(1, Math.round(Math.min(steps / 3, this.level)));
+    const measured = Array.from({ length: steps + 1 }, (_, i) => this.pressureAlongTrail(this.travel - lag * (1 - i / steps)));
+    const even = measured.map((_, i) => {
+      let sum = 0;
+      for (let k = -reach; k <= reach; k++) sum += measured[Math.max(0, Math.min(steps, i + k))];
+      return sum / (reach * 2 + 1);
+    });
+    let peak = 0;
+    for (let i = 1; i <= steps; i++) if (even[i] > even[peak] + 0.04) peak = i;
+    const top = Math.max(startP, even[peak]);
+    const end = Math.min(top, raw.pressure ?? top);
+    for (let i = 0; i <= steps; i++) {
+      const own = i < peak ? startP + (even[peak] - startP) * smootherStep(i / peak) : Math.min(even[i], peak > 0 ? even[peak] : startP);
+      even[i] = i <= peak ? own : Math.min(own, even[i - 1]);
+    }
+    const from = even[0];
+    return (u) => {
+      const at = u * steps;
+      const i = Math.min(steps - 1, Math.floor(at));
+      const own = even[i] + (even[i + 1] - even[i]) * (at - i) + (startP - from) * (1 - smootherStep(u));
+      return Math.max(0, Math.min(1, own, top + (end - top) * u * (0.4 + 0.6 * u)));
+    };
+  }
+
+  private smoothPressureAndTilt(raw: StrokePoint, dt: number, rawP = raw.pressure ?? 0.5) {
     const pAlpha = 1 - Math.exp(-dt / Math.max(1.5, this.pressureTau));
     if (this.usesCustomPressure && this.pressureSmoothing === 0) {
       this.ap = this.bp = rawP;
@@ -395,8 +520,11 @@ export class DynamicStabilizer {
 
     this.lastRawX = raw.x;
     this.lastRawY = raw.y;
+    this.travel += rawDist;
+    if (this.mode !== 'pulled_string') this.trail.push({ at: this.travel, x: raw.x, y: raw.y, pressure: rawP });
 
     if (this.passThrough) {
+      this.trail.splice(0, this.trail.length - 1);
       this.ax = this.bx = raw.x;
       this.ay = this.by = raw.y;
       this.ap = this.bp = rawP;
@@ -433,7 +561,7 @@ export class DynamicStabilizer {
     }
 
     this.stepPosition(raw.x, raw.y, dt);
-    this.smoothPressureAndTilt(raw, dt);
+    this.smoothPressureAndTilt(raw, dt, this.pressureAtTip(raw));
     return {
       x: this.bx,
       y: this.by,
@@ -462,6 +590,8 @@ export class DynamicStabilizer {
     const startP = this.bp;
     // Finish at the measured contact pressure without rebounding upward or artificially chopping downward.
     const endP = Math.min(startP, raw.pressure ?? startP);
+    const ahead = this.mode === 'pulled_string' ? 0 : this.travelAheadOfTip();
+    const owed = this.mode === 'pulled_string' ? null : this.pressureStillOwed(raw, startP, ahead);
     const startTx = this.btx;
     const startTy = this.bty;
     const endTx = raw.tiltX ?? startTx;
@@ -479,6 +609,13 @@ export class DynamicStabilizer {
           totalDist = remDist * u;
           positions.push({ x, y, dist: totalDist });
         }
+      }
+    } else if (ahead > 0.35 && this.trail.length > 1) {
+      for (const pt of this.pathStillOwed(raw, ahead)) {
+        totalDist += Math.hypot(pt.x - prevX, pt.y - prevY);
+        positions.push({ x: pt.x, y: pt.y, dist: totalDist });
+        prevX = pt.x;
+        prevY = pt.y;
       }
     } else {
       const maxSettleSteps = this.level > 10 ? 240 : 120;
@@ -514,7 +651,7 @@ export class DynamicStabilizer {
       return {
         x: pos.x,
         y: pos.y,
-        pressure: startP + (endP - startP) * pressureEase,
+        pressure: owed ? owed(u) : startP + (endP - startP) * pressureEase,
         tiltX: raw.tiltX !== undefined ? startTx + (endTx - startTx) * ease : undefined,
         tiltY: raw.tiltY !== undefined ? startTy + (endTy - startTy) * ease : undefined,
         time: raw.time,
@@ -543,7 +680,10 @@ export class DynamicStabilizer {
       tau += (upperTau - tau) * this.levelFraction;
     }
     if (this.lowRateInput && !settling) {
-      tau = Math.max(tau, (1000 / 60) * (0.75 + this.level * 0.3));
+      // The steps of a mouse show when it moves slowly. A quick line needs less of this: a fixed time would leave the
+      // tip so far behind that curves shrink and lose their shape. From 0.75 screen px per ms on it fades out.
+      const floor = (1000 / 60) * (0.75 + this.level * 0.3);
+      tau = Math.max(tau, floor / Math.max(1, (this.speed / 0.75) ** 2));
     }
     const a = 1 - Math.exp(-dt / Math.max(0.5, tau));
     if (this.secondStageWeight === 0) {

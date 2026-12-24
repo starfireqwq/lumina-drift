@@ -285,6 +285,17 @@ export class TabletStroke {
     return !this.isPen ? this.pressureSimulator?.leadOutLength ?? 0 : 0;
   }
 
+  /** The stroke engine shapes the ends of this simulated stroke; returns the lengths to use, in screen px */
+  shapeSimulatedEnds() {
+    if (!this.isSimulatedPressure || !this.pressureSimulator) return undefined;
+    this.pressureSimulator.shapeEndsByPath();
+    return { start: this.pressureSimulator.leadInLength, end: this.pressureSimulator.leadOutLength };
+  }
+
+  get simulatedLeadOutStretch() {
+    return this.pressureSimulator?.leadOutStretch ?? 1;
+  }
+
   get isTouchSimulated() {
     return this.isSimulatedPressure;
   }
@@ -522,11 +533,8 @@ export class TabletStroke {
   hasPositionGap(next: TabletPoint) {
     const previous = this.previousPoint;
     if (!this.isPen && next.pointerType !== 'mouse') return false;
-    if (!this.isPen) {
-      return next.timeStamp - previous.timeStamp >= 64 &&
-        Math.hypot(next.clientX - previous.clientX, next.clientY - previous.clientY) > 24;
-    }
-    // Only split pen strokes on severe missed-release teleports so brief frame hitches never punch holes in fast strokes.
+    // Only split on severe missed-release teleports: a frame hitch, or a mouse that rests for a moment
+    // (it reports nothing while still) and then moves on quickly, must not punch holes in the line.
     return next.timeStamp - previous.timeStamp >= 250 &&
       Math.hypot(next.clientX - previous.clientX, next.clientY - previous.clientY) > 250;
   }

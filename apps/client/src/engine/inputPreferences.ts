@@ -480,6 +480,7 @@ export class TouchPressureSimulator {
   private totalDistance = 0;
   private smoothedSpeed = 0.45;
   private currentPressure: number;
+  private shapedByPath = false;
 
   constructor(initial: PointerLike, settings?: Partial<SimulatedPressureSettings>) {
     this.settings = settings ? normalizeSimulatedPressureSettings(settings) : getSimulatedPressureSettings();
@@ -491,6 +492,19 @@ export class TouchPressureSimulator {
     this.currentPressure = this.settings.leadInLength > 0 ? this.entryPressure : this.velocityPressure(this.smoothedSpeed);
   }
 
+  /**
+   * The stroke engine points both ends along the drawn line, so the pressure only follows the speed. Pointing them
+   * through the pressure went wrong on quick lines: the smoothed line lags behind the pressure, which left a round
+   * head at the start and a long thin thread at the end.
+   */
+  shapeEndsByPath(): void {
+    this.shapedByPath = true;
+    if (this.totalDistance === 0) this.currentPressure = this.velocityPressure(this.smoothedSpeed);
+  }
+
+  get leadInLength(): number { return this.settings.leadInLength; }
+  /** Quick lines run out longer: 1 for a slow line up to 1.8 for a flick */
+  get leadOutStretch(): number { return 1 + 0.8 * clamp(this.smoothedSpeed / TouchPressureSimulator.FAST_SPEED, 0, 1); }
   get leadOutLength(): number { return this.settings.leadOutLength; }
   get minPressure(): number { return this.settings.minPressure; }
   get maxPressure(): number { return this.settings.maxPressure; }
@@ -539,7 +553,7 @@ export class TouchPressureSimulator {
       this.smoothedSpeed += (instantSpeed - this.smoothedSpeed) * speedAlpha;
     }
 
-    const leadInLength = this.settings.leadInLength;
+    const leadInLength = this.shapedByPath ? 0 : this.settings.leadInLength;
     const smoothLead = leadInLength > 0 ? smoothstep(clamp(this.totalDistance / leadInLength, 0, 1)) : 1;
     const speedTarget = this.velocityPressure(this.smoothedSpeed);
     const targetPressure = this.entryPressure + (speedTarget - this.entryPressure) * smoothLead;
@@ -575,7 +589,7 @@ export class TouchPressureSimulator {
       return this.currentPressure;
     }
 
-    if (this.leadOutLength > 0) {
+    if (this.leadOutLength > 0 && !this.shapedByPath) {
       const fastFactor = clamp(this.smoothedSpeed / TouchPressureSimulator.FAST_SPEED, 0, 1);
       const tailLimit = Math.max(0.05, Math.min(this.minPressure, 0.22 - fastFactor * 0.13));
       this.currentPressure = clamp(this.currentPressure * 0.52, Math.min(0.08, tailLimit), tailLimit);

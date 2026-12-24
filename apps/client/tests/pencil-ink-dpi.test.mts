@@ -570,7 +570,7 @@ test('A3 leaves pen, brush, and airbrush dab size/alpha completely unchanged', (
     scatter: 0, pressureCurve: 'linear', brushType: 'pen', colorMixing: 0, antiAlias: 'medium',
   }, 0.5);
   assert.ok(Math.abs(pen.size - 7.0) < 1e-6);
-  assert.ok(Math.abs(pen.alpha - (0.78 + 0.22 * Math.sqrt(0.5))) < 1e-6);
+  assert.equal(pen.alpha, 1, 'ink is solid at any pressure');
 
   // 2. brush (standard soft-ish brush)
   const brush = sampleSingleDab({

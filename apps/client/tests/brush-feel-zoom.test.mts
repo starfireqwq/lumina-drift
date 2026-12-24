@@ -85,8 +85,14 @@ const press = (cfg: Partial<StabilizerConfigV3>, pressure: (ms: number) => numbe
 };
 
 test('a quick press is followed closely at a high level, tremor is still smoothed', () => {
-  const lag = Math.max(...press({}, (ms) => Math.min(0.9, 0.05 + ms / 40)).map((p) => p.raw - p.out));
-  assert.ok(lag < 0.35, `lag ${lag}`);
+  // Measured where the line is drawn: the tip trails the pen, and there the width must match what the pen pressed
+  const curve = (ms: number) => Math.min(0.9, 0.05 + ms / 40);
+  const stab = new DynamicStabilizer(10);
+  stab.reset({ x: 0, y: 0, pressure: curve(0), time: 0 });
+  for (let ms = 4; ms <= 160; ms += 4) {
+    const out = stab.pushRawPoint({ x: ms, y: 0, pressure: curve(ms), time: ms });
+    assert.ok(Math.abs(out.pressure - curve(out.x)) < 0.2, `pressure ${out.pressure} at ${out.x} px, pen had ${curve(out.x)}`);
+  }
   const shaky = press({}, (ms) => 0.5 + ((ms / 4) % 2 ? 0.06 : -0.06)).slice(20).map((p) => p.out);
   assert.ok(Math.max(...shaky) - Math.min(...shaky) < 0.02);
 });
@@ -96,6 +102,25 @@ test('pressure smoothing has its own setting, and 0 leaves the pressure untouche
   for (const { raw, out } of press({ customPressure: true, pressureSmoothing: 0 }, curve)) assert.equal(out, raw);
   // Stored by older versions together with the other options: ignored until the switch is on
   assert.deepEqual(press({ pressureSmoothing: 0.9 }, curve), press({}, curve));
-  const end = (pressureSmoothing: number) => press({ customPressure: true, pressureSmoothing }, curve)[8].out;
+  const end = (pressureSmoothing: number) => press({ customPressure: true, pressureSmoothing }, curve)[17].out;
   assert.ok(end(0.2) > end(0.9) + 0.05);
+});
+
+test('a quick curve keeps its shape up to the end instead of finishing with a straight line', () => {
+  // Three quarters of a circle in 150 ms: the pen lifts long before the smoothed tip has caught up
+  const at = (u: number) => ({ x: 100 * Math.cos(u * 4.7), y: 100 * Math.sin(u * 4.7) });
+  for (const level of [1, 4, 8]) for (const lowRate of [false, true]) {
+    const stab = new DynamicStabilizer(level);
+    stab.setLowRateInput(lowRate);
+    stab.reset({ ...at(0), pressure: 0.6, time: 0 });
+    const line = [at(0)];
+    for (let i = 1; i <= 30; i++) line.push(stab.pushRawPoint({ ...at(i / 30), pressure: 0.6, time: i * 5 }));
+    line.push(...stab.settle({ ...at(1), pressure: 0.6, time: 150 }));
+    const name = `level ${level}${lowRate ? ', mouse' : ''}`;
+    const inside = Math.max(...line.map((p) => 100 - Math.hypot(p.x, p.y)));
+    assert.ok(inside < 30, `${name}: cuts ${inside.toFixed(1)} px off a curve of radius 100`);
+    const end = line[line.length - 1];
+    assert.ok(Math.hypot(end.x - at(1).x, end.y - at(1).y) < 0.5, `${name}: reaches the lift`);
+    for (let i = 1; i < line.length; i++) assert.ok(Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y) < 30, `${name}: no jump`);
+  }
 });

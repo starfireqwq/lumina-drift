@@ -97,7 +97,7 @@ export interface WorkerBrushConfig {
    * 起收筆自動收尖. Without `totalLength` only the start applies (live drawing); the finished
    * stroke is redrawn with its measured path length so the end shrinks too.
    */
-  taper?: Partial<StrokeTaperConfig> & { totalLength?: number };
+  taper?: Partial<StrokeTaperConfig> & { totalLength?: number; evenEnd?: boolean };
 }
 
 // Float count per dab: [x, y, size, pressure, alpha, rotation, tilt (0 upright … 1 flat)]
@@ -150,7 +150,7 @@ export class StrokeWorkerEngine {
   private inputDevice: StrokeInputDevice = 'pen';
   /** Path length (px) from the segment start to the current position, for the start / end taper */
   private pathLength = 0;
-  private taper: (StrokeTaperConfig & { totalLength?: number }) | null = null;
+  private taper: (StrokeTaperConfig & { totalLength?: number; evenEnd?: boolean }) | null = null;
 
   private isTaperCapable(): boolean {
     if (this.endingStyle === 'soft' || this.endingStyle === 'off') return false;
@@ -245,7 +245,7 @@ export class StrokeWorkerEngine {
     this.endingStyle = normalizeStrokeEndingStyle(config.endingStyle, 'natural');
     const taper = config.taper;
     this.taper = taper && isStrokeTaperActive(taper)
-      ? { ...normalizeStrokeTaper(taper), totalLength: taper.totalLength }
+      ? { ...normalizeStrokeTaper(taper), totalLength: taper.totalLength, evenEnd: taper.evenEnd }
       : null;
     this.pressureLimiter.configure({
       brushSize: config.size,
@@ -297,6 +297,12 @@ export class StrokeWorkerEngine {
     if (this.endingStyle === 'off') return 1;
     const total = taper.totalLength;
     const distToEnd = total === undefined ? null : Math.max(0, total - distance);
+    if (taper.evenEnd && distToEnd !== null && taper.taperEndPx > 0) {
+      // A pen lifted by hand thins at a steady rate, with only a slight shoulder where it leaves the full width
+      const start = evaluateStrokeTaper(distance, null, taper);
+      const even = 1 - Math.pow(1 - Math.min(1, distToEnd / taper.taperEndPx), 1.4);
+      return Math.min(start, taper.taperMinSizeRatio + (1 - taper.taperMinSizeRatio) * even);
+    }
     if (this.endingStyle === 'natural') return evaluateStrokeTaper(distance, distToEnd, taper);
     let k = 1;
     if (taper.taperStartPx > 0) {
@@ -379,7 +385,9 @@ export class StrokeWorkerEngine {
 
     if (isInkingPen && !dyn?.opacity && !dyn?.flow) {
       const size = computeSize(effectiveMin + (this.config.size - effectiveMin) * p);
-      const alpha = this.config.flow * this.config.opacity * (0.78 + 0.22 * Math.pow(p, 0.5));
+      // Ink stays solid however light the touch: only the width follows the pen, so thin ends are not grey
+      const ink = this.config.brushType === 'pen' ? 1 : 0.78 + 0.22 * Math.pow(p, 0.5);
+      const alpha = this.config.flow * this.config.opacity * ink;
       return { size, alpha };
     }
 
@@ -711,6 +719,10 @@ export class StrokeWorkerEngine {
       this.tailTaper = 0;
     }
     const taperStrength = this.tailTaper;
+    // The width already follows the falling pressure; only the last, lightest touch is sharpened further.
+    // Starting earlier turned the end into a long hair instead of an even point.
+    // Pens leave the surface with some pressure left: on a broad tip that end is wide, so it is sharpened sooner.
+    const needlePressure = Math.min(0.26, 0.09 + this.config.size / 400);
     const configuredMin = this.config.dynamics?.size?.min === undefined
       ? this.config.minSize : this.config.size * this.config.dynamics.size.min;
     const minimumSize = Math.max(configuredMin <= 0.15 ? 0.15 : 0.35, configuredMin);
@@ -742,7 +754,7 @@ export class StrokeWorkerEngine {
           const matrixFlow = sensorIn ? evaluateSensorMatrixChannel(matrix, 'flow', sensorIn, 1) : 1;
           const rawSize = dab.size * matrixSize;
           const rawAlpha = Math.max(0, Math.min(1, dab.alpha * matrixOp * matrixFlow));
-          const taper = taperStrength * Math.max(0, 1 - pressure / taperCeiling);
+          const taper = taperStrength * Math.max(0, 1 - pressure / needlePressure);
           const tapered = this.taperDab(
             rawSize - Math.max(0, rawSize - minimumSize) * taper, rawAlpha, this.pathLength + travelled,
           );

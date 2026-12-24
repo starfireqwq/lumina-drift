@@ -272,7 +272,7 @@ async function main() {
     await mouseStrokeWithMissingSamples(page, previewPath);
     const previewAfter = await previewPixels();
     assert.notDeepEqual(previewAfter[0], previewBefore[0], 'preview draws the first run from raw mouse movement');
-    assert.deepEqual(previewAfter[1], previewBefore[1], 'preview leaves an actual input gap unpainted');
+    assert.notDeepEqual(previewAfter[1], previewBefore[1], 'preview joins the line after the mouse rests for a moment');
     assert.notDeepEqual(previewAfter[2], previewBefore[2], 'preview draws the second run from raw mouse movement');
     if (process.env.TABLET_SCREENSHOTS) await previewCanvas.screenshot({ path: join(process.env.TABLET_SCREENSHOTS, 'preview-raw-mouse.png') });
     await settings.getByRole('button', { name: 'Close', exact: true }).last().click();
@@ -336,13 +336,13 @@ async function main() {
     await mouseStrokeWithMissingSamples(page, canvasPath);
     await waitUndo(5);
     assert.ok((await alphaRow(page, layer.id, 75, 450))[0] > 0, 'canvas draws the first raw mouse run');
-    assert.deepEqual(await alphaRow(page, layer.id, 185, 450), [0], 'canvas leaves an actual input gap unpainted');
+    assert.ok((await alphaRow(page, layer.id, 185, 450))[0] > 0, 'canvas joins the line after the mouse rests for a moment');
     assert.ok((await alphaRow(page, layer.id, 305, 450))[0] > 0, 'canvas draws the second raw mouse run');
     if (process.env.TABLET_SCREENSHOTS) await page.locator('.atelier-canvas-viewport').screenshot({ path: join(process.env.TABLET_SCREENSHOTS, 'canvas-raw-mouse.png') });
     await page.keyboard.press('Control+z');
     await waitUndo(4);
     for (const x of [75, 305]) await waitForAlpha(page, layer.id, x, 0, 450);
-    console.log('Mouse pointerrawupdate: both surfaces draw when pointermove is blocked, leave a 120 ms input gap unpainted, and undo the canvas stroke in one step');
+    console.log('Mouse pointerrawupdate: both surfaces draw when pointermove is blocked, join the line over a 120 ms rest, and undo the canvas stroke in one step');
     console.log(`Web: login + join, saved curve + pen preview, light/heavy paint (${widths.join('/')} px), mouse and touch, one undo per stroke`);
     await blackStripe(page, layer.id);
     const tool = (id: string) => page.locator(`[data-tool-id="${id}"]:visible`).first();

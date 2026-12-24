@@ -342,6 +342,28 @@ test('StrokePipeline preserves mid-stroke isolated zero pressure [0.8 -> 0 -> 0.
   );
 });
 
+test('the inking pen ends as an even point: the width follows the pen almost to the tip', () => {
+  const engine = new StrokeWorkerEngine();
+  const cfg = {
+    size: 14, minSize: 0, hardness: 1, flow: 1, spacing: 0.02, isEraser: false, opacity: 1, stabilizerLevel: 0,
+    followSamples: true, scatter: 0, pressureCurve: 'linear' as const, brushType: 'pen', antiAlias: 'medium' as const, colorMixing: 0,
+  };
+  const at = (i: number) => ({ x: 100 + i * 5, y: 100, pressure: Math.max(0.01, i < 20 ? 0.7 : 0.7 * (1 - (i - 20) / 20)), time: i * 5 });
+  const dabs = [...engine.initStroke(cfg, at(0))];
+  for (let i = 1; i <= 40; i++) dabs.push(...engine.addRawPoints([at(i)]));
+  dabs.push(...engine.finishStroke(at(40)));
+  let checked = 0;
+  for (let i = 0; i < dabs.length; i += 7) {
+    const x = dabs[i], pressure = 0.7 * (1 - (x - 200) / 100);
+    assert.equal(dabs[i + 4], 1, 'solid ink');
+    if (x < 210 || pressure < 0.14) continue;
+    assert.ok(Math.abs(dabs[i + 2] - 14 * pressure) < 1, `width ${dabs[i + 2].toFixed(2)} at pressure ${pressure.toFixed(2)}`);
+    checked++;
+  }
+  assert.ok(checked > 50, 'the tail was covered');
+  assert.ok(dabs[dabs.length - 5] < 0.5, 'and it still ends in a point');
+});
+
 test('thick 60px pen flicks taper monotonically without stabilizer settle bulb rebound and preserve constant-pressure round ends', () => {
   const flick = [
     { x: 110, y: 100, pressure: 0.42, time: 0 },
@@ -640,6 +662,24 @@ test('release taper follows arc length and never raises pressure or mutates its 
   assert.equal(path[4].pressure, 0.8);
 });
 
+test('a mouse that rests while pressed and then moves on quickly draws one line', () => {
+  const { pipeline, stampedDabs, brushProps } = createPipelineFixture(0, 24);
+  Object.assign(brushProps, { brushType: 'pen', minSize: 0, spacing: 0.1 });
+  const event = (type: string, x: number, timeStamp: number) => ({
+    ...makePoint({ pointerType: 'mouse', buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: 100, timeStamp }),
+    type, getCoalescedEvents: () => [],
+  }) as unknown as PointerEvent;
+  pipeline.handlePointerDown(event('pointerdown', 40, 5000));
+  // 90 px at once after every pause of 0.2 s
+  for (let i = 1; i <= 5; i++) pipeline.handlePointerMove(event('pointermove', 40 + i * 90, 5000 + i * 200));
+  pipeline.handlePointerUp(event('pointerup', 490, 6200));
+  const xs = stampedDabs.map((dab) => dab.x).sort((a, b) => a - b);
+  assert.ok(xs[0] < 45 && xs[xs.length - 1] > 480);
+  const widest = Math.max(...xs.slice(1).map((x, i) => x - xs[i]));
+  assert.ok(widest < 12, `hole of ${widest} px`);
+  assert.ok(stampedDabs.every((dab) => dab.pressure > 0.9), 'at full strength all along');
+});
+
 test('StrokePipeline redraws the simulated mouse tail at the configured screen distance', () => {
   const previous = getSimulatedPressureSettings();
   const run = (length: number, { zoom = 1, span = 160, brushFinishing = false, eraser = false, gap = false } = {}) => {
@@ -652,8 +692,8 @@ test('StrokePipeline redraws the simulated mouse tail at the configured screen d
     });
     const event = (type: string, offset: number, i: number) => ({
       ...makePoint({ pointerType: 'mouse', buttons: type === 'pointerup' ? 0 : 1,
-        clientX: 40 + offset + (gap && i >= 8 ? 50 : 0), clientY: 100,
-        timeStamp: 5000 + i * 16 + (gap && i >= 8 ? 80 : 0) }),
+        clientX: 40 + offset + (gap && i >= 8 ? 300 : 0), clientY: 100,
+        timeStamp: 5000 + i * 16 + (gap && i >= 8 ? 300 : 0) }),
       type, getCoalescedEvents: () => [],
     }) as unknown as PointerEvent;
     fixture.pipeline.handlePointerDown(event('pointerdown', 0, 0));
@@ -674,7 +714,7 @@ test('StrokePipeline redraws the simulated mouse tail at the configured screen d
     assert.equal(run(80, { gap: true }).getRedraws(), 0);
     assert.equal(run(80, { brushFinishing: true }).getRedraws(), 1);
     const pressureAt = (fixture: ReturnType<typeof run>, x: number) =>
-      fixture.stampedDabs.find(dab => dab.x >= x)!.pressure;
+      fixture.stampedDabs.find(dab => dab.x >= x)!.size / 24;
     assert.ok(Math.abs(pressureAt(tapered, 90) - pressureAt(hold, 90)) < 0.01);
     assert.ok(pressureAt(tapered, 170) < pressureAt(hold, 170) - 0.3);
     assert.ok(Math.abs(pressureAt(zoomed, 85) - pressureAt(tapered, 170)) < 0.08);
@@ -683,6 +723,53 @@ test('StrokePipeline redraws the simulated mouse tail at the configured screen d
     setMouseSimulatedPressure(false);
     updateSimulatedPressureSettings(previous);
   }
+});
+
+test('simulated lines narrow evenly at both ends at any speed, short ones too', () => {
+  setMouseSimulatedPressure(true);
+  try {
+    for (const [span, ms] of [[420, 1500], [420, 200], [420, 100], [60, 100]]) {
+      const { pipeline, stampedDabs, brushProps } = createPipelineFixture(4, 14);
+      Object.assign(brushProps, { brushType: 'pen', minSize: 0, spacing: 0.04 });
+      const event = (type: string, u: number) => ({
+        ...makePoint({ pointerType: 'mouse', buttons: type === 'pointerup' ? 0 : 1, clientX: 40 + span * u, clientY: 100, timeStamp: 5000 + ms * u }),
+        type, getCoalescedEvents: () => [],
+      }) as unknown as PointerEvent;
+      pipeline.handlePointerDown(event('pointerdown', 0));
+      const n = Math.round(ms / 8);
+      for (let i = 1; i <= n; i++) pipeline.handlePointerMove(event('pointermove', i / n));
+      pipeline.handlePointerUp(event('pointerup', 1));
+      const name = `${span} px in ${ms} ms`;
+      const width = (u: number) => stampedDabs.find((dab) => dab.x >= 40 + span * u)!.size;
+      const widest = Math.max(...stampedDabs.map((dab) => dab.size));
+      assert.ok(stampedDabs[0].size < widest * 0.25, `${name}: starts as a point`);
+      assert.ok(stampedDabs.at(-1)!.size < widest * 0.25, `${name}: ends as a point`);
+      // No thread at the end: at 85 % of the way there is still body, halfway most of it
+      assert.ok(width(0.5) > widest * 0.6, `${name}: ${width(0.5)} of ${widest} halfway`);
+      assert.ok(width(0.85) > widest * 0.2, `${name}: ${width(0.85)} of ${widest} near the end`);
+      const tail = stampedDabs.filter((dab) => dab.x > 40 + span * 0.7).map((dab) => dab.size);
+      const drop = Math.max(...tail.slice(1).map((size, i) => tail[i] - size));
+      assert.ok(drop < 1, `${name}: a step of ${drop} px`);
+    }
+  } finally { setMouseSimulatedPressure(false); }
+});
+
+test('strong stabilization keeps the pointed start of a pen line', () => {
+  const start = (level: number) => {
+    const engine = new StrokeWorkerEngine();
+    const cfg = {
+      size: 20, minSize: 0, hardness: 1, flow: 1, spacing: 0.02, isEraser: false, opacity: 1, stabilizerLevel: level,
+      followSamples: true, scatter: 0, pressureCurve: 'linear' as const, brushType: 'pen', antiAlias: 'medium' as const, colorMixing: 0,
+    };
+    const at = (i: number) => ({ x: 100 + i * 4, y: 100, pressure: Math.max(0.01, Math.min(0.7, i / 10 * 0.7)), time: i * 5 });
+    const dabs = [...engine.initStroke(cfg, at(0))];
+    for (let i = 1; i <= 100; i++) dabs.push(...engine.addRawPoints([at(i)]));
+    dabs.push(...engine.finishStroke(at(100)));
+    // Width 10 px into the line, where the pen pressed 0.175 (3.5 px)
+    for (let i = 0; i < dabs.length; i += 7) if (dabs[i] >= 110) return dabs[i + 2];
+    return 0;
+  };
+  for (const level of [0, 4, 8, 12, 15]) assert.ok(start(level) < 7, `level ${level}: ${start(level).toFixed(2)} px wide`);
 });
 
 test('normalization keeps pressure bounds valid and reset restores every setting', () => {

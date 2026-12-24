@@ -27,6 +27,7 @@ import { penTwist } from './input/androidNativeBridge';
 import { RulerManager } from './RulerManager';
 import { isAndroidInputHost, startTabletStroke, type TabletMotion, type TabletPoint, type TabletStroke } from './tabletInput';
 import {
+  DEFAULT_SIMULATED_PRESSURE_SETTINGS,
   applySimulatedReleaseTaper,
   getGlobalStrokeEndingStyle,
   getMouseLiveTaper,
@@ -65,6 +66,8 @@ type UnifiedReleaseTaper = {
   releasePressure?: number;
 };
 type SimulatedLeadOut = { simulatedLeadOutCanvasPx: number; releasePressure: number };
+/** Shortest width at the ends of a simulated stroke, as a share of the tip */
+const SIMULATED_TIP = 0.04;
 type PipelineFinishingPlan = StrokeFinishingPlan & { unifiedTaper?: UnifiedReleaseTaper; simulatedLeadOut?: SimulatedLeadOut };
 
 type StrokePoint = { x: number; y: number; pressure: number };
@@ -194,6 +197,8 @@ export class StrokePipeline {
   private strokeEngineConfig?: WorkerBrushConfig;
   /** The stroke was split by a contact gap: its segments are not redrawn as one path */
   private strokeHadGap = false;
+  /** Simulated pressure whose ends the engine points along the line: their lengths in screen px */
+  private simulatedEnds: { start: number; end: number } | undefined;
   private sprayTimer: ReturnType<typeof setInterval> | undefined;
   /** Where the airbrush came to rest and since when */
   private sprayRest = { x: 0, y: 0, since: 0 };
@@ -795,6 +800,11 @@ export class StrokePipeline {
 
     const inputDevice = this.resolveInputDevice(tablet, initial);
     this.activeInputDevice = inputDevice;
+    const isEraserStroke = Boolean(this.eraserProps || props.isEraser);
+    // Simulated pressure on a brush whose width follows the pen: both ends are pointed along the drawn line
+    const pathEnds = !isEraserStroke && props.brushType !== 'airbrush' && props.dynamics?.size?.pressure !== false &&
+      props.minSize < props.size * 0.9 && props.engineV3?.mode !== 'silhouette' ? tablet.shapeSimulatedEnds() : undefined;
+    this.simulatedEnds = pathEnds;
     const pressure = this.eraserProps && !tablet.isPen && !tablet.isTouchSimulated ? 1 : tablet.pressure(initial).normalized;
     const time = eventTime(initial);
     this.lastEventTime = time;
@@ -819,7 +829,6 @@ export class StrokePipeline {
     this.trackQuickShapePoint({ ...localPt, pressure });
 
     this.resetTailTaperState(initialPoint);
-    const isEraserStroke = Boolean(this.eraserProps || props.isEraser);
     const deviceLiveTaper = inputDevice === 'mouse'
       ? getMouseLiveTaper()
       : inputDevice === 'touch'
@@ -843,7 +852,16 @@ export class StrokePipeline {
             taperMinSizeRatio: deviceLiveTaper.minSizeRatio,
             taperOpacity: endingStyle === 'soft',
           }
-        : undefined);
+        : pathEnds && pathEnds.start > 0 && endingStyle !== 'off'
+          ? {
+              enabled: true,
+              taperStartPx: Math.max(pathEnds.start / Math.max(0.1, this.viewport.getState().zoom),
+                props.size * 3 * pathEnds.start / DEFAULT_SIMULATED_PRESSURE_SETTINGS.leadInLength),
+              taperEndPx: 0,
+              taperMinSizeRatio: Math.max(SIMULATED_TIP, props.minSize / props.size),
+              taperOpacity: false,
+            }
+          : undefined);
     const viewportZoom = Math.max(0.01, this.viewport.getState().zoom);
     const stabilizerMode = props.stabilizerMode ?? 'weighted';
     const effectiveSpacing = computeLargeBrushGuardSpacing(
@@ -1310,7 +1328,11 @@ export class StrokePipeline {
       let distance = 0;
       for (let i = 1; i < raw.length; i++) {
         distance += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y);
-        if (distance >= 4) return { ...plan, redraw: true, simulatedLeadOut };
+        if (distance >= 4) {
+          // The engine tapers along the line it draws, so the point has the same shape at any speed
+          if (this.simulatedEnds) return { ...plan, taperEndPx: Math.max(plan.taperEndPx, simulatedLeadOut.simulatedLeadOutCanvasPx), redraw: true };
+          return { ...plan, redraw: true, simulatedLeadOut };
+        }
       }
     }
     return plan;
@@ -1326,6 +1348,7 @@ export class StrokePipeline {
     let unifiedTaper: UnifiedReleaseTaper | undefined;
     let simulatedLeadOut: SimulatedLeadOut | undefined;
     const devCfg = device === 'pen' ? null : device === 'touch' ? getTouchLiveTaper() : getMouseLiveTaper();
+    const simulatedEndStretch = this.simulatedEnds && tablet ? tablet.simulatedLeadOutStretch : 1;
     if (devCfg?.enabled && props && !props.isEraser && !this.eraserProps) {
       const style = normalizeStrokeEndingStyle(props.strokeEndingStyle ?? devCfg.style, 'natural');
       const endLengthPx = Math.max(devCfg.endLengthPx / Math.max(0.5, Math.min(2, zoom)), simulatedLeadOutCanvasPx);
@@ -1340,7 +1363,9 @@ export class StrokePipeline {
         };
       }
     } else if (simulatedLeadOutCanvasPx > 0 && releasePressure !== undefined) {
-      simulatedLeadOut = { simulatedLeadOutCanvasPx, releasePressure };
+      simulatedLeadOut = { simulatedLeadOutCanvasPx: this.simulatedEnds && props
+        ? Math.max(simulatedLeadOutCanvasPx, props.size * 5 * tablet!.simulatedLeadOutLength / DEFAULT_SIMULATED_PRESSURE_SETTINGS.leadOutLength) * simulatedEndStretch
+        : simulatedLeadOutCanvasPx, releasePressure };
     }
     let settledEnd = endPoint;
     if (this.springSolver && endPoint) {
@@ -1416,11 +1441,23 @@ export class StrokePipeline {
     this.currentStrokePoints = [];
     this.pendingPreviewDabs = [];
     this.redrawingStroke = true;
+    const explicitTaper = isStrokeTaperActive(this.strokeProps?.strokeTaper);
     try {
       // When unifiedTaper already shaped the points, disable worker taper so it never double-attenuates
       const taper = plan.unifiedTaper
         ? undefined
-        : (config.taper ? { ...config.taper, taperEndPx: plan.taperEndPx, totalLength } : undefined);
+        : this.simulatedEnds
+          ? {
+              taperStartPx: 0, taperMinSizeRatio: Math.max(SIMULATED_TIP, config.minSize / config.size), taperOpacity: false,
+              ...config.taper,
+              enabled: true,
+              // A short line keeps some body between its two points
+              ...(explicitTaper ? {} : { taperStartPx: Math.min(config.taper?.taperStartPx ?? 0, totalLength * 0.35) }),
+              taperEndPx: Math.min(plan.taperEndPx, totalLength * 0.65),
+              totalLength,
+              evenEnd: true,
+            }
+          : (config.taper ? { ...config.taper, taperEndPx: plan.taperEndPx, totalLength } : undefined);
       const emit = (dabs: Float32Array, isFinish = false) => {
         if (!dabs.length) {
           if (isFinish) this.emitDabs(dabs, this.strokeId, false, true);
