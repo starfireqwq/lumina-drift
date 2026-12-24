@@ -223,6 +223,8 @@ export interface CroppedLayerPixels {
 interface CanvasThumbnailOptions {
   mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
   quality?: number;
+  /** Also draw what is asleep outside the view (a picture of the whole canvas that nobody has looked at) */
+  coldTiles?: boolean;
 }
 
 /** How the preview proxy shows what is under the layers (see renderNavigatorPreview) */
@@ -6755,7 +6757,7 @@ export class LayerManager {
       this.withoutGuides(() => this.withAllTilesVisible(() => {
         this.refreshGroupSamples({ x: 0, y: 0, w, h }, scale, true);
         this.renderer.render({ container: this.rootContainer, target: small, clear: true, clearColor: [0, 0, 0, 0], transform: new Matrix().scale(scale, scale) });
-      }));
+      }, options.coldTiles));
       const out = this.renderer.extract.canvas({ target: small }) as HTMLCanvasElement;
       const url = out.toDataURL(options.mimeType ?? 'image/jpeg', options.quality ?? 0.82);
       small.destroy(true);

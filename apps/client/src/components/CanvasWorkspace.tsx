@@ -381,7 +381,9 @@ import { LayerCompsPopover } from './workspace/LayerCompsPopover';
 import { ShotStripPanel } from './workspace/ShotStripPanel';
 import { usePages } from './workspace/usePages';
 import type { ShotThumbSource } from './workspace/useShotThumbnails';
+import { layerToPaintIn } from '../engine/shotEntry';
 import { setPaperOnScreen } from './workspace/windowPlacement';
+import type { StoryboardPictureSource } from './workspace/useStoryboardPictures';
 import { loadCurrentShot, saveCurrentShot, subscribeCurrentShot } from '../services/shotStore';
 import { AdjustmentKeysSyncPrompt } from './workspace/AdjustmentKeysSyncPrompt';
 import { exportLayerCompsZip } from '../engine/layerCompsExport';
@@ -592,6 +594,8 @@ type DeletedLayers = { deleted: string[]; lifted: string[] };
 const ANIM_PREFETCH_FRAMES = 6;
 /** A filter preview still working after this long shows the filter window's light sweep */
 const FILTER_REFINING_DELAY_MS = 200;
+/** Longest side of a cut's automatic picture: sharp on a card and on an A4 sheet */
+const STORYBOARD_PICTURE_SIDE = 720;
 /** After a draft preview shows, the full one starts if the settings stay put this long */
 const FILTER_DRAFT_SETTLE_MS = 100;
 
@@ -8139,10 +8143,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Back to automatic: every length this painter may change goes
     for (const f of animFolders) if (f.meta?.animation?.length && canManageLayer(f)) withLength(f, null);
   };
-  const topLayerOfShot = (shotId: string) => {
-    const kids = layersRef.current.filter((l) => l.parentId === shotId && l.layerType !== 'mask').sort((a, b) => b.sortOrder - a.sortOrder);
-    return kids[0]?.id ?? shotId;
-  };
+  const topLayerOfShot = (shotId: string) => layerToPaintIn(layersRef.current, shotId) ?? shotId;
   // Another shot picked: its picture now, and the active layer follows into it
   useEffect(() => {
     const lm = layerManagerRef.current;
@@ -9256,6 +9257,33 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const left = Math.min(...corners.map((c) => c.x)), top = Math.min(...corners.map((c) => c.y));
     return { x: view.x + left, y: view.y + top, w: Math.max(...corners.map((c) => c.x)) - left, h: Math.max(...corners.map((c) => c.y)) - top };
   }), []);
+  // 分鏡表: the pictures of the cuts that have none of their own
+  const storyboardPictureSource = useMemo<StoryboardPictureSource | null>(() => (canvas && storyboardOpen && isEngineReady ? {
+    getLayers: () => hideReferenceOnly3D(layersRef.current),
+    getLayerThumb: (id) => layerManagerRef.current?.getLayerThumbnail(id, 64) ?? null,
+    subscribe: (cb) => {
+      thumbListenersRef.current.add(cb);
+      return () => { thumbListenersRef.current.delete(cb); };
+    },
+    render: async ({ time, shot }) => {
+      const lm = layerManagerRef.current;
+      if (!lm) return null;
+      // In one go: the screen never shows the other frame
+      lm.syncLayers(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only: null, shot }));
+      try {
+        return lm.getCanvasThumbnail(STORYBOARD_PICTURE_SIDE, { mimeType: 'image/webp', quality: 0.9, coldTiles: true });
+      } finally {
+        lm.syncLayers(displayLayersFor(layersRef.current));
+        requestRenderRef.current();
+      }
+    },
+    busy: () => Boolean(strokePipelineRef.current?.getIsDrawing() || animEngineRef.current?.getIsPlaying()
+      || animEngineRef.current?.isFlipping() || canvasBusyLock.isLocked() || autoActionBusyRef.current),
+    width: canvas.width,
+    height: canvas.height,
+    bgColor: canvas.bgColor || '#FFFFFF',
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  } : null), [canvas, storyboardOpen, isEngineReady, layers]);
   const shotFrames = useMemo(() => {
     const out = new Map<string, number>();
     for (const folder of layers) {
@@ -12552,6 +12580,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onClose={() => setStoryboardOpen(false)}
                 canvasTitle={canvas.title}
                 onCaptureCanvas={captureCanvasForStoryboard}
+                pictureSource={storyboardPictureSource}
                 shotLinks={storyboardShotLinks}
                 onCreateShots={canEditShots ? () => void createShotsFromStoryboard() : undefined}
                 onJumpToShot={switchShot}

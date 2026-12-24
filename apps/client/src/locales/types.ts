@@ -5030,6 +5030,7 @@ export interface Translations {
     openSketchPad: string;
     clearThumbnail: string;
     noSketch: string;
+    autoPicture: string;
     totalSummary: string;
     dragToReorder: string;
     moveUp: string;
@@ -5072,7 +5073,9 @@ export interface Translations {
       button: string;
       longPng: string;
       pagedPng: string;
-      printPdf: string;
+      pdf: string;
+      exportedPdf: string;
+      pdfFailed: string;
       htmlFile: string;
       csvSheet: string;
       exportedPng: string;

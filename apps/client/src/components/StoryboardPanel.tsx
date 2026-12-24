@@ -45,10 +45,12 @@ import { useI18n } from '../context/I18nContext';
 import {
   downloadStoryboardCsv,
   downloadStoryboardPrintableHtml,
-  openStoryboardPrintPreview,
   renderStoryboardPngSheets,
   triggerBlobDownload,
 } from '../engine/storyboardExport';
+import { renderStoryboardPdf } from '../engine/storyboardPdf';
+import { sanitizeFileNameSegment } from '../engine/animationExport';
+import { useStoryboardPictures, type StoryboardPictureSource } from './workspace/useStoryboardPictures';
 import {
   StoryboardAnimaticModal,
   StoryboardMiniSketchModal,
@@ -66,6 +68,8 @@ export interface StoryboardPanelProps {
   onClose: () => void;
   canvasTitle?: string;
   onCaptureCanvas?: () => Promise<string | null>;
+  /** Where a cut without a picture of its own gets one: its shot, or the canvas */
+  pictureSource?: StoryboardPictureSource | null;
   onApplyToTimeline?: (doc: StoryboardDocument, options: StoryboardApplyOptions) => Promise<void> | void;
   onStartAudio?: (startFrame: number, fps: number, endFrame: number) => void;
   onStopAudio?: () => void;
@@ -78,6 +82,8 @@ export interface StoryboardPanelProps {
   onJumpToShot?: (shotId: string) => void;
 }
 
+const NO_LINKS: Record<string, string> = {};
+
 type ViewMode = 'grid' | 'sheet';
 type DockMode = 'float' | 'docked';
 
@@ -88,6 +94,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   onClose,
   canvasTitle,
   onCaptureCanvas,
+  pictureSource = null,
   onApplyToTimeline,
   onStartAudio,
   onStopAudio,
@@ -122,6 +129,13 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     () => new Map(timing.entries.map((entry) => [entry.cut.id, entry])),
     [timing.entries],
   );
+  const { pictures, settle } = useStoryboardPictures(open ? pictureSource : null, timing.entries, shotLinks ?? NO_LINKS);
+  const pictureOf = (cut: StoryboardCut) => cut.thumbnailDataUrl || pictures[cut.id] || null;
+  /** The storyboard with the automatic pictures filled in, for the preview and for files (never saved) */
+  const illustrated = (made: Record<string, string>): StoryboardDocument => ({
+    ...doc,
+    cuts: doc.cuts.map((cut) => (cut.thumbnailDataUrl || !made[cut.id] ? cut : { ...cut, thumbnailDataUrl: made[cut.id] })),
+  });
   const filteredCuts = useMemo(
     () =>
       filterStoryboardCuts(doc.cuts, {
@@ -231,7 +245,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     setExportMenuOpen(false);
     setExporting(true);
     try {
-      const sheets = await renderStoryboardPngSheets(doc, {
+      const sheets = await renderStoryboardPngSheets(illustrated(await settle()), {
         mode,
         cutsPerPage: 5,
         baseName: canvasTitle || doc.title || 'storyboard',
@@ -252,15 +266,28 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     onNotify?.(sb.exportMenu.exportedCsv);
   };
 
-  const handleExportHtml = () => {
+  const handleExportHtml = async () => {
     setExportMenuOpen(false);
-    downloadStoryboardPrintableHtml(doc, canvasTitle || doc.title || 'storyboard', exportLabels);
+    downloadStoryboardPrintableHtml(illustrated(await settle()), canvasTitle || doc.title || 'storyboard', exportLabels);
     onNotify?.(sb.exportMenu.exportedHtml);
   };
 
-  const handlePrintPdf = () => {
+  const handleExportPdf = async () => {
     setExportMenuOpen(false);
-    openStoryboardPrintPreview(doc, exportLabels);
+    setExporting(true);
+    try {
+      const blob = await renderStoryboardPdf(illustrated(await settle()), {
+        labels: exportLabels,
+        aspect: pictureSource ? pictureSource.width / pictureSource.height : undefined,
+      });
+      triggerBlobDownload(blob, `${sanitizeFileNameSegment(canvasTitle || doc.title || 'storyboard')}-storyboard.pdf`);
+      onNotify?.(sb.exportMenu.exportedPdf);
+    } catch (error) {
+      console.warn('[Storyboard] PDF export failed:', error);
+      onNotify?.(sb.exportMenu.pdfFailed);
+    } finally {
+      setExporting(false);
+    }
   };
 
   const handleConfirmApplyTimeline = async () => {
@@ -513,6 +540,14 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                 >
                   <button
                     type="button"
+                    data-testid="storyboard-export-pdf"
+                    onClick={() => void handleExportPdf()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+                  >
+                    {sb.exportMenu.pdf}
+                  </button>
+                  <button
+                    type="button"
                     data-testid="storyboard-export-long-png"
                     onClick={() => void handleExportPng('long')}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
@@ -530,16 +565,8 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                   <div className="my-1 border-t border-neutral-800" />
                   <button
                     type="button"
-                    data-testid="storyboard-export-print-pdf"
-                    onClick={handlePrintPdf}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
-                  >
-                    {sb.exportMenu.printPdf}
-                  </button>
-                  <button
-                    type="button"
                     data-testid="storyboard-export-html"
-                    onClick={handleExportHtml}
+                    onClick={() => void handleExportHtml()}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
                   >
                     {sb.exportMenu.htmlFile}
@@ -706,10 +733,13 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
 
                     {/* Thumbnail preview & sketch actions */}
                     <div className="group relative aspect-video w-full overflow-hidden rounded-lg border border-neutral-800 bg-neutral-950">
-                      {cut.thumbnailDataUrl ? (
+                      {pictureOf(cut) ? (
                         <img
-                          src={cut.thumbnailDataUrl}
+                          src={pictureOf(cut)!}
                           alt={cut.cutNumber}
+                          data-testid={`storyboard-picture-${cut.cutNumber}`}
+                          data-auto={cut.thumbnailDataUrl ? undefined : 'true'}
+                          title={cut.thumbnailDataUrl ? undefined : sb.autoPicture}
                           className="h-full w-full object-contain bg-white"
                         />
                       ) : (
@@ -951,10 +981,11 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                         <td className="border-r border-neutral-800 p-2">
                           <div className="space-y-1.5">
                             <div className="aspect-video w-full overflow-hidden rounded border border-neutral-800 bg-neutral-900">
-                              {cut.thumbnailDataUrl ? (
+                              {pictureOf(cut) ? (
                                 <img
-                                  src={cut.thumbnailDataUrl}
+                                  src={pictureOf(cut)!}
                                   alt={cut.cutNumber}
+                                  title={cut.thumbnailDataUrl ? undefined : sb.autoPicture}
                                   className="h-full w-full object-contain bg-white"
                                 />
                               ) : (
@@ -1066,7 +1097,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
       {/* Animatic Preview Modal */}
       {animaticOpen && (
         <StoryboardAnimaticModal
-          doc={doc}
+          doc={illustrated(pictures)}
           onStartAudio={onStartAudio}
           onStopAudio={onStopAudio}
           hasAudioTracks={hasAudioTracks}

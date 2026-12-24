@@ -109,7 +109,7 @@ export function computeStoryboardExportLayout(
   return pages;
 }
 
-function loadImageElement(src: string): Promise<HTMLImageElement | null> {
+export function loadImageElement(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -118,7 +118,7 @@ function loadImageElement(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-function drawWrappedText(
+export function drawWrappedText(
   ctx: CanvasRenderingContext2D,
   text: string,
   x: number,
@@ -449,28 +449,4 @@ export function downloadStoryboardPrintableHtml(
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   triggerBlobDownload(blob, `${safeBase}-storyboard.html`);
   return html;
-}
-
-export function openStoryboardPrintPreview(
-  doc: StoryboardDocument,
-  labels?: StoryboardPrintLabels,
-): boolean {
-  const html = buildStoryboardPrintableHtml(doc, labels);
-  const win = typeof window !== 'undefined' ? window.open('', '_blank', 'noopener,noreferrer') : null;
-  if (!win) {
-    downloadStoryboardPrintableHtml(doc, doc.title, labels);
-    return false;
-  }
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
-  setTimeout(() => {
-    try {
-      win.focus();
-      win.print();
-    } catch {
-      // ignore print errors in headless/sandbox environments
-    }
-  }, 250);
-  return true;
 }
