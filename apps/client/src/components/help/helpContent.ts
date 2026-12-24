@@ -331,6 +331,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
   },
   { localized: 'undo', category: 'start', keys: ['action_undo', 'action_redo'], art: 'two-finger-tap' },
   { localized: 'canvas-snapshots', category: 'start' },
+  { localized: 'performance', category: 'ui' },
   {
     id: 'navigate', category: 'start', title: '移動、縮放與旋轉畫面',
     summary: '按住空白鍵拖曳就能平移；滾輪縮放，Shift+[ ] 旋轉。',

@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   linuxPackage: process.env.APPIMAGE ? 'appimage' : (process.platform === 'linux' ? 'deb' : null),
   showUpdateNotification: (payload: { title: string; body: string; releaseUrl: string }): Promise<boolean> =>
     ipcRenderer.invoke('atelier:show-update-notification', payload),
+  /** Bytes used by this window, and free and installed on the computer */
+  memory: async () => {
+    const { private: own } = await process.getProcessMemoryInfo();
+    const { free, total } = process.getSystemMemoryInfo();
+    return { process: own * 1024, free: free * 1024, total: total * 1024 };
+  },
   fonts: {
     listLocal: (force?: boolean) => ipcRenderer.invoke('fonts:listLocal', force) as Promise<string[]>,
   },

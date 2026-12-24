@@ -12,6 +12,18 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'undo redo back revert ctrl+z ctrl+y ctrl+shift+z 3d layer timeline two-finger three-finger',
   },
+  performance: {
+    title: 'Speed and memory',
+    summary: 'See FPS and memory in the Info panel, and free memory with one click.',
+    steps: [
+      'The figures are under "Performance" in the Info panel, which can be folded. To see them while drawing press "Show on canvas", or use "Performance bar" in the View menu',
+      '"Slowest" above 100 ms feels like a pause. "Stroke" is the time from lifting the pen until the stroke is finished',
+      '"Free up" clears caches and tiles you cannot see. Your artwork and undo steps stay',
+      'A notice appears when memory is running out: save first, then close other programs, merge layers or clear older undo steps',
+      'When you report a problem, attach the diagnostic file from Settings → Performance & Memory. It holds no artwork, names, accounts or addresses',
+    ],
+    keywords: 'performance lag slow fps frame rate memory vram crash free cache diagnostics bug report',
+  },
   'canvas-snapshots': {
     title: 'Canvas snapshots',
     summary: 'Keep the whole canvas as it is now, to compare with later or go back to.',

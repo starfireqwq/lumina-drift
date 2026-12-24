@@ -325,6 +325,7 @@ import {
   type MaterialItem,
 } from '../services/materialLibrary';
 import { wholeMaterial } from '../services/materialStorage';
+import { setDiagnosticsSource } from '../services/diagnostics';
 import { GamepadLayer } from './gamepad/GamepadLayer';
 import { WorkspaceBackdrop } from '../engine/workspaceBackdrop';
 import { workspacePicture } from '../theme/workspacePicture';
@@ -2282,6 +2283,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return tracked;
   };
 
+  const playbackCacheBytesRef = useRef((): number => 0);
   const syncMemoryTelemetry = useCallback((includeStorage = false) => {
     const undoStats = scopedUndoRef.current.getMemoryStats();
     const texStats = layerManagerRef.current?.getTextureStats();
@@ -2291,6 +2293,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       gpuActiveTiles: texStats?.tiles ?? 0,
       gpuBudgetTiles: texStats?.lruBudgetTiles ?? 0,
       gpuColdTiles: texStats?.coldTiles ?? 0,
+      cacheBytes: (texStats?.spareBytes ?? 0) + playbackCacheBytesRef.current(),
       undoBytes: undoStats.usedBytes,
       undoBudgetBytes: undoStats.budgetBytes,
       undoSteps: undoStats.undoSteps,
@@ -2307,6 +2310,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }).catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    setDiagnosticsSource(() => {
+      const kinds: Record<string, number> = {};
+      for (const layer of layersRef.current) kinds[layer.layerType ?? 'raster'] = (kinds[layer.layerType ?? 'raster'] ?? 0) + 1;
+      return {
+        size: canvas && [canvas.width, canvas.height],
+        layers: kinds,
+        room: isP2PRoomActive ? 'p2p' : isOffline ? 'none' : 'server',
+        frames: animTimelineLength,
+        tool: currentTool,
+        textures: layerManagerRef.current?.getTextureStats(),
+        graphicsRestarts: webglRecoveryCountRef.current,
+      };
+    });
+    return () => setDiagnosticsSource(null);
+  });
 
   const { recordSwatchChange, applySwatchChange } = useSwatchHistory(
     (op) => { scopedUndoRef.current.push(op); updateUndoRedoState(); },
@@ -2341,16 +2361,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const ratio = typeof detail?.ratio === 'number' && Number.isFinite(detail.ratio)
         ? detail.ratio
         : detail?.level === 'critical' ? 0.75 : 0.5;
-      const seen = new Set<ScopedUndoManager>();
-      for (const mgr of undoByCanvasRef.current.values()) {
-        seen.add(mgr);
-        mgr.emergencyTrim(ratio);
-      }
-      if (!seen.has(scopedUndoRef.current)) {
-        scopedUndoRef.current.emergencyTrim(ratio);
+      if (detail?.trimHistory !== false) {
+        for (const mgr of new Set([...undoByCanvasRef.current.values(), scopedUndoRef.current])) mgr.emergencyTrim(ratio);
       }
       layerManagerRef.current?.hibernateHiddenMasksNow();
-      layerManagerRef.current?.enforceTileLruBudgetNow(true);
+      void layerManagerRef.current?.releaseUnseenTiles();
       void layerManagerRef.current?.enforceColdTileRamBudgetNow(true);
       const effectiveUserId = userRef.current?.id || user?.id || 'guest';
       setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
@@ -7486,6 +7501,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (!rt.destroyed) rt.destroy(true);
       },
     });
+    playbackCacheBytesRef.current = () => proxyCache.stats().bytes;
+    const dropProxyPictures = () => {
+      if (engine.getIsPlaying() || !proxyCache.size) return;
+      layerManagerRef.current?.setPlaybackProxy(null);
+      proxyCache.clear();
+    };
+    window.addEventListener(LUMINA_MEMORY_PRESSURE_EVENT, dropProxyPictures);
     const debugHandle = (window as unknown as { __debugPixi?: Record<string, unknown> }).__debugPixi;
     if (debugHandle) debugHandle.ramProxy = proxyCache;
     const proxyOn = () => engine.getRamProxyEnabled() && !liveKeyframePreviewRef.current &&
@@ -7888,6 +7910,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       window.removeEventListener('keydown', onKeyInput, true);
       unsubProxyCache();
       unsubProxySwitch();
+      window.removeEventListener(LUMINA_MEMORY_PRESSURE_EVENT, dropProxyPictures);
+      playbackCacheBytesRef.current = () => 0;
       layerManagerRef.current?.setPlaybackProxy(null);
       proxyCache.clear();
       engine.setCachedFrames([]);
@@ -12004,7 +12028,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 )}
               </ViewportConsumer>
 
-              {chrome.showStatusBar && <PerformanceStatusBar />}
+              <PerformanceStatusBar showSaveProgress={chrome.showStatusBar} atTop={isTouchCanvasMode || !chrome.showStatusBar}
+                onShowInfo={() => openPanelOrDrawer('info')} />
               <RemoteCursorsLayer
                 viewport={viewportRef.current}
                 subscribeViewport={subscribeViewport}

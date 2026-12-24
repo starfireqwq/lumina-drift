@@ -15,7 +15,10 @@ import { applyUiScale } from './theme/uiScale';
 import { preloadInitialLocale } from './locales';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
+import { watchProblems } from './services/diagnostics';
 import { sharedRoomFromLocation, sharedServerFromLocation } from './utils/serverLinks';
+
+watchProblems();
 
 // Before the first paint, so the saved theme, surface style, motion mode, and interface size never flash the defaults
 const savedTheme = loadThemeSettings();

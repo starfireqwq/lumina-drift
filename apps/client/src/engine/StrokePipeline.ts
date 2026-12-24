@@ -1,3 +1,4 @@
+import { noteStrokeTime } from '../services/frameMonitor';
 import { startHoldTimer } from './holdTimer';
 import { BrushProperties, BrushRenderer } from './BrushRenderer';
 import { CanvasViewport } from './Viewport';
@@ -159,6 +160,7 @@ export class StrokePipeline {
   private releaseTimer?: ReturnType<typeof setTimeout>;
   private eraserProps?: BrushProperties;
   private strokeInk?: StrokeInk;
+  private liftedAt = 0;
   private captureInkForStroke = false;
   private rawQuickShapePoints: QuickShapePoint[] = [];
   private quickShapeTimer?: ReturnType<typeof setTimeout>;
@@ -509,6 +511,8 @@ export class StrokePipeline {
         this.layerManager.releaseStrokeInk(this.strokeInk);
         this.strokeInk = undefined;
       }
+      if (this.liftedAt) noteStrokeTime(performance.now() - this.liftedAt);
+      this.liftedAt = 0;
       this.currentStrokePoints = [];
       this.pendingPreviewDabs = [];
       this.lastValidPoint = null;
@@ -1211,6 +1215,7 @@ export class StrokePipeline {
   }
 
   private completePointerUp(tablet: TabletStroke, e: PointerEvent) {
+    this.liftedAt = performance.now();
     this.predictedOverlay?.clear();
     this.clearPendingRelease();
     const motion = tablet.contactPoints(e);

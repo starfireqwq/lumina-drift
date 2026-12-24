@@ -34,6 +34,7 @@ import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
 import { useSocket } from './context/SocketContext';
 import { TopNavbar } from './components/TopNavbar';
+import { MemoryNotice } from './components/MemoryNotice';
 import { CanvasTabsBar, type CanvasTabsPlacement } from './components/CanvasTabsBar';
 import { CanvasBusyOverlay } from './components/CanvasBusyOverlay';
 import { P2PRoomStatusBanner } from './components/P2PRoomStatusBanner';
@@ -3180,6 +3181,7 @@ const AppContent: React.FC = () => {
           </button>
         </div>
       )}
+      {currentCanvas && <MemoryNotice onSave={() => void handleSaveLuminaProject(false)} />}
       {showTopMenuBar && (
         <TopNavbar
           currentCanvas={currentCanvas}

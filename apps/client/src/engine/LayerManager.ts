@@ -4189,6 +4189,26 @@ export class LayerManager {
     return evictedClean;
   }
 
+  /** Lets go of the graphics memory of everything that is not on screen; it comes back when it is shown */
+  public async releaseUnseenTiles(): Promise<void> {
+    if (this.releasingUnseen) return;
+    this.releasingUnseen = true;
+    const held = () => [...this.layersMap.values()].reduce((n, item) => n + (item.gpu?.size ?? 0), 0);
+    try {
+      // They go in small groups: each leaves a small copy for the zoomed-out view, made in the background
+      for (let before = Infinity, now = held(); now < before; now = held()) {
+        if (this.destroyed || this.isContextLost() || this.wrapAroundEnabled) return;
+        before = now;
+        if (!this.evictingOffscreen) this.evictOffscreenGpuTiles(Number.MAX_SAFE_INTEGER);
+        do await new Promise((resolve) => setTimeout(resolve, 16));
+        while (this.samplingForEviction || this.evictingOffscreen);
+      }
+    } finally {
+      this.releasingUnseen = false;
+      if (!this.destroyed && !this.isContextLost()) this.atlas.trimPool(0, 0);
+    }
+  }
+
   /** Evicts least-recently-viewed offscreen tiles from warm layers into `coldTiles` without blocking */
   private evictOffscreenGpuTiles(excess: number): number {
     if (this.isContextLost()) return 0;
@@ -4691,6 +4711,8 @@ export class LayerManager {
       atlasFragmentation: atlas.fragmentationRatio,
       /** mip levels of layer textures shown zoomed out (freed a few seconds after zooming back in) */
       mipMegabytes: mb(mipBytes),
+      spareBytes: atlas.pooledBytes,
+      cpuBytes,
       /** tiles copied before their first write in the stroke being drawn */
       backups,
       previewTiles: this.preview.gpu?.size ?? 0,
@@ -5210,6 +5232,7 @@ export class LayerManager {
   private tileSamples = new WeakMap<CpuTile, TileSample | null>();
   private sampleSize: { width: number; height: number } | null = null;
   private samplingForEviction = false;
+  private releasingUnseen = false;
 
   /**
    * A bounded fallback for visible tiles waiting for atlas space at low zoom. Tiles shrunk before are

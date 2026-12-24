@@ -21,7 +21,7 @@ const expectedSections = {
   touch: ['touch-gestures', 'touch-tool-strip'],
   shortcuts: ['shortcuts', 'spring-tool-keys', 'tourbox', 'tablet-express-keys', 'gamepad'],
   backup: ['autosave', 'software-updates'],
-  performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview'],
+  performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview', 'diagnostics'],
   server: ['server-url', 'web-portal', 'turn'],
 };
 

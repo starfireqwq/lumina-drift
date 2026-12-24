@@ -176,6 +176,9 @@ import {
   UNDO_MEMORY_BUDGET_PRESETS_MB,
 } from '../services/performanceSettings';
 import { OfflineSessionStore } from '../services/offlineStore';
+import { buildDiagnostics } from '../services/diagnostics';
+import { ExportEngine } from '../engine/ExportEngine';
+import { LUMINA_APP_VERSION } from '../engine/LuminaProjectEngine';
 import {
   getP2PNetworkSettings,
   setP2PNetworkSettings,
@@ -2605,6 +2608,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => setPerformanceSettings({ navigationDraftPreview: e.target.checked })}
                   />
                 </label>
+
+                <section data-settings-section="diagnostics" className="flex flex-col gap-2.5 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                  <div>
+                    <h4 className="font-bold text-white">{settings.diagnosticsTitle}</h4>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-neutral-400">{settings.diagnosticsDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="export-diagnostics"
+                    onClick={() => ExportEngine.downloadBlob(
+                      new Blob([buildDiagnostics(LUMINA_APP_VERSION)], { type: 'text/plain' }),
+                      `lumina-diagnostics-${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}.txt`,
+                    )}
+                    className="self-start rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-[11px] font-medium text-neutral-100 transition hover:border-indigo-400"
+                  >
+                    {settings.diagnosticsExport}
+                  </button>
+                </section>
               </div>
             );
           })()}

@@ -11,7 +11,10 @@ export type UndoMemoryBudgetMode = 'auto' | 'custom';
 export interface PerformanceSettings {
   undoMemoryBudgetMode: UndoMemoryBudgetMode;
   undoMemoryBudgetMb: number;
+  /** Over the canvas */
   showPerformanceStatusBar: boolean;
+  /** Unfolded in the info panel */
+  showPerformanceInInfo: boolean;
   /** Opt-in (default OFF): uses fast mipmap cache during rapid pan/zoom on 4K+ canvases, snapping back to 1:1 on release. Never reduces quality while drawing. */
   navigationDraftPreview: boolean;
 }
@@ -20,6 +23,8 @@ export interface MemoryPressureEventDetail {
   level?: 'moderate' | 'critical';
   /** Fraction of undo/redo memory to release (0.1 - 1.0). Defaults to 0.5 (moderate) or 0.75 (critical). */
   ratio?: number;
+  /** False: let go of caches only, every undo step stays */
+  trimHistory?: boolean;
   source?: string;
 }
 
@@ -29,6 +34,10 @@ export interface MemoryTelemetrySnapshot {
   gpuActiveTiles: number;
   gpuBudgetTiles: number;
   gpuColdTiles: number;
+  /** Playback pictures and spare texture pages: made again when needed */
+  cacheBytes: number;
+  processBytes: number | null;
+  systemFreeBytes: number | null;
   undoBytes: number;
   undoBudgetBytes: number;
   undoSteps: number;
@@ -47,6 +56,7 @@ export const DEFAULT_PERFORMANCE_SETTINGS: PerformanceSettings = Object.freeze({
   undoMemoryBudgetMode: 'auto',
   undoMemoryBudgetMb: 768,
   showPerformanceStatusBar: false,
+  showPerformanceInInfo: true,
   navigationDraftPreview: false,
 });
 
@@ -70,11 +80,15 @@ export function normalizePerformanceSettings(raw: unknown): PerformanceSettings 
     typeof obj.showPerformanceStatusBar === 'boolean'
       ? obj.showPerformanceStatusBar
       : DEFAULT_PERFORMANCE_SETTINGS.showPerformanceStatusBar;
+  const showPerformanceInInfo =
+    typeof obj.showPerformanceInInfo === 'boolean'
+      ? obj.showPerformanceInInfo
+      : DEFAULT_PERFORMANCE_SETTINGS.showPerformanceInInfo;
   const navigationDraftPreview =
     typeof obj.navigationDraftPreview === 'boolean'
       ? obj.navigationDraftPreview
       : DEFAULT_PERFORMANCE_SETTINGS.navigationDraftPreview;
-  return { undoMemoryBudgetMode, undoMemoryBudgetMb, showPerformanceStatusBar, navigationDraftPreview };
+  return { undoMemoryBudgetMode, undoMemoryBudgetMb, showPerformanceStatusBar, showPerformanceInInfo, navigationDraftPreview };
 }
 
 function readStorageRaw(): string | null {
@@ -141,6 +155,9 @@ const DEFAULT_TELEMETRY: MemoryTelemetrySnapshot = Object.freeze({
   gpuActiveTiles: 0,
   gpuBudgetTiles: 0,
   gpuColdTiles: 0,
+  cacheBytes: 0,
+  processBytes: null,
+  systemFreeBytes: null,
   undoBytes: 0,
   undoBudgetBytes: computeDefaultUndoMemoryBudgetBytes(),
   undoSteps: 0,
@@ -170,6 +187,9 @@ export function publishMemoryTelemetry(patch: Partial<MemoryTelemetrySnapshot>):
     next.gpuActiveTiles === telemetrySnapshot.gpuActiveTiles &&
     next.gpuBudgetTiles === telemetrySnapshot.gpuBudgetTiles &&
     next.gpuColdTiles === telemetrySnapshot.gpuColdTiles &&
+    next.cacheBytes === telemetrySnapshot.cacheBytes &&
+    next.processBytes === telemetrySnapshot.processBytes &&
+    next.systemFreeBytes === telemetrySnapshot.systemFreeBytes &&
     next.undoBytes === telemetrySnapshot.undoBytes &&
     next.undoBudgetBytes === telemetrySnapshot.undoBudgetBytes &&
     next.undoSteps === telemetrySnapshot.undoSteps &&

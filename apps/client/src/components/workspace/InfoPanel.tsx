@@ -6,6 +6,7 @@ import { formatMegabytes } from '../../services/performanceSettings';
 import { formatDrawTimeExact } from '../../utils/presenceFormat';
 import { useWorkspaceCursorTelemetrySelector, useWorkspaceMemoryStats, type CursorTelemetrySnapshot } from './workspaceRuntimeStore';
 import { noteRender } from './renderProbe';
+import { PerformanceInfoSection } from './PerformanceStatusBar';
 
 interface Props {
   canvasId: string;
@@ -92,8 +93,8 @@ export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, c
     {
       id: 'memory',
       label: t.layoutPlus.infoMemory,
-      value: heap !== null ? formatMegabytes(heap) : '—',
-      hint: t.layoutPlus.infoMemoryHint,
+      value: formatMegabytes(memory.processBytes ?? heap),
+      hint: memory.processBytes !== null ? t.settings.perfBarProgramTitle : t.layoutPlus.infoMemoryHint,
     },
     {
       id: 'gpu',
@@ -111,18 +112,21 @@ export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, c
   });
 
   return (
-    <dl className="atelier-info-panel grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-3 text-[11px]" data-testid="info-panel">
-      {rows.map((row, i) => (
-        <React.Fragment key={row.id}>
-          <dt className="atelier-info-row whitespace-nowrap text-neutral-400" style={{ '--i': i } as React.CSSProperties} title={row.hint}>{row.label}</dt>
-          {typeof row.value === 'string' ? (
-            <dd className={INFO_VALUE_CLASS_NAME} style={{ '--i': i } as React.CSSProperties} data-testid={`info-${row.id}`} title={row.value}>
-              {row.id === 'size' ? row.value.split(' · ').map((part) => <span key={part} className="block">{part}</span>) : row.value}
-            </dd>
-          ) : row.value}
-        </React.Fragment>
-      ))}
-    </dl>
+    <>
+      <PerformanceInfoSection />
+      <dl className="atelier-info-panel grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-3 text-[11px]" data-testid="info-panel">
+        {rows.map((row, i) => (
+          <React.Fragment key={row.id}>
+            <dt className="atelier-info-row whitespace-nowrap text-neutral-400" style={{ '--i': i } as React.CSSProperties} title={row.hint}>{row.label}</dt>
+            {typeof row.value === 'string' ? (
+              <dd className={INFO_VALUE_CLASS_NAME} style={{ '--i': i } as React.CSSProperties} data-testid={`info-${row.id}`} title={row.value}>
+                {row.id === 'size' ? row.value.split(' · ').map((part) => <span key={part} className="block">{part}</span>) : row.value}
+              </dd>
+            ) : row.value}
+          </React.Fragment>
+        ))}
+      </dl>
+    </>
   );
 });
 InfoPanel.displayName = 'InfoPanel';

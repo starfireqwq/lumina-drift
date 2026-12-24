@@ -49,7 +49,9 @@ import {
   Contrast,
   Hash,
   BookOpen,
+  Gauge,
 } from 'lucide-react';
+import { getPerformanceSettings, setPerformanceSettings, subscribePerformanceSettings } from '../services/performanceSettings';
 import { dispatchOpenCanvasSnapshots } from './workspace/useM4ToolsBridge';
 import { ADJUSTMENT_KINDS, CanvasModel, CanvasUnit, clampDpi, formatCanvasDimensions, type AdjustmentKind } from '@atelier/shared';
 import { useAuth } from '../context/AuthContext';
@@ -361,6 +363,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
   const softProof = useSoftProof();
   const grayscaleView = useGrayscaleView();
+  const performanceBarOn = useSyncExternalStore(subscribePerformanceSettings, getPerformanceSettings, getPerformanceSettings).showPerformanceStatusBar;
   const canvasGridOn = useSyncExternalStore(subscribeRulers, readCanvasGridOn);
   const [proofSettingsOpen, setProofSettingsOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -379,6 +382,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       testId: 'view-menu-soft-proof', onSelect: () => getSoftProofStore().toggleEnabled() },
     { kind: 'item', label: t.softProof.menuGamut, icon: <TriangleAlert />, checked: softProof.settings.gamutWarning, title: proofProfileLabel,
       testId: 'view-menu-gamut-warning', onSelect: () => getSoftProofStore().toggleGamutWarning() },
+    { kind: 'item', label: t.settings.perfStatusBarLabel, icon: <Gauge />, checked: performanceBarOn, title: t.settings.perfStatusBarDesc,
+      testId: 'view-menu-performance-bar', onSelect: () => setPerformanceSettings({ showPerformanceStatusBar: !performanceBarOn }) },
     { kind: 'sep' },
     { kind: 'item', label: `${t.softProof.menuSettings}…`, icon: <SlidersHorizontal />, testId: 'view-menu-proof-settings', onSelect: () => setProofSettingsOpen(true) },
   ] : [];

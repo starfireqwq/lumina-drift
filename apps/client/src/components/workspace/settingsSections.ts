@@ -92,6 +92,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
       keywords: ['status bar', 'performance overlay', '狀態列', '状态栏', 'ステータスバー'] },
     { id: 'navigation-preview', tab: 'performance', title: s.perfNavigationDraftToggle, description: s.perfNavigationDraftDesc,
       keywords: ['navigation preview', 'mipmap', 'large canvas', '大畫布', '大画布', '大きなキャンバス', 'プレビュー'] },
+    { id: 'diagnostics', tab: 'performance', title: s.diagnosticsTitle, description: s.diagnosticsDesc,
+      keywords: ['diagnostics', 'bug report', 'log', '回報問題', '反馈问题', '錯誤紀錄', '错误记录', '不具合', 'ログ'] },
     { id: 'server-url', tab: 'server', title: s.serverConfig, description: s.serverRemoteDesc,
       keywords: ['server URL', 'API endpoint', '伺服器位址', '服务器地址', 'サーバーのアドレス', s.serverUrl] },
     { id: 'web-portal', tab: 'server', title: s.webPortalLabel, description: s.webPortalDesc,
