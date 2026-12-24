@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   ChevronLeft,
@@ -23,15 +24,17 @@ import {
   X,
 } from 'lucide-react';
 import type { ToolType } from '@atelier/shared';
-import { MAX_BRUSH_SIZE, TOOL_CATEGORIES, findCategory, findSubTool, findSubToolForTool, getLocalizedCategoryLabel, getLocalizedSubTool } from './toolCatalog';
-import type { SubToolId, ToolCategoryId } from './toolCatalog';
+import { MAX_BRUSH_SIZE, findCategory, findSubTool, findSubToolForTool, getLocalizedCategoryLabel, getLocalizedSubTool } from './toolCatalog';
+import type { SubToolDef, SubToolId, ToolCategoryId } from './toolCatalog';
 import type { MobilePanelDef } from './DockSystem';
 import { useI18n } from '../../context/I18nContext';
 import { OverlayPresence } from '../OverlayPresence';
+import { useAnchoredPopover } from '../../utils/popoverPosition';
 import { startColorDrop, type ColorDropController, type ColorDropState } from './ColorDropController';
 import { useColorDropSettings } from './colorDropSettings';
 import { jellyTransform, startJelly, stepJelly } from './jellyDrop';
 import { getSideCollapsed, getSidePosition, isAtEdge, SIDE_DOCK_INSET, setSideCollapsed, sideEdge, subscribeSidePosition, useShortLandscape, useSidePosition, type SideEdge } from './touchSidePosition';
+import { shownTouchTools, useTouchToolOrder } from './touchToolOrder';
 import { getSliderBookmarks, isSliderBookmarked, sizeToSliderPos as sizeToPos, sliderPosToSize as posToSize, sortedBookmarks, subscribeSliderBookmarks, toggleSliderBookmark } from './touchCanvasPrefs';
 
 const DOCK_COLLAPSED_KEY = 'atelier_touch_dock_collapsed';
@@ -444,6 +447,8 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
 };
 
 export interface TouchToolIslandProps {
+  /** 'top': a row of buttons for the bar above the canvas; 'bottom': the dock floating over the canvas */
+  placement?: 'bottom' | 'top';
   /** The edge the size / opacity strip starts at */
   sliderSide?: SideEdge;
   /** A phone held sideways: shows or hides the bars above and below the canvas */
@@ -470,6 +475,76 @@ export interface TouchToolIslandProps {
   onToggleSimpleMode?: () => void;
 }
 
+/** Which ends of a sideways-scrolling row hide more buttons ('', 'left', 'right' or 'both') */
+function useCutEdges(ref: React.RefObject<HTMLElement | null>, enabled: boolean, buttons: number): string {
+  const [cut, setCut] = useState('');
+  useEffect(() => {
+    const row = ref.current;
+    if (!enabled || !row) return;
+    const update = () => {
+      const left = row.scrollLeft > 2;
+      const right = row.scrollLeft + row.clientWidth < row.scrollWidth - 2;
+      setCut(left && right ? 'both' : left ? 'left' : right ? 'right' : '');
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(row);
+    for (const child of row.children) observer.observe(child); // the tool in hand shows its name and gets wider
+    row.addEventListener('scroll', update, { passive: true });
+    return () => {
+      observer.disconnect();
+      row.removeEventListener('scroll', update);
+    };
+  }, [ref, enabled, buttons]);
+  return cut;
+}
+
+/** The sub tools of a category in the top row: opens under its button, closes on a choice or a touch elsewhere. */
+const TouchSubToolMenu: React.FC<{
+  rowRef: React.RefObject<HTMLElement | null>;
+  categoryId: ToolCategoryId;
+  activeId?: SubToolId;
+  onSelect: (subTool: SubToolDef) => void;
+  onClose: () => void;
+}> = ({ rowRef, categoryId, activeId, onSelect, onClose }) => {
+  const { t } = useI18n();
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    anchorRef.current = rowRef.current?.querySelector<HTMLElement>(`[data-touch-category="${categoryId}"]`) ?? null;
+  }, [rowRef, categoryId]);
+  const pos = useAnchoredPopover(true, anchorRef, menuRef, { align: 'left', gap: 8, margin: 8, fallbackWidth: 200 });
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      // The button itself closes the menu with its own tap
+      if (!menuRef.current?.contains(target) && !anchorRef.current?.contains(target)) onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+  return createPortal(
+    <div ref={menuRef} data-touch-subtools role="group" aria-label={getLocalizedCategoryLabel(categoryId, t)}
+      onPointerDown={(e) => e.stopPropagation()}
+      style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
+      className="atelier-popover atelier-menu-in fixed z-[70] flex flex-col gap-0.5 overflow-y-auto rounded-2xl p-1 shadow-2xl">
+      {findCategory(categoryId)?.subTools.map((sub) => (
+        <button key={sub.id} type="button" data-subtool-id={sub.id} aria-pressed={activeId === sub.id} onClick={() => onSelect(sub)}
+          className="atelier-icon-btn min-h-10 shrink-0 !justify-start gap-2 !rounded-xl px-3 text-xs">
+          <sub.icon className="h-4 w-4 shrink-0" />
+          {getLocalizedSubTool(sub.id, t).label}
+        </button>
+      ))}
+    </div>,
+    document.body,
+  );
+};
+
 /** The color ball: tap opens the color sheet, drag onto the canvas is ColorDrop. */
 const colorBallPointerDown = (color: string) => (e: React.PointerEvent<HTMLElement>) => {
   e.stopPropagation(); // the dock's swipe-to-collapse must not see a ColorDrop drag
@@ -482,6 +557,7 @@ const colorBallPointerDown = (color: string) => (e: React.PointerEvent<HTMLEleme
  * swipe-down/up collapse-to-pill, safe-area inset support, and Lumina Drift glass styling.
  */
 export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
+  placement = 'bottom',
   sliderSide = 'left',
   barsShown = false,
   onToggleBars,
@@ -510,9 +586,19 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   const categoryId = activeCategoryId ?? currentSubTool?.categoryId;
   const category = categoryId ? findCategory(categoryId) : undefined;
   const currentName = currentSubTool && ((categoryId === 'paint' && brushName) || getLocalizedSubTool(currentSubTool.id, t).label);
+  const onTop = placement === 'top';
+  // In the top row the sub tools are a menu that opens on a tap, so nothing stays over the canvas
   const showSubTools = Boolean(category && category.subTools.length > 1 && (
-    subToolDisclosure?.categoryId === category.id ? subToolDisclosure.expanded : category.id !== 'paint'
+    subToolDisclosure?.categoryId === category.id ? subToolDisclosure.expanded : !onTop && category.id !== 'paint'
   ));
+  const closeSubTools = useCallback(() => setSubToolDisclosure(undefined), []);
+  const toolOrder = useTouchToolOrder();
+  const shownCategories = shownTouchTools(toolOrder, categoryId).flatMap((id) => findCategory(id) ?? []);
+  const categoryRowRef = useRef<HTMLDivElement>(null);
+  const cut = useCutEdges(categoryRowRef, onTop, shownCategories.length);
+  useEffect(() => {
+    if (onTop) categoryRowRef.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [onTop, categoryId, currentName]);
 
   const setCollapsedState = (next: boolean) => {
     setCollapsed(next);
@@ -521,11 +607,125 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   const toggleCollapsed = () => setCollapsedState(!collapsed);
 
   const toolBtnClass = (active: boolean) =>
-    `atelier-icon-btn ${isTablet ? 'h-10 w-10' : 'h-9 w-8'} shrink-0 rounded-xl transition ${
+    `atelier-icon-btn ${onTop && isTablet ? 'h-9 w-9' : isTablet ? 'h-10 w-10' : 'h-9 w-8'} shrink-0 rounded-xl transition ${
       active
         ? 'bg-indigo-500/30 text-white ring-1 ring-indigo-400/80'
         : 'text-neutral-200 hover:bg-white/10'
     }`;
+
+  const toolPickerButton = (
+    <button
+      type="button"
+      onClick={() => onOpenSheet('toolPicker')}
+      aria-label={t.navbar.tools}
+      aria-haspopup="dialog"
+      className={toolBtnClass(activeSheet === 'toolPicker')}
+    >
+      <Grid2x2 className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
+    </button>
+  );
+  const categoryButtons = shownCategories.map(({ id, icon, defaultSubToolId, subTools }) => {
+    const active = id === categoryId;
+    const hasSubTools = subTools.length > 1;
+    const activeSubTool = active && currentSubTool?.categoryId === id ? currentSubTool : undefined;
+    const Icon = activeSubTool?.icon ?? icon;
+    const categoryLabel = getLocalizedCategoryLabel(id, t);
+    const subToolLabel = hasSubTools && activeSubTool
+      ? (id === 'paint' && brushName) || getLocalizedSubTool(activeSubTool.id, t).label : undefined;
+    const label = subToolLabel ? `${categoryLabel} · ${subToolLabel}` : categoryLabel;
+    return (
+      <button key={id} type="button" data-touch-category={id}
+        aria-label={label} title={label} aria-pressed={active}
+        aria-expanded={hasSubTools ? active && showSubTools : undefined}
+        onClick={(e) => {
+          if (onPickBrush && active && id === 'paint' && (currentTool === 'brush' || currentTool === 'pencil')) {
+            setSubToolDisclosure({ categoryId: id, expanded: false }); // the brush list takes its place
+            onPickBrush(e.currentTarget);
+            return;
+          }
+          if (hasSubTools) {
+            setSubToolDisclosure({ categoryId: id, expanded: !active || !showSubTools });
+            if (active) return;
+          }
+          if (id === 'eyedropper' && active) onSelectTool('brush');
+          else if (onSelectCategory) onSelectCategory(id);
+          else {
+            const subTool = subTools.find((sub) => sub.id === defaultSubToolId);
+            if (subTool) onSelectTool(subTool.tool);
+          }
+        }}
+        className={`${toolBtnClass(active)} ${subToolLabel ? '!w-auto gap-1 px-2' : ''}`}>
+        <Icon className="h-4 w-4 shrink-0" />
+        {subToolLabel && <span className="max-w-24 truncate text-xs">{subToolLabel}</span>}
+      </button>
+    );
+  });
+  const panelButtons = (
+    <>
+      <button
+        type="button"
+        data-color-drop-source="dock"
+        onClick={() => onOpenSheet('color')}
+        onPointerDown={colorBallPointerDown(color)}
+        aria-label="色彩"
+        title={t.colorDrop.hint}
+        style={{ touchAction: 'none' }}
+        className={toolBtnClass(activeSheet === 'color')}
+      >
+        <span className={`${isTablet ? 'h-6 w-6' : 'h-5 w-5'} rounded-full border-2 border-white/85 shadow`} style={{ backgroundColor: color }} />
+      </button>
+      <button
+        type="button"
+        onClick={onOpenBrushToolset}
+        aria-label={t.brushPreset.toolset}
+        className={toolBtnClass(activeSheet === 'brushToolset')}
+      >
+        <Paintbrush className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
+      </button>
+      <button
+        type="button"
+        onClick={() => onOpenSheet('layers')}
+        aria-label="圖層"
+        className={toolBtnClass(activeSheet === 'layers')}
+      >
+        <Layers className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
+      </button>
+    </>
+  );
+  const moreButtons = (
+    <>
+      {showMembers && (
+        <button
+          type="button"
+          onClick={onToggleMembers}
+          aria-label="成員"
+          className={toolBtnClass(activeSheet === 'members')}
+        >
+          <Users className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => onOpenSheet('quickKeys')}
+        aria-label="快捷鍵面板"
+        className={toolBtnClass(activeSheet === 'quickKeys')}
+      >
+        <Keyboard className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
+      </button>
+    </>
+  );
+  const simpleButton = onToggleSimpleMode && (
+    <button
+      type="button"
+      data-simple-mode-toggle="enter"
+      onClick={onToggleSimpleMode}
+      aria-label={t.simpleMode.enter}
+      title={t.simpleMode.enter}
+      className={toolBtnClass(false)}
+    >
+      <Focus className="h-4 w-4" />
+    </button>
+  );
 
   // On a low screen the strip fills the height at its edge, so the dock stands beside it
   const short = useShortLandscape();
@@ -536,6 +736,30 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
     bottom: 'max(0.5rem, env(safe-area-inset-bottom, 0px))',
     [sideEdge(sideX, sliderSide) === 'right' ? 'paddingRight' : 'paddingLeft']: inset,
   };
+
+  if (onTop) {
+    return (
+      <div data-workspace-entry="mobile-tools" data-touch-island="top" className="contents">
+        {toolPickerButton}
+        <div ref={categoryRowRef} data-cut={cut || undefined} className="touch-tool-row no-scrollbar flex min-w-0 touch-pan-x items-center gap-1 overflow-x-auto p-0.5">
+          {categoryButtons}
+        </div>
+        <div className="touch-tool-sep mx-0.5 h-6 w-px shrink-0 bg-white/15" />
+        {panelButtons}
+        {moreButtons}
+        {simpleButton}
+        {showSubTools && category && (
+          <TouchSubToolMenu key={category.id} rowRef={categoryRowRef} categoryId={category.id} activeId={currentSubTool?.id}
+            onClose={closeSubTools}
+            onSelect={(sub) => {
+              closeSubTools();
+              if (onSelectSubTool) onSelectSubTool(sub.id);
+              else onSelectTool(sub.tool);
+            }} />
+        )}
+      </div>
+    );
+  }
 
   if (collapsed) {
     return (
@@ -646,16 +870,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
         }}
         onPointerCancel={() => { swipeStartYRef.current = null; }}
       >
-        {/* All Tools Drawer */}
-        <button
-          type="button"
-          onClick={() => onOpenSheet('toolPicker')}
-          aria-label={t.navbar.tools}
-          aria-haspopup="dialog"
-          className={toolBtnClass(activeSheet === 'toolPicker')}
-        >
-          <Grid2x2 className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
-        </button>
+        {toolPickerButton}
         {onToggleBars && (
           <button
             type="button"
@@ -670,74 +885,11 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
           </button>
         )}
 
-        {TOOL_CATEGORIES.map(({ id, icon, defaultSubToolId, subTools }) => {
-          const active = id === categoryId;
-          const hasSubTools = subTools.length > 1;
-          const activeSubTool = active && currentSubTool?.categoryId === id ? currentSubTool : undefined;
-          const Icon = activeSubTool?.icon ?? icon;
-          const categoryLabel = getLocalizedCategoryLabel(id, t);
-          const subToolLabel = hasSubTools && activeSubTool
-            ? (id === 'paint' && brushName) || getLocalizedSubTool(activeSubTool.id, t).label : undefined;
-          const label = subToolLabel ? `${categoryLabel} · ${subToolLabel}` : categoryLabel;
-          return (
-            <button key={id} type="button" data-touch-category={id}
-              aria-label={label} title={label} aria-pressed={active}
-              aria-expanded={hasSubTools ? active && showSubTools : undefined}
-              onClick={(e) => {
-                if (onPickBrush && active && id === 'paint' && (currentTool === 'brush' || currentTool === 'pencil')) {
-                  setSubToolDisclosure({ categoryId: id, expanded: false }); // the brush list takes its place
-                  onPickBrush(e.currentTarget);
-                  return;
-                }
-                if (hasSubTools) {
-                  setSubToolDisclosure({ categoryId: id, expanded: !active || !showSubTools });
-                  if (active) return;
-                }
-                if (id === 'eyedropper' && active) onSelectTool('brush');
-                else if (onSelectCategory) onSelectCategory(id);
-                else {
-                  const subTool = subTools.find((sub) => sub.id === defaultSubToolId);
-                  if (subTool) onSelectTool(subTool.tool);
-                }
-              }}
-              className={`${toolBtnClass(active)} ${subToolLabel ? '!w-auto gap-1 px-2' : ''}`}>
-              <Icon className="h-4 w-4 shrink-0" />
-              {subToolLabel && <span className="max-w-24 truncate text-xs">{subToolLabel}</span>}
-            </button>
-          );
-        })}
+        {categoryButtons}
 
         <div className="mx-0.5 h-6 w-px shrink-0 bg-white/15" />
 
-        {/* Slide-out Drawer Panel Triggers */}
-        <button
-          type="button"
-          data-color-drop-source="dock"
-          onClick={() => onOpenSheet('color')}
-          onPointerDown={colorBallPointerDown(color)}
-          aria-label="色彩"
-          title={t.colorDrop.hint}
-          style={{ touchAction: 'none' }}
-          className={toolBtnClass(activeSheet === 'color')}
-        >
-          <span className={`${isTablet ? 'h-6 w-6' : 'h-5 w-5'} rounded-full border-2 border-white/85 shadow`} style={{ backgroundColor: color }} />
-        </button>
-        <button
-          type="button"
-          onClick={onOpenBrushToolset}
-          aria-label={t.brushPreset.toolset}
-          className={toolBtnClass(activeSheet === 'brushToolset')}
-        >
-          <Paintbrush className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenSheet('layers')}
-          aria-label="圖層"
-          className={toolBtnClass(activeSheet === 'layers')}
-        >
-          <Layers className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
-        </button>
+        {panelButtons}
         <button
           type="button"
           onClick={() => onOpenSheet('toolProps')}
@@ -746,39 +898,11 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
         >
           <SlidersHorizontal className="h-4 w-4" />
         </button>
-        {showMembers && (
-          <button
-            type="button"
-            onClick={onToggleMembers}
-            aria-label="成員"
-            className={toolBtnClass(activeSheet === 'members')}
-          >
-            <Users className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => onOpenSheet('quickKeys')}
-          aria-label="快捷鍵面板"
-          className={toolBtnClass(activeSheet === 'quickKeys')}
-        >
-          <Keyboard className={isTablet ? 'h-5 w-5' : 'h-4 w-4'} />
-        </button>
+        {moreButtons}
 
         <div className="mx-0.5 h-6 w-px shrink-0 bg-white/15" />
 
-        {onToggleSimpleMode && (
-          <button
-            type="button"
-            data-simple-mode-toggle="enter"
-            onClick={onToggleSimpleMode}
-            aria-label={t.simpleMode.enter}
-            title={t.simpleMode.enter}
-            className={toolBtnClass(false)}
-          >
-            <Focus className="h-4 w-4" />
-          </button>
-        )}
+        {simpleButton}
         <button
           type="button"
           onClick={toggleCollapsed}

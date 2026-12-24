@@ -4,6 +4,7 @@
  */
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   KeyRound,
   AlertTriangle,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { signalingFailureText } from './p2pFailureText';
+import { useRoomBarSlot } from './workspace/roomBarSlot';
 import type { P2PRoomSnapshot } from '../engine/p2p/P2PStarSession';
 
 interface P2PRoomStatusBannerProps {
@@ -44,6 +46,7 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
 }) => {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const slot = useRoomBarSlot();
 
   const copyCode = async () => {
     if (!p2pRoom.roomCode) return;
@@ -115,10 +118,12 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
   const showNatWarn =
     natCode && natCode !== 'ok' && (p2pRoom.status === 'failed' || p2pRoom.status === 'reconnecting');
 
-  return (
+  const bar = (
     <div
       data-testid="p2p-room-status-banner"
-      className="pointer-events-none fixed left-1/2 top-14 z-[60] flex w-[min(94vw,640px)] -translate-x-1/2 flex-col gap-2"
+      className={slot
+        ? 'flex flex-col gap-1 px-2 py-1'
+        : 'pointer-events-none fixed left-1/2 top-14 z-[60] flex w-[min(94vw,640px)] -translate-x-1/2 flex-col gap-2'}
     >
       {/* 主狀態膠囊 */}
       <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-neutral-950/90 px-3 py-1.5 text-xs text-neutral-100 shadow-lg backdrop-blur-md">
@@ -235,4 +240,5 @@ export const P2PRoomStatusBanner: React.FC<P2PRoomStatusBannerProps> = ({
       )}
     </div>
   );
+  return slot ? createPortal(bar, slot) : bar;
 };

@@ -66,6 +66,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
         touch.quickPinchToFit, touch.fourFingerFullscreen, touch.rapidUndoRedoHold, touch.threeFingerCopyPaste,
         touch.longPressAction, touch.longPressDelay, touch.singleFingerMode, touch.palmRejection,
         touch.predictedStroke, t.simpleMode.setting, t.simpleMode.handFlip] },
+    { id: 'touch-tool-strip', tab: 'touch', title: t.touchUi.toolStripTitle, description: t.touchUi.toolStripPickDesc,
+      keywords: ['toolbar', 'tool strip', 'tool order', 'hide tools', '工具列', '工具栏', 'ツールバー', t.touchUi.toolStripTop, t.touchUi.toolStripPick] },
     { id: 'shortcuts', tab: 'shortcuts', title: s.shortcutCustomTitle, description: s.shortcutCustomDesc,
       keywords: ['shortcuts', 'hotkeys', 'keybindings', '快捷鍵', '快捷键', 'ショートカット', s.shortcutSearch,
         s.shortcutCatToolCategories, s.shortcutCatSubTools, s.shortcutCatLayers, s.shortcutCatFilterTransform,

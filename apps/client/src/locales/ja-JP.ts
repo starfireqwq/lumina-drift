@@ -3890,6 +3890,12 @@ export const jaJP: Translations = {
     expandToolIsland: 'フローティングツールバーを展開',
     moveSideIsland: 'ドラッグしてブラシサイズと不透明度のバーを移動',
     landscapeBars: '上下のバーを表示／隠す',
+    toolStripTop: 'ツールバーをキャンバスの上に置く',
+    toolStripTopDesc: 'スマホ・タブレットの「プロスタジオ」：キャンバス下端に浮いているツールバーを上の行へ移します。入りきらないときは自動で2行になり、下側が隠れません。',
+    toolStripTitle: 'タッチツールバー',
+    toolStripPick: '表示するツール',
+    toolStripPickDesc: 'チェックを外すとツールバーから隠れ、つまみをドラッグすると並び順を変えられます。隠したツールも先頭の「ツール」一覧から使えます。使用中のツールは必ず表示されます。',
+    toolStripMove: 'ドラッグで並べ替え',
   },
 
   simulatedPressure: {

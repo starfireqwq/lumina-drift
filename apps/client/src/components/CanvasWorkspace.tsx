@@ -287,10 +287,12 @@ import {
   setSimpleMode,
   setLandscapeBars,
   subscribeLandscapeBars,
+  useToolStripTop,
   subscribeSimpleMode,
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
 import { useShortLandscape } from './workspace/touchSidePosition';
+import { setRoomBarSlot } from './workspace/roomBarSlot';
 import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, MAX_PIXEL_TOOL_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
@@ -2045,6 +2047,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // v1.6.0 Phase 2.3: Simple Mode (touch canvas only) and the left/right-hand flip of the side sliders
   const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
   const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
+  const toolStripTop = useToolStripTop();
   const workspaceModeState = useWorkspaceModeState();
   const simpleModeActive = simpleModePref && isTouchCanvasMode && workspaceModeState.mode === 'professional' && !canvasFullscreen;
   const shortLandscape = useShortLandscape() && isPhone;
@@ -11312,6 +11315,33 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const brushInHand = selectedBrushId && isBrushTool(currentTool) ? libraryBrushes.find((brush) => brush.id === selectedBrushId) : undefined;
   const activeBrushName = brushInHand && brushDisplayName(brushInHand, t);
+  // Touch layouts can keep the tools in the row above the canvas (視窗 > 工具列放在畫布上方).
+  // A phone held sideways has no height to spare for that, so its tools stay in the dock.
+  const toolsInTopRow = toolStripTop && !shortLandscape && chrome.showLegacyTouchChrome && chrome.showToolOptionsBar;
+  const renderTouchTools = (placement: 'top' | 'bottom') => (
+    <TouchToolIsland
+      placement={placement}
+      sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
+      barsShown={landscapeBars}
+      onToggleBars={shortLandscape ? () => setLandscapeBars(!landscapeBars) : undefined}
+      onPickBrush={toggleBrushPicker}
+      brushName={activeBrushName}
+      isTablet={isTouchTablet}
+      currentTool={currentTool}
+      color={brushProps.color}
+      activeSheet={mobileSheet}
+      showMembers={!OfflineSessionStore.isOfflineCanvas(canvas.id)}
+      onSelectTool={handleSelectTool}
+      activeCategoryId={subToolState.activeCategoryId}
+      activeSubToolId={subToolState.activeSubToolId}
+      onSelectCategory={handleSelectCategory}
+      onSelectSubTool={handleSelectSubTool}
+      onOpenSheet={openMobileSheet}
+      onOpenBrushToolset={openBrushToolset}
+      onToggleMembers={() => dockActions.toggle('members')}
+      onToggleSimpleMode={() => setSimpleMode(true)}
+    />
+  );
   const renderToolOptions = (inPanel = false) => (
       <ToolOptionsBar
         currentTool={currentTool}
@@ -11324,6 +11354,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         activeSubToolId={subToolState.activeSubToolId}
         compact={isTouchCanvasMode}
         inPanel={inPanel}
+        toolStrip={!inPanel && toolsInTopRow ? renderTouchTools('top') : undefined}
         onOpenOptions={isTouchCanvasMode && !inPanel ? () => openMobileSheet('toolProps') : undefined}
         brushProps={brushProps}
         onBrushProps={handleBrushPropsChange}
@@ -11520,7 +11551,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     >
       <VpLockedToast />
       {permissionWarning && (
-        <div role="status" className="pointer-events-none fixed left-1/2 top-24 z-[80] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-500/70 bg-amber-950/95 px-4 py-2 text-xs text-amber-100 shadow-2xl">
+        <div role="status" className={`pointer-events-none fixed left-1/2 ${toolsInTopRow ? 'top-44' : 'top-24'} z-[80] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-500/70 bg-amber-950/95 px-4 py-2 text-xs text-amber-100 shadow-2xl`}>
           <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
           <span className="font-medium">{permissionWarning}</span>
         </div>
@@ -11529,7 +11560,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         <div
           role="status"
           data-history-busy={historyBusyKind}
-          className={`pointer-events-none fixed left-1/2 top-24 z-[81] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg ${permissionWarning ? 'mt-11' : ''}`}
+          className={`pointer-events-none fixed left-1/2 ${toolsInTopRow ? 'top-44' : 'top-24'} z-[81] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg ${permissionWarning ? 'mt-11' : ''}`}
         >
           <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-indigo-300" />
           <span>{historyBusyKind === 'undo' ? t.common.undoing : t.common.redoing}</span>
@@ -11539,7 +11570,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         <div
           role="status"
           data-fill-busy={fill.fillBusy.kind}
-          className={`pointer-events-none fixed left-1/2 top-24 z-[81] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg ${permissionWarning ? 'mt-11' : ''}`}
+          className={`pointer-events-none fixed left-1/2 ${toolsInTopRow ? 'top-44' : 'top-24'} z-[81] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg ${permissionWarning ? 'mt-11' : ''}`}
         >
           <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-indigo-300" />
           <span>
@@ -11549,6 +11580,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         </div>
       )}
       {chrome.showToolOptionsBar && renderToolOptions()}
+      {toolsInTopRow && <div ref={setRoomBarSlot} className="atelier-chrome shrink-0 empty:hidden" />}
       <div className="flex min-h-0 min-w-0 flex-1" data-dock-root="">
         {/* The tool rail sits on the left, or on the right for left-handed painters */}
         {(chrome.showLeftToolRail || chrome.showSideSliders) && (
@@ -12142,7 +12174,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       stickers={stickers}
                       currentUserId={user?.id}
                       readOnly={isGuest || isCanvasViewer}
-                      avoidBottomDock={isTouchCanvasMode && !isTouchTablet}
+                      avoidBottomDock={isTouchCanvasMode && !isTouchTablet && !toolsInTopRow}
                       zoom={viewportState.zoom}
                       pan={{ x: viewportState.panX, y: viewportState.panY }}
                       onAddSticker={addSticker}
@@ -12417,7 +12449,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <TouchSideIsland
-                  keepBottom={60}
+                  keepBottom={toolsInTopRow ? 0 : 60}
                   side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                   size={sizeValue}
                   opacity={brushProps.opacity}
@@ -12441,29 +12473,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     onOpenColor={() => openMobileSheet('color')}
                     onExit={() => setSimpleMode(false)}
                   />
-                ) : (
-                  <TouchToolIsland
-                    sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
-                    barsShown={landscapeBars}
-                    onToggleBars={shortLandscape ? () => setLandscapeBars(!landscapeBars) : undefined}
-                    onPickBrush={toggleBrushPicker}
-                    brushName={activeBrushName}
-                    isTablet={isTouchTablet}
-                    currentTool={currentTool}
-                    color={brushProps.color}
-                    activeSheet={mobileSheet}
-                    showMembers={!OfflineSessionStore.isOfflineCanvas(canvas.id)}
-                    onSelectTool={handleSelectTool}
-                    activeCategoryId={subToolState.activeCategoryId}
-                    activeSubToolId={subToolState.activeSubToolId}
-                    onSelectCategory={handleSelectCategory}
-                    onSelectSubTool={handleSelectSubTool}
-                    onOpenSheet={openMobileSheet}
-                    onOpenBrushToolset={openBrushToolset}
-                    onToggleMembers={() => dockActions.toggle('members')}
-                    onToggleSimpleMode={() => setSimpleMode(true)}
-                  />
-                )}
+                ) : !toolsInTopRow && renderTouchTools('bottom')}
               </>
             )}
             {chrome.showTabletMinimalChrome && (

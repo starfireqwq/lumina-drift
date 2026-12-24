@@ -3889,6 +3889,12 @@ export const enUS: Translations = {
     expandToolIsland: 'Expand floating tool island',
     moveSideIsland: 'Drag to move the brush size and opacity strip',
     landscapeBars: 'Show or hide the bars above and below',
+    toolStripTop: 'Tools above the canvas',
+    toolStripTopDesc: 'Pro Studio on phones and tablets: moves the floating tool strip from the bottom of the canvas into the row above it (two rows when space is short), so nothing covers the lower part.',
+    toolStripTitle: 'Touch tool strip',
+    toolStripPick: 'Tools to show',
+    toolStripPickDesc: 'Untick a tool to hide it, drag the handle to change the order. Hidden tools stay in the full tool list at the start of the strip, and the tool in use is always shown.',
+    toolStripMove: 'Drag to reorder',
   },
 
   simulatedPressure: {

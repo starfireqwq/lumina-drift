@@ -3889,6 +3889,12 @@ export const zhCN: Translations = {
     expandToolIsland: '展开浮动工具岛',
     moveSideIsland: '拖动移动笔刷大小与透明度的条',
     landscapeBars: '显示或收起上下工具栏',
+    toolStripTop: '工具栏放在画布上方',
+    toolStripTopDesc: '手机与平板的“专业工作站”：把浮在画布下缘的工具栏移到上方那一行；放不下时自动排成两行，画布下方不再被挡住。',
+    toolStripTitle: '触控工具栏',
+    toolStripPick: '显示哪些工具',
+    toolStripPickDesc: '取消勾选就从工具栏隐藏，拖动握把调整顺序。隐藏的工具仍在最前面的“工具”列表里；正在使用的工具一定会显示。',
+    toolStripMove: '拖动调整顺序',
   },
 
   simulatedPressure: {

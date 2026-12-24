@@ -91,6 +91,17 @@ input, textarea, [contenteditable] { user-select: text; -webkit-user-select: tex
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
+/* The tools in the row above the canvas; on a narrow screen they get a row of their own */
+.touch-top-bar[data-tool-rows="2"] { flex-wrap: wrap; row-gap: 0; padding-top: 2px; padding-bottom: 2px; }
+.touch-top-bar[data-tool-rows="2"] .touch-tool-row { order: 1; flex: 1 0 100%; }
+.touch-top-bar[data-tool-rows="2"] .touch-tool-sep { display: none; }
+.touch-tool-row > :first-child { margin-left: auto; }
+.touch-tool-row > :last-child { margin-right: auto; }
+/* A faded end means there are more buttons that way */
+.touch-tool-row[data-cut] { --cut-l: 0px; --cut-r: 0px; -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--cut-l), #000 calc(100% - var(--cut-r)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--cut-l), #000 calc(100% - var(--cut-r)), transparent); }
+.touch-tool-row:is([data-cut="left"], [data-cut="both"]) { --cut-l: 28px; }
+.touch-tool-row:is([data-cut="right"], [data-cut="both"]) { --cut-r: 28px; }
+
 @keyframes jellyBounce {
   0% { transform: scale(1, 1); }
   30% { transform: scale(1.28, 0.75); }
