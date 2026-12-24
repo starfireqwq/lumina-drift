@@ -133,7 +133,7 @@ const viewOfTile = (tile: TileData) => viewOf(tileToRgba(tile));
 /** History panel labels: `t.history.ops[labelKey]` */
 export const UNDO_LABEL_KEYS = [
   'stroke', 'vector', 'text', 'fill', 'smartFill', 'filter', 'adjustment', 'transform', 'selection',
-  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'canvasSize', 'ruler', 'edit',
+  'layerCreate', 'layerDelete', 'layerProps', 'layerOrder', 'snapshot', 'scene3d', 'pixelEdit', 'plugin', 'timeline', 'paper', 'paint3d', 'canvasSize', 'ruler', 'swatches', 'edit',
 ] as const;
 export type UndoLabelKey = typeof UNDO_LABEL_KEYS[number];
 
@@ -157,6 +157,7 @@ export function deriveUndoLabelKey(op: ScopedUndoOp): UndoLabelKey {
     case 'SCENE3D': return 'scene3d';
     case 'PAPER': return 'paper';
     case 'RULER': return 'ruler';
+    case 'SWATCHES': return 'swatches';
     case 'PAINT3D': return 'paint3d';
     case 'CANVAS_SIZE': return 'canvasSize';
     case 'TILE_PATCH': return 'pixelEdit';

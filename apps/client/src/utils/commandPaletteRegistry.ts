@@ -620,6 +620,8 @@ const PANEL_ALIASES: Record<PanelId, readonly string[]> = {
   reference3d: ['3D 參考', '3D 参考', '方塊人', '方块人', '3D', 'mannequin', '3D Reference', 'デッサン人形', '模型', 'model'],
   materials: ['素材庫', '素材库', '素材', 'materials', 'assets', 'library', 'texture', '貼圖', '筆刷', '3D'],
   valuePicker: ['固定灰度取色板', '灰度', '明度', 'Value-Locked Picker', 'value picker', 'grey', '明度固定カラーピッカー'],
+  swatches: ['常用色票組', '色票', '常用色板', '色板', '調色盤', 'Swatches', 'palette', 'パレット', '色見本', 'スウォッチ'],
+  colorHistory: ['顏色歷史', '最近使用色彩', '颜色历史', '最近使用颜色', 'Color History', 'recent colors', '色の履歴', '最近使った色'],
   filters: ['濾鏡', '滤镜', 'Filters', 'フィルター'],
   align: ['對齊', '对齐', 'Align', '整列'],
   shots: ['鏡頭列', '镜头列', '鏡頭', 'Shots', 'shot', 'ショット'],

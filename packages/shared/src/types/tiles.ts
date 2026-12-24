@@ -116,6 +116,8 @@ export interface ScopedUndoOp {
   /** The paper colour of the canvas (layerId is empty) */
   paperBefore?: string;
   paperAfter?: string;
+  /** Client only: a change to the painter's palettes, colour history or the room's swatches (layerId is empty) */
+  swatches?: any;
   /** Client only: the canvas size on the other side of this step, with what a smaller one cut off (`cutId`: kept by the server) */
   /** The project's saved selections before and after (client: SavedSelection[]) */
   savedSelections?: { before: any[]; after: any[] };

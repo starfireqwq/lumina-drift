@@ -15,7 +15,7 @@ import { translations, type Language } from '../src/locales/all';
 
 const allPanelIds: readonly PanelId[] = [
   'navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layerProps', 'layers',
-  'members', 'oplog', 'quickKeys', 'valuePicker', 'reference3d', 'materials', 'shots', 'filters', 'align', 'onion',
+  'members', 'oplog', 'quickKeys', 'valuePicker', 'swatches', 'colorHistory', 'reference3d', 'materials', 'shots', 'filters', 'align', 'onion',
 ];
 
 const dockLabels = [
@@ -204,8 +204,8 @@ function checkMergeAndDock() {
   assert.equal(Object.hasOwn(docked.floatGroups, 'layers'), false);
   assert.equal(Object.hasOwn(docked.activeTab, 'layers'), false);
   assert.deepEqual(docked.order.filter((id) => docked.panels[id].visible && docked.panels[id].place === 'left'), [
-    // Docked at index 0, ahead of the default left dock (sub tools / tool properties)
-    'color', 'subView', 'oplog', 'layers', 'brushToolset', 'toolProps',
+    // Docked at index 0, ahead of the default left dock (sub tools / tool properties, swatches / colour history)
+    'color', 'subView', 'oplog', 'layers', 'brushToolset', 'toolProps', 'swatches', 'colorHistory',
   ]);
 }
 
