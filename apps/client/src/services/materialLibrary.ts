@@ -7,6 +7,7 @@ import { useSyncExternalStore } from 'react';
 import type { AmbientPresetId, MannequinPose, ModelFormat, PropKind } from '../engine/reference3d/scene3d';
 import { MANNEQUIN_POSES } from '../engine/reference3d/scene3d';
 import type { MaterialBrushPresetId } from '../engine/materialBrush';
+import { readMaterials, splitMaterial, writeMaterials } from './materialStorage';
 
 export type MaterialCategory =
   | 'image'
@@ -459,19 +460,88 @@ let userState: StoredState = loadUserState();
 let rev = 0;
 const listeners = new Set<() => void>();
 
-function persist() {
+const saveFailedListeners = new Set<() => void>();
+/** What storage holds, to write only what changed */
+let savedItems = new Map<string, MaterialItem>();
+let savedFolders: MaterialFolder[] = [];
+/** Deleted before storage had been read */
+const deletedEarly = new Set<string>();
+let loaded: Promise<void> | null = null;
+let writes: Promise<boolean> = Promise.resolve(true);
+
+function publish() {
   rev += 1;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(userState));
-  } catch { /* quota */ }
   listeners.forEach((fn) => fn());
+}
+
+/** Storage is read once; what is in localStorage comes from 1.8.7 or older and moves over */
+function load(): Promise<void> {
+  loaded ??= readMaterials().then(({ items, folders }) => {
+    savedItems = new Map(items.map((item) => [item.id, item]));
+    savedFolders = folders;
+    const here = new Set(userState.items.map((item) => item.id));
+    const known = new Set(userState.folders.map((folder) => folder.id));
+    userState = {
+      items: [...userState.items, ...items.filter((item) => !here.has(item.id) && !deletedEarly.has(item.id))],
+      folders: [...folders.filter((folder) => !known.has(folder.id) && !deletedEarly.has(folder.id)), ...userState.folders],
+    };
+    publish();
+    if (localStorage.getItem(STORAGE_KEY)) void save();
+  });
+  return loaded;
+}
+
+/** Writes what changed since the last time; false when it could not be stored */
+function save(): Promise<boolean> {
+  writes = writes.then(async () => {
+    try {
+      await load();
+      const state = userState;
+      const put = await Promise.all(state.items.filter((item) => savedItems.get(item.id) !== item).map(async (item) => ({ from: item, ...await splitMaterial(item) })));
+      const here = new Set(state.items.map((item) => item.id));
+      const remove = [...savedItems.keys()].filter((id) => !here.has(id));
+      const folders = state.folders === savedFolders ? undefined : state.folders;
+      if (put.length || remove.length || folders) await writeMaterials({ put, remove, folders });
+      const small = new Map(put.map(({ from, item }) => [from, item]));
+      savedItems = new Map(state.items.map((item) => [item.id, small.get(item) ?? item]));
+      savedFolders = state.folders;
+      // The large pictures are in storage now: let go of them here
+      userState = { ...userState, items: userState.items.map((item) => small.get(item) ?? item) };
+      publish();
+      localStorage.removeItem(STORAGE_KEY);
+      return true;
+    } catch {
+      // Storage is closed to us (some private windows): the small space is better than nothing
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(userState));
+        return true;
+      } catch {
+        saveFailedListeners.forEach((fn) => fn());
+        return false;
+      }
+    }
+  });
+  return writes;
+}
+
+function persist() {
+  publish();
+  void save();
 }
 
 export const materialLibraryStore = {
   subscribe(fn: () => void) {
     listeners.add(fn);
+    void load().catch(() => {});
     return () => { listeners.delete(fn); };
   },
+  /** Called when a change could not be stored */
+  onSaveFailed(fn: () => void) {
+    saveFailedListeners.add(fn);
+    return () => { saveFailedListeners.delete(fn); };
+  },
+  /** After everything asked so far has been stored (true) or could not be (false) */
+  settled: () => writes,
   getRevision: () => rev,
   getFolders(): MaterialFolder[] {
     return [...BUILTIN_MATERIAL_FOLDERS, ...userState.folders];
@@ -500,6 +570,7 @@ export const materialLibraryStore = {
     return folder;
   },
   deleteFolder(id: string) {
+    deletedEarly.add(id);
     userState = {
       folders: userState.folders.filter((f) => f.id !== id && f.parentId !== id),
       items: userState.items.map((item) => (item.folderId === id ? { ...item, folderId: 'user_custom' } : item)),
@@ -525,6 +596,7 @@ export const materialLibraryStore = {
     persist();
   },
   deleteItem(id: string) {
+    deletedEarly.add(id);
     userState = { ...userState, items: userState.items.filter((i) => i.id !== id) };
     persist();
   },

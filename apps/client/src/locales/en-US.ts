@@ -6073,6 +6073,8 @@ export const enUS: Translations = {
     dragOrApplyHint: "Double-click or drag onto canvas",
     addTagPlaceholder: "Add custom tag and press Enter...",
     importedNotice: "Imported {count} material(s)",
+    saveFailed: "Not enough space: this material was not saved. Delete materials you no longer need or free some disk space, then try again.",
+    imageMissing: "This material's picture could not be read.",
     fileTooLarge: "File is too large to import",
     catImage: "Image",
     catTexture: "Paper / Tone",

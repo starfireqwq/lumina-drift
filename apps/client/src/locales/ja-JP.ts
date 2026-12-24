@@ -6074,6 +6074,8 @@ export const jaJP: Translations = {
     dragOrApplyHint: "ダブルクリックまたはキャンバスへドラッグ",
     addTagPlaceholder: "タグを入力して Enter...",
     importedNotice: "{count} 件の素材を読み込みました",
+    saveFailed: "空き容量が足りず、この素材を保存できませんでした。不要な素材を削除するか、ディスクの空きを増やしてからもう一度お試しください。",
+    imageMissing: "この素材の画像を読み込めません。",
     fileTooLarge: "ファイルサイズが大きすぎます",
     catImage: "画像素材",
     catTexture: "紙質／トーン",

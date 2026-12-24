@@ -183,7 +183,7 @@ export function MaterialLibraryPanel({
         importedCount += 1;
       }
     }
-    if (importedCount > 0) {
+    if (importedCount > 0 && await materialLibraryStore.settled()) {
       setNotice(ml.importedNotice.replace('{count}', String(importedCount)));
       window.setTimeout(() => setNotice(null), 2600);
     }
@@ -384,6 +384,7 @@ export function MaterialLibraryPanel({
                       }}
                       onClick={() => setSelectedItemId(item.id)}
                       onDoubleClick={() => void onApplyMaterial(item)}
+                      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 130px' }}
                       className={`group flex cursor-pointer flex-col overflow-hidden rounded-lg border transition ${
                         selected
                           ? 'border-indigo-400 bg-indigo-500/15'
@@ -394,6 +395,8 @@ export function MaterialLibraryPanel({
                         <img
                           src={item.thumbnail}
                           alt={item.name}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                           draggable={false}
                         />

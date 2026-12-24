@@ -6073,6 +6073,8 @@ export const zhTW: Translations = {
     dragOrApplyHint: "雙擊或拖進畫布即可套用",
     addTagPlaceholder: "輸入自訂標籤後按 Enter...",
     importedNotice: "已匯入 {count} 個素材",
+    saveFailed: "空間不足，這份素材沒有存下來。請刪除不用的素材或清出磁碟空間後再試一次。",
+    imageMissing: "讀不到這份素材的圖片。",
     fileTooLarge: "檔案過大，無法匯入",
     catImage: "圖像素材",
     catTexture: "紙張／網點",

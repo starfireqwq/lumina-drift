@@ -6073,6 +6073,8 @@ export const zhCN: Translations = {
     dragOrApplyHint: "双击或拖进画布即可应用",
     addTagPlaceholder: "输入自定义标签后按 Enter...",
     importedNotice: "已导入 {count} 个素材",
+    saveFailed: "空间不足，这份素材没有保存下来。请删除不用的素材或清理磁盘空间后重试。",
+    imageMissing: "读不到这份素材的图片。",
     fileTooLarge: "文件过大，无法导入",
     catImage: "图像素材",
     catTexture: "纸张／网点",

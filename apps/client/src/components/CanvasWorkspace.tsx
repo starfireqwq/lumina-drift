@@ -324,6 +324,7 @@ import {
   renderProceduralTextureCanvas,
   type MaterialItem,
 } from '../services/materialLibrary';
+import { wholeMaterial } from '../services/materialStorage';
 import { GamepadLayer } from './gamepad/GamepadLayer';
 import { WorkspaceBackdrop } from '../engine/workspaceBackdrop';
 import { workspacePicture } from '../theme/workspacePicture';
@@ -2241,6 +2242,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setPermissionWarning(message);
     warningTimer.current = setTimeout(() => setPermissionWarning(null), ms);
   }, []);
+  useEffect(() => materialLibraryStore.onSaveFailed(() => warn(t.materials.saveFailed, 5000)), [t, warn]);
   useEffect(() => () => clearTimeout(warningTimer.current), []);
   useEffect(() => {
     const onStorageQuotaWarning = (event: Event) => {
@@ -10513,7 +10515,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   };
 
-  const applyMaterialItem = async (item: MaterialItem) => {
+  const applyMaterialItem = async (listed: MaterialItem) => {
+    const item = await wholeMaterial(listed);
+    if (!item) {
+      warn(t.materials.imageMissing, 4000);
+      return;
+    }
     const p = item.payload;
     if (p.kind === 'image') {
       if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;

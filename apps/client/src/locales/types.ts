@@ -5794,6 +5794,8 @@ export interface Translations {
     dragOrApplyHint: string;
     addTagPlaceholder: string;
     importedNotice: string;
+    saveFailed: string;
+    imageMissing: string;
     fileTooLarge: string;
     catImage: string;
     catTexture: string;
