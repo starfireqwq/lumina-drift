@@ -1268,7 +1268,7 @@ const AppContent: React.FC = () => {
           ? OfflineSessionStore.commitLocalTilePatch(localCid, layerId, tiles)
           : undefined;
         if (canvasIdRef.current === localCid) {
-          enqueueP2PRemoteOp(ownTilePatchConfirmation(localCid, layerId, clientOpId, seq, tiles, storedSeq));
+          enqueueP2PRemoteOp(ownTilePatchConfirmation(localCid, layerId, clientOpId, seq, tiles, { storedSeq }));
         }
       },
       onRemoteCursor: (packet) => {

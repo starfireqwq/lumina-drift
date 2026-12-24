@@ -25,6 +25,7 @@ const tests = [
   'capsule-restore.check',
   'share-preview.check',
   'tablet-packets.check',
+  'tile-merge.check',
   'auth-error-codes.check',
   'layer-attachments.check',
 ];

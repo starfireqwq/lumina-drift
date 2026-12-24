@@ -696,7 +696,14 @@ export class HostAuthoritySequencer {
 
 /** Queued with everyone else's edits, because the order between them and a confirmation matters */
 export function ownTilePatchConfirmation(
-  canvasId: string, layerId: string, clientOpId: string, seq: number, tiles: TileData[], storedSeq?: number,
+  canvasId: string, layerId: string, clientOpId: string, seq: number, tiles: TileData[],
+  { storedSeq, part, roomOrdered = true }: {
+    storedSeq?: number;
+    /** The tiles this is about, when the edit is sent in parts */
+    part?: Array<{ col: number; row: number }>;
+    /** `seq` counts the edits of a direct room, not those of the stored canvas */
+    roomOrdered?: boolean;
+  } = {},
 ): OpBroadcastPacket {
   return {
     type: 'OP_BROADCAST',
@@ -707,7 +714,7 @@ export function ownTilePatchConfirmation(
     displayName: '',
     layerId,
     opType: 'TILE_PATCH',
-    payload: { tiles, ackOf: clientOpId, roomOrdered: true },
+    payload: { tiles, ackOf: clientOpId, part, roomOrdered },
     timestamp: Date.now(),
   };
 }

@@ -142,6 +142,7 @@ export class RemoteStrokeCoalescer {
         const lastPayload = (lastOp.payload ?? {}) as Record<string, unknown>;
         const mergedOp: OpBroadcastPacket = {
           ...lastOp,
+          ...(layerOps.some((o) => o.tilesMerged) ? { tilesMerged: true } : {}),
           payload: {
             ...lastPayload,
             tiles: mergedTiles,

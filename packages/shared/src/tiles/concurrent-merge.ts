@@ -60,23 +60,29 @@ export function mergeConcurrentPixels(common: Uint8Array, earlier: Uint8Array, l
 /** The part of `before` that an edit needs to be merged later on; null when the two do not fit together */
 export function packTileBase(before: TileData | undefined, after: TileData): TileBase | null {
   if (!before || before.width !== after.width || before.height !== after.height) return null;
-  const old = tileToRgba(before), now = tileToRgba(after);
   const pixels = after.width * after.height;
-  if (old.length !== pixels * 4 || now.length !== pixels * 4) return null;
-  const old32 = words(old), now32 = words(now);
+  const old = tileToRgba(before);
+  if (old.length !== pixels * 4) return null;
+  const old32 = words(old);
+  if (old32.every((px) => px === 0)) return { col: after.col, row: after.row };
+  const now = tileToRgba(after);
+  if (now.length !== pixels * 4) return null;
+  const now32 = words(now);
   const mask = Math.ceil(pixels / 32) * 4;
   const packed = new Uint8Array(mask + pixels * 4);
   const packed32 = new Uint32Array(packed.buffer);
-  let blank = true;
   for (let p = 0; p < pixels; p++) {
-    if (old32[p] !== 0) blank = false;
     if (old32[p] === now32[p]) continue;
     packed[p >> 3] |= 1 << (p & 7);
     packed32[(mask >> 2) + p] = old32[p];
   }
-  if (blank) return { col: after.col, row: after.row };
   const { compression, data } = compressTileBuffer(packed, 'lz4');
   return { col: after.col, row: after.row, compression, data };
+}
+
+export function packTileBases(before: readonly TileData[], after: readonly TileData[]): TileBase[] {
+  const old = new Map(before.map((tile) => [`${tile.col}_${tile.row}`, tile]));
+  return after.flatMap((tile) => packTileBase(old.get(`${tile.col}_${tile.row}`), tile) ?? []);
 }
 
 /** The tile before the edit, except that pixels the edit left alone are the ones of `after` */
@@ -113,6 +119,9 @@ export interface OrderedTileEdit {
   isUndo?: boolean;
 }
 
+/** Sizes come from other people's devices: nothing larger than a tile could ever be is unpacked */
+const MAX_MERGED_PIXELS = 1024 * 1024;
+
 interface LatestTile {
   tile: TileData;
   seq: number;
@@ -122,6 +131,10 @@ interface LatestTile {
 }
 
 const bytesOf = (tile: TileData) => (tile.data instanceof Uint8Array ? tile.data.byteLength : String(tile.data).length);
+
+/** Received tiles are often views into the message they came in, which would stay in memory as a whole */
+const detached = (tile: TileData): TileData =>
+  tile.data instanceof Uint8Array && tile.data.buffer.byteLength > tile.data.byteLength * 2 ? { ...tile, data: Uint8Array.from(tile.data) } : tile;
 
 /**
  * Kept by whoever orders the edits of a room. Remembers the latest version of recently edited tiles, and merges an
@@ -142,7 +155,8 @@ export class ConcurrentTileMerger {
       const known = this.latest.get(key);
       const otherSeq = !known ? 0 : known.sender === edit.sender ? known.otherSeq : known.seq;
       let result = tile;
-      if (known && otherSeq > edit.baseSeq && known.tile.width === tile.width && known.tile.height === tile.height) {
+      if (known && otherSeq > edit.baseSeq && known.tile.width === tile.width && known.tile.height === tile.height &&
+        tile.width * tile.height <= MAX_MERGED_PIXELS) {
         const after = tileToRgba(tile);
         const common = edit.baseOf(tile, after);
         const current = tileToRgba(known.tile);
@@ -154,7 +168,7 @@ export class ConcurrentTileMerger {
       }
       if (known) this.bytes -= bytesOf(known.tile);
       this.latest.delete(key); // the newest goes to the end
-      this.latest.set(key, { tile: result, seq: edit.seq, sender: edit.sender, otherSeq });
+      this.latest.set(key, { tile: detached(result), seq: edit.seq, sender: edit.sender, otherSeq });
       this.bytes += bytesOf(result);
       return result;
     });
@@ -206,6 +220,11 @@ export class UnconfirmedTileEdits {
     this.pending.push({ id, isUndo, tiles });
   }
 
+  /** Whether any of these tiles has an edit of ours that is not confirmed */
+  covers(layerId: string, tiles: readonly TileData[]): boolean {
+    return tiles.some((t) => this.confirmed.has(`${layerId}\0${t.col}_${t.row}`));
+  }
+
   /** Someone else's edit: the tiles to show, with our unconfirmed edits still on top */
   receive(layerId: string, tiles: readonly TileData[]): TileData[] {
     return tiles.map((tile) => {
@@ -218,14 +237,21 @@ export class UnconfirmedTileEdits {
 
   /**
    * One of our edits got its place in the order. `tiles` is what the room made of it where that differs from what
-   * we sent; those are returned for the screen, with later edits of ours on top.
+   * we sent; those are returned for the screen, with later edits of ours on top. A large edit travels in parts:
+   * `part` names the tiles this confirmation is about.
    */
-  confirm(layerId: string, id: string, tiles: readonly TileData[] = []): TileData[] {
-    const at = this.pending.findIndex((edit) => edit.id === id);
-    const [edit] = at >= 0 ? this.pending.splice(at, 1) : [];
-    for (const [key, { after }] of edit?.tiles ?? []) this.confirmed.set(key, after);
+  settle(layerId: string, id: string, tiles: readonly TileData[] = [], part?: readonly { col: number; row: number }[]): TileData[] {
+    const edit = this.pending.find((pending) => pending.id === id);
+    const keys = part ? part.map((t) => `${layerId}\0${t.col}_${t.row}`) : [...edit?.tiles.keys() ?? []];
+    for (const key of keys) {
+      const own = edit?.tiles.get(key);
+      if (!own) continue;
+      this.confirmed.set(key, own.after);
+      edit!.tiles.delete(key);
+    }
+    if (edit && !edit.tiles.size) this.pending.splice(this.pending.indexOf(edit), 1);
     const shown = this.receive(layerId, tiles);
-    for (const key of edit?.tiles.keys() ?? []) {
+    for (const key of keys) {
       if (!this.pending.some((p) => p.tiles.has(key))) this.confirmed.delete(key);
     }
     return shown;

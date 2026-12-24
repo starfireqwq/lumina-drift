@@ -73,6 +73,7 @@ import { sessionJournal } from '../services/sessionJournal';
 import { UnsyncedOutbox, indexedDbOutboxStorage, type OutboxRow, type OutboxScope } from '../services/unsyncedOutbox';
 import { currentTranslations } from '../locales';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
+import { packTileBases } from '../engine/commitWorkers';
 import { P2PTileManager, P2PStats } from '../engine/P2PTileManager';
 import { ownTilePatchConfirmation } from '../engine/p2p/p2pStarProtocol';
 import { P2PStarSession, type OwnTilePatch, type P2PRoomSnapshot, type P2PSharedRoomState } from '../engine/p2p/P2PStarSession';
@@ -97,6 +98,9 @@ type TilePatchMeta = Pick<TilePatchPacket, 'targetOpSeq' | 'historyTiles'> & {
   /** The same tiles before the edit */
   before?: TileData[];
 };
+
+/** A large edit is streamed in parts whose ids end in _c1, _c2, … */
+const wholeEditId = (clientOpId: string) => clientOpId.replace(/_c\d+$/, '');
 
 /** Delay of one other painter's live previews (ms, last ~200 packets) */
 export interface PreviewLatencyStat {
@@ -149,7 +153,7 @@ interface SocketContextType {
   takeBroadcastOps: () => OpBroadcastPacket[]; // drains every remote op received since the last call
   /** Latest canvas op sequence number observed by this client */
   getLatestSeq: () => number;
-  /** Set while edits of this canvas are merged and confirmed by a direct room (see P2PStarSession.getTileOrder) */
+  /** Set while a direct room (P2PStarSession.getTileOrder) or the server merges and confirms the edits of this canvas */
   getTileOrder: (canvasId: string | null | undefined) => { room: string; baseSeq: number } | null;
   /** Called when the server assigns a seq number to an op this socket committed */
   subscribeOwnOpSeq: (cb: (clientOpId: string, seq: number, layerId: string) => void) => () => void;
@@ -316,15 +320,41 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     userId: userRef.current?.id ?? '',
     canvasId,
   });
-  const sendCanvasWrite = (socket: Socket, event: OutboxRow['event'], canvasId: string, opId: string | undefined, packet: unknown) => {
+  /** The server room whose edits are merged and confirmed by the server (see UnconfirmedTileEdits) */
+  const mergingRoomRef = useRef<string | null>(null);
+  /** Edits this tab sent, to recognise them in a catch-up after a dropped connection */
+  const sentOpsRef = useRef(new Set<string>());
+  /** Writes wait here while the tiles from before the edit are packed for one of them, so the order stays */
+  const writeQueueRef = useRef<{ waiting: number; tail: Promise<void> }>({ waiting: 0, tail: Promise.resolve() });
+  const sendCanvasWrite = (
+    socket: Socket, event: OutboxRow['event'], canvasId: string, opId: string | undefined, packet: any,
+    edit?: { before: TileData[]; tiles: TileData[] },
+  ) => {
     if (opId) {
       pendingCanvasWrites.current.set(canvasId, { socket, opId });
       outboxRef.current.track(outboxScope(canvasId), event, opId, packet);
+      sentOpsRef.current.add(opId);
+      if (sentOpsRef.current.size > 500) sentOpsRef.current.delete(sentOpsRef.current.values().next().value!);
     }
-    socket.emit(event, packet);
+    const queue = writeQueueRef.current;
+    // Alone in the room nobody can edit at the same time
+    const merges = edit && mergingRoomRef.current === canvasId && (membersRef.current.length > 1 || !socket.connected);
+    if (!merges && !queue.waiting) {
+      socket.emit(event, packet);
+      return;
+    }
+    const bases = merges ? packTileBases(edit.before, edit.tiles) : null;
+    queue.waiting++;
+    queue.tail = queue.tail.then(async () => {
+      const tileBases = await bases?.catch(() => undefined);
+      const withBases = (payload: object) => (tileBases ? { ...payload, tileBases } : payload);
+      socket.emit(event, event === 'op_commit' ? { ...packet, payload: withBases(packet.payload) } : withBases(packet));
+    }).catch((err) => console.warn('[Socket] Edit not sent:', err)).finally(() => { queue.waiting--; });
   };
   const joinedCanvasIdRef = useRef<string | null>(null);
   const [members, setMembers] = useState<RoomMemberInfo[]>([]);
+  const membersRef = useRef(members);
+  membersRef.current = members;
   const [offlineMembers, setOfflineMembers] = useState<OfflineMemberInfo[]>([]);
   /** What this tab last reported: idle after a while without input (see the presence effect) */
   const presenceRef = useRef<MemberPresence>('online');
@@ -401,9 +431,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     getLatestSeq: () => latestSeqRef.current,
     getTileOrder: (canvasId: string | null | undefined) => {
       const session = p2pStarSessionRef.current;
-      return canvasId && OfflineSessionStore.isOfflineCanvas(canvasId) && session.getSnapshot().canvasId === canvasId
-        ? session.getTileOrder()
-        : null;
+      if (!canvasId) return null;
+      if (!OfflineSessionStore.isOfflineCanvas(canvasId)) {
+        return mergingRoomRef.current === canvasId ? { room: `server:${canvasId}`, baseSeq: 0 } : null;
+      }
+      return session.getSnapshot().canvasId === canvasId ? session.getTileOrder() : null;
     },
     subscribeOwnOpSeq: (cb: (clientOpId: string, seq: number, layerId: string) => void) => {
       ownOpSeqListenersRef.current.add(cb);
@@ -677,6 +709,19 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     opListenersRef.current.forEach((l) => l());
     scheduleUiFlush();
   };
+  /** While a catch-up is being fetched, live edits wait for the ones that came before them */
+  const catchUpRef = useRef<{ canvasId: string; held: OpBroadcastPacket[] } | null>(null);
+  const enqueueRoomOp = (op: OpBroadcastPacket) => {
+    if (catchUpRef.current?.canvasId === op.canvasId) catchUpRef.current.held.push(op);
+    else enqueueOp(op);
+  };
+  /** One of our own edits as the server ordered it: its canvas hears so in turn with everyone else's edits */
+  const ownConfirmation = (op: OpBroadcastPacket, clientOpId: string, tilesChanged: boolean): OpBroadcastPacket | null => {
+    const tiles = (op.payload as { tiles?: TileData[] } | null)?.tiles;
+    if (mergingRoomRef.current !== op.canvasId || !op.layerId || !Array.isArray(tiles)) return null;
+    return ownTilePatchConfirmation(op.canvasId, op.layerId, wholeEditId(clientOpId), op.seq, tilesChanged ? tiles : [],
+      { part: tiles.map(({ col, row }) => ({ col, row })), roomOrdered: false });
+  };
   const takeBroadcastOps = () => opQueueRef.current.splice(0);
 
   useEffect(() => {
@@ -932,15 +977,29 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         // those ops were broadcast while this socket was away, so fetch exactly that gap
         const seenSeq = latestSeqRef.current;
         latestSeqRef.current = Math.max(seenSeq, state.latestSeq);
+        mergingRoomRef.current = state.mergesTiles ? state.canvasId : null;
         if (seenSeq > 0 && state.latestSeq > seenSeq) {
+          const catchUp = { canvasId: state.canvasId, held: catchUpRef.current?.canvasId === state.canvasId ? catchUpRef.current.held : [] };
+          catchUpRef.current = catchUp;
+          let reached = 0;
           ApiService.getOpsSince(state.canvasId, seenSeq)
             .then((res) => {
               if (state.canvasId !== activeCanvasIdRef.current) return;
               for (const op of res?.ops || []) {
-                enqueueOp({ type: 'OP_BROADCAST', displayName: '', timestamp: op.createdAt, ...op });
+                reached = Math.max(reached, op.seq);
+                const missed: OpBroadcastPacket = { type: 'OP_BROADCAST', displayName: '', timestamp: op.createdAt, ...op };
+                const id = (op.payload as any)?.clientOpId;
+                const own = typeof id === 'string' && sentOpsRef.current.has(id) ? ownConfirmation(missed, id, true) : null;
+                if (own) ownOpSeqListenersRef.current.forEach((l) => l(id, op.seq, op.layerId ?? ''));
+                enqueueOp(own ?? missed);
               }
             })
-            .catch((err) => console.warn('[Socket] Missed-op catch-up failed:', err));
+            .catch((err) => console.warn('[Socket] Missed-op catch-up failed:', err))
+            .finally(() => {
+              if (catchUpRef.current !== catchUp) return;
+              catchUpRef.current = null;
+              for (const op of catchUp.held) if (op.seq > reached || op.seq === 0) enqueueOp(op);
+            });
         }
 
         const nextStats = new Map<string, MemberStat>();
@@ -1058,12 +1117,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         latestSeqRef.current = Math.max(latestSeqRef.current, op.seq);
         // Skip our own echo by socket, not by user: the same account on a second device must sync
         if (op.socketId !== socket.id || resent) {
-          opQueueRef.current.push(op);
-          opListenersRef.current.forEach((l) => l());
+          enqueueRoomOp(op);
         } else {
           const clientOpId = (op.payload as any)?.clientOpId;
           if (typeof clientOpId === 'string' && op.seq > 0) {
             ownOpSeqListenersRef.current.forEach((l) => l(clientOpId, op.seq, op.layerId ?? ''));
+            const own = ownConfirmation(op, clientOpId, op.tilesMerged === true);
+            if (own) enqueueRoomOp(own);
           }
         }
         addLog(
@@ -1116,6 +1176,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socket.on('op_rejected', (rej: OpRejectedPacket) => {
       outboxRef.current.reject(rej.canvasId);
+      // Nothing more will come for this edit
+      if (rej.layerId && rej.clientOpId && rej.canvasId === activeCanvasIdRef.current && mergingRoomRef.current === rej.canvasId) {
+        enqueueRoomOp(ownTilePatchConfirmation(rej.canvasId, rej.layerId, wholeEditId(rej.clientOpId), 0, [], { roomOrdered: false }));
+      }
       addLog('ERROR', `操作遭拒絕: ${rej.reason}`, '#EF4444');
     });
 
@@ -1462,7 +1526,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       layerId,
       opType,
       payload: enrichedPayload,
-    });
+    }, before && { before, tiles: (enrichedPayload as { tiles: TileData[] }).tiles });
   };
 
   const commitTilePatch = (
@@ -1595,7 +1659,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           streamBatchIndex: chunk.index,
           streamBatchTotal: chunk.total,
         };
-        sendCanvasWrite(socket, 'tile_patch', canvasId, chunkOpId, chunkPacket);
+        sendCanvasWrite(socket, 'tile_patch', canvasId, chunkOpId, chunkPacket, meta?.before && { before: meta.before, tiles: chunk.tiles });
         if (chunk.index + 1 < chunk.total) {
           await socket.timeout(2500).emitWithAck('time_sync', null).catch(() => {});
         }
@@ -1616,12 +1680,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       targetOpSeq: meta?.targetOpSeq,
       historyTiles: meta?.historyTiles,
     };
-    sendCanvasWrite(socketRef.current, 'tile_patch', canvasId, clientOpId, packet);
+    sendCanvasWrite(socketRef.current, 'tile_patch', canvasId, clientOpId, packet, meta?.before && { before: meta.before, tiles });
   };
 
   const flushCanvasWrites = async () => {
     const pending = [...pendingCanvasWrites.current];
     if (!pending.length) return;
+    await writeQueueRef.current.tail;
     const socket = socketRef.current;
     if (!socket || pending.some(([, write]) => write.socket !== socket)) {
       throw new Error('最後的多人畫布修改尚未同步到伺服器。');

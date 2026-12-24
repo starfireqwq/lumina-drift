@@ -1,4 +1,4 @@
-import { compressTileBuffer, decompressTileBuffer, readSolidLTileColor, type StoredTileCompression, type TileData } from '@atelier/shared';
+import { compressTileBuffer, decompressTileBuffer, packTileBases as packTileBasesHere, readSolidLTileColor, type StoredTileCompression, type TileBase, type TileData } from '@atelier/shared';
 import { applyColorOutline, applyErasePreserveOutline, type OutlineSettings } from './colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from './rasterToolPixels';
 import { sampleTile, type TileSample, type TileSampleView } from './tileSample';
@@ -129,6 +129,36 @@ export async function compressTiles(raw: TileData[]): Promise<TileData[]> {
     }
   }
   return list.map(compressHere);
+}
+
+/** packTileBases off the main thread. Tiles are copied, the undo history keeps them */
+export async function packTileBases(before: readonly TileData[], after: readonly TileData[]): Promise<TileBase[]> {
+  const pool = workers();
+  if (pool.length && after.length) {
+    try {
+      const old = new Map(before.map((t) => [`${t.col}_${t.row}`, t]));
+      // `after` may hold tiles that are views into a larger buffer, which a message would copy whole
+      const own = (t: TileData): TileData =>
+        t.data instanceof Uint8Array && t.data.byteLength < t.data.buffer.byteLength ? { ...t, data: t.data.slice() } : t;
+      const parts = chunks([...after], pool.length);
+      return (await Promise.all(parts.map((part, i) => run<TileBase[]>(pool[i], {
+        kind: 'bases',
+        before: part.flatMap((t) => old.get(`${t.col}_${t.row}`) ?? []).map(own),
+        after: part.map(own),
+      }, [])))).flat();
+    } catch (err) {
+      console.warn('[commitWorkers] packing tile bases on the main thread:', err);
+    }
+  }
+  const out: TileBase[] = [];
+  let since = performance.now();
+  for (const tile of after) {
+    out.push(...packTileBasesHere(before.filter((t) => t.col === tile.col && t.row === tile.row), [tile]));
+    if (performance.now() - since < 6) continue;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    since = performance.now();
+  }
+  return out;
 }
 
 /**

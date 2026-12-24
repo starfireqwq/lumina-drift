@@ -102,6 +102,7 @@ export function broadcastCanvasRoomState(
     latestSeq: canvas ? canvas.latestSeq : 0,
     members,
     offlineMembers,
+    mergesTiles: true,
     totalCanvasStrokes: state.canvasTotalStrokes.get(canvasId) || 0,
   };
 

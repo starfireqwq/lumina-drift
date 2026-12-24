@@ -37,10 +37,8 @@ import {
   type RoomPollState,
   type RoomTimerAction,
   type RoomTimerState,
-  type TileBase,
   type TileData,
   ConcurrentTileMerger,
-  packTileBase,
   tileToRgba,
   unpackTileBase,
   normalizeRoom3DMessage,
@@ -57,6 +55,7 @@ import {
   setPrefersInviteCode,
   type NatDiagnosisResult,
 } from './p2pSettings';
+import { packTileBases } from '../commitWorkers';
 import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
 import { SHARED_SCENE3D_MAX_CHARS } from '../reference3d/scene3d';
 import {
@@ -861,20 +860,9 @@ export class P2PStarSession {
     if (link?.dc?.readyState === 'open') void this.sendPacketToLink(link, () => this.withTileBases(patch)).catch(() => {});
   }
 
-  /** Packed one tile at a time behind the stroke, so that a phone does not stutter after a long one */
   private async withTileBases(patch: OwnTilePatch): Promise<P2PTilePatch> {
     if (!patch.before) return patch.packet;
-    const old = new Map(patch.before.map((tile) => [`${tile.col}_${tile.row}`, tile]));
-    const bases: TileBase[] = [];
-    let since = performance.now();
-    for (const tile of patch.packet.tiles) {
-      const base = packTileBase(old.get(`${tile.col}_${tile.row}`), tile);
-      if (base) bases.push(base);
-      if (performance.now() - since < 6) continue;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      since = performance.now();
-    }
-    patch.packet.bases = bases;
+    patch.packet.bases = await packTileBases(patch.before, patch.packet.tiles);
     patch.before = undefined;
     return patch.packet;
   }

@@ -114,6 +114,8 @@ export interface RoomStatePacket {
   members: RoomMemberInfo[];
   /** Canvas members with no connected tab, most recently seen first */
   offlineMembers?: OfflineMemberInfo[];
+  /** This server merges edits of the same tile made at once (`tileBases` in op payloads), see concurrent-merge.ts */
+  mergesTiles?: boolean;
 }
 
 export interface CursorPacket {
@@ -206,11 +208,15 @@ export interface OpBroadcastPacket {
   opType: string;
   payload: unknown;
   timestamp: number;
+  /** The payload's tiles are not the ones the painter sent: they were merged with someone else's edit */
+  tilesMerged?: boolean;
 }
 
 export interface OpRejectedPacket {
   type: 'OP_REJECTED';
   canvasId: string;
+  layerId?: string;
+  clientOpId?: string;
   clientSeq?: number;
   reason: string;
 }
