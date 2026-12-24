@@ -66,6 +66,98 @@ export function splitRects(ratio: number, width: number, height: number) {
   };
 }
 
+type Point = { x: number; y: number };
+/** The part of the canvas being compared (the selection's box, or the whole canvas), canvas px */
+export interface SplitArea { x: number; y: number; w: number; h: number }
+
+export interface SplitLine {
+  /** Ends of the part of the line on screen, upper one first */
+  from: Point;
+  to: Point;
+  knob: Point;
+  /** Upper middle of the before | after labels */
+  label: Point;
+}
+
+/** A piece shorter than this has its knob beside it, not on top of the few pixels being compared */
+const SHORT_LINE = 120;
+const KNOB_GAP = 26;
+const KNOB_ROOM = 20;
+const LABEL_HEIGHT = 18;
+
+const clampTo = (value: number, min: number, max: number) => Math.max(min, Math.min(Math.max(min, max), value));
+
+/** The piece of a → b inside 0…width × 0…height, or null */
+function clipToView(a: Point, b: Point, width: number, height: number): [Point, Point] | null {
+  let from = 0;
+  let to = 1;
+  const d = { x: b.x - a.x, y: b.y - a.y };
+  // Half a pixel of tolerance: a line dragged to the very edge still counts as on screen
+  for (const [p, q] of [[-d.x, a.x + 0.5], [d.x, width + 0.5 - a.x], [-d.y, a.y + 0.5], [d.y, height + 0.5 - a.y]]) {
+    if (p === 0) {
+      if (q < 0) return null;
+    } else if (p < 0) from = Math.max(from, q / p);
+    else to = Math.min(to, q / p);
+  }
+  if (from > to) return null;
+  const at = (t: number) => ({ x: clampTo(a.x + d.x * t, 0, width), y: clampTo(a.y + d.y * t, 0, height) });
+  return [at(from), at(to)];
+}
+
+/** Where the line at canvas x `x` and its knob go in a view of `width` × `height`; null = none of it is on screen */
+export function splitLineInView(x: number, area: SplitArea, toScreen: (x: number, y: number) => Point, width: number, height: number): SplitLine | null {
+  if (x < area.x - 0.5 || x > area.x + area.w + 0.5) return null;
+  const piece = clipToView(toScreen(x, area.y), toScreen(x, area.y + area.h), width, height);
+  if (!piece) return null;
+  const [from, to] = piece[0].y <= piece[1].y ? piece : [piece[1], piece[0]];
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  const inView = (p: Point) => p.x >= KNOB_ROOM && p.x <= width - KNOB_ROOM && p.y >= KNOB_ROOM && p.y <= height - KNOB_ROOM;
+  const along = length > 0 ? { x: (to.x - from.x) / length, y: (to.y - from.y) / length } : { x: 0, y: 1 };
+  const below = { x: to.x + along.x * KNOB_GAP, y: to.y + along.y * KNOB_GAP };
+  const above = { x: from.x - along.x * KNOB_GAP, y: from.y - along.y * KNOB_GAP };
+  const short = length < SHORT_LINE;
+  const middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  const place = short && inView(below) ? below : short && inView(above) ? above : middle;
+  const knob = { x: clampTo(place.x, KNOB_ROOM, width - KNOB_ROOM), y: clampTo(place.y, KNOB_ROOM, height - KNOB_ROOM) };
+  const labelY = !short ? from.y + 6 : (place === above ? knob.y - KNOB_ROOM : from.y) - LABEL_HEIGHT - 6;
+  return { from, to, knob, label: { x: from.x, y: clampTo(labelY, 6, height - LABEL_HEIGHT - 6) } };
+}
+
+/** Canvas x through the middle of what the view shows of `area`; null when that is nothing */
+export function visibleSplitX(area: SplitArea, toScreen: (x: number, y: number) => Point, width: number, height: number): number | null {
+  // Moving, turning, mirroring and zooming the view is one linear map: undo it to get the view's box on the canvas
+  const o = toScreen(0, 0);
+  const u = toScreen(1, 0);
+  const v = toScreen(0, 1);
+  const [a, b, c, d] = [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y];
+  const det = a * d - b * c;
+  if (!det) return null;
+  let polygon = [[0, 0], [width, 0], [width, height], [0, height]].map(([sx, sy]): Point => ({
+    x: (d * (sx - o.x) - c * (sy - o.y)) / det, y: (a * (sy - o.y) - b * (sx - o.x)) / det,
+  }));
+  const keep = (inside: (p: Point) => number) => {
+    const out: Point[] = [];
+    polygon.forEach((p, i) => {
+      const next = polygon[(i + 1) % polygon.length];
+      const here = inside(p);
+      const there = inside(next);
+      if (here >= 0) out.push(p);
+      if ((here < 0) !== (there < 0)) {
+        const t = here / (here - there);
+        out.push({ x: p.x + (next.x - p.x) * t, y: p.y + (next.y - p.y) * t });
+      }
+    });
+    polygon = out;
+  };
+  keep((p) => p.x - area.x);
+  keep((p) => area.x + area.w - p.x);
+  keep((p) => p.y - area.y);
+  keep((p) => area.y + area.h - p.y);
+  if (polygon.length < 3) return null;
+  const xs = polygon.map((p) => p.x);
+  return (Math.min(...xs) + Math.max(...xs)) / 2;
+}
+
 export class FilterSplitView {
   private after: Sprite | null = null;
   private before: Sprite | null = null;

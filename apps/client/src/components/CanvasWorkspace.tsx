@@ -12126,6 +12126,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 active={(filterMenuOpen && Boolean(layerFilterId)) || isColorCurvesOpen}
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
+                getSelectionArea={() => {
+                  const engine = selectionEngineRef.current;
+                  const bounds = engine?.hasSelection() ? engine.getSelection()?.bounds : null;
+                  return bounds ? { x: bounds.minX, y: bounds.minY, w: bounds.maxX + 1 - bounds.minX, h: bounds.maxY + 1 - bounds.minY } : null;
+                }}
                 canvasToScreen={(cx, cy) => viewportRef.current?.canvasToScreen(cx, cy) ?? { x: cx, y: cy }}
                 screenToCanvas={(sx, sy) => viewportRef.current?.screenToCanvas(sx, sy) ?? { x: sx, y: sy }}
                 subscribeViewport={subscribeViewport}
