@@ -49,6 +49,15 @@ function declaredSize(entry: JSZip.JSZipObject): number {
   return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : 0;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  const chunkSize = 0x6000; // Multiple of three to avoid padding between chunks.
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+  }
+  return parts.join('');
+}
+
 export class ZipReadBudget {
   readonly maxSingleFileBytes: number;
   readonly maxTotalBytes: number;
@@ -103,13 +112,7 @@ export class ZipReadBudget {
   }
 
   async readBase64(entry: JSZip.JSZipObject): Promise<string> {
-    const bytes = await this.readUint8Array(entry);
-    const parts: string[] = [];
-    const chunkSize = 0x6000; // Multiple of three to avoid padding between chunks.
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-      parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
-    }
-    return parts.join('');
+    return bytesToBase64(await this.readUint8Array(entry));
   }
 }
 
@@ -129,9 +132,13 @@ export function inspectZipArchive(zip: JSZip, options: ZipSafetyOptions = {}): Z
   return budget;
 }
 
+/** Where one file of the archive lies in its bytes */
+interface ZipDirectoryEntry { name: string; flags: number; method: number; packed: number; size: number; start: number }
+
 // JSZip normalizes names and merges duplicate entries before exposing zip.files.
 // Validate the original directory and local names before handing it the archive.
-function inspectZipHeaders(bytes: Uint8Array, options: ZipSafetyOptions): void {
+function inspectZipHeaders(bytes: Uint8Array, options: ZipSafetyOptions): ZipDirectoryEntry[] {
+  const entries: ZipDirectoryEntry[] = [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const u16 = (at: number) => view.getUint16(at, true);
   const u32 = (at: number) => view.getUint32(at, true);
@@ -191,8 +198,10 @@ function inspectZipHeaders(bytes: Uint8Array, options: ZipSafetyOptions): void {
     checkPath(cursor + 46, nameLength);
 
     let size = u32(cursor + 24);
+    let packed = u32(cursor + 20);
     let localOffset = u32(cursor + 42);
     const zip64Size = size === 0xffffffff;
+    const zip64Packed = packed === 0xffffffff;
     const zip64Offset = localOffset === 0xffffffff;
     for (let extra = extraStart; extra + 4 <= extraEnd;) {
       const id = u16(extra);
@@ -201,10 +210,12 @@ function inspectZipHeaders(bytes: Uint8Array, options: ZipSafetyOptions): void {
       extra = payload + length;
       if (extra > extraEnd) throw invalid();
       if (id === 0x7075 && length >= 5 && bytes[payload] === 1) checkPath(payload + 5, length - 5);
-      if (id === 1 && (zip64Size || zip64Offset)) {
-        const offsetField = payload + (zip64Size ? 8 : 0) + (u32(cursor + 20) === 0xffffffff ? 8 : 0);
-        if ((zip64Offset ? offsetField : payload) + 8 > extra) throw invalid();
+      if (id === 1 && (zip64Size || zip64Packed || zip64Offset)) {
+        const packedField = payload + (zip64Size ? 8 : 0);
+        const offsetField = packedField + (zip64Packed ? 8 : 0);
+        if ((zip64Offset ? offsetField : zip64Packed ? packedField : payload) + 8 > extra) throw invalid();
         if (zip64Size) size = u64(payload);
+        if (zip64Packed) packed = u64(packedField);
         if (zip64Offset) localOffset = u64(offsetField);
       }
     }
@@ -214,13 +225,103 @@ function inspectZipHeaders(bytes: Uint8Array, options: ZipSafetyOptions): void {
     const local = prefix + localOffset;
     if (local + 30 > start || !matches(local, 0x04034b50)) throw invalid();
     const localNameLength = u16(local + 26);
-    if (local + 30 + localNameLength + u16(local + 28) > start) throw invalid();
+    const dataStart = local + 30 + localNameLength + u16(local + 28);
+    if (dataStart > start) throw invalid();
     checkPath(local + 30, localNameLength);
+    entries.push({
+      name: decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength)),
+      flags: u16(cursor + 8), method: u16(cursor + 10), packed, size, start: dataStart,
+    });
     cursor = next;
   }
   if (seen !== count || (cursor !== end && !(matches(cursor, 0x05054b50) && cursor + 6 <= end &&
       cursor + 6 + u16(cursor + 4) === end))) throw invalid();
+  return entries;
 }
+
+/**
+ * A `.lumina` archive read in place: opening it only reads the directory, and a file's bytes are looked
+ * up (stored files, which layers are) or inflated when they are asked for. The same limits as
+ * loadSafeZipArchive apply. Archives this browser cannot inflate go through JSZip.
+ */
+export class ZipInPlace {
+  private readonly entries: Map<string, ZipDirectoryEntry>;
+  private readonly budget: ZipReadBudget;
+  private bytesRead = 0;
+  private slow: Promise<{ zip: JSZip; budget: ZipReadBudget }> | null = null;
+
+  constructor(private readonly bytes: Uint8Array, private readonly options: ZipSafetyOptions = {}) {
+    this.budget = new ZipReadBudget(options);
+    this.entries = new Map(inspectZipHeaders(bytes, options).filter((entry) => !entry.name.endsWith('/')).map((entry) => [entry.name, entry]));
+  }
+
+  get names(): string[] { return [...this.entries.keys()]; }
+
+  has(name: string): boolean { return this.entries.has(name); }
+
+  /** A file's bytes: a view of the archive when it is stored, so copy what has to outlive it */
+  async read(name: string): Promise<Uint8Array> {
+    const entry = this.entries.get(name);
+    if (!entry || entry.flags & 1 || (entry.method === 0 && entry.packed !== entry.size) ||
+        entry.start + entry.packed > this.bytes.length) throw new Error(currentTranslations().alerts.zipInvalidArchive);
+    const packed = this.bytes.subarray(entry.start, entry.start + entry.packed);
+    const plain = entry.method === 0 ? packed : await this.inflate(entry, packed);
+    this.count(plain.byteLength);
+    return plain;
+  }
+
+  async readString(name: string): Promise<string> {
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await this.read(name));
+  }
+
+  async readBase64(name: string): Promise<string> {
+    return bytesToBase64(await this.read(name));
+  }
+
+  private count(size: number) {
+    checkByteLimits(size, this.bytesRead, this.budget.maxSingleFileBytes, this.budget.maxTotalBytes);
+    this.bytesRead += size;
+  }
+
+  private async inflate(entry: ZipDirectoryEntry, packed: Uint8Array): Promise<Uint8Array> {
+    let stream: DecompressionStream | null = null;
+    try {
+      if (entry.method === 8) stream = new DecompressionStream('deflate-raw');
+    } catch { /* an older browser */ }
+    if (!stream) {
+      const { zip, budget } = await (this.slow ??= JSZip.loadAsync(this.bytes).then((loaded) => ({ zip: loaded, budget: inspectZipArchive(loaded, this.options) })));
+      const file = zip.file(entry.name);
+      if (!file) throw new Error(currentTranslations().alerts.zipInvalidArchive);
+      return budget.readUint8Array(file);
+    }
+    const writer = stream.writable.getWriter();
+    // A damaged file is reported by the reader below
+    writer.write(packed as Uint8Array<ArrayBuffer>).then(() => writer.close()).catch(() => {});
+    const reader = stream.readable.getReader();
+    // What the directory says is only a claim: never keep more than that, and never more than the limits
+    const out = new Uint8Array(entry.size);
+    let length = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      checkByteLimits(length + value.byteLength, this.bytesRead, this.budget.maxSingleFileBytes, this.budget.maxTotalBytes);
+      if (length + value.byteLength > out.length) {
+        void reader.cancel().catch(() => {});
+        throw new Error(currentTranslations().alerts.zipInvalidArchive);
+      }
+      out.set(value, length);
+      length += value.byteLength;
+    }
+    if (length !== entry.size) throw new Error(currentTranslations().alerts.zipInvalidArchive);
+    return out;
+  }
+}
+
+/**
+ * Text for JSZip to pack. Given a string it encodes 16,384 characters at a time, and an emoji
+ * lying across two such pieces is stored as two broken characters.
+ */
+export const zipText = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 export async function loadSafeZipArchive(
   input: Blob | ArrayBuffer | Uint8Array,

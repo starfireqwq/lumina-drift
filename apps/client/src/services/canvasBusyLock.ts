@@ -29,6 +29,8 @@ export interface CanvasBusyEntry {
   readonly progress: number | null;
   readonly messageKey: CanvasBusyMessageKey;
   readonly detail?: string;
+  /** The whole picture, small (data URL), to look at while its layers come in */
+  readonly picture?: string;
   readonly startedAt: number;
   readonly timeoutMs: number;
   readonly canRetry: boolean;
@@ -49,6 +51,7 @@ export interface CanvasBusyAcquireOptions {
   messageKey?: CanvasBusyMessageKey;
   progress?: number | null;
   detail?: string;
+  picture?: string;
   timeoutMs?: number;
   onRetry?: () => void;
   onCancel?: () => void;
@@ -58,6 +61,7 @@ export interface CanvasBusyUpdatePatch {
   progress?: number | null;
   messageKey?: CanvasBusyMessageKey;
   detail?: string;
+  picture?: string;
   onRetry?: (() => void) | null;
   onCancel?: (() => void) | null;
 }
@@ -82,6 +86,7 @@ interface InternalEntry {
   progress: number | null;
   messageKey: CanvasBusyMessageKey;
   detail?: string;
+  picture?: string;
   startedAt: number;
   timeoutMs: number;
   order: number;
@@ -199,6 +204,7 @@ export class CanvasBusyLock {
       progress: clampProgress(options.progress),
       messageKey: options.messageKey ?? DEFAULT_MESSAGE_BY_REASON[options.reason],
       detail: options.detail,
+      picture: options.picture,
       startedAt: this.clock.now(),
       timeoutMs: clampTimeout(options.timeoutMs, options.reason),
       order: seq,
@@ -226,6 +232,10 @@ export class CanvasBusyLock {
         }
         if (patch.messageKey && patch.messageKey !== current.messageKey) {
           current.messageKey = patch.messageKey;
+          changed = true;
+        }
+        if ('picture' in patch && patch.picture !== current.picture) {
+          current.picture = patch.picture;
           changed = true;
         }
         if ('detail' in patch && patch.detail !== current.detail) {
@@ -379,6 +389,7 @@ export class CanvasBusyLock {
         progress: entry.progress,
         messageKey: entry.messageKey,
         detail: entry.detail,
+        picture: entry.picture,
         startedAt: entry.startedAt,
         timeoutMs: entry.timeoutMs,
         canRetry: Boolean(entry.onRetry),

@@ -1,5 +1,6 @@
 import type { BlendMode } from '@atelier/shared';
 import JSZip from 'jszip';
+import { zipText } from './zipSafeGuard';
 import { linearizeBytes, mapHexToKraColorLabel } from './kraDecoder';
 
 interface KraCropBounds {
@@ -408,7 +409,7 @@ export async function encodeKraDocument(doc: KraDocumentInput): Promise<Uint8Arr
 
   const zip = new JSZip();
   zip.file('mimetype', KRA_MIMETYPE, { compression: 'STORE' });
-  zip.file('maindoc.xml', buildKraMainDoc(doc, plan), { compression: 'DEFLATE' });
+  zip.file('maindoc.xml', zipText(buildKraMainDoc(doc, plan)), { compression: 'DEFLATE' });
   const date = new Date().toISOString();
   zip.file('documentinfo.xml', `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE document-info PUBLIC '-//KDE//DTD document-info 1.1//EN' 'http://www.calligra.org/DTD/document-info-1.1.dtd'>

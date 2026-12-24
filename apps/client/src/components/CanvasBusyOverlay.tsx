@@ -116,6 +116,10 @@ export const CanvasBusyOverlay: React.FC = () => {
       className="pointer-events-auto fixed inset-0 z-[95] flex select-none items-center justify-center bg-neutral-950/55 px-4 backdrop-blur-[2px]"
     >
       <div className="atelier-popover w-full max-w-md rounded-2xl border border-neutral-700/80 bg-neutral-900/95 p-5 text-neutral-100 shadow-2xl">
+        {primary.picture && (
+          <img src={primary.picture} alt="" draggable={false} data-testid="canvas-busy-picture"
+            className="mx-auto mb-4 block max-h-[45vh] w-auto max-w-full rounded-lg border border-neutral-700/80 object-contain" />
+        )}
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-400/30">
             {timedOut ? (

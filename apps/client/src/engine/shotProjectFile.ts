@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { zipText } from './zipSafeGuard';
 import {
   layersInShot, shotFoldersOf, shotOfLayer,
   type CanvasModel, type LayerModel, type ShotMeta, type VectorStroke,
@@ -268,7 +269,7 @@ export async function packShotProject(opts: Parameters<typeof packShotProjectGro
   const { groups, previewDataUrl, json } = await packShotProjectGroups(opts);
   const outer = new JSZip();
   for (const g of groups) for (const f of g.files) outer.file(`${g.dir}${f.path}`, f.data, { compression: 'STORE' });
-  outer.file('project.json', JSON.stringify(json, null, 2));
+  outer.file('project.json', zipText(JSON.stringify(json, null, 2)));
   const preview = previewPngBytes(previewDataUrl);
   if (preview) outer.file('preview.png', preview, { compression: 'STORE' });
   const uint8 = await outer.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });

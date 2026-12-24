@@ -28,7 +28,7 @@ import {
 import { workspaceRuntimeStore } from './components/workspace/workspaceRuntimeStore';
 import { dockActions, PANEL_IDS, useCustomWorkspaces, useDockLayout, workspaceActions } from './components/workspace/dockStore';
 import { canvasBusyLock } from './services/canvasBusyLock';
-import { useCanvasBusyLock } from './hooks/useCanvasBusyLock';
+import { useIsCanvasBusyLocked } from './hooks/useCanvasBusyLock';
 import { initWindowFullscreen } from './services/windowFullscreen';
 import { useAuth } from './context/AuthContext';
 import { useI18n } from './context/I18nContext';
@@ -181,7 +181,7 @@ const AppContent: React.FC = () => {
   const dockLayout = useDockLayout();
   const customWorkspaces = useCustomWorkspaces();
   const filterRegistryVersion = useSyncExternalStore(subscribeFilterRegistry, getFilterRegistryVersion);
-  const { locked: paletteBusyLocked } = useCanvasBusyLock();
+  const paletteBusyLocked = useIsCanvasBusyLocked();
   const canvasFullscreen = useSyncExternalStore(subscribeCanvasFullscreen, getCanvasFullscreen, getCanvasFullscreen);
   // Touch canvas Simple Mode (v1.6.0 Phase 2.3) folds the app bars away too
   const simpleModeActive = useSyncExternalStore(subscribeSimpleModeActive, getSimpleModeActive, getSimpleModeActive);
@@ -2412,7 +2412,9 @@ const AppContent: React.FC = () => {
         if (!parsedLumina && filePath && /\.lumina$/i.test(filePath) && atelierDesktop?.readParsedLuminaFile) {
           parsedLumina = (await atelierDesktop.readParsedLuminaFile(filePath).catch(() => null)) ?? undefined;
         }
+        const picked = data;
         let incomingFingerprint: string | null = parsedLumina?.fingerprint ?? null;
+        let fingerprintLater: Promise<string | null> | null = null;
         let changedElsewhereNotice: string | null = null;
         let putAwayCanvasId: string | null = null;
         if (!collaborative && filePath) {
@@ -2423,7 +2425,13 @@ const AppContent: React.FC = () => {
             openedProjectPathByCanvasIdRef.current.get(id) ?? OfflineSessionStore.getCanvasFilePath(id),
           );
           if (!incomingFingerprint && data) {
-            incomingFingerprint = await projectFileFingerprint(data);
+            if (existing) incomingFingerprint = await projectFileFingerprint(data);
+            // Only noted with the new tab: worked out beside the rest instead of before it
+            else {
+              fingerprintLater = picked instanceof Blob
+                ? import('./engine/projectIoWorkerClient').then(({ projectIoWorkerClient }) => projectIoWorkerClient.fingerprint(picked))
+                : projectFileFingerprint(data);
+            }
           }
           if (existing && projectFileChangedElsewhere(OfflineSessionStore.getCanvasFileFingerprint(existing.id), incomingFingerprint)) {
             // The file was saved somewhere else since this tab last opened or saved it (another device, a
@@ -2472,7 +2480,9 @@ const AppContent: React.FC = () => {
           format = res.format;
           unpacked = res.project;
         }
-        openBusy.update({ messageKey: 'projectRestore', progress: 25, detail: unpacked.meta.canvas.title });
+        openBusy.update({
+          messageKey: 'projectRestore', progress: 25, detail: unpacked.meta.canvas.title, picture: unpacked.previewDataUrl || undefined,
+        });
         if (!collaborative && !OfflineSessionStore.isOfflineMode()) {
           clearActiveCanvas();
           OfflineSessionStore.setSessionMode('offline');
@@ -2493,17 +2503,16 @@ const AppContent: React.FC = () => {
         const restored = await LuminaProjectEngine.restoreToCanvas(
           unpacked,
           (done, total) => {
-            const pct = 25 + Math.round((done / Math.max(1, total)) * 60);
+            // The busy cover is the only thing that says this: each step repainted the whole workspace,
+            // thousands of times for a long animation
+            const now = Date.now();
+            if (done !== total && now - lastProgressAt < 150) return;
+            lastProgressAt = now;
             openBusy.update({
               messageKey: 'projectRestore',
-              progress: pct,
-              detail: `${unpacked.meta.canvas.title} (${done}/${total})`,
+              progress: 25 + Math.round((done / Math.max(1, total)) * 60),
+              detail: `${formatLabel} · ${unpacked.meta.canvas.title} (${done}/${total})`,
             });
-            const now = Date.now();
-            if (done === total || now - lastProgressAt > 180) {
-              lastProgressAt = now;
-              showProjectToast(`⏳ 正在匯入 ${formatLabel}「${unpacked.meta.canvas.title}」（${done}/${total}）…`);
-            }
           },
           {
             shareEditableLayers: collaborative,
@@ -2512,7 +2521,7 @@ const AppContent: React.FC = () => {
         );
         if (filePath) openedProjectPathByCanvasIdRef.current.set(restored.id, filePath);
         if (!collaborative && filePath) {
-          const fp = incomingFingerprint ?? (data ? await projectFileFingerprint(data) : null);
+          const fp = incomingFingerprint ?? await (fingerprintLater ?? (data ? projectFileFingerprint(data) : null));
           OfflineSessionStore.setCanvasFileFingerprint(restored.id, fp);
         }
         uncloseOfflineCanvas(restored.id);

@@ -6,6 +6,7 @@ import {
 } from '@atelier/shared';
 import { writePsd, type PixelData, type Psd } from 'ag-psd';
 import JSZip from 'jszip';
+import { zipText } from './zipSafeGuard';
 import { decodeClipOffscreenToTiles, type ClipDecodeTileOptions, type ClipOffscreenAttribute } from './clipTileDecoder';
 import {
   convertKraTileToRgba8,
@@ -17,6 +18,7 @@ import { decodeLayerTilesBinary, encodeLayerTilesBinary, encodeLayerTilesBinaryV
 import { encodeRasterPng, type RasterImage } from './rasterPng';
 import { decodeOraPngToTiles, encodeOraDocument, type OraDecodePngTileOptions, type OraDocumentInput, type OraSafetyErrorCode } from './oraCodecCore';
 import { psdPreviewDataUrl } from './psdTileComposite';
+import { projectFileFingerprint } from '../utils/projectOpenGuard';
 import { extractPsdLayerTiles, extractPsdMaskTiles } from './psdTileDecoder';
 
 export interface ProjectIoProgress {
@@ -37,6 +39,12 @@ export interface KraDecodeTileOptions {
   width: number;
   height: number;
   scale: number;
+}
+
+/** projectFileFingerprint of a picked file, read and hashed away from the page */
+export interface ProjectIoFingerprintPayload {
+  kind: 'fingerprint';
+  file: Blob;
 }
 
 export interface ProjectIoLuminaEncodeTilesPayload {
@@ -132,6 +140,7 @@ export interface ProjectIoPngEncodePayload extends RasterImage {
 }
 
 export type ProjectIoPayload =
+  | ProjectIoFingerprintPayload
   | ProjectIoPngEncodePayload
   | ProjectIoLuminaEncodeTilesPayload
   | ProjectIoLuminaDecodeTilesPayload
@@ -150,6 +159,7 @@ export type ProjectIoRequest =
   | { cancel: number };
 
 export type ProjectIoResultMap = {
+  'fingerprint': string | null;
   'png-encode': Uint8Array;
   'lumina-encode-tiles': Uint8Array;
   'lumina-decode-tiles': TileData[];
@@ -343,6 +353,8 @@ export async function executeProjectIoTask(
   checkCancelled();
 
   switch (payload.kind) {
+    case 'fingerprint':
+      return { result: await projectFileFingerprint(payload.file), transfer: [] };
     case 'lumina-encode-tiles': {
       const packed = encodeLayerTilesBinary(payload.tiles);
       return { result: packed, transfer: collectIoTransferables([packed.buffer]) };
@@ -373,11 +385,11 @@ export async function executeProjectIoTask(
         });
       }
       checkCancelled();
-      zip.folder('layers')!.file('hierarchy.json', payload.hierarchyJson, { compression: 'DEFLATE' });
-      zip.file('vectors.json', payload.vectorsJson, { compression: 'DEFLATE' });
-      zip.file('animation.json', payload.animationJson, { compression: 'DEFLATE' });
-      zip.file('project.json', payload.projectJson, { compression: 'DEFLATE' });
-      for (const entry of payload.extraEntries ?? []) zip.file(entry.name, entry.data, { compression: entry.compression });
+      zip.folder('layers')!.file('hierarchy.json', zipText(payload.hierarchyJson), { compression: 'DEFLATE' });
+      zip.file('vectors.json', zipText(payload.vectorsJson), { compression: 'DEFLATE' });
+      zip.file('animation.json', zipText(payload.animationJson), { compression: 'DEFLATE' });
+      zip.file('project.json', zipText(payload.projectJson), { compression: 'DEFLATE' });
+      for (const entry of payload.extraEntries ?? []) zip.file(entry.name, typeof entry.data === 'string' ? zipText(entry.data) : entry.data, { compression: entry.compression });
 
       const uint8 = await zip.generateAsync(
         {

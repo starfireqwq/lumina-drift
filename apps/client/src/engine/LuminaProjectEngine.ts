@@ -34,7 +34,8 @@ import {
 import { layerAttachments } from '../services/layerAttachments';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { decodeLayerTilesBinary } from './luminaTilePack';
-import { loadSafeZipArchive, ZipSafetyError } from './zipSafeGuard';
+import { pageTurns } from './filterArea';
+import { loadSafeZipArchive, ZipInPlace, ZipSafetyError, zipText } from './zipSafeGuard';
 import { ORA_MIMETYPE } from './oraCodec';
 import type { CroppedLayerPixels } from './LayerManager';
 import type { ClipImportSummary } from './clipProjectImporter';
@@ -806,10 +807,10 @@ export class LuminaProjectEngine {
       reportPreview(1);
     }
 
-    zip.folder('layers')!.file('hierarchy.json', hierarchyJson, { compression: 'DEFLATE' });
-    zip.file('vectors.json', JSON.stringify(vectorStrokes, null, 2), { compression: 'DEFLATE' });
-    zip.file('animation.json', animationJson, { compression: 'DEFLATE' });
-    zip.file('project.json', projectJson, { compression: 'DEFLATE' });
+    zip.folder('layers')!.file('hierarchy.json', zipText(hierarchyJson), { compression: 'DEFLATE' });
+    zip.file('vectors.json', zipText(JSON.stringify(vectorStrokes, null, 2)), { compression: 'DEFLATE' });
+    zip.file('animation.json', zipText(animationJson), { compression: 'DEFLATE' });
+    zip.file('project.json', zipText(projectJson), { compression: 'DEFLATE' });
     {
       // PNG layers: the archive's own uncompressed sizes so far
       let layerBytes = 0;
@@ -819,9 +820,9 @@ export class LuminaProjectEngine {
         else if (typeof data === 'string') layerBytes += data.length;
         else layerBytes += Number((data as { uncompressedSize?: number } | undefined)?.uncompressedSize) || 0;
       });
-      for (const entry of await buildHistoryEntries(layerBytes)) zip.file(entry.name, entry.data, { compression: entry.compression });
+      for (const entry of await buildHistoryEntries(layerBytes)) zip.file(entry.name, typeof entry.data === 'string' ? zipText(entry.data) : entry.data, { compression: entry.compression });
       for (const entry of linked.entries) {
-        zip.file(entry.name, entry.data, { compression: entry.compression });
+        zip.file(entry.name, typeof entry.data === 'string' ? zipText(entry.data) : entry.data, { compression: entry.compression });
       }
     }
 
@@ -921,30 +922,28 @@ export class LuminaProjectEngine {
     filePath?: string,
     signal?: AbortSignal,
   ): Promise<UnpackedLuminaProject> {
-    const { zip, budget } = await loadSafeZipArchive(input);
-
-    const projectFile = zip.file('project.json');
-    if (!projectFile) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input instanceof ArrayBuffer ? input : await input.arrayBuffer());
+    const zip = new ZipInPlace(bytes);
+    if (!zip.has('project.json')) {
       throw new Error('此檔案不包含 project.json，不是有效的 .lumina 專案檔。');
     }
-    const rawMeta = JSON.parse(await budget.readString(projectFile));
+    const rawMeta = JSON.parse(await zip.readString('project.json'));
     const { isShotProjectJson, unpackShotProject } = await import('./shotProjectFile');
     if (isShotProjectJson(rawMeta)) {
-      return unpackShotProject(zip, budget, rawMeta, (bytes) => LuminaProjectEngine.unpackProject(bytes, undefined, signal), filePath);
+      const whole = await loadSafeZipArchive(bytes);
+      return unpackShotProject(whole.zip, whole.budget, rawMeta, (bytes) => LuminaProjectEngine.unpackProject(bytes, undefined, signal), filePath);
     }
     const meta = migrateLuminaProject(rawMeta);
 
-    const hierarchyFile = zip.file('layers/hierarchy.json');
-    if (!hierarchyFile) {
+    if (!zip.has('layers/hierarchy.json')) {
       throw new Error('此 .lumina 專案檔缺少 layers/hierarchy.json 圖層結構資料。');
     }
-    const layers = normalizeLuminaLayers(JSON.parse(await budget.readString(hierarchyFile)));
+    const layers = normalizeLuminaLayers(JSON.parse(await zip.readString('layers/hierarchy.json')));
 
     let vectorStrokes: Record<string, VectorStroke[]> = {};
-    const vectorsFile = zip.file('vectors.json');
-    if (vectorsFile) {
+    if (zip.has('vectors.json')) {
       try {
-        vectorStrokes = JSON.parse(await budget.readString(vectorsFile)) || {};
+        vectorStrokes = JSON.parse(await zip.readString('vectors.json')) || {};
       } catch (error) {
         if (error instanceof ZipSafetyError) throw error;
         vectorStrokes = {};
@@ -955,23 +954,25 @@ export class LuminaProjectEngine {
     const layerTileProviders: NonNullable<UnpackedLuminaProject['layerTileProviders']> = Object.create(null);
     for (const layer of layers) {
       if (layer.layerType === 'adjustment') continue;
-      const tileEntry = zip.file(`tiles/layer_${layer.id}.ltiles`);
-      if (tileEntry) {
-        layerTileProviders[layer.id] = async () =>
-          projectIoWorkerClient.decodeLuminaTiles(await budget.readUint8Array(tileEntry), signal);
+      const tileEntry = `tiles/layer_${layer.id}.ltiles`;
+      if (zip.has(tileEntry)) {
+        // Read when the layer is restored; unpacking only copies its tiles out of the file
+        layerTileProviders[layer.id] = async () => {
+          signal?.throwIfAborted();
+          return decodeLayerTilesBinary(await zip.read(tileEntry));
+        };
         continue;
       }
-      const pngEntry = zip.file(`layers/layer_${layer.id}.png`);
-      if (pngEntry) {
-        layerPngDataUrls[layer.id] = `data:image/png;base64,${await budget.readBase64(pngEntry)}`;
+      const pngEntry = `layers/layer_${layer.id}.png`;
+      if (zip.has(pngEntry)) {
+        layerPngDataUrls[layer.id] = `data:image/png;base64,${await zip.readBase64(pngEntry)}`;
       }
     }
 
     let previewDataUrl: string | null = null;
-    const previewEntry = zip.file('preview.png');
-    if (previewEntry) {
+    if (zip.has('preview.png')) {
       try {
-        previewDataUrl = `data:image/png;base64,${await budget.readBase64(previewEntry)}`;
+        previewDataUrl = `data:image/png;base64,${await zip.readBase64('preview.png')}`;
       } catch (error) {
         if (error instanceof ZipSafetyError) throw error;
         previewDataUrl = null;
@@ -979,10 +980,9 @@ export class LuminaProjectEngine {
     }
 
     let storyboard: StoryboardDocument | undefined;
-    const animationFile = zip.file('animation.json');
-    if (animationFile) {
+    if (zip.has('animation.json')) {
       try {
-        const parsedAnim = JSON.parse(await budget.readString(animationFile));
+        const parsedAnim = JSON.parse(await zip.readString('animation.json'));
         const normalized = normalizeStoryboardDocument(parsedAnim?.storyboard);
         if (normalized) storyboard = normalized;
       } catch (error) {
@@ -996,21 +996,17 @@ export class LuminaProjectEngine {
       if (normalized) storyboard = normalized;
     }
 
-    const readEntry = (name: string) => budget.readUint8Array(zip.file(name)!);
-    const snapshots = await readSnapshots(Object.keys(zip.files), readEntry);
-    const scene3d = await readLinkedFiles(Object.keys(zip.files), readEntry, withSnapshotLayers(layers, snapshots));
+    const readEntry = (name: string) => zip.read(name).then((data) => data.slice());
+    const snapshots = await readSnapshots(zip.names, readEntry);
+    const scene3d = await readLinkedFiles(zip.names, readEntry, withSnapshotLayers(layers, snapshots));
 
     // Read last, when the canvas is restored: the layers come first in the archive's size budget
-    const historyIndex = zip.file(LUMINA_HISTORY_INDEX);
-    const historyProvider = historyIndex
+    const historyProvider = zip.has(LUMINA_HISTORY_INDEX)
       ? async () => {
         try {
           return await decodeLuminaHistory(
-            () => budget.readString(historyIndex),
-            async (name) => {
-              const entry = zip.file(name);
-              return entry ? budget.readUint8Array(entry) : null;
-            },
+            () => zip.readString(LUMINA_HISTORY_INDEX),
+            async (name) => (zip.has(name) ? (await zip.read(name)).slice() : null),
           );
         } catch (error) {
           console.warn('[lumina] Replay history in this file could not be read; opening without it:', error);
@@ -1058,6 +1054,7 @@ export class LuminaProjectEngine {
       });
       const total = Math.max(1, pixelEntries.length + 1);
       const tilesByOldLayerId = new Map<string, TileData[]>();
+      const turn = pageTurns();
       let done = 0;
       for (const oldId of pixelEntries) {
         const provider = layerTileProviders && Object.hasOwn(layerTileProviders, oldId)
@@ -1068,6 +1065,7 @@ export class LuminaProjectEngine {
           : await pngDataUrlToTiles(layerPngDataUrls[oldId], src.width, src.height);
         if (tiles.length) tilesByOldLayerId.set(oldId, tiles);
         onProgress?.(++done, total);
+        await turn();
       }
       const { canvas, idMap } = await OfflineSessionStore.bulkRestoreProject({
         canvas: { title: src.title, width: src.width, height: src.height, dpi: src.dpi, bgColor: src.bgColor },

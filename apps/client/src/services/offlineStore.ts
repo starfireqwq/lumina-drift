@@ -850,6 +850,11 @@ class OfflineSessionStoreImpl {
     this.schedulePersist(canvasId);
   }
 
+  /** The thumbnail kept with a canvas, if there is one: never worked out for this */
+  public keptThumbnail(canvasId: string): string | undefined {
+    return this.records.get(canvasId)?.thumbnail;
+  }
+
   public async getThumbnail(canvasId: string): Promise<string | undefined> {
     await this.ensureInitialized();
     const record = this.records.get(canvasId);

@@ -3116,6 +3116,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       messageKey: isOfflineCanvas ? 'canvasSwitch' : 'roomHydrate',
       progress: 10,
       detail: canvas.title,
+      picture: isOfflineCanvas ? OfflineSessionStore.keptThumbnail(canvas.id) : undefined,
       timeoutMs: isOfflineCanvas ? 12_000 : 15_000,
       onRetry: () => {
         lastReplayedCanvasIdRef.current = null;

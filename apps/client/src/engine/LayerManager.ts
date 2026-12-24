@@ -2060,13 +2060,18 @@ export class LayerManager {
       for (let i = 0; i < queue.length; i += BATCH) {
         slices.push(queue.slice(i, i + BATCH));
       }
-      let nextDecode = decodeSlice(slices[0]);
+      // A few batches are being decoded while one uploads, or the page would sit waiting for the workers
+      const AHEAD = this.deviceProfile.isConstrained ? 1 : 4;
+      const decoding: Array<ReturnType<typeof decodeSlice>> = [];
       for (let s = 0; s < slices.length; s++) {
-        const decoded = await nextDecode;
-        if (!current() || !decoded) return;
-        if (s + 1 < slices.length) {
-          nextDecode = decodeSlice(slices[s + 1]);
+        while (decoding.length <= Math.min(s + AHEAD, slices.length - 1)) {
+          const job = decodeSlice(slices[decoding.length]);
+          job.catch(() => {}); // the loop may stop before it gets there
+          decoding.push(job);
         }
+        const decoded = await decoding[s];
+        decoding[s] = Promise.resolve(null);
+        if (!current() || !decoded) return;
         const slice = slices[s];
         this.hydrateProgressAt = performance.now();
         let budgetExhausted = false;
@@ -3736,7 +3741,7 @@ export class LayerManager {
       item.cleanCache.delete(key);
     }
     if (!this.replaying && item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
-    void this.enforceColdTileRamBudgetNow();
+    this.checkColdTileRamSoon();
   }
 
   /**
@@ -4113,6 +4118,17 @@ export class LayerManager {
   /** Phase 2.3: Returns current cold-tile disk swap telemetry. */
   public getColdTileSwapStats(): ColdTileSwapStats {
     return this.sandwichCache.getColdTileSwapStats();
+  }
+
+  private coldRamTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** One look at all cold tiles for many layers arriving together (looking after each made opening 3000 layers quadratic) */
+  private checkColdTileRamSoon() {
+    if (this.coldRamTimer !== null || this.destroyed) return;
+    this.coldRamTimer = setTimeout(() => {
+      this.coldRamTimer = null;
+      void this.enforceColdTileRamBudgetNow();
+    }, 60);
   }
 
   /** Phase 2.3: Evaluates cold-tile RAM usage and spills LRU tiles to OPFS/IndexedDB asynchronously. */
@@ -7176,6 +7192,7 @@ export class LayerManager {
     this.hydrateUpload = null;
     this.hydrateInFlight = false;
     if (this.sharpMipTimer !== null) clearTimeout(this.sharpMipTimer);
+    if (this.coldRamTimer !== null) clearTimeout(this.coldRamTimer);
     this.sharpMipTimer = null;
     this.sandwichCache.clearNavigationDraftTimer();
     clearInterval(this.tickTimer);

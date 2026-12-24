@@ -241,6 +241,11 @@ class ProjectIoWorkerClient {
     });
   }
 
+  /** projectFileFingerprint without holding up the page: hashing copies the whole file */
+  public fingerprint(file: Blob): Promise<string | null> {
+    return this.run({ kind: 'fingerprint', file }, []).catch(() => null);
+  }
+
   public encodeLuminaTiles(tiles: TileData[], signal?: AbortSignal): Promise<Uint8Array> {
     const { cloned, transfer } = detachTilesForTransfer(tiles);
     return this.run({ kind: 'lumina-encode-tiles', tiles: cloned }, transfer, { signal });

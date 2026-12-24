@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { zipText } from './zipSafeGuard';
 import { writePsd, type Layer } from 'ag-psd';
 import type { Language } from '../locales/types';
 import type { AnimationTrack } from './AnimationEngine';
@@ -209,7 +210,7 @@ export async function buildAnimationInteropBundleZip(
     },
   });
   const zip = new JSZip();
-  zip.file(xdtsFileName, xdtsText);
+  zip.file(xdtsFileName, zipText(xdtsText));
 
   const pngPaths: string[] = [];
   for (const [index, { cel, group, name }] of assets.entries()) {

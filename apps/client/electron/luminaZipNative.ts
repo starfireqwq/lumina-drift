@@ -400,6 +400,9 @@ function readZipEntryBuffer(buf: Buffer, entry: ZipEntryInfo, maxUncompBytes = 5
  * Returns `null` if the file is not a standard `.lumina` archive (caller falls back to raw buffer).
  */
 export async function readLuminaNative(filePath: string): Promise<NativeParsedLumina | null> {
+  const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+  // Too big to hand over in one piece: say so before reading it (the page then takes it layer by layer)
+  if ((await fs.promises.stat(filePath)).size > MAX_TOTAL_BYTES) return null;
   const buf = await fs.promises.readFile(filePath);
   const entries = parseZipCentralDirectory(buf);
   if (!entries) return null;
@@ -408,7 +411,9 @@ export async function readLuminaNative(filePath: string): Promise<NativeParsedLu
   if (!projectEntry || !hierarchyEntry) return null;
 
   let totalRead = 0;
-  const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+  let declared = 0;
+  for (const entry of entries.values()) declared += entry.uncompSize;
+  if (declared > MAX_TOTAL_BYTES) return null;
   const readBounded = (entry: ZipEntryInfo): Buffer => {
     totalRead += entry.uncompSize;
     if (totalRead > MAX_TOTAL_BYTES) throw new Error('專案檔解壓後超過安全大小上限（512 MB）');

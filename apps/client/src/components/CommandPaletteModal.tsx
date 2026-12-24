@@ -5,7 +5,7 @@ import {
   Sparkles, Square, X, Zap, type LucideIcon,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
-import { useCanvasBusyLock } from '../hooks/useCanvasBusyLock';
+import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import {
   COMMAND_PALETTE_CATEGORIES,
@@ -313,7 +313,7 @@ function PaletteDialog({ onClose, items, context, mruIds, onRecordMru }: Omit<Co
 
 export function CommandPaletteModal({ open, ...props }: CommandPaletteModalProps) {
   const { t } = useI18n();
-  const { locked } = useCanvasBusyLock();
+  const locked = useIsCanvasBusyLocked();
   const busy = locked || props.context.isBusy;
   const { onClose } = props;
 
