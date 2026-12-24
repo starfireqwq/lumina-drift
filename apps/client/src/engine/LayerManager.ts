@@ -188,6 +188,8 @@ const NAVIGATOR_STROKE_READ_INTERVAL_MS = 250;
 /** Main-thread time one background step (parking / freezing a layer) may take */
 const STEP_BUDGET_MS = 6;
 const HYDRATE_BATCH_SIZE = 48;
+/** How long after memory was asked back nothing is loaded ahead: as long as the low-memory notice stays quiet */
+const LOAD_AHEAD_PAUSE_MS = 15 * 60_000;
 const HYDRATE_DRAW_DELAY_MS = 250;
 const HYDRATE_STALL_MS = 1500;
 const FULL_COMPOSITE_COLD_LIMIT = 2400;
@@ -2242,7 +2244,7 @@ export class LayerManager {
   }
 
   private hasGlobalHydrateBudget(): boolean {
-    return !this.deviceProfile.isConstrained && this.hasTileBudget(0.82);
+    return !this.deviceProfile.isConstrained && performance.now() >= this.loadAheadPausedUntil && this.hasTileBudget(0.82);
   }
 
   private pumpHydrate = () => {
@@ -4191,6 +4193,7 @@ export class LayerManager {
 
   /** Lets go of the graphics memory of everything that is not on screen; it comes back when it is shown */
   public async releaseUnseenTiles(): Promise<void> {
+    this.loadAheadPausedUntil = performance.now() + LOAD_AHEAD_PAUSE_MS;
     if (this.releasingUnseen) return;
     this.releasingUnseen = true;
     const held = () => [...this.layersMap.values()].reduce((n, item) => n + (item.gpu?.size ?? 0), 0);
@@ -5233,6 +5236,8 @@ export class LayerManager {
   private sampleSize: { width: number; height: number } | null = null;
   private samplingForEviction = false;
   private releasingUnseen = false;
+  /** Until then only what is on screen and next to it is loaded: memory was asked back */
+  private loadAheadPausedUntil = 0;
 
   /**
    * A bounded fallback for visible tiles waiting for atlas space at low zoom. Tiles shrunk before are
