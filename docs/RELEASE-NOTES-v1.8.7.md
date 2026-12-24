@@ -29,6 +29,7 @@
 - **紙紋與噴槍**：紙紋可隨筆壓變深淺、跟著筆畫拖曳；噴槍停住不動也能持續噴。
 - 停筆變形會保留原本粗細、可以復原，並認得愛心和星星。
 - **向量線更好改**：筆壓粗細可以關掉，新畫的線點數大幅減少，也能用滑桿加減點。拖點、拖把手或直接拖線條，線都會即時跟著動。
+- **滑鼠畫線不再又細又淡**：沒有開「純滑鼠模擬感壓」時，滑鼠現在以全力道作畫。開啟時照原本的設定，依速度變化粗細。
 
 ### 5. 燙金與彩光
 - **燙金圖層**：在圖層屬性的「樣式」勾選「燙金」，整個圖層就變成燙金：亮面金、霧面金、銀、拉絲，還有帶彩虹光澤的銀、白、黑。顏色、粗糙度、打凸或打凹、光源方向隨時能改，關掉就回到原本的顏色。
@@ -103,6 +104,9 @@
 - 改變畫布大小時，消失點、圖層尺規、文字、攝影機框和中割弧線會跟著畫面一起移動。
 - 修正直連房間裡房主改變畫布大小後，其他人還停在舊尺寸的問題；房主的畫布重新載入後，也看得到別人之後畫的筆畫。
 - 修正一般筆刷畫出金色、或在某些區域變淡：3D 作畫會把金屬反光一起套到所有筆刷，而且一直留著，手機上也找不到開關。更新後會自動恢復，不用重裝；金屬反光也改成圖層的設定，不會再跟著筆刷跑。
+- 在 8600×6000 這種大畫布上改變大小、復原或重做時，畫面不再停住一秒以上。
+- 修正雙指慢慢縮放會卡在 100%、筆電觸控板縮放太慢，以及手機開大畫布縮不回整張的問題。
+- 視窗較小時，跨格上色、間距表、中割、攝影機、透光台、濾鏡等視窗會開在不擋到畫的位置，直式律表也不再蓋到畫布和上方按鈕。拖動過的視窗仍會記住你放的位置。
 
 ### 8. 選取
 - **交集**：所有選取工具都多了「交集」，只留下重疊的部分，按住 Shift + Alt 也可以；游標旁會顯示現在是加選、減選還是交集。
@@ -146,6 +150,9 @@
 - 修正開著洋蔥皮時，油漆桶和「可見圖層」會把前後格的線也算進去的問題。
 - 分鏡表擷取畫布、畫布快照和作品縮圖不再把洋蔥皮的影子拍進去。
 - 修正一步改到約 50 格以上時，復原會中途停下的問題。
+- **分鏡表可以直接存成 PDF**：A4 直式，每頁 5 卡，自動排好卡號、畫面、內容、台詞與時間，頁尾有這一頁和累計的時間。
+- **分鏡卡自動顯示畫面**：鏡頭裡畫了東西，卡片就會顯示，不用再手動擷取。自己擷取或畫的草稿優先。
+- 從分鏡卡前往鏡頭後，會直接選到可以畫的那一格。
 
 ### 下載
 
@@ -187,6 +194,7 @@
 - **纸纹与喷枪**：纸纹可随笔压变深浅、跟着笔画拖曳；喷枪停住不动也能持续喷。
 - 停笔变形会保留原本粗细、可以撤销，并认得爱心和星星。
 - **矢量线更好改**：笔压粗细可以关掉，新画的线点数大幅减少，也能用滑杆加减点。拖点、拖手柄或直接拖线条，线都会即时跟着动。
+- **鼠标画线不再又细又淡**：没有开“纯鼠标模拟压感”时，鼠标现在以全力度作画。开启时照原本的设置，依速度变化粗细。
 
 ### 5. 烫金与彩光
 - **烫金图层**：在图层属性的“样式”勾选“烫金”，整个图层就变成烫金：亮面金、雾面金、银、拉丝，还有带彩虹光泽的银、白、黑。颜色、粗糙度、打凸或打凹、光源方向随时能改，关掉就回到原本的颜色。
@@ -261,6 +269,9 @@
 - 改变画布大小时，消失点、图层尺规、文字、摄影机框和中割弧线会跟着画面一起移动。
 - 修正直连房间里房主改变画布大小后，其他人还停在旧尺寸的问题；房主的画布重新加载后，也看得到别人之后画的笔画。
 - 修正一般笔刷画出金色、或在某些区域变淡：3D 作画会把金属反光一起套到所有笔刷，而且一直留着，手机上也找不到开关。更新后会自动恢复，不用重装；金属反光也改成图层的设置，不会再跟着笔刷跑。
+- 在 8600×6000 这种大画布上改变大小、撤销或重做时，画面不再停住一秒以上。
+- 修正双指慢慢缩放会卡在 100%、笔记本触控板缩放太慢，以及手机开大画布缩不回整张的问题。
+- 窗口较小时，跨格上色、间距表、中割、摄像机、透光台、滤镜等窗口会开在不挡到画的位置，竖式律表也不再盖到画布和上方按钮。拖动过的窗口仍会记住你放的位置。
 
 ### 8. 选取
 - **交集**：所有选取工具都多了“交集”，只留下重叠的部分，按住 Shift + Alt 也可以；光标旁会显示现在是加选、减选还是交集。
@@ -304,6 +315,9 @@
 - 修正开着洋葱皮时，油漆桶和“可见图层”会把前后格的线也算进去的问题。
 - 分镜表截取画布、画布快照和作品缩略图不再把洋葱皮的影子拍进去。
 - 修正一步改到约 50 格以上时，撤销会中途停下的问题。
+- **分镜表可以直接存成 PDF**：A4 竖式，每页 5 卡，自动排好卡号、画面、内容、台词与时间，页尾有这一页和累计的时间。
+- **分镜卡自动显示画面**：镜头里画了东西，卡片就会显示，不用再手动截取。自己截取或画的草稿优先。
+- 从分镜卡前往镜头后，会直接选到可以画的那一格。
 
 ### 下载
 
@@ -345,6 +359,7 @@
 - **Grain and airbrush**: grain can deepen with pressure or drag along with the stroke, and an airbrush can keep spraying while you hold still.
 - Hold-to-shape keeps the width you drew, can be undone, and recognises hearts and stars.
 - **Vector lines are easier to adjust**: pressure width can be turned off, new lines have far fewer points, and a slider adds or removes them. The line follows at once as you drag a point, a handle or the line itself.
+- **Mouse lines are no longer thin and pale**: with simulated pressure for the mouse turned off, the mouse now draws at full strength. With it on, lines still follow your speed as before.
 
 ### 5. Foil and rainbow shine
 - **Foil layers**: tick Foil in the Style tab of Layer Properties and everything on the layer turns to foil: gold, matte gold, silver, brushed, or silver, white and black with a rainbow shine. Colour, roughness, raised or pressed edges and the light can be changed at any time. Turn it off and your own colours are back.
@@ -419,6 +434,9 @@
 - When the canvas size changes, vanishing points, layer rulers, text, camera frames and in-between arcs move with the picture.
 - Fixed: in a direct room, everyone else stayed at the old size after the host resized the canvas, and the host could miss strokes others drew after the canvas was reloaded.
 - Fixed ordinary brushes painting gold, or turning pale in parts of the canvas: painting in 3D also gave every brush a metal shine that stayed on, with no switch for it on phones. It clears by itself after updating, no reinstall needed. Metal shine is now a setting of the layer, so it no longer follows the brush.
+- Changing the size of a large canvas such as 8600×6000, or undoing and redoing it, no longer freezes the screen for more than a second.
+- Fixed a slow two-finger zoom getting stuck at 100%, touchpad zoom being too slow, and phones not being able to zoom a huge canvas back out to fit.
+- In a small window, tools such as cel colouring, spacing, in-betweens, camera, light table and filters open where they do not cover the drawing, and the X-sheet no longer covers the canvas and the buttons above it. A window you have moved still opens where you left it.
 
 ### 8. Selections
 - **Intersect**: every selection tool can now keep only the overlap, also by holding Shift + Alt. The cursor shows whether you are adding, subtracting or intersecting.
@@ -462,6 +480,9 @@
 - Fixed the paint bucket and "visible layers" also counting the lines of nearby frames while onion skin is on.
 - Storyboard captures, canvas snapshots and artwork thumbnails no longer include the tinted onion skin frames.
 - Fixed undo stopping partway when one step changed more than about 50 frames.
+- **Save the storyboard as a PDF**: A4 portrait, five cuts per page, with cut number, picture, action, dialogue and time laid out for you, and the page time and running total at the bottom.
+- **Storyboard cards show the picture by themselves**: once something is drawn in a shot, its card shows it. A picture you captured or sketched yourself comes first.
+- Going to a shot from its card now selects the cel you can draw on.
 
 ### Downloads
 
@@ -503,6 +524,7 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - **質感とエアブラシ**：質感を筆圧で濃淡させたり線に追従させたりでき、エアブラシは止めている間も噴き続けられます。
 - 図形補正は描いた太さを保ち、取り消しができ、ハートと星も認識します。
 - **ベクター線の調整がしやすく**：筆圧による太さをオフにでき、新しい線の点が大幅に減り、スライダーで点を増減できます。点・ハンドル・線そのもののどれをドラッグしても、線がすぐに追従します。
+- **マウスの線が細く薄くならないように**：マウスの疑似筆圧がオフのとき、マウスは最大の強さで描くようになりました。オンのときは、これまでどおり速さに応じて太さが変わります。
 
 ### 5. 箔と虹色の輝き
 - **箔押しレイヤー**：レイヤープロパティの「スタイル」で「箔押し」にチェックを入れると、レイヤー全体が箔になります。金、マットゴールド、銀、ヘアラインのほか、虹色に輝く銀、白、黒があります。色、粗さ、浮き出しや型押し、光の向きはいつでも変えられ、オフにすれば元の色に戻ります。
@@ -577,6 +599,9 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - キャンバスサイズを変えると、消失点、レイヤー定規、テキスト、カメラ枠、中割りの軌道も絵と一緒に動きます。
 - 直接接続のルームでホストがキャンバスサイズを変えても、ほかの人が元のサイズのままだった問題と、読み込み直したあとにほかの人の線がホストに見えないことがある問題を修正しました。
 - 普通のブラシが金色になったり、場所によって薄くなったりする問題を修正しました。3D 描画の金属反射がすべてのブラシにかかったまま残り、スマホではオフにする場所もありませんでした。更新すると自動で元に戻り、再インストールは不要です。金属の輝きはレイヤーの設定になり、ブラシに付いてくることはなくなりました。
+- 8600×6000 のような大きなキャンバスでサイズ変更、取り消し、やり直しをしても、画面が1秒以上止まらなくなりました。
+- 2本指でゆっくり拡大縮小すると100%で止まる問題、タッチパッドでの拡大縮小が遅すぎる問題、スマホで大きなキャンバスを全体表示まで縮小できない問題を修正しました。
+- ウィンドウが小さいとき、コマ間の自動彩色、間隔表、中割り、カメラ、ライトテーブル、フィルターなどのウィンドウが絵を隠さない位置に開き、縦型タイムシートもキャンバスや上のボタンを隠さなくなりました。動かしたウィンドウは、これまでどおり置いた場所に開きます。
 
 ### 8. 選択範囲
 - **共通部分**：すべての選択ツールで、重なった部分だけを残せます。Shift + Alt を押しながらでも使え、追加・除外・共通のどれかがカーソルに表示されます。
@@ -620,6 +645,9 @@ You can install it over 1.8.6. Your artwork and settings are kept.
 - オニオンスキンの表示中に、塗りつぶしや「表示中のレイヤー」が前後のコマの線まで含めてしまう問題を修正しました。
 - 絵コンテへの取り込み、スナップショット、作品のサムネイルに、オニオンスキンの色付きの絵が写り込まなくなりました。
 - 1回の操作で約50コマ以上を変更したとき、取り消しが途中で止まる問題を修正しました。
+- **絵コンテを PDF で保存**：A4 縦、1ページ5カット。カット番号、画面、内容、セリフ、時間を自動で並べ、ページ下部にそのページと累計の時間が入ります。
+- **絵コンテのカードに絵を自動表示**：ショットに何か描くと、カードに表示されます。自分で取り込んだ絵やラフが優先です。
+- カードからショットへ移動すると、すぐ描けるセルが選ばれるようになりました。
 
 ### ダウンロード
 
