@@ -1521,6 +1521,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const appliedVectorOpsRef = useRef<Set<string>>(new Set());
   const appliedFootprintOpsRef = useRef<Set<string>>(new Set());
   const speculativeConcurrencyOpsRef = useRef<Set<string>>(new Set());
+  /** Applied from a painter directly, not seen from the server yet: client op id → layer */
+  const unconfirmedDirectOpsRef = useRef<Map<string, string>>(new Map());
   const rememberOpId = (set: Set<string>, id: string) => {
     set.add(id);
     if (set.size > 500) {
@@ -1536,6 +1538,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     appliedVectorOpsRef.current.clear();
     appliedFootprintOpsRef.current.clear();
     speculativeConcurrencyOpsRef.current.clear();
+    unconfirmedDirectOpsRef.current.clear();
   }, [canvas?.id]);
   useEffect(() => {
     return subscribeOwnOpSeq((clientOpId, seq) => {
@@ -6980,9 +6983,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         speculativeConcurrencyOpsRef.current.has(clientOpId)
       );
       if (clientOpId) {
-        if (appliedClientOpsRef.current.has(clientOpId) && !isAuthoritativeResync) return;
-        rememberOpId(appliedClientOpsRef.current, clientOpId);
+        // A merged patch holds several edits: it is old news only when every one of them was applied
+        const ids: string[] = Array.isArray(payload.coalescedClientOpIds) ? payload.coalescedClientOpIds : [clientOpId];
+        if (ids.every((id) => appliedClientOpsRef.current.has(id)) && !isAuthoritativeResync) return;
+        for (const id of ids) rememberOpId(appliedClientOpsRef.current, id);
         if (isAuthoritativeResync) speculativeConcurrencyOpsRef.current.delete(clientOpId);
+        // Edits that came straight from a painter and are still on their way through the server: one the
+        // server ordered before them lands on top of them now, so they go on once more when they arrive
+        const early = unconfirmedDirectOpsRef.current;
+        for (const id of ids) early.delete(id);
+        if (incomingSeq === 0) early.set(clientOpId, latestBroadcastOp.layerId);
+        else for (const [id, layerId] of early) if (layerId === latestBroadcastOp.layerId) rememberOpId(speculativeConcurrencyOpsRef.current, id);
+        if (early.size > 200) early.delete(early.keys().next().value!);
       }
 
       // Build 3-way concurrency context from local commits on this layer not yet reflected in sender's baseSeq

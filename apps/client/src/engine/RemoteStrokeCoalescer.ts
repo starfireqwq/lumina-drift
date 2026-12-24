@@ -147,6 +147,7 @@ export class RemoteStrokeCoalescer {
             tiles: mergedTiles,
             ...(minBaseSeq !== undefined ? { baseSeq: minBaseSeq } : {}),
             coalescedOpCount: layerOps.length,
+            coalescedClientOpIds: layerOps.flatMap((o) => (o.payload as { clientOpId?: string }).clientOpId ?? []),
           },
         };
         out.push(mergedOp);
