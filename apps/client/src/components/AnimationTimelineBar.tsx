@@ -60,7 +60,7 @@ import { captureScene3DKeyframe, removeScene3DKeyframe, upsertScene3DKeyframe } 
 import type { Scene3DKeyframe } from '../engine/reference3d/scene3d';
 import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSyncMap } from '../utils/lipSync';
 import { TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, timelineRulerStep } from '../utils/timelineZoom';
-import { moveRangeEdge, rangeBetween } from '../utils/timelineView';
+import { fingerCelHandle, fingerOnEdge, moveRangeEdge, rangeBetween } from '../utils/timelineView';
 import { useTimelineView } from './workspace/useTimelineView';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
@@ -780,10 +780,11 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const startDrag = (e: React.PointerEvent, track: AnimationTrack, index: number) => {
     if (busyLocked) return;
     const entry = track.entries[index];
-    const handle = (e.target as HTMLElement).closest('[data-drag-handle], [data-hold-handle]');
-    // Touch drags only from the handles, so swiping elsewhere still scrolls the timeline
-    if (!can.editableEntryIds.has(entry.id) || e.button > 0 || (e.pointerType === 'touch' && !handle)) return;
-    const mode = handle?.hasAttribute('data-hold-handle') ? 'hold' : 'move';
+    // Touch drags only from the number and the end, so swiping elsewhere still scrolls the timeline
+    const mode = e.pointerType === 'touch'
+      ? fingerCelHandle(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect())
+      : (e.target as HTMLElement).closest('[data-hold-handle]') ? 'hold' : 'move';
+    if (!mode || !can.editableEntryIds.has(entry.id) || e.button > 0) return;
     // Dragging one of the selected cels takes all of them along, in track order
     const group = mode === 'move' && selection?.folderId === track.folderId && selection.ids.has(entry.id) && selection.ids.size > 1
       ? track.entries.filter((x) => selection.ids.has(x.id)).map((x) => x.id)
@@ -855,6 +856,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     if (busyLocked || e.button > 0) return;
     const targetEntryId = edge === 'start' ? clip.firstEntryId : clip.entryIds[clip.entryIds.length - 1];
     if (!targetEntryId || !can.editableEntryIds.has(targetEntryId)) return;
+    const bar = e.currentTarget.parentElement;
+    if (e.pointerType === 'touch' && bar && !fingerOnEdge(e.clientX, bar.getBoundingClientRect(), edge)) return;
     // The clip's own bar is underneath: only the edge is dragged
     if (e.pointerType === 'touch') trimPressRef.current = e.pointerId;
     const grid = gridRef.current;

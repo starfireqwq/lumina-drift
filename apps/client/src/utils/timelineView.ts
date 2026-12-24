@@ -94,3 +94,20 @@ export function saveTimelineHeight(phone: boolean, px: number | null) {
 export const TIMELINE_ZOOM_EVENT = 'atelier:timeline-zoom';
 export type TimelineZoomRequest = 'in' | 'out' | 'fit';
 export const requestTimelineZoom = (kind: TimelineZoomRequest) => window.dispatchEvent(new CustomEvent<TimelineZoomRequest>(TIMELINE_ZOOM_EVENT, { detail: kind }));
+
+/** How far from an edge a finger still takes hold of it; never more than a third, or short cels would be all edge */
+const FINGER_EDGE = 16;
+const FINGER_NUMBER_ROW = 18;
+type Box = { left: number; right: number; top: number };
+
+/** Whether a finger is on an edge. Browsers hand a touch to a small target nearby, so the element it names is not proof */
+export function fingerOnEdge(x: number, box: Box, edge: 'start' | 'end'): boolean {
+  const reach = Math.min(FINGER_EDGE, (box.right - box.left) / 3);
+  return edge === 'start' ? x <= box.left + reach : x >= box.right - reach;
+}
+
+/** What a finger on a cel takes hold of: its end (length), its number (moves it) or nothing (the tracks scroll) */
+export function fingerCelHandle(x: number, y: number, box: Box): 'hold' | 'move' | null {
+  if (fingerOnEdge(x, box, 'end')) return 'hold';
+  return y <= box.top + FINGER_NUMBER_ROW ? 'move' : null;
+}

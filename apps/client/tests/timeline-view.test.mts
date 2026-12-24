@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  clampTimelineHeight, edgeScrollSpeed, fitCellWidth, flingVelocity, frameAtOffset, moveRangeEdge, panAxis, rangeBetween, scrollForAnchor,
+  clampTimelineHeight, edgeScrollSpeed, fingerCelHandle, fingerOnEdge, fitCellWidth, flingVelocity, frameAtOffset, moveRangeEdge, panAxis, rangeBetween, scrollForAnchor,
   timelineWheelAction, wheelFrameSteps, wheelPixels,
 } from '../src/utils/timelineView.ts';
 
@@ -78,4 +78,18 @@ test('the timeline height leaves room for one track and for the canvas', () => {
   assert.equal(clampTimelineHeight(20, 900), 120);
   assert.equal(clampTimelineHeight(5000, 900), 630);
   assert.equal(clampTimelineHeight(200, 150), 120);
+});
+
+test('a finger takes what is under it, not the small handle beside it', () => {
+  const cel = { left: 100, right: 136, top: 50 };
+  assert.equal(fingerCelHandle(118, 57, cel), 'move');
+  assert.equal(fingerCelHandle(118, 80, cel), null);
+  assert.equal(fingerCelHandle(130, 80, cel), 'hold');
+  assert.equal(fingerCelHandle(130, 57, cel), 'hold');
+  const long = { left: 0, right: 400, top: 50 };
+  assert.equal(fingerCelHandle(380, 80, long), null);
+  assert.equal(fingerCelHandle(386, 80, long), 'hold');
+  assert.equal(fingerOnEdge(10, long, 'start'), true);
+  assert.equal(fingerOnEdge(30, long, 'start'), false);
+  assert.equal(fingerOnEdge(390, long, 'end'), true);
 });
