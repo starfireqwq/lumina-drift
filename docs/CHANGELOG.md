@@ -4,7 +4,7 @@
 
 ## [1.8.7] - 2026-12-24
 
-四語系完整介紹見 [RELEASE-NOTES-v1.8.7.md](RELEASE-NOTES-v1.8.7.md)。
+四語系完整介紹見 [精簡版](RELEASE-NOTES-v1.8.7.md)與[詳細版](RELEASE-NOTES-v1.8.7.full.md)。
 
 ### 介面與操作
 
