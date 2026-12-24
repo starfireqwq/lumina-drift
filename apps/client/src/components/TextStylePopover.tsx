@@ -31,6 +31,14 @@ export function TextNumberField({ label, value, min, max, step = 1, compact, tes
           const next = e.currentTarget.valueAsNumber;
           if (Number.isFinite(next)) onChange(Math.min(max, Math.max(min, next)));
         }}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter') return;
+          // Back to the number in use: what was typed may have been out of range
+          setDraft(null);
+          const field = e.currentTarget;
+          requestAnimationFrame(() => field.select());
+        }}
         onBlur={() => setDraft(null)}
         className={`atelier-field h-7 shrink-0 px-1 text-[11px] ${compact ? 'w-12' : 'w-16'}`} />
     </label>

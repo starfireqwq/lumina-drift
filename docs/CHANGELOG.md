@@ -52,6 +52,7 @@
 - 修正電腦忙碌時換格後馬上下筆，線被記到別格，房間裡的人看不到、也無法復原。
 - 修正多人房間裡連續的填色或變形合併送達時，偶爾漏掉其中一筆。
 - 修正手機時間軸按住格子編號要移動時，常變成改停留長度。
+- 修正點過面板的按鈕後再用文字工具時，打英文字母會變成快捷鍵；字級欄點進去會直接全選，方便改數字。
 - 修正直連房間房主的畫布重新載入後看不到別人的新筆畫。
 - 修正載入時純色圖塊偶爾被印上其他圖塊的內容。
 - `.clip` 匯入：膠片照原檔的順序、內容與長度；收合的膠片不再被拆成一格一張，沒排進時間軸的膠片保留在隱藏資料夾；外部影片會照原檔記錄的路徑或同資料夾尋找，確認後轉成動畫格並放回原位。
@@ -189,7 +190,7 @@
 
 ### 筆刷匯入與筆刷面板
 
-- 修正 Android 老平板匯入大型 Procreate 筆刷集（`.brushset`）或 `.asbrushpack` 時閃退：改為分段讀檔，只解壓用得到的檔案，相同的筆尖與材質只處理一次；WebView 不支援 `deflate-raw` 解壓時改用內建解壓。實測 167 支筆刷的筆刷集，匯入時記憶體峰值 `.asbrushpack` 由 1237 MB 降到 366 MB、`.brushset` 由 947 MB 降到 637 MB。
+- 修正 Android 老平板匯入大型筆刷集（`.brushset`）或 `.asbrushpack` 時閃退：改為分段讀檔，只解壓用得到的檔案，相同的筆尖與材質只處理一次；WebView 不支援 `deflate-raw` 解壓時改用內建解壓。實測 167 支筆刷的筆刷集，匯入時記憶體峰值 `.asbrushpack` 由 1237 MB 降到 366 MB、`.brushset` 由 947 MB 降到 637 MB。
 - 筆刷庫（IndexedDB）與匯出的 `.asbrushpack` 相同圖片只存一份（新增 `assets` 表與 `lumina-asset:` 引用），同一套筆刷由 217 MB 降到 38 MB；舊格式的檔案與筆刷庫照樣讀取，舊筆刷庫會在載入時自動轉換。1.7.2 以前的版本讀取新格式 `.asbrushpack` 會缺少筆尖與材質圖片。
 - 筆刷面板底部只留「新增、匯入、匯出」，原本的 `.asbrushpack` 打包按鈕併進匯出選單。
 - 匯入單支筆刷時放進目前所在的筆刷組，不再依檔名另開新組；在「全部」分頁時放進選中筆刷的組，沒有選中則放進「自訂筆刷」。
@@ -462,7 +463,7 @@
 - 桌面版新版本通知：執行期間每 6 小時重新檢查 GitHub Releases，App 在背景時跳出系統通知（同版本只通知一次），並依 Windows 安裝版／免安裝版、macOS 架構與 Linux AppImage／`.deb` 挑選正確的下載檔。
 - `CanvasWorkspace.tsx` 從 11,887 行減至 9,912 行（16.6%），`LayerManager.ts` 拆出瓦片、混合、色彩、狀態查詢與快照模組。單筆畫 60 次 `pointermove` 的檢查中，工作區及受測面板重繪皆為 0 次，資訊面板的游標座標獨立更新。隔離式 Electron 互通煙霧測試涵蓋格式互通、指令列、批次自動動作與重繪檢查，記錄為 0 個 console 錯誤與 0 個頁面錯誤。
 - 筆刷大小／不透明度滑桿可停靠於畫布上下（橫條）或左右任一欄位之間；拖出 App 外的獨立面板視窗標題列跟隨主題。
-- 消除鋸齒弱／中／強的邊緣漸層改以畫面像素計算並補償印章重疊，邊緣接近 CSP；畫線時移除逐格 GPU 錯誤檢查、導覽器讀回改為每 250 ms 一次。
+- 消除鋸齒弱／中／強的邊緣漸層改以畫面像素計算並補償印章重疊；畫線時移除逐格 GPU 錯誤檢查、導覽器讀回改為每 250 ms 一次。
 - `zh-TW`、`zh-CN`、`en-US`、`ja-JP` 四語系共用的 **3,963** 項翻譯鍵 100% 同步。
 
 完整四語系更新重點見 [v1.6.2 四語系發布說明](./RELEASE-NOTES-v1.6.2.md)。
@@ -626,7 +627,7 @@
 - 修正單機匯入 `.lumina`、`.psd` 或 `.kra` 時誤刪第一張匯入根圖層的問題。`offlineStore.createCanvas` 曾回傳內部圖層陣列的參考，使匯入圖層混入待清理的預設圖層清單。修正 `offlineStore.ts` 與 `LuminaProjectEngine.ts`，並新增 `offline-restore.test.mts`（`92acac2`）。
 - 修正單機非連續圖層編組（`groupLayers`）與批次移入群組（`moveLayersToGroup`）時，因逐層搬移與 `tidyLayerModels` 交錯觸發而顛倒相對上下順序的問題。修正 `layer-tree.ts`、`CanvasWorkspace.tsx` 與 `LayerPanel.tsx`，並補齊 `layer-groups.test.mts`（`abfb6d9`）。
 - 修正伺服端 Phase 6 測試 `test-phase6-voice-stickers-brushes.ts`，以帶有 JWT 的已認證帳號測試貼圖新增、更新與刪除同步，並驗證匿名訪客寫入貼圖時會因房間存取控制（Room ACL）收到 `PERMISSION_DENIED`（`5112367`）。
-- 修正 Krita `.kra` 匯入時的剪裁遮色片轉換。`kraDecoder.ts` 與 `ExternalProjectImporter.ts` 將 `inheritsalpha="1"` 轉為 `clipToBelow`，並相容 `inheritalpha` 與 `inheritAlpha`，同時補齊 `external-project-import.test.mts`（`a4f8276`）。
+- 修正 `.kra` 匯入時的剪裁遮色片轉換。`kraDecoder.ts` 與 `ExternalProjectImporter.ts` 將 `inheritsalpha="1"` 轉為 `clipToBelow`，並相容 `inheritalpha` 與 `inheritAlpha`，同時補齊 `external-project-import.test.mts`（`a4f8276`）。
 
 完整修復細節、驗證紀錄與發佈清單見 [v1.3.0 → v1.3.2 完整更新總結](./CHANGELOG-v1.3.0-to-v1.3.2.md)。
 
@@ -634,7 +635,7 @@
 
 ### 新增
 
-- 支援匯入 Adobe Photoshop（`.psd`）與 Krita（`.kra`）檔案，保留圖層與巢狀群組、混合模式、不透明度、顯示狀態、剪裁遮色片、透明鎖定，以及圖層／群組蒙版。單機與多人聯機協作皆可將檔案拖曳至視窗開啟，或透過檔案選單與 `Ctrl+O` 匯入（`c33c8cb`）。
+- 支援匯入 `.psd` 與 `.kra` 檔案，保留圖層與巢狀群組、混合模式、不透明度、顯示狀態、剪裁遮色片、透明鎖定，以及圖層／群組蒙版。單機與多人聯機協作皆可將檔案拖曳至視窗開啟，或透過檔案選單與 `Ctrl+O` 匯入（`c33c8cb`）。
 - 在圖層面板按住 `Shift + 左鍵拖曳` 可連續選取圖層。拖曳到清單邊緣時會自動捲動，按住 `Ctrl+Shift` 可保留原選取並加選（`f7e84d1`）。
 
 ### 修正

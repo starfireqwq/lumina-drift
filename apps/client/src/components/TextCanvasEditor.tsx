@@ -69,7 +69,17 @@ export const TextCanvasEditor: React.FC<TextCanvasEditorProps> = ({ meta, isNew,
     readSelection();
     const read = () => { if (document.activeElement === area) readSelection(); };
     document.addEventListener('selectionchange', read);
-    return () => document.removeEventListener('selectionchange', read);
+    // The press on the canvas that opened this still sends its mousedown, which would take the focus
+    // away again (typing then ran the shortcuts). The next press is an ordinary one.
+    const keepFocus = (event: MouseEvent) => event.preventDefault();
+    const nextPress = () => window.removeEventListener('mousedown', keepFocus, true);
+    window.addEventListener('mousedown', keepFocus, { capture: true, once: true });
+    window.addEventListener('pointerdown', nextPress, { capture: true, once: true });
+    return () => {
+      document.removeEventListener('selectionchange', read);
+      window.removeEventListener('pointerdown', nextPress, true);
+      nextPress();
+    };
   }, [viewport]);
   useLayoutEffect(() => { currentMeta.current = meta; }, [meta]);
   useLayoutEffect(() => {

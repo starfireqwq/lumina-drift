@@ -298,10 +298,14 @@ interface LayerStylesSectionProps {
   onApplyStyle: (effects: LayerEffectsMeta) => void;
 }
 
+/** Which effects are unfolded: stays when the panel shows another tab for a while */
+let lastOpen: ReadonlySet<LayerStyleKey> = new Set(['border']);
+
 /** 圖層樣式: every effect of the layer, its presets, and copying a style to other layers */
 export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCount, onChange, onCommit, onLight, onReset, onLookAtFoil, onApplyStyle }: LayerStylesSectionProps) {
   const labels = t.layers.effects, prop = t.layers.properties, tool = t.toolOptions;
-  const [open, setOpen] = useState<ReadonlySet<LayerStyleKey>>(() => new Set(['border']));
+  const [open, setOpen] = useState(() => lastOpen);
+  useEffect(() => { lastOpen = open; }, [open]);
   const [showPresets, setShowPresets] = useState(false);
   const [name, setName] = useState('');
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
