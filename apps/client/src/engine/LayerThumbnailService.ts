@@ -1,6 +1,8 @@
 import { CanvasSource, Container, RenderTexture, Renderer, Sprite, Texture } from 'pixi.js';
 import { DEFAULT_TILE_SIZE, type StoredTileCompression } from '@atelier/shared';
 import { computeProportionalThumbSize } from './layerThumb';
+import { hasCommitWorkers, sampleTiles } from './commitWorkers';
+import { composeTileSample, paintTileSample, tileSampleBounds, type TileSample, type TileSampleView } from './tileSample';
 
 const TS = DEFAULT_TILE_SIZE;
 const LOCAL_THUMB_INTERVAL_MS = 20;
@@ -56,7 +58,13 @@ export interface LayerThumbnailHost {
   getPendingReadCount(): number;
   isHydrating?(): boolean;
   hasHydrateBudget?(): boolean;
+  /** The canvas is still filling in low-resolution layers: it goes first */
+  isLoadingPreviews?(): boolean;
+  /** The layer's stored tiles already shrunk to a canvas-shaped picture, when all of them are in it */
+  getColdPicture?(item: ThumbnailLayerItem): HTMLCanvasElement | null;
   emitThumbnail(layerId: string, url: string): void;
+  /** Brings tiles kept on disk back into memory before they are read */
+  restoreColdTiles?(tiles: ThumbnailCpuTile[]): Promise<unknown>;
 }
 
 /**
@@ -71,6 +79,8 @@ export class LayerThumbnailService {
   private readonly thumbBlobUrls = new Set<string>();
   private thumbsPaused = false;
   private thumbRT: RenderTexture | null = null;
+  /** One layer's stored tiles are read at a time: thumbnails never fill the workers strokes need */
+  private samplingCold = false;
 
   constructor(private readonly host: LayerThumbnailHost) {}
 
@@ -169,8 +179,13 @@ export class LayerThumbnailService {
     // already on the GPU so thumbnails don't CPU-decompress hundreds of cold tiles on the main thread.
     let picked: [string, ThumbSize & { local: boolean }] | undefined;
     let deferredCold = false;
+    const hasCold = (id: string) => {
+      const it = layersMap.get(id);
+      return Boolean(it && !it.rt && (it.cpu?.size || it.coldTiles.size));
+    };
+    const coldWaits = this.samplingCold || Boolean(this.host.isLoadingPreviews?.());
     for (const entry of this.thumbQueue) {
-      if (deferCold && isColdOnly(entry[0])) {
+      if (coldWaits ? hasCold(entry[0]) : deferCold && isColdOnly(entry[0])) {
         deferredCold = true;
         continue;
       }
@@ -221,7 +236,7 @@ export class LayerThumbnailService {
       item.thumbPending === thumb &&
       (item.thumb?.version ?? -1) <= thumb.version;
     try {
-      const canvas = await this.renderThumbAsync(item, thumb.width, thumb.height);
+      const canvas = await this.renderThumbAsync(item, thumb.width, thumb.height, current);
       if (!canvas || !current()) return;
       if (typeof canvas.toBlob === 'function') {
         const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.8));
@@ -256,6 +271,7 @@ export class LayerThumbnailService {
     temporary: Texture[],
     thumbWidth: number,
     thumbHeight: number,
+    coldCanvas?: HTMLCanvasElement | null,
   ) {
     const { scale, x, y } = this.getThumbPlacement(thumbWidth, thumbHeight);
     const scaled = new Container();
@@ -268,7 +284,7 @@ export class LayerThumbnailService {
     }
     const cold = item.cpu?.size ? item.cpu : item.coldTiles;
     if (cold.size) {
-      const canvas = this.rasterizeCpuTilesToCanvas(cold, thumbWidth, thumbHeight, true);
+      const canvas = coldCanvas ?? this.rasterizeCpuTilesToCanvas(cold, thumbWidth, thumbHeight, true);
       if (canvas) {
         const texture = new Texture({ source: new CanvasSource({ resource: canvas }) });
         temporary.push(texture);
@@ -283,11 +299,11 @@ export class LayerThumbnailService {
     holder.addChild(scaled);
   }
 
-  public drawThumb(item: ThumbnailLayerItem, target: RenderTexture, thumbWidth: number, thumbHeight: number) {
+  public drawThumb(item: ThumbnailLayerItem, target: RenderTexture, thumbWidth: number, thumbHeight: number, coldCanvas?: HTMLCanvasElement | null) {
     const holder = new Container();
     const temporary: Texture[] = [];
     try {
-      this.populateThumbContainer(item, holder, temporary, thumbWidth, thumbHeight);
+      this.populateThumbContainer(item, holder, temporary, thumbWidth, thumbHeight, coldCanvas);
       this.host.getRenderer().render({ container: holder, target, clear: true, clearColor: [0, 0, 0, 0] });
     } finally {
       holder.destroy({ children: true });
@@ -321,17 +337,14 @@ export class LayerThumbnailService {
     return c;
   }
 
-  public tilePreviewBounds(col: number, row: number, w: number, h: number, width: number, height: number) {
+  /** The layout of a small canvas picture (see TileSampleView) */
+  public sampleView(width: number, height: number, placement: TileSampleView['placement'] = null): TileSampleView {
     const { width: canvasWidth, height: canvasHeight } = this.host.getCanvasSize();
-    const sx = width / canvasWidth;
-    const sy = height / canvasHeight;
-    // Assign each proxy pixel to one tile so clearing a warmed tile can't erase its neighbor.
-    return {
-      left: Math.ceil(col * TS * sx - 0.5),
-      top: Math.ceil(row * TS * sy - 0.5),
-      right: Math.ceil((col * TS + w) * sx - 0.5),
-      bottom: Math.ceil((row * TS + h) * sy - 0.5),
-    };
+    return { canvasWidth, canvasHeight, width, height, placement };
+  }
+
+  public tilePreviewBounds(col: number, row: number, w: number, h: number, width: number, height: number) {
+    return tileSampleBounds(this.sampleView(width, height), col, row, w, h);
   }
 
   public clearTilePreview(preview: ThumbnailTilePreview, col: number, row: number, w: number, h: number): void {
@@ -354,52 +367,85 @@ export class LayerThumbnailService {
     raw: Uint8Array,
     placement: { x: number; y: number; scale: number } | null = null,
   ): void {
-    const { width: canvasWidth, height: canvasHeight } = this.host.getCanvasSize();
     const { width, height, data } = image;
-    const sx = placement?.scale ?? width / canvasWidth;
-    const sy = placement?.scale ?? height / canvasHeight;
-    const x = placement?.x ?? 0;
-    const y = placement?.y ?? 0;
-    const tx = col * TS;
-    const ty = row * TS;
-    const { left, top, right, bottom } = placement
-      ? {
-          left: Math.max(0, Math.floor(x + tx * sx)),
-          top: Math.max(0, Math.floor(y + ty * sy)),
-          right: Math.min(width, Math.ceil(x + (tx + tile.w) * sx)),
-          bottom: Math.min(height, Math.ceil(y + (ty + tile.h) * sy)),
-        }
-      : this.tilePreviewBounds(col, row, tile.w, tile.h, width, height);
-    const offsetX = placement ? Math.max(1, Math.floor(1 / sx)) * 0.25 : 0.5 / sx;
-    const offsetY = placement ? Math.max(1, Math.floor(1 / sy)) * 0.25 : 0.5 / sy;
-    for (let py = top; py < bottom; py++) {
-      const ly = Math.min(tile.h - 1, Math.max(0, Math.floor((py - y) / sy - ty + offsetY)));
-      for (let px = left; px < right; px++) {
-        const lx = Math.min(tile.w - 1, Math.max(0, Math.floor((px - x) / sx - tx + offsetX)));
-        const si = (ly * tile.w + lx) * 4;
-        const a = raw[si + 3];
-        if (!a) continue;
-        const di = (py * width + px) * 4;
-        const k = 255 / a;
-        data[di] = Math.min(255, Math.round(raw[si] * k));
-        data[di + 1] = Math.min(255, Math.round(raw[si + 1] * k));
-        data[di + 2] = Math.min(255, Math.round(raw[si + 2] * k));
-        data[di + 3] = a;
-      }
-    }
+    paintTileSample(this.sampleView(width, height, placement), { col, row, w: tile.w, h: tile.h }, raw, data, width);
   }
 
-  private renderThumbAsync(item: ThumbnailLayerItem, thumbWidth: number, thumbHeight: number): Promise<HTMLCanvasElement | null> {
+  private shrinkColdPicture(item: ThumbnailLayerItem, thumbWidth: number, thumbHeight: number): HTMLCanvasElement | null {
+    const picture = this.host.getColdPicture?.(item);
+    if (!picture) return null;
+    const { scale, x, y } = this.getThumbPlacement(thumbWidth, thumbHeight);
+    const { width, height } = this.host.getCanvasSize();
+    if (picture.width < width * scale) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = thumbWidth;
+    canvas.height = thumbHeight;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(picture, x, y, width * scale, height * scale);
+    return canvas;
+  }
+
+  /**
+   * The layer's stored tiles as a thumbnail-sized picture, decoded off the main thread. Tiles that
+   * moved to or from the GPU meanwhile are caught up with, so each one is drawn exactly once.
+   */
+  private async sampleColdTiles(item: ThumbnailLayerItem, thumbWidth: number, thumbHeight: number, current: () => boolean): Promise<HTMLCanvasElement | null> {
+    const view = this.sampleView(thumbWidth, thumbHeight, this.getThumbPlacement(thumbWidth, thumbHeight));
+    const done = new Map<ThumbnailCpuTile, TileSample | null>();
+    const coldNow = () => (item.cpu?.size ? item.cpu : item.coldTiles);
+    this.samplingCold = true;
+    try {
+      for (let pass = 0; pass < 4; pass++) {
+        const missing = [...coldNow()].filter(([, tile]) => !done.has(tile));
+        if (!missing.length) break;
+        await this.host.restoreColdTiles?.(missing.map(([, tile]) => tile));
+        if (!current()) return null;
+        const samples = await sampleTiles(missing.map(([key, { data, compression, w, h }]) => {
+          const [col, row] = key.split('_').map(Number);
+          return { data, compression, w, h, col, row };
+        }), view);
+        if (!current()) return null;
+        missing.forEach(([, tile], i) => done.set(tile, samples[i]));
+      }
+    } finally {
+      this.samplingCold = false;
+      if (this.thumbQueue.size) this.scheduleThumbDrain(this.hasLocalThumbsQueued());
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = thumbWidth;
+    canvas.height = thumbHeight;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    const image = ctx.createImageData(thumbWidth, thumbHeight);
+    for (const tile of coldNow().values()) {
+      const sample = done.get(tile);
+      if (sample) composeTileSample(image, sample);
+    }
+    ctx.putImageData(image, 0, 0);
+    return canvas;
+  }
+
+  private async renderThumbAsync(item: ThumbnailLayerItem, thumbWidth: number, thumbHeight: number, current: () => boolean): Promise<HTMLCanvasElement | null> {
     const cold = item.cpu?.size ? item.cpu : item.coldTiles;
-    if (!item.rt && !item.gpu?.size && cold.size) {
-      return Promise.resolve(this.rasterizeCpuTilesToCanvas(cold, thumbWidth, thumbHeight, true));
+    let coldCanvas: HTMLCanvasElement | null = null;
+    if (!item.rt && cold.size) {
+      if (hasCommitWorkers() && typeof document !== 'undefined') {
+        coldCanvas = this.shrinkColdPicture(item, thumbWidth, thumbHeight)
+          ?? await this.sampleColdTiles(item, thumbWidth, thumbHeight, current);
+        if (!coldCanvas || !current()) return null;
+        if (!item.rt && !item.gpu?.size) return coldCanvas;
+      } else if (!item.gpu?.size) {
+        return this.rasterizeCpuTilesToCanvas(cold, thumbWidth, thumbHeight, true);
+      }
     }
     const reader = this.host.getReader();
-    if (!reader) return Promise.resolve(this.renderThumbCanvas(item, thumbWidth, thumbHeight));
+    if (!reader) return this.renderThumbCanvas(item, thumbWidth, thumbHeight, coldCanvas);
     let rt: RenderTexture | null = null;
     try {
       rt = RenderTexture.create({ width: thumbWidth, height: thumbHeight, resolution: 1 });
-      this.drawThumb(item, rt, thumbWidth, thumbHeight);
+      this.drawThumb(item, rt, thumbWidth, thumbHeight, coldCanvas);
       const read = reader(rt, [{ x: 0, y: 0, w: thumbWidth, h: thumbHeight }]);
       const own = rt;
       return read
@@ -431,18 +477,18 @@ export class LayerThumbnailService {
     } catch (err) {
       console.warn('[LayerThumbnailService] Thumbnail generation error:', err);
       rt?.destroy(true);
-      return Promise.resolve(null);
+      return null;
     }
   }
 
   /** Fast WebGL downsample of the layer (whichever form it is in) straight to the thumbnail size */
-  private renderThumbCanvas(item: ThumbnailLayerItem, thumbWidth: number, thumbHeight: number): HTMLCanvasElement | null {
+  private renderThumbCanvas(item: ThumbnailLayerItem, thumbWidth: number, thumbHeight: number, coldCanvas?: HTMLCanvasElement | null): HTMLCanvasElement | null {
     try {
       if (!this.thumbRT || this.thumbRT.width !== thumbWidth || this.thumbRT.height !== thumbHeight) {
         this.thumbRT?.destroy(true);
         this.thumbRT = RenderTexture.create({ width: thumbWidth, height: thumbHeight, resolution: 1 });
       }
-      this.drawThumb(item, this.thumbRT, thumbWidth, thumbHeight);
+      this.drawThumb(item, this.thumbRT, thumbWidth, thumbHeight, coldCanvas);
 
       const extracted = this.host.getRenderer().extract.canvas({
         target: this.thumbRT,

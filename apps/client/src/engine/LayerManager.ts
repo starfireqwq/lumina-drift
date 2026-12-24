@@ -57,7 +57,8 @@ import { normalizeTileBytes } from './TileEngine';
 import { applyMagFilter, ATLAS_MIP_LEVELS, GUTTER, PITCH, TileAtlas, type MagFilter, type Slot } from './TileAtlas';
 import { computeProportionalThumbSize } from './layerThumb';
 import { fullMipLevels, MipmapView } from './MipmapView';
-import { compressTiles, decodeSnapshotTiles, decodeTiles } from './commitWorkers';
+import { compressTiles, decodeSnapshotTiles, decodeTiles, hasCommitWorkers, sampleTiles } from './commitWorkers';
+import { composeTileSample, sampleTile, type TileSample, type TileSampleView } from './tileSample';
 import { PaperTextureOverlay } from './paperTexture';
 import type { CanvasPaperTexture } from '@atelier/shared';
 import { canAllocateFullCanvasTexture, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
@@ -205,6 +206,13 @@ const SOFT_GPU_TILE_LIMIT = { constrained: 768, moderate: 4096, desktop: 8192 };
 /** Large cold layer tile count threshold above which thaw only uploads tiles intersecting the viewport */
 const VIEW_THAW_TILE_THRESHOLD = 192;
 
+/** Layers whose low-resolution preview is decoded at the same time */
+const SPARSE_LOADS_AT_ONCE = 3;
+/** Tiles shrunk together before they leave the GPU */
+const EVICTION_SAMPLE_BATCH = 192;
+/** Tiles shrunk between two checks that the navigator picture is still wanted */
+const NAVIGATOR_SAMPLE_BATCH = 96;
+
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
 interface GpuTile { item: LayerItem; col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
 const HIDDEN_MASK_PARK_AFTER_MS = 2000;
@@ -338,7 +346,7 @@ type Job =
 
 type HydrateTile = TileCoord & { item: LayerItem; key: string; cpu: CpuTile };
 type TilePreview = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
-type SparsePreview = TilePreview & { sprite: Sprite; version: number; count: number; dirty: boolean };
+type SparsePreview = TilePreview & { sprite: Sprite; version: number; tiles: Map<string, CpuTile>; dirty: boolean };
 type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string> };
 
 export class LayerManager {
@@ -519,7 +527,12 @@ export class LayerManager {
       getPendingReadCount: () => this.pendingReadCount,
       isHydrating: () => this.isHydrating(),
       hasHydrateBudget: () => this.hasHydrateBudget(),
+      isLoadingPreviews: () => this.isLoadingSparsePreviews(),
+      getColdPicture: (item) => this.completeSparsePreview(item as LayerItem)?.canvas ?? null,
       emitThumbnail: (layerId, url) => this.onThumbnail?.(layerId, url),
+      restoreColdTiles: async (tiles) => {
+        if (tiles.some(isSwappedColdTile)) await this.sandwichCache.getColdTileSwap().restoreTiles(tiles);
+      },
     });
 
     // Register custom WebGL blend mode for Alpha-Lock (source-atop)
@@ -1455,7 +1468,7 @@ export class LayerManager {
     const drawing = this.isActivelyDrawing(0);
     const hydrating = Boolean(this.hydrateInFlight || this.hydrateRaf || this.hydrateTimer);
     if (this.magFilter !== 'nearest') this.flushTileGutters(drawing);
-    if (!hydrating || !this.hasHydrateBudget()) this.refreshSparsePreviews();
+    this.refreshSparsePreviews(hydrating && this.hasHydrateBudget());
     if (this.filterOverlayLayerId) this.setFilterUnderlayVisible(false);
     this.refreshSparseMaskSamples();
     this.refreshViewGroupSamples();
@@ -2350,7 +2363,7 @@ export class LayerManager {
     const entry = this.sparsePreviews.get(item);
     if (!entry) return;
     this.clearTilePreview(entry, col, row, cpu.w, cpu.h);
-    entry.count = Math.max(0, entry.count - 1);
+    entry.tiles.delete(key);
     entry.dirty = true;
   }
 
@@ -4159,10 +4172,15 @@ export class LayerManager {
     let remaining = excess;
     let evictedClean = 0;
     const dirtyBatch: Array<{ item: LayerItem; version: number; key: string; tile: GpuTile; slot: Slot }> = [];
+    const unsampled: HydrateTile[] = [];
     for (const c of candidates) {
       if (remaining <= 0) break;
       const clean = c.item.cleanCache.get(c.key);
-      if (clean) {
+      if (clean && c.item.shown && !this.tileSamples.has(clean) && c.item.model.layerType !== 'mask' && hasCommitWorkers()) {
+        if (unsampled.length >= EVICTION_SAMPLE_BATCH) continue;
+        unsampled.push({ item: c.item, key: c.key, cpu: clean, col: c.tile.col, row: c.tile.row });
+        remaining--;
+      } else if (clean) {
         c.item.cleanCache.delete(c.key);
         c.item.coldTiles.set(c.key, clean);
         this.freeTile(c.tile);
@@ -4174,6 +4192,7 @@ export class LayerManager {
         dirtyBatch.push({ item: c.item, version: c.item.version, key: c.key, tile: c.tile, slot: c.tile.slot });
       }
     }
+    this.sampleBeforeEviction(unsampled, unsampled.length);
     if (!dirtyBatch.length || !this.reader) return evictedClean;
 
     this.evictingOffscreen = true;
@@ -4207,12 +4226,14 @@ export class LayerManager {
             if ((p.item.shown || this.keepWarm(p.item)) && this.isTileInView(p.tile.col, p.tile.row)) return;
             if (raw && !isEmpty(raw)) {
               const compressed = compressTileBuffer(raw, 'lz4');
-              p.item.coldTiles.set(p.key, {
+              const cpu: CpuTile = {
                 data: compressed.data,
                 compression: compressed.compression === 'raw' ? 'raw' : 'lz4',
                 w: p.tile.w,
                 h: p.tile.h,
-              });
+              };
+              if (p.item.shown && p.item.model.layerType !== 'mask') this.rememberSample(p.tile.col, p.tile.row, cpu, raw);
+              p.item.coldTiles.set(p.key, cpu);
             }
             p.item.cleanCache.delete(p.key);
             this.freeTile(p.tile);
@@ -5118,10 +5139,23 @@ export class LayerManager {
     item.stackRevision++;
   }
 
-  /** A bounded fallback for visible tiles waiting for atlas space at low zoom. */
-  private refreshSparsePreviews() {
-    let buildsLeft = 2;
-    let pending = false;
+  /** Layers whose low-resolution tiles are being decoded */
+  private sparseLoading = new Set<LayerItem>();
+  /** Layers still waiting for their turn */
+  private sparseWaiting = 0;
+
+  /** Shrunk copies of stored tiles, so one that leaves the GPU is never blank for a moment */
+  private tileSamples = new WeakMap<CpuTile, TileSample | null>();
+  private sampleSize: { width: number; height: number } | null = null;
+  private samplingForEviction = false;
+
+  /**
+   * A bounded fallback for visible tiles waiting for atlas space at low zoom. Tiles shrunk before are
+   * placed at once; the rest is decoded off the main thread, and until it arrives the preview keeps
+   * what it has. `placeOnly`: while tiles still stream in there is no need to decode them twice.
+   */
+  private refreshSparsePreviews(placeOnly = false) {
+    const wanted: Array<{ item: LayerItem; tiles: HydrateTile[] }> = [];
     for (const item of this.layersMap.values()) {
       const cold = this.getColdPreviewTiles(item);
       if (!item.shown || item.adjust || item.model.layerType === 'mask' || !cold?.size) {
@@ -5129,30 +5163,162 @@ export class LayerManager {
         continue;
       }
       const entry = this.sparsePreviews.get(item);
-      if (!entry || entry.version !== item.version || cold.size > entry.count) {
-        if (buildsLeft > 0) {
-          buildsLeft--;
-          const size = computeSafeTextureScale(this.canvasWidth, this.canvasHeight, Math.min(this.maxTextureSize, 384));
-          const canvas = this.rasterizeCpuTilesToCanvas(cold, size.width, size.height);
-          const ctx = canvas?.getContext('2d');
-          if (!canvas || !ctx) continue;
-          this.dropSparsePreview(item);
-          const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: canvas }) }));
-          sprite.width = this.canvasWidth;
-          sprite.height = this.canvasHeight;
-          item.display.addChildAt(sprite, 0);
-          this.sparsePreviews.set(item, { sprite, canvas, ctx, version: item.version, count: cold.size, dirty: false });
-          item.stackRevision++;
-          continue;
-        }
-        pending = true;
+      if (!entry || entry.version !== item.version || cold.size > entry.tiles.size) {
+        const missing = this.placeKnownSamples(item, entry, cold);
+        if (missing.length && !this.sparseLoading.has(item)) wanted.push({ item, tiles: missing });
       }
-      if (entry?.dirty) {
-        entry.sprite.texture.source.update();
-        entry.dirty = false;
+      const placed = this.sparsePreviews.get(item);
+      if (placed?.dirty) {
+        placed.sprite.texture.source.update();
+        placed.dirty = false;
       }
     }
-    if (pending) this.onStageChange?.();
+    this.sparseWaiting = placeOnly ? 0 : Math.max(0, wanted.length - SPARSE_LOADS_AT_ONCE);
+    if (placeOnly || !wanted.length) return;
+    // Top layers first: they cover what is under them
+    wanted.sort((a, b) => b.item.display.zIndex - a.item.display.zIndex);
+    for (const { item, tiles } of wanted) {
+      if (this.sparseLoading.size >= SPARSE_LOADS_AT_ONCE) break;
+      this.loadSparsePreview(item, tiles);
+    }
+  }
+
+  /** Brings the layer's preview in line with its stored tiles; returns the ones not shrunk yet */
+  private placeKnownSamples(item: LayerItem, entry: SparsePreview | undefined, cold: Map<string, CpuTile>): HydrateTile[] {
+    if (entry) {
+      entry.version = item.version;
+      for (const [key, cpu] of entry.tiles) {
+        if (cold.get(key) === cpu) continue;
+        const [col, row] = key.split('_').map(Number);
+        this.clearTilePreview(entry, col, row, cpu.w, cpu.h);
+        entry.tiles.delete(key);
+        entry.dirty = true;
+      }
+    }
+    const missing: HydrateTile[] = [];
+    const known: HydrateTile[] = [];
+    for (const [key, cpu] of cold) {
+      if (entry?.tiles.has(key)) continue;
+      const [col, row] = key.split('_').map(Number);
+      (this.tileSamples.has(cpu) ? known : missing).push({ item, key, cpu, col, row });
+    }
+    if (known.length) this.placeSparseSamples(item, known);
+    return missing;
+  }
+
+  private isLoadingSparsePreviews(): boolean {
+    return this.sparseLoading.size > 0 || (this.sparseWaiting > 0 && !this.isHydrating());
+  }
+
+  /** The layer's low-resolution preview, when every stored tile is in it */
+  private completeSparsePreview(item: LayerItem): SparsePreview | null {
+    const entry = this.sparsePreviews.get(item);
+    return entry && entry.version === item.version && entry.tiles.size === this.getColdPreviewTiles(item).size ? entry : null;
+  }
+
+  /** As sharp as the memory set aside for these previews allows with this many layers */
+  private sparsePreviewSize() {
+    let shown = 1;
+    for (const item of this.layersMap.values()) if (item.shown && !item.adjust) shown++;
+    const pixels = (this.deviceProfile.isConstrained ? 32 : 160) * 1048576 / 4 / shown;
+    const longest = Math.max(this.canvasWidth, this.canvasHeight);
+    const side = Math.sqrt(pixels * longest / Math.min(this.canvasWidth, this.canvasHeight));
+    return computeSafeTextureScale(this.canvasWidth, this.canvasHeight, Math.min(this.maxTextureSize, Math.max(384, Math.min(1024, Math.floor(side)))));
+  }
+
+  /** The layout every preview shares, so a tile's shrunk copy fits whenever it is needed */
+  private sparseView(): TileSampleView {
+    if (!this.sampleSize) this.sampleSize = this.sparsePreviewSize();
+    return this.thumbnailService.sampleView(this.sampleSize.width, this.sampleSize.height);
+  }
+
+  /** Shrinks stored tiles and remembers the result; false if the canvas changed meanwhile */
+  private async sampleStoredTiles(tiles: HydrateTile[]): Promise<boolean> {
+    const view = this.sparseView();
+    const cpus = tiles.map(({ cpu }) => cpu);
+    if (cpus.some(isSwappedColdTile)) await this.sandwichCache.getColdTileSwap().restoreTiles(cpus);
+    const samples = await sampleTiles(tiles.map(({ cpu, col, row }) => ({ ...cpu, col, row })), view, true);
+    if (this.destroyed || this.isContextLost() || view.canvasWidth !== this.canvasWidth || view.canvasHeight !== this.canvasHeight) return false;
+    cpus.forEach((cpu, i) => this.tileSamples.set(cpu, samples[i]));
+    return true;
+  }
+
+  private rememberSample(col: number, row: number, cpu: CpuTile, raw: Uint8Array) {
+    this.tileSamples.set(cpu, sampleTile(this.sparseView(), { col, row, w: cpu.w, h: cpu.h }, raw));
+  }
+
+  private loadSparsePreview(item: LayerItem, tiles: HydrateTile[]) {
+    if (!hasCommitWorkers()) {
+      for (const { cpu, col, row } of tiles) {
+        const raw = decodeTile(cpu, SCRATCH);
+        if (raw) this.rememberSample(col, row, cpu, raw);
+        else this.tileSamples.set(cpu, null);
+      }
+      this.placeSparseSamples(item, tiles);
+      return;
+    }
+    this.sparseLoading.add(item);
+    void this.sampleStoredTiles(tiles)
+      .then((ok) => {
+        if (ok && !item.destroyed && this.layersMap.get(item.model.id) === item) this.placeSparseSamples(item, tiles);
+      })
+      .catch((error) => console.warn('[LayerManager] Low-resolution preview failed:', error))
+      .finally(() => {
+        this.sparseLoading.delete(item);
+        if (!this.destroyed) this.onStageChange?.();
+      });
+  }
+
+  private placeSparseSamples(item: LayerItem, tiles: HydrateTile[]) {
+    const cold = this.getColdPreviewTiles(item);
+    if (!item.shown || !cold.size) return;
+    let entry = this.sparsePreviews.get(item);
+    if (!entry) {
+      const { width, height } = this.sparseView();
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: canvas }) }));
+      sprite.width = this.canvasWidth;
+      sprite.height = this.canvasHeight;
+      item.display.addChildAt(sprite, 0);
+      entry = { sprite, canvas, ctx, version: item.version, tiles: new Map(), dirty: false };
+      this.sparsePreviews.set(item, entry);
+      item.stackRevision++;
+    }
+    for (const { key, cpu } of tiles) {
+      // Warmed up, repainted or gone while it was decoding
+      if (cold.get(key) !== cpu) continue;
+      entry.tiles.set(key, cpu);
+      const sample = this.tileSamples.get(cpu);
+      if (!sample) continue;
+      const image = entry.ctx.createImageData(sample.width, sample.height);
+      image.data.set(sample.px);
+      entry.ctx.putImageData(image, sample.left, sample.top);
+      entry.dirty = true;
+    }
+  }
+
+  /** Shrinks tiles about to leave the GPU, then gives them back */
+  private sampleBeforeEviction(tiles: HydrateTile[], excess: number) {
+    if (this.samplingForEviction || !tiles.length) return;
+    this.samplingForEviction = true;
+    void this.sampleStoredTiles(tiles)
+      .catch((error) => {
+        console.warn('[LayerManager] Low-resolution copies failed:', error);
+        // Free the memory anyway: the preview catches up later
+        for (const { cpu } of tiles) this.tileSamples.set(cpu, this.tileSamples.get(cpu) ?? null);
+      })
+      .finally(() => {
+        this.samplingForEviction = false;
+        if (this.destroyed || this.isContextLost()) return;
+        // Over the limit this goes on until enough is given back; otherwise it was making room for these
+        if (!this.enforceTileLruBudgetNow(false) && !this.evictingOffscreen) this.evictOffscreenGpuTiles(excess);
+        if (this.hasHydrateBudget()) this.scheduleHydrate();
+        this.onStageChange?.();
+      });
   }
 
   /** The sprite showing an overlay filter preview (for the before | after split), if any */
@@ -6008,13 +6174,6 @@ export class LayerManager {
     this.thumbnailService.clearTilePreview(preview, col, row, w, h);
   }
 
-  private rasterizePreviewTile(
-    image: ImageData, col: number, row: number, tile: CpuTile, raw: Uint8Array,
-    placement: { x: number; y: number; scale: number } | null = null,
-  ) {
-    this.thumbnailService.rasterizePreviewTile(image, col, row, tile, raw, placement);
-  }
-
   /**
    * The whole layer as a 2D canvas (straight alpha) for export, without making a sparse layer
    * resident: ten sparse 10000×8000 layers exported one by one never need ten full textures.
@@ -6417,9 +6576,39 @@ export class LayerManager {
   ): Promise<HTMLCanvasElement | null> {
     const previews = keep ?? new Map<LayerItem, NavigatorLayerPreview>();
     const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const view = this.thumbnailService.sampleView(tw, th);
+    const previewOf = (item: LayerItem) => {
+      let preview = previews.get(item);
+      if (!preview) {
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) throw new Error('Navigator layer preview requires a 2D canvas context');
+        preview = { canvas, ctx, image: ctx.createImageData(tw, th), keys: new Set() };
+        previews.set(item, preview);
+      }
+      return preview;
+    };
     try {
       let readyToRender = false;
       while (current()) {
+        // The canvas is about to have these layers small already: reuse that instead of decoding twice
+        while (this.isLoadingSparsePreviews() && current()) await nextFrame();
+        let shrinkUntil = performance.now() + STEP_BUDGET_MS;
+        for (const item of this.layersMap.values()) {
+          const sparse = item.shown && !previews.has(item) ? this.completeSparsePreview(item) : null;
+          if (!sparse || sparse.canvas.width < tw * 0.9) continue;
+          const preview = previewOf(item);
+          preview.ctx.imageSmoothingQuality = 'high';
+          preview.ctx.drawImage(sparse.canvas, 0, 0, tw, th);
+          preview.image = preview.ctx.getImageData(0, 0, tw, th);
+          for (const key of sparse.tiles.keys()) preview.keys.add(key);
+          if (performance.now() < shrinkUntil) continue;
+          await nextFrame();
+          if (!current()) return null;
+          shrinkUntil = performance.now() + STEP_BUDGET_MS;
+        }
         const pending: HydrateTile[] = [];
         for (const item of this.layersMap.values()) {
           if (!item.shown && item.model.layerType !== 'mask') continue;
@@ -6439,24 +6628,16 @@ export class LayerManager {
           continue;
         }
         let deadline = performance.now() + STEP_BUDGET_MS;
-        for (let i = 0; i < pending.length; i += HYDRATE_BATCH_SIZE) {
-          const batch = pending.slice(i, i + HYDRATE_BATCH_SIZE);
-          const raws = await decodeTiles(batch.map(({ cpu }) => cpu));
+        const step = hasCommitWorkers() ? NAVIGATOR_SAMPLE_BATCH : HYDRATE_BATCH_SIZE;
+        for (let i = 0; i < pending.length; i += step) {
+          const batch = pending.slice(i, i + step);
+          const samples = await sampleTiles(batch.map(({ cpu, col, row }) => ({ ...cpu, col, row })), view);
           if (!current()) return null;
-          batch.forEach(({ item, key, cpu, col, row }, index) => {
-            let preview = previews.get(item);
-            if (!preview) {
-              const canvas = document.createElement('canvas');
-              canvas.width = tw;
-              canvas.height = th;
-              const ctx = canvas.getContext('2d');
-              if (!ctx) throw new Error('Navigator layer preview requires a 2D canvas context');
-              preview = { canvas, ctx, image: ctx.createImageData(tw, th), keys: new Set() };
-              previews.set(item, preview);
-            }
+          batch.forEach(({ item, key }, index) => {
+            const preview = previewOf(item);
             preview.keys.add(key);
-            const raw = raws[index];
-            if (raw) this.rasterizePreviewTile(preview.image, col, row, cpu, raw);
+            const sample = samples[index];
+            if (sample) composeTileSample(preview.image, sample);
           });
           if (performance.now() >= deadline) {
             await nextFrame();

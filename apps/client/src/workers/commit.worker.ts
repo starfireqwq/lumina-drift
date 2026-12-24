@@ -1,6 +1,7 @@
 import '../utils/enginePolyfills';
 import {
   compressTileBuffer,
+  decodeLTileAsync,
   decompressTileBuffer,
   readSolidLTileColor,
   type StoredTileCompression,
@@ -8,6 +9,7 @@ import {
 } from '@atelier/shared';
 import { applyColorOutline, applyErasePreserveOutline, type OutlineSettings } from '../engine/colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from '../engine/rasterToolPixels';
+import { sampleTile, type TileSample, type TileSampleView } from '../engine/tileSample';
 
 /** Commit work off the main thread: LZ4 / ltile codecs for tiles, and outline-brush rings */
 type Request =
@@ -16,6 +18,8 @@ type Request =
   | { id: number; kind: 'compress'; tiles: Array<{ col: number; row: number; width: number; height: number; raw: Uint8Array }> }
   /** Cold layer tiles (animation frames / hydration): compressed → premultiplied RGBA; null = empty / undecodable */
   | { id: number; kind: 'decode'; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }> }
+  /** Tiles shrunk to their place in a thumbnail or low-resolution preview; null = nothing to show */
+  | { id: number; kind: 'sample'; view: TileSampleView; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number; col: number; row: number }> }
   /** Resident snapshot tiles: returns Uint8Array (mixed), packed RGBA uint32 (solid uniform), or null (empty) */
   | { id: number; kind: 'decodeSnapshot'; tiles: Array<{ data: Uint8Array; compression: StoredTileCompression; w: number; h: number }> }
   | {
@@ -43,6 +47,19 @@ export function decodeTileHere(t: { data: Uint8Array; compression: StoredTileCom
   const u = new Uint32Array(raw.buffer, raw.byteOffset, len >> 2);
   for (let i = 0; i < u.length; i++) if (u[i]) return raw;
   return null;
+}
+
+/** decodeTileHere through the browser's own inflate, about twice as fast for file tiles */
+async function decodeTileFast(t: { data: Uint8Array; compression: StoredTileCompression; w: number; h: number }): Promise<Uint8Array | null> {
+  if (t.compression !== 'ltile' || typeof DecompressionStream !== 'function' || t.data.length <= 5) return decodeTileHere(t);
+  try {
+    const raw = await decodeLTileAsync(t.data, t.w * t.h * 4);
+    const u = new Uint32Array(raw.buffer, raw.byteOffset, raw.length >> 2);
+    for (let i = 0; i < u.length; i++) if (u[i]) return raw;
+    return null;
+  } catch {
+    return decodeTileHere(t);
+  }
 }
 
 /**
@@ -73,7 +90,7 @@ export function decodeSnapshotTileHere(
   return (raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24)) >>> 0;
 }
 
-self.onmessage = ({ data }: MessageEvent<Request>) => {
+self.onmessage = async ({ data }: MessageEvent<Request>) => {
   try {
     if (data.kind === 'bucket') {
       const result = bucketMask(...data.args);
@@ -94,8 +111,18 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
       return;
     }
     if (data.kind === 'decode') {
-      const out = data.tiles.map((t) => decodeTileHere(t));
+      const out: Array<Uint8Array | null> = [];
+      for (const t of data.tiles) out.push(await decodeTileFast(t));
       self.postMessage({ id: data.id, result: out }, { transfer: out.flatMap((p) => (p ? [p.buffer as ArrayBuffer] : [])) });
+      return;
+    }
+    if (data.kind === 'sample') {
+      const out: Array<TileSample | null> = [];
+      for (const t of data.tiles) {
+        const raw = await decodeTileFast(t);
+        out.push(raw && sampleTile(data.view, t, raw));
+      }
+      self.postMessage({ id: data.id, result: out }, { transfer: out.flatMap((s) => (s ? [s.px.buffer] : [])) });
       return;
     }
     if (data.kind === 'decodeSnapshot') {

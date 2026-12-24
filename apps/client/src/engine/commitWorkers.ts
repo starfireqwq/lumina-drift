@@ -1,6 +1,7 @@
 import { compressTileBuffer, decompressTileBuffer, readSolidLTileColor, type StoredTileCompression, type TileData } from '@atelier/shared';
 import { applyColorOutline, applyErasePreserveOutline, type OutlineSettings } from './colorOutline';
 import { bucketMask, paintGradientTiles, type GradientPaint } from './rasterToolPixels';
+import { sampleTile, type TileSample, type TileSampleView } from './tileSample';
 
 /**
  * A small pool of workers for commit work (LZ4 tile compression, outline rings). A long stroke on a
@@ -145,6 +146,55 @@ export async function decodeTiles(tiles: Array<{ data: Uint8Array; compression: 
     }
   }
   return tiles.map(decodeHere);
+}
+
+/** Whether tile work can leave this thread (false in tests and where workers cannot load) */
+export function hasCommitWorkers(): boolean {
+  return workers().length > 0;
+}
+
+/** Tiles per message: small, so a stroke being saved never waits long behind thumbnails */
+const SAMPLE_CHUNK = 12;
+
+export type SampledTile = { data: Uint8Array; compression: StoredTileCompression; w: number; h: number; col: number; row: number };
+
+/**
+ * Decodes tiles and shrinks each to its place in a thumbnail or preview, off the main thread (null =
+ * nothing to show). Work is handed out in small pieces and leaves workers free (half of them, or
+ * one when the canvas is waiting for it), so saving strokes and loading tiles never wait long.
+ */
+export async function sampleTiles(tiles: SampledTile[], view: TileSampleView, urgent = false): Promise<Array<TileSample | null>> {
+  const pool = workers();
+  const out = new Array<TileSample | null>(tiles.length).fill(null);
+  let next = 0;
+  let failed: unknown = null;
+  const take = async (worker: Worker) => {
+    while (!failed && next < tiles.length) {
+      const at = next;
+      next += SAMPLE_CHUNK;
+      const part = tiles.slice(at, at + SAMPLE_CHUNK).map(({ data, compression, w, h, col, row }) => ({ data, compression, w, h, col, row }));
+      try {
+        (await run<Array<TileSample | null>>(worker, { kind: 'sample', tiles: part, view }, [])).forEach((sample, i) => { out[at + i] = sample; });
+      } catch (err) {
+        failed = err ?? new Error('sample failed');
+      }
+    }
+  };
+  if (pool.length && tiles.length) {
+    const use = urgent ? Math.max(1, pool.length - 1) : Math.ceil(pool.length / 2);
+    await Promise.all(pool.slice(-use).map(take));
+    if (!failed) return out;
+    console.warn('[commitWorkers] sampling tiles on the main thread:', failed);
+  }
+  let deadline = performance.now() + 6;
+  for (let i = 0; i < tiles.length; i++) {
+    const raw = decodeHere(tiles[i]);
+    out[i] = raw && sampleTile(view, tiles[i], raw);
+    if (performance.now() < deadline) continue;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    deadline = performance.now() + 6;
+  }
+  return out;
 }
 
 /**
