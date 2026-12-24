@@ -8,6 +8,7 @@ export const GITHUB_LATEST_RELEASE_URL =
   'https://api.github.com/repos/starfireqwq/lumina-drift/releases/latest';
 export const GITHUB_RELEASES_PAGE_URL =
   'https://github.com/starfireqwq/lumina-drift/releases/latest';
+const RELEASE_NOTES_URL_PREFIX = 'https://github.com/starfireqwq/lumina-drift/';
 export const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const AUTO_UPDATE_CHECK_DELAY_MS = 5000;
 const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -49,6 +50,11 @@ export interface ReleaseAssetInfo {
   size: number;
 }
 
+export interface LocalizedReleaseNotes {
+  highlights: string[];
+  url: string;
+}
+
 export interface UpdateReleaseInfo {
   version: string;
   tagName: string;
@@ -56,6 +62,8 @@ export interface UpdateReleaseInfo {
   releaseUrl: string;
   publishedAt: string | null;
   highlights: string[];
+  /** Highlights and notes page per interface language; missing on releases before 1.8.8 */
+  localized?: Record<string, LocalizedReleaseNotes>;
   assets: ReleaseAssetInfo[];
 }
 
@@ -155,7 +163,7 @@ export function extractReleaseHighlights(body: string | null | undefined, maxLin
   const highlights: string[] = [];
   for (const raw of lines) {
     const line = raw.trim();
-    if (!line || line.startsWith('#') || line.startsWith('---') || line.startsWith('|')) continue;
+    if (!line || /^(#|---|\||<|!\[)/.test(line)) continue;
     const bullet = /^[-*•]\s+(.+)$/.exec(line);
     const cleaned = (bullet ? bullet[1] : line)
       .replace(/\*\*(.+?)\*\*/g, '$1')
@@ -168,6 +176,28 @@ export function extractReleaseHighlights(body: string | null | undefined, maxLin
     if (highlights.length >= maxLines) break;
   }
   return highlights;
+}
+
+/** Reads the hidden comment that scripts/release-body.mjs adds to the release body. */
+export function parseLocalizedReleaseNotes(
+  body: string | null | undefined,
+): Record<string, LocalizedReleaseNotes> | undefined {
+  const match = /<!-- lumina-update-notes (\{.*\}) -->/.exec(body ?? '');
+  if (!match) return undefined;
+  try {
+    const notes: Record<string, LocalizedReleaseNotes> = {};
+    for (const [locale, value] of Object.entries(JSON.parse(match[1]) as Record<string, Partial<LocalizedReleaseNotes>>)) {
+      const highlights = Array.isArray(value?.highlights)
+        ? value.highlights.filter((line) => typeof line === 'string').map((line) => line.slice(0, 140))
+        : [];
+      if (highlights.length && typeof value.url === 'string' && value.url.startsWith(RELEASE_NOTES_URL_PREFIX)) {
+        notes[locale] = { highlights, url: value.url };
+      }
+    }
+    return notes;
+  } catch {
+    return undefined;
+  }
 }
 
 export function detectPlatformTarget(
@@ -486,6 +516,7 @@ export async function checkForAppUpdate(opts?: {
           : GITHUB_RELEASES_PAGE_URL,
       publishedAt: typeof data.published_at === 'string' ? data.published_at : null,
       highlights: extractReleaseHighlights(data.body, 3),
+      localized: parseLocalizedReleaseNotes(data.body),
       assets,
     };
 

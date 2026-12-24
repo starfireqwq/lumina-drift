@@ -67,7 +67,7 @@ function platformBadgeLabel(platform: UpdatePlatformTarget, labels: {
 }
 
 export const UpdateNoticeBanner: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const up = t.updateNotice;
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -92,6 +92,8 @@ export const UpdateNoticeBanner: React.FC = () => {
   }
 
   const downloadHref = result.recommendedAsset?.downloadUrl ?? result.release.releaseUrl;
+  const notes = result.release.localized?.[language];
+  const highlights = notes?.highlights ?? result.release.highlights;
   const platformLabel = platformBadgeLabel(result.platform, up);
 
   const handleSkipVersion = () => {
@@ -128,9 +130,9 @@ export const UpdateNoticeBanner: React.FC = () => {
         </button>
       </div>
 
-      {result.release.highlights.length > 0 && (
+      {highlights.length > 0 && (
         <ul className="mt-2.5 space-y-1 border-t border-white/10 pt-2 text-[11px] text-neutral-300">
-          {result.release.highlights.map((line, i) => (
+          {highlights.map((line, i) => (
             <li key={i} className="flex items-start gap-1.5 leading-snug">
               <span className="mt-1 h-1 w-1 shrink-0 rounded-full bg-indigo-400" />
               <span className="line-clamp-2">{line}</span>
@@ -155,7 +157,7 @@ export const UpdateNoticeBanner: React.FC = () => {
 
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <a
-            href={result.release.releaseUrl}
+            href={notes?.url ?? result.release.releaseUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="text-neutral-400 hover:text-indigo-300 underline-offset-2 hover:underline"
