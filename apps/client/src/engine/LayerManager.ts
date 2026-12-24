@@ -117,6 +117,8 @@ export interface PixiLayerItem {
   readonly version: number;
   /** The whole layer as one texture. Reading it makes a sparse layer resident again (see LayerItem) */
   renderTexture: RenderTexture;
+  /** That texture if the layer has it right now, just for looking at: unlike renderTexture, asking changes nothing */
+  readonly rt: RenderTexture | null;
   /** FBO ping-pong buffer: the layer as of the last sync. Created on first use (most layers are never drawn on here) */
   pingPongTexture: RenderTexture;
   sprite: Sprite;
@@ -3192,6 +3194,21 @@ export class LayerManager {
   public writeRegion(layerId: string, x: number, y: number, w: number, h: number, px: Uint8Array) {
     const item = this.layersMap.get(layerId);
     if (item && !item.adjust) this.writeInto(item, x, y, w, h, px);
+  }
+
+  /** Puts premultiplied pixels on a texture of the caller's own (a filter preview), with no blending */
+  public paintTexture(target: RenderTexture, rect: Rect, px: Uint8Array) {
+    this.upload(target, [{ ...rect, raw: px }]);
+  }
+
+  /** Replaces a layer with a canvas-sized texture on the GPU alone; false = not here (write the pixels instead) */
+  public writeLayerFromTexture(layerId: string, source: RenderTexture): boolean {
+    const item = this.layersMap.get(layerId);
+    if (!item?.rt || item.adjust || item === this.preview || this.isContextLost() || source.destroyed ||
+      source.width !== item.rt.width || source.height !== item.rt.height) return false;
+    this.copyInto(source, this.use(item));
+    if (item.shown) this.onStageChange?.();
+    return true;
   }
 
   public clearLayerRegion(layerId: string, x: number, y: number, w: number, h: number): void {

@@ -1,16 +1,8 @@
-import { compressTileBuffer, PIXEL_FILTER_RUNNERS, type TileData } from '@atelier/shared';
+import { PIXEL_FILTER_RUNNERS, type TileData } from '@atelier/shared';
 import type { FilterJob } from '../utils/filterRegistry';
+import { compressTiles } from './commitWorkers';
+import { changedFilterTiles, cutPixels, filterReach } from './filterArea';
 import type { Rect } from './LayerManager';
-
-const localFilters = new Set([
-  'box', 'motionBlur', 'soften', 'sharpen', 'unsharp', 'highPass', 'gaussian', 'posterize', 'invert',
-  'colorAdjust', 'levels', 'grayscale', 'monoTint', 'threshold', 'lineWidth', 'extractLines', 'lineColor',
-  'smoothJaggies', 'glow', 'bloom', 'outline', 'emboss', 'bumpLighting', 'heightToNormal', 'oilPaint',
-  'propagateColors', 'resetTransparent',
-  'dropShadow', 'edgeToLineart', 'curves', 'gradient', 'colorTransfer',
-]);
-
-export const filterUsesLocalPixels = (id: string) => localFilters.has(id);
 
 /** `pixelKeys`: values in pixels beyond the ones the built-in filters use */
 export function scaleFilterJob(
@@ -60,9 +52,12 @@ interface FilterPatchOptions {
   read: (rect: Rect) => Promise<Uint8Array>;
   compute: (pixels: Uint8Array, rect: Rect) => Promise<Uint8Array | null>;
   bounds?: { minX: number; minY: number; maxX: number; maxY: number };
-  /** How far the filter reads around each pixel (the built-in filters have their own) */
+  /** How far the filter reads around each pixel (the built-in filters have their own); 0 for one worked out on the whole picture */
   pad?: number;
 }
+
+/** Tiles worked out at a time: larger blocks repeat less of the surroundings a filter reads */
+const BLOCK = 1024;
 
 /** Stage compressed changes before editing the layer so cancellation never commits a partial filter. */
 export async function buildTiledFilterPatch(options: FilterPatchOptions) {
@@ -70,44 +65,42 @@ export async function buildTiledFilterPatch(options: FilterPatchOptions) {
   const beforeTiles: TileData[] = [];
   const afterTiles: TileData[] = [];
   const side = 256;
-  const block = side * 2;
-  const pad = options.pad ?? (filterUsesLocalPixels(filter.id) ? 128 : 0);
-  const firstX = Math.floor((bounds?.minX ?? 0) / block) * block;
-  const firstY = Math.floor((bounds?.minY ?? 0) / block) * block;
+  const pad = options.pad ?? filterReach(filter.id, filter.values) ?? 0;
+  const x0 = Math.floor((bounds?.minX ?? 0) / side) * side;
+  const y0 = Math.floor((bounds?.minY ?? 0) / side) * side;
+  const x1 = Math.min(width, (Math.floor((bounds?.maxX ?? width - 1) / side) + 1) * side);
+  const y1 = Math.min(height, (Math.floor((bounds?.maxY ?? height - 1) / side) + 1) * side);
   let bytes = 0;
-  const pack = (data: Uint8Array, col: number, row: number, w: number, h: number) => {
-    const encoded = compressTileBuffer(data);
-    bytes += encoded.data.byteLength;
-    return { col, row, ...encoded, width: w, height: h, byteLength: encoded.data.byteLength };
+  // Compressed off the main thread while the next block is worked out, one block behind at most
+  let packing: Promise<void> = Promise.resolve();
+  const pack = async (before: TileData[], after: TileData[]) => {
+    const packed = await compressTiles([...before, ...after]);
+    for (const tile of packed) bytes += tile.byteLength ?? 0;
+    beforeTiles.push(...packed.slice(0, before.length));
+    afterTiles.push(...packed.slice(before.length));
   };
-  for (let y = firstY; y <= (bounds?.maxY ?? height - 1); y += block) {
-    for (let x = firstX; x <= (bounds?.maxX ?? width - 1); x += block) {
+  for (let y = y0; y < y1; y += BLOCK) {
+    for (let x = x0; x < x1; x += BLOCK) {
       if (!current()) return null;
+      const block = { x, y, w: Math.min(BLOCK, x1 - x), h: Math.min(BLOCK, y1 - y) };
       const left = Math.max(0, x - pad);
       const top = Math.max(0, y - pad);
-      const rect = { x: left, y: top, w: Math.min(width, x + block + pad) - left, h: Math.min(height, y + block + pad) - top };
+      const rect = { x: left, y: top, w: Math.min(width, x + block.w + pad) - left, h: Math.min(height, y + block.h + pad) - top };
       const source = await read(rect);
       if (!current() || !source) return null;
       const filtered = await compute(source, rect);
       if (!current() || !filtered) return null;
-      for (let ty = y; ty < Math.min(height, y + block); ty += side) {
-        for (let tx = x; tx < Math.min(width, x + block); tx += side) {
-          const w = Math.min(side, width - tx);
-          const h = Math.min(side, height - ty);
-          const before = new Uint8Array(w * h * 4);
-          const after = new Uint8Array(before.length);
-          for (let row = 0; row < h; row++) {
-            const from = ((ty - top + row) * rect.w + tx - left) * 4;
-            before.set(source.subarray(from, from + w * 4), row * w * 4);
-            after.set(filtered.subarray(from, from + w * 4), row * w * 4);
-          }
-          if (newLayer ? !after.some(Boolean) : !after.some((value, index) => value !== before[index])) continue;
-          if (!newLayer) beforeTiles.push(pack(before, tx / side, ty / side, w, h));
-          afterTiles.push(pack(after, tx / side, ty / side, w, h));
-          if (bytes > budget) return null;
-        }
-      }
+      const after = cutPixels(filtered, rect, block);
+      // A new layer keeps every tile with something on it, an edited one the tiles that changed
+      const from = newLayer ? null : cutPixels(source, rect, block);
+      const tiles = await changedFilterTiles(from, after, block, side, () => !current());
+      if (!tiles) return null;
+      await packing;
+      if (bytes > budget) return null;
+      packing = pack(tiles.before, tiles.after);
+      packing.catch(() => {}); // reported where it is awaited
     }
   }
-  return { beforeTiles, afterTiles };
+  await packing;
+  return !current() || bytes > budget ? null : { beforeTiles, afterTiles };
 }
