@@ -147,6 +147,22 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'timeline scroll wheel zoom density frame width pinch drag pan middle button ruler scrub playback range length height phone tablet',
   },
+  'anim-tracks': {
+    title: 'Track height, folding, order and selecting many cels',
+    summary: 'Tracks can be made taller, folded and reordered, and cels of several tracks can be selected with one box and changed together.',
+    steps: [
+      'Height: drag the edge below a track name and the pictures grow with it, or right-click the name and choose S, M or L. This device remembers the height',
+      'Fold: the arrow left of the name folds a track to one line with its name and the lengths of its cels; the right-click menu folds or unfolds all of them',
+      'Order: drag the name of a track or video up or down. It is the same as dragging it in the layer panel, and everyone in the room sees the new order',
+      'Select many cels: drag a box from an empty part of the tracks, over as many tracks as you like. When there is no empty part, turn on Multi-select and start anywhere; Shift or Ctrl adds to the selection',
+      'With two or more cels selected, a strip below the tracks makes each one frame longer or shorter, moves them a frame earlier or later, copies or deletes them. Dragging one of them moves all; dragging the edge of one gives all of them the same length',
+      'After deleting, the cels left stay on their frames and the one before shows on through the empty ones',
+      'Paste: cels copied from one track go to the current track; cels copied from several each go back to their own',
+      'Phones and tablets: hold a name and drag to reorder, or hold and let go to open the menu. To select many cels, turn on Multi-select under More and drag with a finger',
+      'Opening a file with an animation in it opens the timeline by itself',
+    ],
+    keywords: 'track height thumbnail fold collapse order reorder box select multiple move together batch delete length copy paste timeline',
+  },
   'anim-hold': {
     title: 'How long each drawing stays',
     summary: 'The last drawing on a track stays on screen to the end of the timeline, so you never have to stretch it. Every drawing before it stays until the next one.',

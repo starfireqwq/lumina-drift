@@ -696,6 +696,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
     keywords: ['中間張', '間距表', '間距', '中割', '慢進', '慢出', 'spacing', 'ツメ', '補間', '插入', '貼齊', '順移', '秒', '秒加格', '時間碼', '長度', '結尾', '資料夾膠片', '動畫膠片', '背景', 'inbetween', 'timecode', 'length'],
   },
   { localized: 'anim-timeline-view', category: 'anim' },
+  { localized: 'anim-tracks', category: 'anim' },
   { localized: 'anim-hold', category: 'anim', keys: ['action_anim_add_cel', 'action_anim_add_blank'] },
   { localized: 'anim-spacing', category: 'anim' },
   { localized: 'anim-multi-edit', category: 'anim' },
