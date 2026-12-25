@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type ComponentProps, type RefObject } from 'react';
 import {
   compressTileBuffer, DEFAULT_LAYER_FOIL_EFFECT, DEFAULT_TILE_SIZE, normalizeHexColor, turnedFoilLight,
-  type LayerEffectsMeta, type LayerFoilEffect, type LayerModel, type SelectionMaskData, type TileData, type UserPayload,
+  normalizeFoilMotion, type FoilMotion, type LayerEffectsMeta, type LayerFoilEffect, type LayerModel, type SelectionMaskData, type TileData, type UserPayload,
 } from '@atelier/shared';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
@@ -28,6 +28,18 @@ export const useFoilLook = () => useSyncExternalStore(foilLook.subscribe, foilLo
 export const foilOf = (layer: Pick<LayerModel, 'meta'>) => {
   const effects = layer.meta?.effects;
   return effects?.enabled && effects.foil?.enabled && effects.foil.opacity > 0 ? effects.foil : null;
+};
+
+/** The motion of the tilt preview: the user's own if there is one, else that of another painter in the room */
+export function foilMotionOf(layers: readonly LayerModel[], canManage: (layer: LayerModel) => boolean): { layer: LayerModel; motion: FoilMotion; mine: boolean } | null {
+  const held = layers.flatMap((layer) => { const motion = layer.meta?.foilMotion ? normalizeFoilMotion(layer.meta.foilMotion) : null; return motion ? [{ layer, motion, mine: canManage(layer) }] : []; })
+    .sort((a, b) => Number(b.mine) - Number(a.mine) || b.layer.sortOrder - a.layer.sortOrder || (a.layer.id < b.layer.id ? -1 : 1));
+  return held[0] ?? null;
+}
+/** The layer the user's motion is written on */
+export const foilMotionHome = (layers: readonly LayerModel[], canManage: (layer: LayerModel) => boolean): LayerModel | null => {
+  const held = foilMotionOf(layers, canManage);
+  return held?.mine ? held.layer : layers.filter((l) => foilOf(l) && canManage(l)).sort((a, b) => b.sortOrder - a.sortOrder)[0] ?? null;
 };
 
 /** The selected area painted in one colour, as tiles of a new layer */
@@ -67,6 +79,7 @@ interface FoilDeps extends Pick<ComponentProps<typeof CanvasWorkspace>, 'onCreat
   warn: (message: string, ms?: number) => void;
   selectionMask: () => SelectionMaskData | null;
   canManageLayer: (layer: LayerModel) => boolean;
+  isMine: (layer: LayerModel) => boolean;
   /** Records its own undo step */
   updateLayerProps: (id: string, props: Partial<LayerModel>) => Promise<unknown> | unknown;
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
@@ -118,5 +131,11 @@ export function useFoilLayer(deps: FoilDeps) {
     return true;
   });
 
-  return { fromSelection, add, keepLook };
+  const mayHoldMotion = (layer: LayerModel) => deps.canManageLayer(layer) && deps.isMine(layer);
+  const setMotion = (motion: FoilMotion | null) => {
+    const home = foilMotionHome(deps.layersRef.current, mayHoldMotion);
+    if (home) void deps.updateLayerProps(home.id, { meta: { ...home.meta, foilMotion: motion } });
+  };
+
+  return { fromSelection, add, keepLook, setMotion, mayHoldMotion };
 }

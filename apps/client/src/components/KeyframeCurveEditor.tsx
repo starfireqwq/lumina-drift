@@ -20,6 +20,8 @@ export interface KeyframeCurveEditorProps {
    * - `expanded`: renders the full 220x160 speed curve editor inline (used in CameraToolWindow)
    */
   mode?: 'compact' | 'expanded';
+  /** `compact` in a small window: without the words in front of the lists and the numbers of the curve */
+  narrow?: boolean;
   /** Prefix for data-testid attributes (default `'keyframe'`) */
   testIdPrefix?: string;
   onChange: (next: { easing: KeyframeEasing; bezier?: [number, number, number, number] }) => void;
@@ -54,6 +56,7 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
   bezier,
   disabled = false,
   mode = 'compact',
+  narrow = false,
   testIdPrefix = 'keyframe',
   onChange,
 }) => {
@@ -526,9 +529,9 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
 
   // Compact mode (for AnimationTimelineBar keyframe ribbon)
   return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400">
-        <span className="whitespace-nowrap">{t.animation.keyframeEasing}</span>
+    <div className={`flex items-center gap-1.5 ${narrow ? 'flex-wrap' : 'shrink-0'}`}>
+      <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400" title={t.animation.keyframeEasing}>
+        <span className={narrow ? 'sr-only' : 'whitespace-nowrap'}>{t.animation.keyframeEasing}</span>
         <select
           value={easing}
           disabled={disabled}
@@ -551,8 +554,8 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
         </select>
       </label>
 
-      <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400">
-        <span className="whitespace-nowrap">{t.animation.keyframePreset}</span>
+      <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400" title={t.animation.keyframePreset}>
+        <span className={narrow ? 'sr-only' : 'whitespace-nowrap'}>{t.animation.keyframePreset}</span>
         <select
           value={activePreset}
           disabled={disabled}
@@ -588,7 +591,7 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
         }`}
       >
         {renderGraphSvg(48, 22, 3, 2, false)}
-        {easing === 'cubicBezier' && (
+        {easing === 'cubicBezier' && !narrow && (
           <span className="hidden font-mono text-[9px] text-neutral-300 xl:inline">
             {effectiveBezier.map((v) => v.toFixed(2)).join(',')}
           </span>

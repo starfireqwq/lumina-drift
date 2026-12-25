@@ -222,6 +222,8 @@ const NAVIGATOR_SAMPLE_BATCH = 96;
 
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
 interface GpuTile { item: LayerItem; col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
+/** Memory for the small copies of layers that are not on the GPU while a foil view is open */
+const FOIL_VIEW_BYTES = { constrained: 256 * 1048576, usual: 1536 * 1048576 };
 const HIDDEN_MASK_PARK_AFTER_MS = 2000;
 export interface CroppedLayerPixels {
   left: number;
@@ -367,7 +369,8 @@ type Job =
 type HydrateTile = TileCoord & { item: LayerItem; key: string; cpu: CpuTile };
 type TilePreview = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
 type SparsePreview = TilePreview & { sprite: Sprite; version: number; tiles: Map<string, CpuTile>; dirty: boolean };
-type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string> };
+/** `kept`: for a view drawn again and again, the layer as it is on the GPU, and which of its tiles were left out of it */
+type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string>; kept?: { texture: Texture; without: string } };
 
 export class LayerManager {
   public rootContainer: Container;
@@ -6816,7 +6819,7 @@ export class LayerManager {
         }
         if (!pending.length && readyToRender) {
           if (!forNavigator || this.canReadNavigator()) {
-            const frame = () => this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator);
+            const frame = () => this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator, Boolean(keep));
             return forNavigator ? frame() : this.withoutGuides(frame);
           }
           await nextFrame();
@@ -6935,7 +6938,7 @@ export class LayerManager {
 
   private renderNavigatorFrame(
     tw: number, th: number, scale: number, complete: boolean, previews?: Map<LayerItem, NavigatorLayerPreview>,
-    paper: NavigatorPaperMode = 'asIs', forNavigator = false,
+    paper: NavigatorPaperMode = 'asIs', forNavigator = false, keepTextures = false,
   ): HTMLCanvasElement {
     if (this.navigatorRT?.width !== tw || this.navigatorRT.height !== th) {
       this.navigatorRT?.destroy(true);
@@ -6984,15 +6987,31 @@ export class LayerManager {
         const preview = previews?.get(item);
         const cold = this.getColdPreviewTiles(item);
         if (!preview || !cold.size) continue;
-        preview.ctx.putImageData(preview.image, 0, 0);
-        for (const key of preview.keys) {
-          if (cold.has(key)) continue;
-          const [col, row] = key.split('_').map(Number);
-          const { w, h } = this.tileSize(col, row);
-          this.clearTilePreview(preview, col, row, w, h);
+        const warm = [...preview.keys].filter((key) => !cold.has(key)), without = warm.join();
+        let texture = preview.kept?.without === without ? preview.kept.texture : null;
+        if (!texture) {
+          preview.kept?.texture.destroy(true);
+          preview.kept = undefined;
+          if (preview.canvas.width !== tw || preview.canvas.height !== th) {
+            preview.canvas.width = tw;
+            preview.canvas.height = th;
+          }
+          preview.ctx.putImageData(preview.image, 0, 0);
+          for (const key of warm) {
+            const [col, row] = key.split('_').map(Number);
+            const { w, h } = this.tileSize(col, row);
+            this.clearTilePreview(preview, col, row, w, h);
+          }
+          texture = new Texture({ source: new CanvasSource({ resource: preview.canvas, autoGarbageCollect: !keepTextures }) });
+          if (keepTextures) {
+            // On the GPU from here on: the copy in the canvas can go
+            this.renderer.texture.initSource(texture.source);
+            preview.canvas.width = preview.canvas.height = 0;
+            preview.kept = { texture, without };
+          }
         }
-        const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: preview.canvas }) }));
-        restore.push(() => sprite.destroy({ texture: true, textureSource: true }));
+        const sprite = new Sprite(texture);
+        restore.push(() => sprite.destroy(keepTextures ? undefined : { texture: true, textureSource: true }));
         sprite.width = this.canvasWidth;
         sprite.height = this.canvasHeight;
         sprite.renderable = item.model.layerType !== 'mask';
@@ -7093,17 +7112,29 @@ export class LayerManager {
    * The whole picture, small, for looking at its foil from different sides: `draw` gives it as a card
    * leaning `x` to the right and `y` up (-1 to 1) shows it. null: the picture changed meanwhile.
    */
-  public async openFoilView(maxSide: number): Promise<{ version: string; draw: (x: number, y: number) => HTMLCanvasElement | null; close: () => void } | null> {
+  /** The longest side a foil view can have here: each layer that is not on the GPU needs two copies of its own (pixels and texture) */
+  public foilViewLimit(): number {
+    let cold = 0;
+    for (const item of this.layersMap.values()) if ((item.shown || item.model.layerType === 'mask') && this.getColdPreviewTiles(item).size) cold++;
+    const constrained = this.deviceProfile.isConstrained, long = Math.max(this.canvasWidth, this.canvasHeight), short = Math.min(this.canvasWidth, this.canvasHeight);
+    const pixels = FOIL_VIEW_BYTES[constrained ? 'constrained' : 'usual'] / 8 / Math.max(1, cold);
+    return Math.floor(Math.min(this.maxTextureSize, constrained ? 1920 : 3840, Math.sqrt(pixels * (long / short))));
+  }
+
+  public async openFoilView(maxSide: number, wanted: () => boolean = () => true): Promise<{ version: string; draw: (x: number, y: number) => HTMLCanvasElement | null; close: () => void } | null> {
     if (this.destroyed || this.isContextLost() || this.replaying) return null;
     const scale = Math.min(1, maxSide / Math.max(this.canvasWidth, this.canvasHeight));
     const tw = Math.max(1, Math.round(this.canvasWidth * scale)), th = Math.max(1, Math.round(this.canvasHeight * scale));
     const version = this.getVisibleCompositeVersion(), previews = new Map<LayerItem, NavigatorLayerPreview>();
     const close = () => {
-      for (const { canvas } of previews.values()) canvas.width = canvas.height = 0;
+      for (const { canvas, kept } of previews.values()) {
+        kept?.texture.destroy(true);
+        canvas.width = canvas.height = 0;
+      }
       previews.clear();
     };
     const usable = () => !this.destroyed && !this.isContextLost() && !this.replaying;
-    const first = await this.buildColdPreview(tw, th, scale, () => usable() && version === this.getVisibleCompositeVersion(), 'asIs', false, previews);
+    const first = await this.buildColdPreview(tw, th, scale, () => wanted() && usable() && version === this.getVisibleCompositeVersion(), 'asIs', false, previews);
     if (!first) {
       close();
       return null;
@@ -7111,7 +7142,7 @@ export class LayerManager {
     first.width = first.height = 0;
     return {
       version, close,
-      draw: (x, y) => (usable() ? withTurnedFoil(x, y, () => this.renderNavigatorFrame(tw, th, scale, true, previews)) : null),
+      draw: (x, y) => (usable() ? withTurnedFoil(x, y, () => this.renderNavigatorFrame(tw, th, scale, true, previews, 'asIs', false, true)) : null),
     };
   }
 

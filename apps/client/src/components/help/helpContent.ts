@@ -402,6 +402,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
   },
   { localized: 'brush-tip', category: 'draw' },
   { localized: 'foil-brush', category: 'draw' },
+  { localized: 'foil-motion', category: 'draw' },
   { localized: 'camera-3d', category: 'draw' },
   {
     id: 'eraser', category: 'draw', title: '橡皮擦工具集與感壓控制',

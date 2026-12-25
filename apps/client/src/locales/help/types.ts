@@ -1,7 +1,7 @@
 /** Help topics whose text is translated; the rest of the help list lives in components/help/helpContent.ts */
 export const LOCALIZED_HELP_IDS = [
   'undo', 'canvas-snapshots',
-  'brush-tip', 'foil-brush', 'camera-3d',
+  'brush-tip', 'foil-brush', 'foil-motion', 'camera-3d',
   'selection', 'quick-mask',
   'layer-props', 'file-objects',
   'anim-timeline-view', 'anim-tracks', 'anim-hold', 'anim-spacing', 'anim-multi-edit', 'anim-inbetween', 'anim-cel-color',

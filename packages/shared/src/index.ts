@@ -93,6 +93,7 @@ export * from './canvas/pages';
 export * from './canvas/canvas-units';
 export * from './canvas/layer-color';
 export * from './canvas/foil';
+export * from './canvas/foil-motion';
 export * from './canvas/resize-meta';
 export * from './canvas/layer-effects';
 export * from './canvas/layer-effect-fills';

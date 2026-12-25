@@ -9726,7 +9726,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     waitForLayerItem, commitTilePatch, updateUndoRedoState, trackAutoActionEdit, asOneStep,
   });
   const foilLayer = useFoilLayer({
-    layersRef, activeLayerRef, layerManagerRef, scopedUndoRef, userRef, t, warn, onCreateLayer, onSelectLayer, canManageLayer,
+    layersRef, activeLayerRef, layerManagerRef, scopedUndoRef, userRef, t, warn, onCreateLayer, onSelectLayer, canManageLayer, isMine: madeByMe,
     selectionMask: () => selectionEngineRef.current?.getMaskData() ?? null,
     updateLayerProps: updateLayerPropsFromPanel, waitForLayerItem, commitTilePatch, updateUndoRedoState, asOneStep, trackAutoActionEdit,
   });
@@ -13123,7 +13123,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           )}
           {foilLookOpen && canvas && (
             <Suspense fallback={null}>
-              <FoilLookWindow layers={layers} layerManagerRef={layerManagerRef} canvasWidth={canvas.width} canvasHeight={canvas.height} canKeep={canManageLayer} onKeep={foilLayer.keepLook} />
+              <FoilLookWindow layers={layers} layerManagerRef={layerManagerRef} canvasWidth={canvas.width} canvasHeight={canvas.height} canKeep={canManageLayer} isMine={foilLayer.mayHoldMotion} onKeep={foilLayer.keepLook} onMotion={foilLayer.setMotion} title={canvas.title} />
             </Suspense>
           )}
           {isAnimationTimelineOpen && celColorOpen && (

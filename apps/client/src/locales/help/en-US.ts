@@ -89,6 +89,21 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'foil gold silver holographic rainbow metallic metal shine light angle sweep tilt preview stamping',
   },
+  'foil-motion': {
+    title: 'Animating and exporting a foil card',
+    summary: 'Turn a work with foil like a card in the hand, and save it as a video, GIF or APNG.',
+    steps: [
+      'On a foil layer, press “Tilt preview” in Layer Properties, then open “Animate and export”',
+      'The quick way: under “Use a ready motion”, pick a sway, a nod, a circle, a slow sweep of light, or a quick turn and back, then press play',
+      'Your own: move the red line to a time, turn the card with the mouse or a finger, and press “Set key”. Turning the card while a diamond is selected changes that key',
+      'Drag a diamond to change its time; hold Alt to copy it. With a diamond selected, the arrow keys move it by one frame and Delete removes it. “Speed to the next key” offers speed curves',
+      'When it says that the end does not meet the start, press “Close the loop” and it repeats without a jump',
+      '“Smooth path” moves in curves; “Only the shine moves” keeps the picture flat while the light travels; the background can be a colour or transparent',
+      'MP4 and WebM come in 1080p, 2K and 4K. GIF and APNG files are very large, so they stop at 1080p and 10 seconds, and GIF at 30 FPS; videos can be 30 seconds long. Only GIF and APNG can be transparent',
+      'These keys hold the angle of the card and are separate from the animation timeline. The motion is saved with the work and seen by everyone in the room; what another painter changes is kept on their own foil layer',
+    ],
+    keywords: 'foil card motion animation keyframe export video gif apng mp4 webm tilt preview loop sweep 4k transparent',
+  },
   'camera-3d': {
     title: 'Perspective camera: ruler and 3D turn together',
     summary: 'The perspective ruler and 3D layers share one camera. Turn it from either side and the other follows. One Ctrl+Z takes it back.',

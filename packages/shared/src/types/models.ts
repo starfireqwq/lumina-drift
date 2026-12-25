@@ -128,6 +128,7 @@ import type { AudioTrackMeta } from '../animation/audio';
 import type { StoryboardDocument } from '../animation/storyboard';
 import type { CanvasUnit } from '../canvas/canvas-units';
 import type { LayerColorMeta } from '../canvas/layer-color';
+import type { FoilMotion } from '../canvas/foil-motion';
 import type { LayerEffectsMeta } from '../canvas/layer-effects';
 import type { LayerFilterMask } from '../canvas/filter-mask';
 import type { LayerAdjustment } from '../adjustment/adjustment-layer';
@@ -212,6 +213,8 @@ export interface LayerMeta {
   live?: LiveLayerMeta;
   /** Independent 3D scene layer metadata (M3) */
   scene3d?: LayerScene3DMeta | null;
+  /** On a foil layer: how the card of the tilt preview turns (canvas/foil-motion.ts) */
+  foilMotion?: FoilMotion | null;
   /** Non-destructive per-layer filter masks (M6.3) */
   filterMasks?: LayerFilterMask[];
 }
