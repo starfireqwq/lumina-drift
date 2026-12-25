@@ -1236,6 +1236,32 @@ export function placeEntries(
   return out;
 }
 
+/**
+ * The holds of a track once these cels are deleted, so that the others keep their frames: the cel
+ * before a deleted one shows on in its place (the first one kept also takes over what was before it).
+ */
+export function holdsWithout(
+  entries: ReadonlyArray<{ id: string; hold: number; gapBefore?: number }>,
+  gone: ReadonlySet<string>
+): Array<{ id: string; hold: number; gapBefore?: number }> {
+  let at = 0;
+  let after = 0;
+  const kept: Array<{ id: string; hold: number; gapBefore?: number; start: number }> = [];
+  for (const e of entries) {
+    const start = at + (e.gapBefore ?? 0);
+    at = start + e.hold;
+    if (gone.has(e.id)) after = at;
+    else {
+      kept.push({ ...e, start });
+      after = 0;
+    }
+  }
+  const placed = placeEntries(kept, new Map()).map(({ id, hold, gapBefore }) => ({ id, hold, ...(gapBefore === undefined ? null : { gapBefore }) }));
+  const last = kept.at(-1);
+  if (after && last) placed[placed.length - 1].hold = Math.min(MAX_HOLD, after - last.start);
+  return placed;
+}
+
 /** First timeline frame showing this cel, or -1 */
 export function timeOfCel(entries: CelEntry[], celId: string): number {
   const i = entries.findIndex((e) => celLayerOf(e) === celId);

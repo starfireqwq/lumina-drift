@@ -27,12 +27,16 @@ interface Props {
   onDraft: React.Dispatch<React.SetStateAction<{ layerId: string; video: LiveVideoParams } | null>>;
   onLink: (layerId: string, on: boolean) => void;
   onGoTo: (frame: number) => void;
+  /** Its name is being dragged to another place */
+  lifted?: boolean;
+  onDragName?: (e: React.PointerEvent) => void;
+  onNameMenu?: (e: React.MouseEvent) => void;
 }
 
 type Edge = 'move' | 'head' | 'tail';
 
 /** A video object on the timeline: one bar to move, trim at both ends and play faster or slower */
-export const VideoTrackRow: React.FC<Props> = ({ item, selected, cell, labelWidth, fps, thumbnail, onSelect, onChange, onDraft, onLink, onGoTo }) => {
+export const VideoTrackRow: React.FC<Props> = ({ item, selected, cell, labelWidth, fps, thumbnail, onSelect, onChange, onDraft, onLink, onGoTo, lifted, onDragName, onNameMenu }) => {
   const { t } = useI18n();
   const s = t.liveLayers;
   const { layer, canEdit, linked, canLink } = item;
@@ -102,10 +106,11 @@ export const VideoTrackRow: React.FC<Props> = ({ item, selected, cell, labelWidt
   const speeds = LIVE_VIDEO_SPEEDS.includes(shown.speed as (typeof LIVE_VIDEO_SPEEDS)[number]) ? [...LIVE_VIDEO_SPEEDS] : [...LIVE_VIDEO_SPEEDS, shown.speed].sort((a, b) => a - b);
 
   return (
-    <div className="flex border-b border-neutral-800/80 bg-sky-950/15" style={{ height: 38 }} data-testid={`timeline-video-row-${layer.id}`}>
+    <div className={`flex border-b border-neutral-800/80 bg-sky-950/15 ${lifted ? 'opacity-50' : ''}`} style={{ height: 38 }} data-testid={`timeline-video-row-${layer.id}`} data-timeline-row={layer.id}>
       <div className="sticky left-0 z-20 flex shrink-0 flex-col justify-center gap-0.5 border-r border-neutral-800 bg-neutral-950/95 px-2 text-[10px] font-medium text-sky-300"
-        style={{ width: labelWidth }}>
-        <button type="button" onClick={() => onSelect(layer.id)} title={layer.name} className="flex min-w-0 items-center gap-1 text-left hover:text-sky-200">
+        style={{ width: labelWidth }} onContextMenu={onNameMenu}>
+        <button type="button" onPointerDown={onDragName} onClick={() => onSelect(layer.id)} title={`${layer.name} · ${t.animation.trackNameHint}`}
+          data-testid={`timeline-video-name-${layer.id}`} className="flex min-w-0 cursor-grab items-center gap-1 text-left hover:text-sky-200 active:cursor-grabbing">
           <Film className="h-3 w-3 shrink-0" />
           <span className="truncate">{layer.name}</span>
         </button>

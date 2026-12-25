@@ -1,7 +1,7 @@
 import { useCallback, useRef, type ComponentProps, type RefObject } from 'react';
 import { planApplyStoryboardToTimeline, type CelMark, type LayerMeta, type LayerModel, type StoryboardDocument, type TileData, type TimelineLabel } from '@atelier/shared';
 import {
-  BLANK_CEL_NAME, celEntriesOf, celLayerOf, entryStart, MAX_HOLD, normalizeTimelineLabels, placeEntries,
+  BLANK_CEL_NAME, celEntriesOf, celLayerOf, entryStart, holdsWithout, MAX_HOLD, normalizeTimelineLabels, placeEntries,
   planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip,
   planTrimTrackClip, shownEntries, type AnimationEngine,
 } from '../../engine/AnimationEngine';
@@ -12,6 +12,8 @@ import { canvasBusyLock } from '../../services/canvasBusyLock';
 import type { CanvasWorkspace } from '../CanvasWorkspace';
 import type { useLayerEditHistory } from './useLayerEditHistory';
 import { tilesAsync, type diffTilesAsync } from './tools/asyncTiles';
+import type { CelGroup } from '../AnimationTimelineBar';
+import { atelierConfirm } from '../atelierDialogStore';
 import { planMouthPlacement } from '../../utils/lipSync';
 import { planVideoFrameSamples, type VideoImportRateMode } from '../../utils/videoFrames';
 
@@ -55,6 +57,8 @@ interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace
   readonly stampImportedImage: (layer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => ReturnType<typeof diffTilesAsync>;
   commitTilePatch: (layerId: string, tiles: TileData[], isUndo: boolean, actionDesc: string) => void;
   setIsAnimationTimelineOpen: (open: boolean) => void;
+  /** 順移: cels after a deleted one move up */
+  ripple: boolean;
 }
 
 export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
@@ -67,10 +71,8 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
 
 
   // Cels copied on the timeline (Ctrl+C), with where they sat relative to the first one
-  const animClipboardRef = useRef<{
-    folderId: string;
-    cels: Array<{ id: string; ref?: string; blank?: boolean; isGroup: boolean; offset: number; hold: number }>;
-  } | null>(null);
+  type CopiedCels = { folderId: string; cels: Array<{ id: string; ref?: string; blank?: boolean; isGroup: boolean; offset: number; hold: number }> };
+  const animClipboardRef = useRef<CopiedCels[] | null>(null);
   const holdOfLayer = (l: LayerModel) => Math.max(1, Math.min(MAX_HOLD, Math.round(Number(l.meta?.cel?.hold) || 1)));
 
   /**
@@ -128,15 +130,15 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     return true;
   };
   /** One click "on 1s / 2s / 3s / 4s": these cels (every cel of the track when none are given) each stay `hold` frames; later cels follow */
-  const setAnimationEntriesHold = (folderId: string, entryIds: string[] | null, hold: number) => {
+  const setAnimationEntriesHold = (folderId: string, entryIds: string[] | null, hold: number, by = false) => {
     if (canvasBusyLock.isLocked()) return;
-    const n = Math.max(1, Math.min(MAX_HOLD, Math.round(hold) || 1));
+    const to = (now: number) => Math.max(1, Math.min(MAX_HOLD, Math.round(by ? now + hold : hold) || 1));
     const pick = entryIds && entryIds.length ? new Set(entryIds) : null;
     const entries = celEntriesOf(layersRef.current, folderId);
     if (!entries.length) return;
     // The last cel alone: it ends there, as when its edge is dragged
-    if (pick?.size === 1 && pick.has(entries[entries.length - 1].id)) return deps.setEntryHoldByHand(entryIds![0], n);
-    commitAnimationPlacement(folderId, entries.map((e) => ({ id: e.id, hold: !pick || pick.has(e.id) ? n : e.hold })));
+    if (pick?.size === 1 && pick.has(entries[entries.length - 1].id)) return deps.setEntryHoldByHand(entryIds![0], to(entries[entries.length - 1].hold));
+    commitAnimationPlacement(folderId, entries.map((e) => ({ id: e.id, hold: !pick || pick.has(e.id) ? to(e.hold) : e.hold })));
   };
   /**
    * Lip-sync: from each frame on, the track shows that mouth drawing (a cel of the same track), as a
@@ -208,23 +210,35 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     onSelectLayer?.(celLayerOf(from.find((e) => e.id === first.id)) ?? first.id);
   };
   /** Ctrl+C on the timeline: the cels, and where they sat relative to the first one */
-  const copyAnimationEntries = (folderId: string, entryIds: string[]) => {
-    const entries = celEntriesOf(layersRef.current, folderId);
-    const picked = entries.map((e, i) => ({ e, start: entryStart(entries, i) })).filter(({ e }) => entryIds.includes(e.id));
+  const copyAnimationEntries = (groups: CelGroup[]) => {
+    const picked = groups.map(({ folderId, ids }) => {
+      const entries = celEntriesOf(layersRef.current, folderId);
+      const wanted = new Set(ids);
+      let at = 0;
+      const cels = entries.flatMap((e) => {
+        const start = at + (e.gapBefore ?? 0);
+        at = start + e.hold;
+        return wanted.has(e.id) ? [{ id: e.id, ref: e.ref, blank: e.blank, isGroup: e.isGroup, offset: start, hold: e.hold }] : [];
+      });
+      return { folderId, cels };
+    }).filter((g) => g.cels.length);
     if (!picked.length) return;
-    animClipboardRef.current = {
-      folderId,
-      cels: picked.map(({ e, start }) => ({ id: e.id, ref: e.ref, blank: e.blank, isGroup: e.isGroup, offset: start - picked[0].start, hold: e.hold })),
-    };
-    warn(`已複製 ${picked.length} 格`, 1500);
+    const first = Math.min(...picked.map((g) => g.cels[0].offset));
+    animClipboardRef.current = picked.map((g) => ({ ...g, cels: g.cels.map((c) => ({ ...c, offset: c.offset - first })) }));
+    warn(t.animation.celsCopied.replace('{count}', String(picked.reduce((n, g) => n + g.cels.length, 0))), 1500);
   };
   /** Ctrl+V on the timeline: new copies of the copied cels, the first on `frame` (a repeat stays a repeat of the same drawing) */
   const pasteAnimationEntries = asOneStep(async (folderId: string, frame: number) => {
-    const clip = animClipboardRef.current;
+    const clips = animClipboardRef.current;
+    if (!clips) return warn('先在時間軸選格子按 Ctrl+C', 2000);
+    // Cels of one track go to the track being edited, those of several each back to their own
+    if (clips.length === 1) return pasteCels(clips[0], folderId, frame);
+    for (const clip of clips) await pasteCels(clip, clip.folderId, frame);
+  });
+  const pasteCels = async (clip: CopiedCels, folderId: string, frame: number) => {
     const folder = layersRef.current.find((l) => l.id === folderId);
     const lm = layerManagerRef.current;
     const te = tileEngineRef.current;
-    if (!clip) return warn('先在時間軸選格子按 Ctrl+C', 2000);
     if (!onCreateLayer || !folder || !lm || !te) return;
     if (!canAddCel(folder)) return warn('這個動畫資料夾沒有共用，只有建立者能加格。');
     const existing = celEntriesOf(layersRef.current, folderId);
@@ -277,6 +291,61 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const others = celEntriesOf(layersRef.current, folderId).filter((e) => !madeIds.has(e.id));
     commitAnimationPlacement(folderId, placeEntries(others, new Map(made.map((m) => [m.id, m.start])), made));
     onSelectLayer?.(made[0].id);
+  };
+
+  /** Cels of several tracks at once: the same frames earlier or later, each on its own track */
+  const shiftPickedCels = (groups: CelGroup[], delta: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const tracks = groups.map(({ folderId, ids }) => {
+      const entries = celEntriesOf(layersRef.current, folderId);
+      const wanted = new Set(ids);
+      const starts = new Map(entries.flatMap((e, i) => (wanted.has(e.id) ? [[e.id, entryStart(entries, i)] as const] : [])));
+      return { folderId, entries, starts };
+    }).filter((g) => g.starts.size);
+    const by = Math.max(delta, -Math.min(...tracks.flatMap((g) => [...g.starts.values()])));
+    if (!by || !tracks.length) return;
+    for (const { folderId, entries, starts } of tracks) {
+      if (!commitAnimationPlacement(folderId, placeEntries(entries, new Map([...starts].map(([id, s]) => [id, s + by]))))) return;
+    }
+  };
+  const holdPickedCels = (groups: CelGroup[], hold: number, by = false) => {
+    for (const { folderId, ids } of groups) setAnimationEntriesHold(folderId, ids, hold, by);
+  };
+  /** Deletes them after asking once; without 順移 the other cels keep their frames */
+  const deletePickedCels = asOneStep(async (groups: CelGroup[]) => {
+    if (canvasBusyLock.isLocked()) return;
+    const count = groups.reduce((n, g) => n + g.ids.length, 0);
+    const all = new Set(groups.flatMap((g) => g.ids));
+    const mine = (id: string) => { const l = entryLayer(id); return Boolean(l && deps.canManageLayer(l)); };
+    if (!count || [...all].some((id) => !mine(id))) return warn(t.animation.pickedNotMine, 3000);
+    const repeats = groups.flatMap((g) => celEntriesOf(layersRef.current, g.folderId)).filter((e) => e.ref && all.has(e.ref) && !all.has(e.id)).length;
+    const question = t.animation.deletePickedAsk.replace('{count}', String(count))
+      + (repeats ? `\n${t.animation.deletePickedRepeats.replace('{count}', String(repeats))}` : '');
+    if (!(await atelierConfirm(question, { tone: 'danger' }))) return;
+    for (const { folderId } of groups) {
+      const entries = celEntriesOf(layersRef.current, folderId);
+      const gone = entries.filter((e) => all.has(e.id) && mine(e.id));
+      if (!gone.length) continue;
+      const kept = holdsWithout(entries, new Set(gone.map((e) => e.id)));
+      if (!deps.ripple && kept.length) {
+        const now = new Map(entries.map((e) => [e.id, e]));
+        for (const k of kept) {
+          const e = now.get(k.id)!;
+          if (e.hold === k.hold && (e.gapBefore ?? 0) === (k.gapBefore ?? e.gapBefore ?? 0)) continue;
+          const layer = entryLayer(k.id);
+          if (!layer || !deps.canManageLayer(layer)) {
+            warn(t.animation.pickedNeighbourNotMine, 3000);
+            continue;
+          }
+          const cel: NonNullable<LayerMeta['cel']> = { ...layer.meta?.cel, hold: k.hold };
+          delete cel.end;
+          if (k.gapBefore) cel.gapBefore = k.gapBefore;
+          else if (k.gapBefore === 0) delete cel.gapBefore;
+          void onUpdateLayerProps?.(k.id, { meta: { ...layer.meta, cel } });
+        }
+      }
+      for (const e of gone) if (entryLayer(e.id)) await deleteLayerWithUndo(e.id);
+    }
   });
 
   /** Move an entire animation folder clip (or the whole unsplit animation folder) horizontally on the timeline */
@@ -758,7 +827,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
   });
 
   return {
-    commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
+    commitAnimationPlacement, placeAnimationEntries, shiftPickedCels, holdPickedCels, deletePickedCels, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
     updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes, importVideoFrames,

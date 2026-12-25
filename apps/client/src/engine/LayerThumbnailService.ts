@@ -82,7 +82,16 @@ export class LayerThumbnailService {
   /** One layer's stored tiles are read at a time: thumbnails never fill the workers strokes need */
   private samplingCold = false;
 
+  /** Layers shown larger somewhere (tall timeline rows): every request for them is answered at that size */
+  private readonly wantedSide = new Map<string, number>();
+
   constructor(private readonly host: LayerThumbnailHost) {}
+
+  public wantThumbnail(layerId: string, side: number): string | null {
+    if (side > 64) this.wantedSide.set(layerId, side);
+    else if (!this.wantedSide.delete(layerId)) return null;
+    return this.getLayerThumbnail(layerId, side);
+  }
 
   public getLayerThumbnail(layerId: string, maxSide = 64, fromRemote = false): string | null {
     if (this.host.isContextLost()) return null;
@@ -90,7 +99,7 @@ export class LayerThumbnailService {
     // Adjustment layers have no pixels: the layer panel shows their kind's icon
     if (!item || item.adjust) return null;
     const { width: canvasWidth, height: canvasHeight } = this.host.getCanvasSize();
-    const size = computeProportionalThumbSize(canvasWidth, canvasHeight, maxSide);
+    const size = computeProportionalThumbSize(canvasWidth, canvasHeight, Math.max(maxSide, this.wantedSide.get(layerId) ?? 0));
     const thumb = item.thumb;
     if (thumb?.version === item.version && thumb.width === size.width && thumb.height === size.height) return thumb.url;
     if (!item.rt && !item.gpu?.size && !item.cpu?.size && !item.coldTiles.size) {

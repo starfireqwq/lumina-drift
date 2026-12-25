@@ -10,6 +10,7 @@ import { removeCanvasFromStack } from './services/projectStacksStore';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
 import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { videoOf } from './engine/video/videoLayer';
 import { ApiService } from './services/api';
 import { ownTilePatchConfirmation } from './engine/p2p/p2pStarProtocol';
 import { OfflineSessionStore } from './services/offlineStore';
@@ -462,6 +463,8 @@ const AppContent: React.FC = () => {
     selection?: ReturnType<CanvasCommandPaletteBridge['getBatchLayerTargets']>;
   }>({ open: false });
   const [isCapsuleModalOpen, setIsCapsuleModalOpen] = useState(false);
+  /** Just opened from a file with an animation in it: the canvas shows its timeline */
+  const [animatedFileId, setAnimatedFileId] = useState<string | null>(null);
   const [clipVideos, setClipVideos] = useState<import('./components/workspace/useClipLinkedVideos').PendingClipVideos | null>(null);
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
@@ -2586,6 +2589,7 @@ const AppContent: React.FC = () => {
           }
           return [...kept, restored];
         });
+        if (unpacked.layers.some((l) => l.meta?.animation || videoOf(l))) setAnimatedFileId(restored.id);
         joinCanvas(restored.id);
         setShowGateway(false);
         openBusy.update({ progress: 92, detail: restored.title });
@@ -3300,6 +3304,8 @@ const AppContent: React.FC = () => {
         ) : (
           <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-neutral-400">載入畫布中…</div>}>
             <CanvasWorkspace
+              animatedFileId={animatedFileId}
+              onTimelineShown={() => setAnimatedFileId(null)}
               clipVideos={clipVideos}
               onClipVideosDone={() => setClipVideos(null)}
               folderAccess={folderAccess}

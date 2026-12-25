@@ -6316,6 +6316,11 @@ export class LayerManager {
     return this.thumbnailService.getLayerThumbnail(layerId, maxSide, fromRemote);
   }
 
+  /** Shown at about this many pixels from now on (64: the usual small one) */
+  public wantThumbnail(layerId: string, side: number): string | null {
+    return this.thumbnailService.wantThumbnail(layerId, side);
+  }
+
   /** Pauses background layer thumbnail generation (e.g., while playing an animation) to keep frame times flat */
   public setThumbnailsPaused(paused: boolean) {
     this.thumbnailService.setThumbnailsPaused(paused);

@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AdjustmentKeysLane } from './workspace/AdjustmentKeysLane';
 import { celScopeStore, useCelScopeStore } from './workspace/celScopeStore';
 import {
   drawingStops, scrubStopIndex,
   ANIMATION_FPS_CHOICES, AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
-  formatTimecode, parseTimecode, sameOnionConfig, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, trackLength, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
+  formatTimecode, parseTimecode, sameOnionConfig, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
   clearLightTable,
@@ -36,7 +36,7 @@ import {
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
-  AlignVerticalSpaceAround, ArrowRightToLine, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  AlignVerticalSpaceAround, ArrowRightToLine, BoxSelect, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
   MoveHorizontal,
@@ -49,10 +49,13 @@ import { AudioWaveformCanvas } from './AudioWaveformCanvas';
 import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { OverlayPresence } from './OverlayPresence';
 import { usePhoneLayout } from './workspace/dockStore';
-import { getUserColor } from '../utils/userColors';
-import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
 import { VideoTrackRow, type TimelineVideo } from './timeline/VideoTrackRow';
+import { AnimThumbImg, CelTrackRow, type CelMenuSpot, type RowDrag, type TrackRowActions } from './timeline/CelTrackRow';
+import { CelPickBar } from './timeline/CelPickBar';
+import { TrackMenu } from './timeline/TrackMenu';
+import { useTimelineRows, type TimelineRow } from './timeline/useTimelineRows';
+import { celsInBox, makePick, pickCount, pickGroups, pickedOn, rowAt, rowsBetween, thumbSideFor, type CelBox, type CelPick, ROW_FOLDED } from '../utils/timelineRows';
 import { soundLike } from './workspace/useVideoObjects';
 import { isReducedMotion } from '../theme/motion';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
@@ -64,6 +67,7 @@ import type { Scene3DKeyframe } from '../engine/reference3d/scene3d';
 import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSyncMap } from '../utils/lipSync';
 import { TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, timelineRulerStep } from '../utils/timelineZoom';
 import { fingerCelHandle, fingerOnEdge, moveRangeEdge, rangeBetween } from '../utils/timelineView';
+import type { ShotThumbLayer } from './workspace/useShotThumbnails';
 import { useTimelineView } from './workspace/useTimelineView';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
@@ -115,6 +119,9 @@ export interface AnimationCelExportPlan {
   done: () => void;
 }
 
+/** Cels of one track */
+export interface CelGroup { folderId: string; ids: string[] }
+
 interface AnimationTimelineBarProps {
   engine: AnimationEngine;
   isOpen: boolean;
@@ -126,6 +133,9 @@ interface AnimationTimelineBarProps {
   thumbnails?: Record<string, string>;
   subscribeThumbnails?: (cb: () => void) => () => void;
   getThumbnailsSnapshot?: () => Record<string, string>;
+  celStack?: (celId: string) => ShotThumbLayer[] | null;
+  /** This cel is shown with about so many pixels */
+  onWantThumbnail?: (layerId: string, side: number) => void;
   ownerNames: Record<string, string>;
   can: {
     createFolder: boolean;
@@ -146,6 +156,14 @@ interface AnimationTimelineBarProps {
    * later (earlier if negative). Other cels keep their frames; a gap shows the drawing before it.
    */
   onPlaceEntries: (entryIds: string[], folderId: string, delta: number) => void;
+  /** Cels of several tracks at once: moved along the time, given a length, deleted (one undo step each) */
+  onShiftPicked?: (groups: CelGroup[], delta: number) => void;
+  onHoldPicked?: (groups: CelGroup[], hold: number, by?: boolean) => void;
+  onDeletePicked?: (groups: CelGroup[]) => void;
+  /** Tracks and videos from the top of the layer list down; without it the tracks come first */
+  rowOrder?: string[];
+  /** A track or video dropped beside another one: its layer moves there */
+  onMoveRow?: (id: string, besideId: string, side: 'above' | 'below') => void;
   /** Drag an entire animation folder clip (or the whole unsplit animation folder) left/right on the timeline */
   onMoveTrackClip?: (folderId: string, clipIndex: number, delta: number) => void;
   /** Batch-shift multiple selected clips on the same track */
@@ -158,9 +176,9 @@ interface AnimationTimelineBarProps {
   onMergeTrackClips?: (folderId: string, rightClipIndex: number) => void;
   /** Effective per-cel palette color tags (resolved from cel or parent animation folder) */
   celPaletteColors?: Record<string, string | null>;
-  /** Ctrl+C on the timeline: these entries of that track */
-  onCopyEntries: (folderId: string, entryIds: string[]) => void;
-  /** Ctrl+V on the timeline: the copied entries, the first one on `frame` of that track */
+  /** Ctrl+C on the timeline: these entries of those tracks */
+  onCopyEntries: (groups: CelGroup[]) => void;
+  /** Ctrl+V on the timeline: the copied entries, the first one on `frame` of that track (cels of several tracks: each on its own) */
   onPasteEntries: (folderId: string, frame: number) => void;
   /** 順移: adding / deleting a cel moves the ones after it (off: neighbours give / take frames, later timing stays) */
   ripple: boolean;
@@ -295,8 +313,10 @@ interface AnimationTimelineBarProps {
 const TRACK_LABEL_WIDTH = 96;
 const RULER_HEIGHT = 20;
 const LIP_SYNC_KEY = 'atelier_lip_sync_map_v1';
-const ROW = 58;
 const PANEL_LEAVE_MS = 110;
+const ROW_ACTIONS: Array<keyof TrackRowActions> = [
+  'frameAt', 'selectTrack', 'clickLane', 'dragCel', 'pickCel', 'dragClip', 'trimClip', 'openCelMenu', 'toggleFold', 'dragRow', 'openRowMenu', 'resizeRows',
+];
 const TIMELINE_LEAVE_MS = 200;
 /** The chip beside each onion skin look, in the "before" colour: flat, shaded light to dark, or the drawing's own greys */
 const onionSwatch = (mode: OnionMode, color: string) =>
@@ -314,25 +334,10 @@ const prefersReducedMotion = isReducedMotion;
  * skin are this viewer's own.
  */
 const EMPTY_THUMBS: Record<string, string> = {};
-const noopSubscribe = () => () => {};
-const AnimThumbImg: React.FC<{
-  layerId: string;
-  thumbnails: Record<string, string>;
-  subscribeThumbnails?: (cb: () => void) => () => void;
-  getThumbnailsSnapshot?: () => Record<string, string>;
-  className: string;
-}> = ({ layerId, thumbnails, subscribeThumbnails, getThumbnailsSnapshot, className }) => {
-  const url = useSyncExternalStore(
-    subscribeThumbnails ?? noopSubscribe,
-    () => (getThumbnailsSnapshot ? getThumbnailsSnapshot()[layerId] : thumbnails[layerId]),
-  );
-  return url ? <img src={url} alt="" loading="lazy" decoding="async" className={className} /> : null;
-};
-
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
-  engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
+  engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -352,14 +357,18 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [selectedClips, setSelectedClips] = useState<{ folderId: string; indices: Set<number> } | null>(null);
   // Drag a cel (or the selected cels), drag a cel's right edge to change hold, drag clip(s), or trim clip start/end
   const [drag, setDrag] = useState<null | {
-    entryId: string; ids: string[]; fromFolderId: string; mode: 'move' | 'hold' | 'clip' | 'trim'; startX: number; startY: number; started: boolean;
+    entryId: string; ids: string[]; groups?: CelGroup[]; fromFolderId: string; mode: 'move' | 'hold' | 'clip' | 'trim'; startX: number; startY: number; started: boolean;
     /** Frame under the pointer when the drag began; the cels/clip move by (frame under the pointer − this) */
     downFrame: number; folderId: string; delta: number; hold: number; origHold: number; origStart: number;
+    /** Picked cels up to the one whose edge is held, and the frames of those before it: they all get the same length */
+    holdParts?: number; holdBefore?: number;
     clipIndex: number; clipIndices?: number[]; trimEdge?: 'start' | 'end'; clipStartFrame: number; clipEndFrame: number;
   }>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  // Multi-selection (one track): Ctrl / ⌘ / Shift + click, or the 多選 toggle on touch screens
-  const [selection, setSelection] = useState<{ folderId: string; ids: Set<string> } | null>(null);
+  // Multi-selection: a box, Ctrl / ⌘ / Shift + click, or the 多選 toggle. The cel tools work on the track that leads it
+  const [selection, setSelection] = useState<CelPick | null>(null);
+  const [boxed, setBoxed] = useState<{ pick: CelPick | null } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [multiMode, setMultiMode] = useState(false);
   // 多格一起修改: the canvas tools change every picked cel
   useEffect(() => {
@@ -527,9 +536,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     started: boolean;
   } | null>(null);
   const kfSuppressClickRef = useRef(false);
-  const [gridViewport, setGridViewport] = useState({ left: 0, width: 960 });
+  const [gridViewport, setGridViewport] = useState({ left: 0, width: 960, top: 0, height: 400 });
   const [showExportModal, setShowExportModal] = useState(false);
-  const [celMenu, setCelMenu] = useState<{ entryId: string; folderId: string; frame: number; clipIndex: number; x: number; y: number } | null>(null);
+  const [celMenu, setCelMenu] = useState<CelMenuSpot | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
   const [labelModal, setLabelModal] = useState<{ frame: number; text: string; existing: boolean } | null>(null);
   const [repeatModal, setRepeatModal] = useState<{ folderId: string; entryIds: string[]; mode: 'count' | 'toEnd'; count: number; busy: boolean } | null>(null);
@@ -542,16 +551,26 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const rulerDraggedRef = useRef(false);
   /** End of the timeline while its line on the ruler is dragged */
   const [lengthDrag, setLengthDrag] = useState<number | null>(null);
+  const rowsRef = useRef<ReturnType<typeof useTimelineRows> | null>(null);
+  const onionColors = useMemo(() => ({ prev: onionSkin.prevColor, next: onionSkin.nextColor }), [onionSkin.prevColor, onionSkin.nextColor]);
+  const rowHandlersRef = useRef<TrackRowActions | null>(null);
+  // The same functions for good, so a row is only drawn again when something it shows changed
+  const rowActions = useMemo(() => Object.fromEntries(ROW_ACTIONS
+    .map((key) => [key, (...args: unknown[]) => (rowHandlersRef.current![key] as (...a: unknown[]) => unknown)(...args)])) as unknown as TrackRowActions, []);
   const syncGridViewport = (el: HTMLDivElement, cell: number) => {
     const bucketLeft = Math.floor(el.scrollLeft / (cell * 4)) * (cell * 4);
     const w = el.clientWidth || 960;
-    setGridViewport((prev) => (prev.left === bucketLeft && prev.width === w ? prev : { left: bucketLeft, width: w }));
+    const top = Math.floor(el.scrollTop / 60) * 60;
+    const height = Math.ceil((el.clientHeight || 400) / 60) * 60;
+    setGridViewport((prev) => (prev.left === bucketLeft && prev.width === w && prev.top === top && prev.height === height
+      ? prev : { left: bucketLeft, width: w, top, height }));
   };
   const { cellWidth, zoomBy, zoomToFit, startTimeDrag, pickUpAfterHold, height: timelineHeight, resizing, heightHandle } = useTimelineView({
     engine, isOpen, isPhone, rootRef, gridRef, labelWidth: trackLabelWidth, time, length: Math.max(1, timelineLength),
     abortDrag: () => {
       setDrag(null);
       abortHandleDragRef.current?.();
+      rowsRef.current?.cancel();
     },
     onViewChange: syncGridViewport,
   });
@@ -608,6 +627,55 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const showKfRow = Boolean(activeLayer && (panel === 'keyframes' || activeKfs.length > 0));
   const activeAdjustmentKeys = activeLayer?.layerType === 'adjustment' ? activeLayer.meta?.adjustmentKeys ?? [] : [];
   const showAdjustmentRow = activeAdjustmentKeys.length > 0;
+  const lanesTop = RULER_HEIGHT * (1 + (showLabelRow ? 1 : 0) + (showKfRow ? 1 : 0) + (showAdjustmentRow ? 1 : 0));
+  const rowItems = useMemo<TimelineRow[]>(() => {
+    const all: TimelineRow[] = [
+      ...tracks.map((tr) => ({ id: tr.folderId, kind: 'cels' as const })),
+      ...videos.map((v) => ({ id: v.layer.id, kind: 'video' as const })),
+    ];
+    if (!rowOrder) return all;
+    const place = new Map(rowOrder.map((id, i) => [id, i]));
+    return all.sort((a, b) => (place.get(a.id) ?? Infinity) - (place.get(b.id) ?? Infinity));
+  }, [tracks, videos, rowOrder]);
+  const trackById = useMemo(() => new Map(tracks.map((tr) => [tr.folderId, tr])), [tracks]);
+  const addToPickRef = useRef(false);
+  const rows = useTimelineRows({
+    items: rowItems, isPhone, gridRef, lanesTop, labelWidth: trackLabelWidth, cell: CELL, onMoveRow, pickUpAfterHold,
+    onHeldName: (id, x, y) => setRowMenu({ id, x, y }),
+    onBox: (b: CelBox | null, done) => {
+      if (done) {
+        suppressClickRef.current = true;
+        setTimeout(() => { suppressClickRef.current = false; }, 0);
+        setBoxed(null);
+        if (!b) return;
+      }
+      const hit: Map<string, Iterable<string>> = b
+        ? celsInBox(rows.layout.rows, (id) => trackById.get(id)?.entries ?? null, b, (id) => can.editableEntryIds.has(id)) : new Map();
+      if (addToPickRef.current) for (const g of pickGroups(selection)) hit.set(g.folderId, new Set([...g.ids, ...(hit.get(g.folderId) ?? [])]));
+      const pick = makePick(hit, activeFolderId);
+      if (done) setSelection(pick);
+      else setBoxed({ pick });
+    },
+  });
+  rowsRef.current = rows;
+  const shownPick = boxed ? boxed.pick : selection;
+  /** Pressed where no cel is (or, with 多選 on, anywhere but on a picked cel): draws a box around cels */
+  const startBox = (e: React.PointerEvent) => {
+    const target = e.target as HTMLElement;
+    if (e.button !== 0 || busyLocked || !tracks.length) return;
+    if (target !== e.currentTarget && !target.hasAttribute('data-timeline-space') && !target.closest('[data-cel-lane]')) return;
+    const cel = target.closest('[data-entry]')?.getAttribute('data-entry-id');
+    if ((cel || target.closest('[data-clip-bar]')) && !multiMode) return;
+    if (cel && pickGroups(selection).some((g) => g.ids.has(cel))) return;
+    const begin = (now: boolean) => {
+      addToPickRef.current = multiMode || e.shiftKey || e.ctrlKey || e.metaKey;
+      rows.startBox(e, now);
+    };
+    if (e.pointerType === 'mouse' || multiMode) {
+      e.stopPropagation(); // not a drag of the tracks
+      begin(false);
+    } else pickUpAfterHold(e, () => begin(true));
+  };
   const startKeyframeDiamondDrag = (
     e: React.PointerEvent<HTMLButtonElement>,
     layerId: string,
@@ -660,8 +728,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     const at = (e: PointerEvent) => {
       const el = gridRef.current!;
       const r = el.getBoundingClientRect();
-      const trackTop = RULER_HEIGHT * (1 + (showLabelRow ? 1 : 0) + (showKfRow ? 1 : 0) + (showAdjustmentRow ? 1 : 0));
-      return { t: (e.clientX - r.left + el.scrollLeft - trackLabelWidth) / CELL, row: Math.floor((e.clientY - r.top + el.scrollTop - trackTop) / ROW) };
+      return { t: (e.clientX - r.left + el.scrollLeft - trackLabelWidth) / CELL, row: rowAt(rows.layout.rows, e.clientY - r.top + el.scrollTop - lanesTop)?.id };
     };
     const onMove = (e: PointerEvent) => {
       const d = dragRef.current;
@@ -703,15 +770,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         const r = el.getBoundingClientRect();
         if (e.clientX > r.right - 28) el.scrollLeft += CELL;
         else if (e.clientX < r.left + trackLabelWidth + 28) el.scrollLeft = Math.max(0, el.scrollLeft - CELL);
-        setDrag({ ...d, started: true, hold: Math.max(1, Math.min(MAX_HOLD, Math.round(t - d.origStart))) });
+        setDrag({ ...d, started: true, hold: Math.max(1, Math.min(MAX_HOLD, Math.round((t - d.origStart + (d.holdBefore ?? 0)) / (d.holdParts ?? 1)))) });
         return;
       }
-      const track = tracks[Math.max(0, Math.min(tracks.length - 1, row))];
+      const track = d.groups ? undefined : trackById.get(row ?? '');
       const folderId = track && (track.folderId === d.fromFolderId || can.addableFolderIds.has(track.folderId)) ? track.folderId : d.folderId;
       // By whole frames, wherever the pointer is (a gap is fine); none of the cels before frame 1
-      const from = tracks.find((tr) => tr.folderId === d.fromFolderId)?.entries ?? [];
-      const earliest = Math.min(...d.ids.map((id) => {
-        const i = from.findIndex((x) => x.id === id);
+      const earliest = Math.min(...(d.groups ?? [{ folderId: d.fromFolderId, ids: d.ids }]).map((g) => {
+        const from = trackById.get(g.folderId)?.entries ?? [];
+        const i = from.findIndex((x) => g.ids.includes(x.id)); // in track order: the first is the earliest
         return i < 0 ? 0 : entryStart(from, i);
       }));
       const delta = Math.max(-earliest, Math.floor(t) - d.downFrame);
@@ -742,10 +809,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         return;
       }
       if (d.mode === 'hold') {
-        if (d.hold !== d.origHold) onSetEntryHold(d.entryId, d.hold);
+        if (d.groups) onHoldPicked?.(d.groups, d.hold);
+        else if (d.hold !== d.origHold) onSetEntryHold(d.entryId, d.hold);
         return;
       }
-      if (d.folderId !== d.fromFolderId || d.delta !== 0) onPlaceEntries(d.ids, d.folderId, d.delta);
+      if (d.groups) onShiftPicked?.(d.groups, d.delta);
+      else if (d.folderId !== d.fromFolderId || d.delta !== 0) onPlaceEntries(d.ids, d.folderId, d.delta);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -755,7 +824,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSetEntryHold, showLabelRow, showKfRow, showAdjustmentRow, trackLabelWidth]);
+  }, [dragging, tracks, can.addableFolderIds, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSetEntryHold, onShiftPicked, onHoldPicked, trackById, rows.layout, lanesTop, trackLabelWidth, CELL]);
 
   // Dismiss cel context menu on outside click or Escape
   useEffect(() => {
@@ -778,10 +847,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   // A selection whose cels are gone (deleted, moved by someone) shrinks with them
   useEffect(() => {
     if (!selection) return;
-    const live = new Set((tracks.find((t) => t.folderId === selection.folderId)?.entries ?? []).map((e) => e.id));
-    const kept = [...selection.ids].filter((id) => live.has(id));
-    if (kept.length !== selection.ids.size) setSelection(kept.length ? { folderId: selection.folderId, ids: new Set(kept) } : null);
-  }, [tracks, selection]);
+    const kept = new Map(pickGroups(selection).map((g) => {
+      const live = new Set(trackById.get(g.folderId)?.entries.map((e) => e.id));
+      return [g.folderId, [...g.ids].filter((id) => live.has(id))];
+    }));
+    const next = makePick(kept, selection.folderId);
+    if (pickCount(next) !== pickCount(selection)) setSelection(next);
+  }, [trackById, selection]);
 
   /**
    * Starts dragging a cel, a clip or one of their edges. With a finger that works at once only on
@@ -795,25 +867,32 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     e.stopPropagation();
     setDrag(next);
   };
+  /** The picked cels, each track's in its order */
+  const celGroups = (pick: CelPick | null = selection): CelGroup[] => pickGroups(pick)
+    .map((g) => ({ folderId: g.folderId, ids: (trackById.get(g.folderId)?.entries ?? []).filter((x) => g.ids.has(x.id)).map((x) => x.id) }))
+    .filter((g) => g.ids.length);
   const startDrag = (e: React.PointerEvent, track: AnimationTrack, index: number) => {
     if (busyLocked) return;
+    // With 多選 on, a press beside the picked cels draws a box
+    if (multiMode && !pickedOn(selection, track.folderId)?.has(track.entries[index].id)) return;
     const entry = track.entries[index];
     // Touch drags only from the number and the end, so swiping elsewhere still scrolls the timeline
     const mode = e.pointerType === 'touch'
       ? fingerCelHandle(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect())
       : (e.target as HTMLElement).closest('[data-hold-handle]') ? 'hold' : 'move';
     if (!mode || !can.editableEntryIds.has(entry.id) || e.button > 0) return;
+    const isSelected = Boolean(pickedOn(selection, track.folderId)?.has(entry.id));
     // Dragging one of the selected cels takes all of them along, in track order
-    const group = mode === 'move' && selection?.folderId === track.folderId && selection.ids.has(entry.id) && selection.ids.size > 1
-      ? track.entries.filter((x) => selection.ids.has(x.id)).map((x) => x.id)
-      : [entry.id];
+    const picked = isSelected && pickCount(selection) > 1 ? celGroups() : [];
+    const own = picked.find((g) => g.folderId === track.folderId)?.ids ?? [entry.id];
+    const before = mode === 'hold' ? track.entries.slice(0, index).filter((x) => own.includes(x.id)) : [];
     const grid = gridRef.current;
     const downFrame = grid ? Math.floor((e.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL) : entryStart(track.entries, index);
-    const isSelected = selection?.folderId === track.folderId && selection.ids.has(entry.id);
     beginHandleDrag(e, isSelected, {
-      entryId: entry.id, ids: group, fromFolderId: track.folderId, folderId: track.folderId, delta: 0, downFrame,
+      entryId: entry.id, ids: own, ...(picked.length > 1 || (mode === 'hold' && picked.length) ? { groups: picked } : {}), fromFolderId: track.folderId, folderId: track.folderId, delta: 0, downFrame,
       mode, startX: e.clientX, startY: e.clientY, started: false,
       hold: entry.hold, origHold: entry.hold, origStart: entryStart(track.entries, index),
+      holdParts: before.length + 1, holdBefore: before.reduce((n, x) => n + x.hold, 0),
       clipIndex: -1, clipStartFrame: 0, clipEndFrame: 0,
     });
   };
@@ -911,24 +990,26 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
    * Returns true when the click only changed the selection (the playhead stays).
    */
   const pickForSelection = (e: React.MouseEvent, track: AnimationTrack, entryId: string) => {
-    const same = selection?.folderId === track.folderId;
     const toggle = e.ctrlKey || e.metaKey || multiMode;
+    /** Adding to a pick keeps what is picked on the other tracks */
+    const pickHere = (ids: Set<string>, others: boolean) => setSelection(makePick(
+      new Map([...(others ? pickGroups(selection).map((g) => [g.folderId, g.ids] as const) : []), [track.folderId, ids]]), activeFolderId));
     if (e.shiftKey) {
       let a = track.entries.findIndex((x) => x.id === lastPickRef.current);
       if (a < 0) a = entryIndexAt(track.entries, time); // no anchor yet: the cel at the playhead
       const b = track.entries.findIndex((x) => x.id === entryId);
-      const ids = new Set(toggle && same ? selection!.ids : []);
+      const ids = new Set(toggle ? pickedOn(selection, track.folderId) : []);
       const [lo, hi] = a >= 0 ? [Math.min(a, b), Math.max(a, b)] : [b, b];
       for (let i = lo; i <= hi; i++) if (can.editableEntryIds.has(track.entries[i].id)) ids.add(track.entries[i].id);
-      setSelection(ids.size ? { folderId: track.folderId, ids } : null);
+      pickHere(ids, toggle);
       return true;
     }
     lastPickRef.current = entryId;
     if (toggle) {
-      const ids = new Set(same ? selection!.ids : []);
+      const ids = new Set(pickedOn(selection, track.folderId));
       if (ids.has(entryId)) ids.delete(entryId);
       else if (can.editableEntryIds.has(entryId)) ids.add(entryId);
-      setSelection(ids.size ? { folderId: track.folderId, ids } : null);
+      pickHere(ids, true);
       return true;
     }
     setSelection(can.editableEntryIds.has(entryId) ? { folderId: track.folderId, ids: new Set([entryId]) } : null);
@@ -946,11 +1027,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     if ((e.target as HTMLElement).closest('input, select, textarea')) return;
     const key = e.key.toLowerCase();
     if (key === 'c') {
-      const folderId = selection?.folderId ?? activeFolderId;
       const playheadCel = entries[entryIndexAt(entries, time)];
-      const ids = selection ? [...selection.ids] : playheadCel ? [playheadCel.id] : [];
-      if (!folderId || ids.length === 0) return;
-      onCopyEntries(folderId, ids);
+      const groups = selection ? celGroups() : activeFolderId && playheadCel ? [{ folderId: activeFolderId, ids: [playheadCel.id] }] : [];
+      if (!groups.length) return;
+      onCopyEntries(groups);
     } else if (key === 'v') {
       if (!activeFolderId) return;
       onPasteEntries(activeFolderId, time);
@@ -1167,6 +1247,66 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       stopHoldFlip();
     },
   };
+  /** What a row draws of the drag going on */
+  const rowDragOf = (track: AnimationTrack): RowDrag | null => {
+    if (!drag?.started) return null;
+    const { folderId } = track;
+    const groups = drag.groups ?? [{ folderId: drag.fromFolderId, ids: drag.ids }];
+    const own = groups.find((g) => g.folderId === folderId);
+    const lands = drag.mode === 'move' ? (drag.groups ? own : drag.folderId === folderId ? groups[0] : undefined) : undefined;
+    if (!own && !lands) return null;
+    const from = lands ? trackById.get(lands.folderId)?.entries ?? [] : [];
+    const landing: Array<{ id: string; start: number; hold: number }> = [];
+    if (lands) {
+      const going = new Set(lands.ids);
+      let at = 0;
+      for (const x of from) {
+        const start = at + (x.gapBefore ?? 0);
+        at = start + x.hold;
+        if (going.has(x.id)) landing.push({ id: x.id, start: start + drag.delta, hold: x.hold });
+      }
+    }
+    return {
+      mode: drag.mode, ids: new Set(own?.ids), hold: drag.hold, delta: drag.delta, clipIndices: [...(drag.clipIndices ?? []), drag.clipIndex],
+      trimEdge: drag.trimEdge, clipStartFrame: drag.clipStartFrame, clipEndFrame: drag.clipEndFrame, landing,
+    };
+  };
+  const rowHandlers: TrackRowActions = {
+    frameAt: (x) => {
+      const grid = gridRef.current;
+      return grid ? Math.floor((x - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL) : null;
+    },
+    selectTrack: (folderId) => { if (!rows.justMovedRow()) onSelectCell(folderId, time); },
+    clickLane: (e, folderId) => {
+      if (suppressClickRef.current) {
+        suppressClickRef.current = false;
+        return;
+      }
+      // An empty frame (not a cel) clears the selection
+      if (!(e.target as HTMLElement).closest('[data-entry], [data-clip-bar]')) setSelection(null);
+      onSelectCell(folderId, timeAt(e));
+    },
+    dragCel: startDrag,
+    pickCel: (e, track, entryId) => !suppressClickRef.current && pickForSelection(e, track, entryId),
+    dragClip: startClipDrag,
+    trimClip: startClipTrim,
+    openCelMenu: (spot) => {
+      onSelectCell(spot.folderId, spot.frame);
+      setCelMenu(spot);
+    },
+    toggleFold: rows.toggleFold,
+    dragRow: rows.dragRow,
+    openRowMenu: (e, id) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (rows.holdingName()) return; // opens when the finger lets go
+      rows.cancel();
+      setRowMenu({ id, x: e.clientX, y: e.clientY });
+    },
+    resizeRows: rows.resizeRows,
+  };
+  rowHandlersRef.current = rowHandlers;
+  const pickTotal = pickCount(selection);
   const pegState = pegsOf(lightTable);
   const pegTotal = pegCount(lightTable);
 
@@ -2232,6 +2372,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     })}
                   </span>
                 )}
+                <button type="button" data-testid="timeline-multi-select" onClick={() => setMultiMode((v) => !v)} aria-pressed={multiMode} title={t.animation.multiSelectHint} className={chip(multiMode)}>
+                  <BoxSelect className="h-3.5 w-3.5" />{t.animation.multiSelect}
+                </button>
                 <button type="button" onClick={() => onMoveFrame(-1)} disabled={!canEditEntry || currentIdx <= 0} title={t.animation.prevCel} aria-label={t.animation.prevCel} className={iconBtn}>◀</button>
                 <button type="button" onClick={() => onMoveFrame(1)} disabled={!canEditEntry || currentIdx < 0 || currentIdx >= entries.length - 1} title={t.animation.nextCel} aria-label={t.animation.nextCel} className={iconBtn}>▶</button>
                 <button type="button" onClick={onDeleteFrame} disabled={!canEditEntry || entries.length <= 1} title={t.animation.deleteCel} aria-label={t.animation.deleteCel} className={`${iconBtn} hover:!text-rose-400`}><Trash2 className="h-3.5 w-3.5" /></button>
@@ -2289,11 +2432,21 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             const visFrames: number[] = [];
             const rulerStep = timelineRulerStep(CELL, fps);
             for (let f = visFrameStart; f <= visFrameEnd; f++) visFrames.push(f);
+            const [firstRow, endRow] = rowsBetween(rows.layout.rows, gridViewport.top - lanesTop, gridViewport.top - lanesTop + gridViewport.height, 64);
+            const rowsAbove = rows.layout.rows[firstRow]?.top ?? 0;
             return (
           <div ref={gridRef} className="relative min-h-0 flex-1 select-none overflow-auto" style={{ touchAction: 'none' }} data-testid="timeline-grid"
             onScroll={(e) => syncGridViewport(e.currentTarget, CELL)}
-            onPointerDown={() => rootRef.current?.focus({ preventScroll: true })}>
-            <div className="relative" style={{ width: trackLabelWidth + shownLength * CELL, minWidth: '100%' }}>
+            onPointerDown={(e) => {
+              rootRef.current?.focus({ preventScroll: true });
+              startBox(e);
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget || (e.target as HTMLElement).hasAttribute('data-timeline-space')) {
+                if (!suppressClickRef.current) setSelection(null);
+              }
+            }}>
+            <div className="relative flex min-h-full flex-col" style={{ width: trackLabelWidth + shownLength * CELL, minWidth: '100%' }}>
               {/* Ruler */}
               <div className="sticky top-0 z-30 flex border-b border-neutral-800 bg-neutral-900" style={{ height: RULER_HEIGHT }}>
                 <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 flex shrink-0 items-center gap-0.5 border-r border-neutral-800 bg-neutral-900 px-1 text-[10px] leading-5 text-neutral-500"
@@ -2508,310 +2661,81 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   onGoTo={(frame) => engine.goTo(frame)}
                   onChange={onUpdateAdjustmentKeys ? (keys) => onUpdateAdjustmentKeys(activeLayer.id, keys) : undefined} />
               )}
-              {tracks.map((track) => {
-                const isActive = track.folderId === activeFolderId;
-                const owner = ownerNames[track.ownerId ?? ''] ?? '';
-                const folderPaletteColor = track.paletteColor || null;
-                const color = folderPaletteColor || getUserColor(track.ownerId).hex;
-                const clips = trackClipsOf(track.entries);
-                const clipIndexOfEntry = new Map<string, number>();
-                for (const c of clips) {
-                  for (const eid of c.entryIds) clipIndexOfEntry.set(eid, c.clipIndex);
-                }
-                return (
-                  <div key={track.folderId} className={`flex border-b border-neutral-800/70 ${isActive ? 'bg-rose-950/20' : ''}`} style={{ height: ROW }}>
-                    <button type="button" onClick={() => onSelectCell(track.folderId, time)} aria-pressed={isActive}
-                      aria-label={`${track.name} (${owner}${track.shared ? ` · ${t.animation.trackShared}` : ''})`}
-                      data-testid={`timeline-track-label-${track.folderId}`}
-                      data-palette-color={folderPaletteColor ?? ''}
-                      className={`sticky left-0 z-[21] flex shrink-0 flex-col justify-center border-r border-l-4 border-neutral-800 bg-neutral-950 px-1.5 text-left ${isActive ? 'text-white' : 'text-neutral-400'}`}
-                      style={{
-                        width: trackLabelWidth,
-                        borderLeftColor: color,
-                        // A tint over the solid background: the frames pass behind the name
-                        backgroundImage: folderPaletteColor ? `linear-gradient(${folderPaletteColor}18, ${folderPaletteColor}18)` : undefined,
-                      }}>
-                      <span className="flex items-center gap-1 truncate text-[11px] font-bold">
-                        {folderPaletteColor && (
-                          <span aria-hidden className="h-2 w-2 shrink-0 rounded-full ring-1 ring-black/40" style={{ backgroundColor: folderPaletteColor }} />
-                        )}
-                        <span className="truncate">{track.name}</span>
-                      </span>
-                      <span className="truncate text-[9px] text-neutral-500">{owner}{track.shared ? `・${t.animation.trackShared}` : ''}・{trackLength(track.entries)}</span>
-                    </button>
-                    <div className="relative" style={{ width: shownLength * CELL }}
-                      onClick={(e) => {
-                        if (suppressClickRef.current) {
-                          suppressClickRef.current = false;
-                          return;
-                        }
-                        // An empty frame (not a cel) clears the selection
-                        if (!(e.target as HTMLElement).closest('[data-entry], [data-clip-bar]')) setSelection(null);
-                        onSelectCell(track.folderId, timeAt(e));
-                      }}>
-                      {/* CSP-style Track Clip containers & draggable top header bars (moves the entire folder/clip on the timeline) */}
-                      {clips.map((clip) => {
-                        if (clip.endFrame - 1 < visFrameStart || clip.startFrame > visFrameEnd) return null;
-                        const clipSpan = Math.max(1, clip.endFrame - clip.startFrame);
-                        const clipEditable = can.editableEntryIds.has(clip.firstEntryId);
-                        const isClipSelected = Boolean(
-                          selectedClips &&
-                          selectedClips.folderId === track.folderId &&
-                          selectedClips.indices.has(clip.clipIndex),
-                        );
-                        const isDraggingThisClip =
-                          drag?.started &&
-                          drag.mode === 'clip' &&
-                          drag.fromFolderId === track.folderId &&
-                          (drag.clipIndex === clip.clipIndex || Boolean(drag.clipIndices?.includes(clip.clipIndex)));
-                        const clipAccent = folderPaletteColor || '#6366F1';
-                        const headerText = getPaletteContrastColor(clipAccent);
-                        const leftPx = clip.startFrame * CELL + (clip.clipIndex > 0 ? 1 : 0);
-                        const widthPx = Math.max(CELL - 2, clipSpan * CELL - (clip.clipIndex > 0 ? 2 : 1));
-                        const lastClipEntryId = clip.entryIds[clip.entryIds.length - 1];
-                        const canTrimEnd = Boolean(lastClipEntryId && can.editableEntryIds.has(lastClipEntryId));
-                        return (
-                          <React.Fragment key={`clip-${track.folderId}-${clip.clipIndex}-${clip.firstEntryId}`}>
-                            <div
-                              data-clip-bar
-                              data-testid={`timeline-clip-${track.folderId}-${clip.clipIndex}`}
-                              data-clip-selected={isClipSelected ? 'true' : undefined}
-                              data-clip-start={clip.startFrame}
-                              data-clip-end={clip.endFrame}
-                              style={{
-                                left: leftPx,
-                                width: widthPx,
-                                backgroundColor: folderPaletteColor ? `${folderPaletteColor}24` : 'rgba(99, 102, 241, 0.12)',
-                                borderColor: isClipSelected ? '#F59E0B' : folderPaletteColor ? `${folderPaletteColor}80` : 'rgba(115, 115, 115, 0.5)',
-                              }}
-                              className={`pointer-events-none absolute top-0.5 bottom-0.5 rounded-md border transition-opacity ${
-                                isClipSelected ? 'ring-1 ring-amber-400/70' : ''
-                              } ${
-                                isDraggingThisClip ? 'opacity-40' : ''
-                              }`}
-                            />
-                            <div
-                              data-clip-bar
-                              data-clip-drag-handle
-                              data-testid={`timeline-clip-handle-${track.folderId}-${clip.clipIndex}`}
-                              title={`${t.animation.dragClipHint} · ${t.xsheet.batchSelectHint}`}
-                              onPointerDown={(ev) => startClipDrag(ev, track, clip)}
-                              onContextMenu={(ev) => {
-                                ev.preventDefault();
-                                ev.stopPropagation();
-                                const grid = gridRef.current;
-                                const clickedFrame = grid
-                                  ? Math.max(clip.startFrame, Math.min(clip.endFrame - 1, Math.floor((ev.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)))
-                                  : clip.startFrame;
-                                const hitIdx = entryIndexAt(track.entries, clickedFrame);
-                                const hitEntry = track.entries[hitIdx] ?? track.entries[clip.startIndex];
-                                if (!hitEntry) return;
-                                onSelectCell(track.folderId, clickedFrame);
-                                setCelMenu({
-                                  entryId: hitEntry.id,
-                                  folderId: track.folderId,
-                                  frame: clickedFrame,
-                                  clipIndex: clip.clipIndex,
-                                  x: ev.clientX,
-                                  y: ev.clientY,
-                                });
-                              }}
-                              style={{
-                                left: leftPx,
-                                width: widthPx,
-                                backgroundColor: isClipSelected ? '#D97706' : folderPaletteColor ? `${folderPaletteColor}CC` : 'rgba(99, 102, 241, 0.55)',
-                                color: isClipSelected ? '#FFFFFF' : folderPaletteColor ? headerText : '#F5F5F5',
-                                touchAction: clipEditable ? 'none' : undefined,
-                              }}
-                              className={`absolute top-0.5 z-10 flex h-3.5 items-center gap-1 overflow-hidden rounded-t-[5px] px-2 text-[9px] font-bold leading-none select-none ${
-                                clipEditable ? 'cursor-grab active:cursor-grabbing hover:brightness-110' : 'opacity-75'
-                              } ${isDraggingThisClip ? 'opacity-40' : ''}`}
-                            >
-                              {clipEditable && onTrimTrackClip && (
-                                <span
-                                  data-clip-trim-handle="start"
-                                  data-testid={`timeline-clip-trim-start-${track.folderId}-${clip.clipIndex}`}
-                                  title={t.xsheet.trimStartTip}
-                                  onPointerDown={(ev) => startClipTrim(ev, track, clip, 'start')}
-                                  className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize bg-white/25 hover:bg-amber-300"
-                                />
-                              )}
-                              <span className="truncate">{clips.length > 1 ? `${track.name} #${clip.clipIndex + 1}` : track.name}</span>
-                              {canTrimEnd && onTrimTrackClip && (
-                                <span
-                                  data-clip-trim-handle="end"
-                                  data-testid={`timeline-clip-trim-end-${track.folderId}-${clip.clipIndex}`}
-                                  title={t.xsheet.trimEndTip}
-                                  onPointerDown={(ev) => startClipTrim(ev, track, clip, 'end')}
-                                  className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize bg-white/25 hover:bg-amber-300"
-                                />
-                              )}
-                            </div>
-                          </React.Fragment>
-                        );
-                      })}
-                      {/* Ghost target while trimming a clip edge */}
-                      {drag?.started && drag.mode === 'trim' && drag.fromFolderId === track.folderId && (
-                        <div
-                          aria-hidden
-                          data-testid="timeline-clip-trim-ghost"
-                          className="pointer-events-none absolute top-0.5 bottom-0.5 z-20 flex items-start justify-end rounded-md border-2 border-dashed border-sky-400 bg-sky-400/20 px-1 pt-0.5"
-                          style={{
-                            left: Math.max(0, (drag.trimEdge === 'start' ? drag.clipStartFrame + drag.delta : drag.clipStartFrame) * CELL),
-                            width: Math.max(
-                              CELL,
-                              ((drag.trimEdge === 'end' ? drag.clipEndFrame + drag.delta : drag.clipEndFrame) -
-                                (drag.trimEdge === 'start' ? drag.clipStartFrame + drag.delta : drag.clipStartFrame)) *
-                                CELL,
-                            ),
-                          }}
-                        >
-                          <span className="rounded bg-sky-500 px-1 font-mono text-[9px] font-bold text-black">
-                            {t.xsheet.trimBadge} {drag.delta > 0 ? `+${drag.delta}f` : `${drag.delta}f`}
-                          </span>
-                        </div>
-                      )}
-                      {/* Ghost drop target while dragging an entire animation folder clip */}
-                      {drag?.started && drag.mode === 'clip' && drag.fromFolderId === track.folderId && (
-                        <div
-                          aria-hidden
-                          data-testid="timeline-clip-drag-ghost"
-                          className="pointer-events-none absolute top-0.5 bottom-0.5 z-20 flex items-start justify-end rounded-md border-2 border-dashed border-amber-400 bg-amber-400/20 px-1 pt-0.5"
-                          style={{
-                            left: Math.max(0, (drag.clipStartFrame + drag.delta) * CELL),
-                            width: Math.max(CELL, (drag.clipEndFrame - drag.clipStartFrame) * CELL),
-                          }}
-                        >
-                          <span className="rounded bg-amber-500 px-1 font-mono text-[9px] font-bold text-black">
-                            {drag.delta > 0 ? `+${drag.delta}f` : `${drag.delta}f`}
-                          </span>
-                        </div>
-                      )}
-                      {/* Where the dragged cels will land */}
-                      {drag?.started && drag.mode === 'move' && drag.folderId === track.folderId && (() => {
-                        const from = tracks.find((tr) => tr.folderId === drag.fromFolderId)?.entries ?? [];
-                        return from.map((x, i) => (drag.ids.includes(x.id) ? (
-                          <div key={`drop-${x.id}`} aria-hidden className="pointer-events-none absolute top-[15px] bottom-1 z-20 rounded-md border-2 border-dashed border-amber-400 bg-amber-400/15"
-                            style={{ left: (entryStart(from, i) + drag.delta) * CELL + 1, width: x.hold * CELL - 2 }} />
-                        ) : null));
-                      })()}
-                      {(() => {
-                        // Phase 2.4: Precompute prefix start frames & ref label lookup in O(N) once per track
-                        // instead of O(N^2) entryStart() + find() per cel so 1,600-frame × 400-cel timelines stay silky smooth.
-                        const entryCount = track.entries.length;
-                        const starts = new Array<number>(entryCount);
-                        const labelById = new Map<string, string>();
-                        let accFrame = 0;
-                        for (let idx = 0; idx < entryCount; idx++) {
-                          const ent = track.entries[idx];
-                          starts[idx] = accFrame + (ent.gapBefore ?? 0);
-                          accFrame = starts[idx] + ent.hold;
-                          labelById.set(ent.id, ent.label);
-                        }
-                        return track.entries.map((e, i) => {
-                        const start = starts[i];
-                        const isDragged = drag?.started && drag.mode !== 'clip' && drag.ids.includes(e.id);
-                        const hold = isDragged && drag.mode === 'hold' ? drag.hold : e.hold;
-                        if (!isDragged && (start + hold - 1 < visFrameStart || start > visFrameEnd)) return null;
-                        const shownId = celLayerOf(e);
-                        // Shown on to the end: the picture sits at its start, where the drawing is
-                        const longTail = Boolean(e.open) && hold > (e.ownHold ?? hold);
-                        const isCurrent = isActive && i === currentIdx;
-                        const onion = isActive ? onionMarks.get(e.id) : undefined;
-                        const editable = can.editableEntryIds.has(e.id);
-                        const isSelected = selection?.folderId === track.folderId && selection.ids.has(e.id);
-                        const celPaletteColor = celPaletteColors?.[e.id] ?? folderPaletteColor;
-                        const entryClipIdx = clipIndexOfEntry.get(e.id) ?? 0;
-                        // A reuse whose drawing was deleted shows nothing too, but by accident: it is flagged
-                        const broken = e.ref === '' && !e.blank;
-                        const tooltipParts: string[] = [];
-                        if (e.mark === 'key') tooltipParts.push(t.animation.celMarkKey);
-                        else if (e.mark === 'inbetween') tooltipParts.push(t.animation.celMarkInbetween);
-                        if (e.note) tooltipParts.push(e.note);
-                        if (broken) tooltipParts.push(t.animation.missingCel);
-                        const celTooltip = tooltipParts.length > 0 ? tooltipParts.join(' · ') : undefined;
-                        return (
-                          <div key={e.id} data-entry data-entry-id={e.id} data-blank={e.blank ? '' : undefined} data-mark={e.mark ?? undefined}
-                            data-palette-color={celPaletteColor ?? ''}
-                            onPointerDown={(ev) => startDrag(ev, track, i)}
-                            onClick={(ev) => { if (!suppressClickRef.current && pickForSelection(ev, track, e.id)) ev.stopPropagation(); }}
-                            onContextMenu={(ev) => {
-                              ev.preventDefault();
-                              ev.stopPropagation();
-                              const grid = gridRef.current;
-                              const clickedFrame = grid
-                                ? Math.max(start, Math.min(start + hold - 1, Math.floor((ev.clientX - grid.getBoundingClientRect().left + grid.scrollLeft - trackLabelWidth) / CELL)))
-                                : start;
-                              onSelectCell(track.folderId, clickedFrame);
-                              setCelMenu({
-                                entryId: e.id,
-                                folderId: track.folderId,
-                                frame: clickedFrame,
-                                clipIndex: entryClipIdx,
-                                x: ev.clientX,
-                                y: ev.clientY,
-                              });
-                            }}
-                            aria-selected={isSelected}
-                            aria-label={`${track.name} #${start + 1}: ${e.blank ? t.animation.blankFrame : broken ? t.animation.missingCel : e.label} (${e.hold})${e.mark === 'key' ? ` ${t.animation.celMarkKey}` : e.mark === 'inbetween' ? ` ${t.animation.celMarkInbetween}` : ''}${e.note ? ` · ${e.note}` : ''}`}
-                            title={celTooltip}
-                            className={`absolute top-[15px] bottom-1 flex flex-col overflow-hidden rounded-md border ${
-                              isSelected ? 'border-sky-400 ring-2 ring-sky-400/70' : isCurrent ? 'border-rose-400 ring-2 ring-rose-500/70' : broken ? 'border-amber-500/80' : onion === 'prev' ? 'border-red-500/70' : onion === 'next' ? 'border-emerald-500/70' : 'border-neutral-700'
-                            } ${e.blank ? 'atelier-blank-cel border-dashed' : e.ref !== undefined ? 'border-dashed bg-neutral-800/60' : 'bg-neutral-900'} ${editable ? 'cursor-grab' : ''} ${isDragged && drag.mode === 'move' ? 'opacity-40' : ''}`}
-                            style={{
-                              left: start * CELL + 1,
-                              width: hold * CELL - 2,
-                              backgroundColor: !e.blank && celPaletteColor ? `${celPaletteColor}22` : undefined,
-                            }}>
-                            {editable && (
-                              <span data-hold-handle title={t.animation.celHoldFrames} aria-hidden style={{ touchAction: 'none' }}
-                                className={`absolute inset-y-0 right-0 z-10 cursor-ew-resize hover:bg-amber-400/40 ${
-                                  isPhone ? 'w-3.5 bg-white/10 border-l border-white/15' : 'w-2 bg-white/0'
-                                }`} />
-                            )}
-                            {isDragged && drag.mode === 'hold' && (
-                              <span className="absolute right-2 top-3.5 z-10 rounded bg-amber-500 px-1 font-mono text-[9px] font-bold text-black">{hold}</span>
-                            )}
-                            <span data-drag-handle style={editable ? { touchAction: 'none' } : undefined}
-                              className="flex h-3.5 shrink-0 items-center gap-0.5 truncate px-0.5 text-[9px] font-bold text-neutral-200">
-                              {e.ref !== undefined && !e.blank && <Repeat className={`h-2.5 w-2.5 shrink-0 ${broken ? 'text-amber-400' : 'text-sky-300'}`} />}
-                              {e.isGroup && e.ref === undefined && <Folder className="h-2.5 w-2.5 shrink-0" />}
-                              {isActive && lightTable.enabled && shownId && lightNow.has(shownId) && <Lamp aria-label={t.animation.lightTable} className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
-                              <span className="truncate">{e.blank ? '' : e.ref !== undefined ? (labelById.get(e.ref) ?? '—') : e.label}</span>
-                              {e.mark && (
-                                <span
-                                  aria-hidden
-                                  className={`ml-auto shrink-0 pr-0.5 text-[10px] leading-none ${e.mark === 'key' ? 'text-amber-300' : 'text-sky-300'}`}
-                                >
-                                  {e.mark === 'key' ? '○' : '●'}
-                                </span>
-                              )}
-                            </span>
-                            {e.note && (
-                              <span aria-hidden className="pointer-events-none absolute bottom-1.5 right-1.5 z-10 h-1.5 w-1.5 rounded-full bg-amber-400 ring-1 ring-neutral-950" />
-                            )}
-                            {e.blank ? (
-                              <span aria-hidden className="atelier-blank-mark mx-0.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm text-lg font-light leading-none">×</span>
-                            ) : (
-                              <span className="mx-0.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm bg-white/90">
-                                {shownId && <AnimThumbImg layerId={shownId} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className={`pointer-events-none h-full w-full object-contain ${longTail ? 'object-left' : ''}`} />}
-                              </span>
-                            )}
-                            {e.open && hold * CELL >= 36 && (
-                              <span aria-hidden data-stays-on title={t.animation.celStaysOnHint}
-                                className={`absolute bottom-1.5 z-10 rounded bg-neutral-950/70 p-px text-sky-300 ${isPhone ? 'right-4' : 'right-2.5'}`}>
-                                <ArrowRightToLine className="h-2.5 w-2.5" />
-                              </span>
-                            )}
-                            <span className="h-1 shrink-0" style={{ backgroundColor: onion === 'prev' ? onionSkin.prevColor : onion === 'next' ? onionSkin.nextColor : (celPaletteColor || getUserColor(e.ownerId).hex), opacity: onion || celPaletteColor ? 1 : 0.7 }} />
-                          </div>
-                        );
-                        });
-                      })()}
-                    </div>
-                  </div>
-                );
-              })}
+              {/* Tracks and videos, from the top of the layer list down; only the ones in view are there */}
+              <div data-timeline-rows className="relative" style={{ paddingTop: rowsAbove, height: rows.layout.height }}>
+                {rowItems.slice(firstRow, endRow).map(({ id, kind }) => {
+                  if (kind === 'video') {
+                    const item = videos.find((v) => v.layer.id === id);
+                    return item && (
+                      <VideoTrackRow
+                        key={id}
+                        item={item}
+                        selected={activeLayer?.id === id}
+                        cell={CELL}
+                        labelWidth={trackLabelWidth}
+                        fps={fps}
+                        lifted={rows.rowDrag?.id === id}
+                        thumbnail={<AnimThumbImg layerId={id} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="h-5 w-auto shrink-0 rounded-sm bg-white/90" />}
+                        onSelect={(layerId) => { if (!rows.justMovedRow()) onSelectLayer?.(layerId); }}
+                        onDragName={(e) => rows.dragRow(e, id)}
+                        onNameMenu={(e) => rowActions.openRowMenu(e, id)}
+                        onChange={(layerId, next) => onChangeVideo?.(layerId, next)}
+                        onDraft={setVideoDragged}
+                        onLink={(layerId, on) => onLinkVideoSound?.(layerId, on)}
+                        onGoTo={(frame) => engine.goTo(Math.max(0, Math.min(length - 1, frame)))}
+                      />
+                    );
+                  }
+                  const track = trackById.get(id)!;
+                  const isActive = id === activeFolderId;
+                  return (
+                    <CelTrackRow
+                      key={id}
+                      track={track}
+                      height={rows.folded.has(id) ? ROW_FOLDED : rows.rowHeight}
+                      folded={rows.folded.has(id)}
+                      isActive={isActive}
+                      owner={ownerNames[track.ownerId ?? ''] ?? ''}
+                      cell={CELL}
+                      width={shownLength * CELL}
+                      labelWidth={trackLabelWidth}
+                      isPhone={isPhone}
+                      visStart={visFrameStart}
+                      visEnd={visFrameEnd}
+                      drag={rowDragOf(track)}
+                      lifted={rows.rowDrag?.id === id}
+                      picked={pickedOn(shownPick, id)}
+                      selectedClips={selectedClips?.folderId === id ? selectedClips.indices : null}
+                      currentEntryId={isActive ? current?.id ?? null : null}
+                      onionMarks={isActive && onionMarks.size ? onionMarks : null}
+                      onionColors={onionColors}
+                      lightNow={isActive && lightTable.enabled && lightNow.size ? lightNow : null}
+                      editable={can.editableEntryIds}
+                      canTrim={Boolean(onTrimTrackClip)}
+                      celPaletteColors={celPaletteColors}
+                      thumbnails={thumbnails}
+                      subscribeThumbnails={subscribeThumbnails}
+                      getThumbnailsSnapshot={getThumbnailsSnapshot}
+                      celStack={celStack}
+                      thumbSide={thumbSideFor(rows.rowHeight)}
+                      onWantThumbnail={onWantThumbnail}
+                      actions={rowActions}
+                    />
+                  );
+                })}
+                {rows.rowDrag && (
+                  <div aria-hidden data-testid="timeline-row-drop" className="pointer-events-none absolute inset-x-0 z-[25] h-0.5 -translate-y-px bg-amber-400" style={{ top: rows.rowDrag.line }} />
+                )}
+                {rows.box && (
+                  <div aria-hidden data-testid="timeline-cel-box" className="pointer-events-none absolute z-20 rounded-sm border border-sky-400 bg-sky-400/15"
+                    style={{
+                      left: trackLabelWidth + Math.min(rows.box.fromFrame, rows.box.toFrame) * CELL,
+                      width: Math.abs(rows.box.toFrame - rows.box.fromFrame) * CELL,
+                      top: Math.min(rows.box.fromY, rows.box.toY),
+                      height: Math.abs(rows.box.toY - rows.box.fromY),
+                    }} />
+                )}
+              </div>
 
               {/* Phase E1: 2D Camera keyframe track row */}
               {cameraLayer && cameraLayer.meta?.camera && (
@@ -2964,23 +2888,6 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 </div>
               )}
 
-              {videos.map((item) => (
-                <VideoTrackRow
-                  key={item.layer.id}
-                  item={item}
-                  selected={activeLayer?.id === item.layer.id}
-                  cell={CELL}
-                  labelWidth={trackLabelWidth}
-                  fps={fps}
-                  thumbnail={<AnimThumbImg layerId={item.layer.id} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="h-5 w-8 shrink-0 rounded-sm object-cover" />}
-                  onSelect={(id) => onSelectLayer?.(id)}
-                  onChange={(id, next) => onChangeVideo?.(id, next)}
-                  onDraft={setVideoDragged}
-                  onLink={(id, on) => onLinkVideoSound?.(id, on)}
-                  onGoTo={(frame) => engine.goTo(Math.max(0, Math.min(length - 1, frame)))}
-                />
-              ))}
-
               {/* Phase E3 / v1.5 Phase 6.1: Real-time Canvas Audio Waveform tracks with inline offset/volume/mute */}
               {audioLayers.map((audLayer) => {
                 const saved = normalizeAudioTrackMeta(audLayer.meta?.audio);
@@ -3118,6 +3025,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 );
               })}
 
+              {/* Room under the last row: a box around cels can start here */}
+              <div data-timeline-space className="min-h-3 flex-1" />
+
               {/* Playhead */}
               <div data-playhead className="pointer-events-none absolute top-0 bottom-0 z-10 border-x border-rose-500/80 bg-rose-500/10" style={{ left: trackLabelWidth + time * CELL, width: CELL }} />
             </div>
@@ -3126,6 +3036,46 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
           })()}
         </>
       )}
+
+      {isOpen && !isCollapsed && pickTotal > 1 && (
+        <CelPickBar
+          count={pickTotal}
+          tracks={pickGroups(selection).length}
+          hold={(() => {
+            const holds = new Set(celGroups().flatMap((g) => (trackById.get(g.folderId)?.entries ?? []).filter((x) => g.ids.includes(x.id)).map((x) => x.hold)));
+            return holds.size === 1 ? [...holds][0] : null;
+          })()}
+          onHoldBy={onHoldPicked && ((delta) => onHoldPicked(celGroups(), delta, true))}
+          onShift={onShiftPicked && ((delta) => onShiftPicked(celGroups(), delta))}
+          onCopy={() => onCopyEntries(celGroups())}
+          onDelete={onDeletePicked && (() => onDeletePicked(celGroups()))}
+          onClear={() => setSelection(null)}
+        />
+      )}
+
+      <OverlayPresence open={Boolean(rowMenu)}>
+        {rowMenu && (() => {
+          const at = rowItems.findIndex((x) => x.id === rowMenu.id);
+          if (at < 0) return null;
+          const isTrack = rowItems[at].kind === 'cels';
+          const move = (to: number, side: 'above' | 'below') => onMoveRow && rowItems[to] ? () => onMoveRow(rowMenu.id, rowItems[to].id, side) : undefined;
+          return (
+            <TrackMenu
+              x={rowMenu.x}
+              y={rowMenu.y}
+              name={trackById.get(rowMenu.id)?.name ?? videos.find((v) => v.layer.id === rowMenu.id)?.layer.name ?? ''}
+              folded={isTrack ? rows.folded.has(rowMenu.id) : null}
+              onFold={() => rows.toggleFold(rowMenu.id)}
+              onFoldAll={rows.foldAll}
+              onUp={move(at - 1, 'above')}
+              onDown={move(at + 1, 'below')}
+              rowHeight={rows.rowHeight}
+              onRowHeight={rows.changeHeight}
+              onClose={() => setRowMenu(null)}
+            />
+          );
+        })()}
+      </OverlayPresence>
 
       {/* Kept last: the header look goes to the first row */}
       {!isCollapsed && (
@@ -3526,8 +3476,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => { onDeleteFrame(); setPhoneDrawerOpen(false); }} disabled={!canEditEntry || entries.length <= 1} className={`${chip(false)} !text-rose-300 border-rose-500/40`}>
                   <Trash2 className="h-3.5 w-3.5" />{t.animation.deleteCel}
                 </button>
-                <button type="button" onClick={() => setMultiMode((v) => !v)} aria-pressed={multiMode} className={chip(multiMode)}>
-                  {t.animation.multiSelect}
+                <button type="button" data-testid="timeline-phone-multi" onClick={() => { setMultiMode((v) => !v); setPhoneDrawerOpen(false); }} aria-pressed={multiMode} title={t.animation.multiSelectHint} className={chip(multiMode)}>
+                  <BoxSelect className="h-3.5 w-3.5" />{t.animation.multiSelect}
                 </button>
                 <button type="button" onClick={() => { onCreateFolder(); setPhoneDrawerOpen(false); }} disabled={!can.createFolder} className={chip(false)}>
                   <Folder className="h-3.5 w-3.5" />{t.animation.newTrack}

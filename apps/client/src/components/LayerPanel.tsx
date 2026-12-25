@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { planLayerMove } from '../utils/layerMove';
 import { createPortal } from 'react-dom';
 import { usePanelWindow } from './workspace/panelPopout';
 import { noteRender } from './workspace/renderProbe';
@@ -1117,24 +1118,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     // Just below an open group's row is its top layer's place: dropped there, the layer goes in
     const into = pos === 'inside' || (enterOpenGroup && pos === 'below' && target.layerType === 'group'
       && !collapsedGroups.has(target.id) && layers.some((l) => l.parentId === target.id));
-    const parentId = into ? target.id : target.parentId && byId.has(target.parentId) ? target.parentId : null;
-    const parent = parentId ? byId.get(parentId) : undefined;
-    if ((moving.parentId ?? null) !== parentId && (!canManage(moving) || (parent && !canAddToFolder(parent)))) return;
-
-    const list = getSortedDescending();
-    const block = list.filter((l) => isWithin(l, fromId));
-    const rest = list.filter((l) => !isWithin(l, fromId));
-    let at = rest.findIndex((l) => l.id === toId);
-    if (into || pos === 'below') {
-      at += 1;
-      // Below a closed group: past everything inside it
-      if (!into) while (at < rest.length && isWithin(rest[at], toId)) at++;
-    }
-    rest.splice(at, 0, ...block);
-    const ascendingIds = [...rest].reverse().map((l) => l.id);
-    const send = () => onReorderLayer(fromId, (rest.length - rest.indexOf(moving)) * 10, ascendingIds);
-    if ((moving.parentId && byId.has(moving.parentId) ? moving.parentId : null) === parentId) return send();
-    void Promise.resolve(onUpdateLayerProps?.(fromId, { parentId })).then(send);
+    const plan = planLayerMove(layers, fromId, toId, into ? 'inside' : pos);
+    if (!plan) return;
+    const parent = plan.parentId ? byId.get(plan.parentId) : undefined;
+    if (plan.parentChanges && (!canManage(moving) || (parent && !canAddToFolder(parent)))) return;
+    const send = () => onReorderLayer(fromId, plan.sortOrder, plan.ascendingIds);
+    if (!plan.parentChanges) return send();
+    void Promise.resolve(onUpdateLayerProps?.(fromId, { parentId: plan.parentId })).then(send);
   };
 
   /** The layers sharing this one's group (or the top level), top first */

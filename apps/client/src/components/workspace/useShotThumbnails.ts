@@ -32,14 +32,23 @@ export interface ShotThumbLayer { id: string; opacity: number; blend: GlobalComp
 export function shotThumbLayers(layers: readonly LayerModel[], shotId: string, width = 0, height = 0): ShotThumbLayer[] {
   const sub = layersInShot(layers, shotId);
   const shown = animationDisplay(sub, { time: 0, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(sub) }, width, height);
+  return thumbStack(childrenByParent(shown), null);
+}
+
+export function childrenByParent(layers: readonly LayerModel[]): Map<string | null, LayerModel[]> {
   const children = new Map<string | null, LayerModel[]>();
-  for (const l of shown) {
+  for (const l of layers) {
     if (l.layerType === 'mask') continue;
     const key = l.parentId ?? null;
     const list = children.get(key);
     if (list) list.push(l);
     else children.set(key, [l]);
   }
+  return children;
+}
+
+/** What a folder (null: the top level) shows, bottom first */
+export function thumbStack(children: ReadonlyMap<string | null, readonly LayerModel[]>, folderId: string | null): ShotThumbLayer[] {
   const out: ShotThumbLayer[] = [];
   const walk = (parentId: string | null, opacity: number) => {
     const list = [...(children.get(parentId) ?? [])].sort((a, b) => a.sortOrder - b.sortOrder);
@@ -51,7 +60,7 @@ export function shotThumbLayers(layers: readonly LayerModel[], shotId: string, w
       else if (l.layerType !== 'adjustment') out.push({ id: l.id, opacity: o, blend: BLEND_OPS[String(l.blendMode)] ?? 'source-over' });
     }
   };
-  walk(null, 1);
+  walk(folderId, 1);
   return out;
 }
 

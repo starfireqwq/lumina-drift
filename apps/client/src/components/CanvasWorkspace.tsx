@@ -192,6 +192,7 @@ import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { useClipLinkedVideos, type PendingClipVideos } from './workspace/useClipLinkedVideos';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
 import { useCelScope } from './workspace/useCelScope';
+import { planLayerMove } from '../utils/layerMove';
 import { celScopeStore } from './workspace/celScopeStore';
 import { CelScopeBar } from './CelScopeBar';
 import { mixFilterValues } from '../engine/celScope';
@@ -394,7 +395,7 @@ import { savedSelections } from '../engine/savedSelections';
 import { LayerCompsPopover } from './workspace/LayerCompsPopover';
 import { ShotStripPanel } from './workspace/ShotStripPanel';
 import { usePages } from './workspace/usePages';
-import type { ShotThumbSource } from './workspace/useShotThumbnails';
+import { childrenByParent, thumbStack, type ShotThumbSource } from './workspace/useShotThumbnails';
 import { layerToPaintIn } from '../engine/shotEntry';
 import { setPaperOnScreen } from './workspace/windowPlacement';
 import type { StoryboardPictureSource } from './workspace/useStoryboardPictures';
@@ -695,6 +696,9 @@ interface CanvasWorkspaceProps {
   onCanvasResized?: (width: number, height: number, dpi?: number, unit?: CanvasUnit) => void;
   onUpdateCanvasBgColor?: (bgColor: string) => void | Promise<void>;
   /** External videos of a .clip that was just opened */
+  /** A canvas just opened from a file with an animation in it */
+  animatedFileId?: string | null;
+  onTimelineShown?: () => void;
   clipVideos?: PendingClipVideos | null;
   onClipVideosDone?: () => void;
   /** Small composite preview of the canvas, for the canvas switcher */
@@ -752,6 +756,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   layersLoaded,
   onCanvasResized,
   onUpdateCanvasBgColor,
+  animatedFileId,
+  onTimelineShown,
   clipVideos,
   onClipVideosDone,
   onCanvasThumbnail,
@@ -1534,6 +1540,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (thumb) publishThumbnail(layerId, thumb);
     if (!fromRemote) scheduleCanvasThumbnail();
   }, [publishThumbnail, scheduleCanvasThumbnail]);
+  const wantThumbnail = useCallback((id: string, side: number) => {
+    const thumb = layerManagerRef.current?.wantThumbnail(id, side);
+    if (thumb) publishThumbnail(id, thumb);
+  }, [publishThumbnail]);
   const requestLayerPanelThumbnail = useCallback((id: string) => {
     if (!isReplayingRef.current) refreshLayerThumbnail(id, false);
   }, [refreshLayerThumbnail]);
@@ -1978,6 +1988,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setAnimRefTab('onion');
     setLightWindowOpen(true);
   }), []);
+  useEffect(() => {
+    if (!animatedFileId || canvas?.id !== animatedFileId) return;
+    setIsAnimationTimelineOpen(true);
+    onTimelineShown?.();
+  }, [animatedFileId, canvas?.id]);
   animTimelineOpenRef.current = isAnimationTimelineOpen;
   // 原位作畫: with a drawing tool on a layer moved by keyframes, that layer (and the groups around
   // it) shows where it is drawn, so a stroke lands under the pen; playback and the keyframe panel
@@ -2030,12 +2045,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       localOverrides: isOffline ? undefined : localPaletteColors,
       ownerColorOf: (layer) => (layer.ownerId ? getUserColor(layer.ownerId).hex : null),
     }).color;
+  // Sorted by folder in one pass: looking through every layer once per track is slow with many tracks
+  const animCelsByFolder = new Map(animFolders.map((f) => [f.id, [f]]));
+  for (const l of layers) if (l.parentId) animCelsByFolder.get(l.parentId)?.push(l);
   const animTracks: AnimationTrack[] = animFolders.map((f) => ({
     folderId: f.id,
     name: f.name,
     ownerId: f.ownerId,
     shared: Boolean(f.meta?.animation?.shared),
-    entries: celEntriesOf(layers, f.id),
+    entries: celEntriesOf(animCelsByFolder.get(f.id)!, f.id),
     labels: normalizeTimelineLabels(f.meta?.animation?.labels),
     paletteColor: resolveAnimPaletteColor(f.id),
   }));
@@ -7745,6 +7763,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     window.addEventListener('pointerup', onInputUp, true);
     window.addEventListener('pointercancel', onInputUp, true);
     window.addEventListener('keydown', onKeyInput, true);
+    window.addEventListener('scroll', onKeyInput, { capture: true, passive: true });
     type IdleDeadlineLike = { didTimeout: boolean; timeRemaining: () => number };
     const idleApi = window as unknown as {
       requestIdleCallback?: (cb: (d: IdleDeadlineLike) => void, opts?: { timeout: number }) => number;
@@ -7784,10 +7803,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       proxyCache.trimFrames(engine.getLength());
       const known = proxyCache.knownFrames();
       if (known.length) {
-        const batch: number[] = [];
-        for (let i = 0; i < Math.min(8, known.length); i++) batch.push(known[(revalidateCursor + i) % known.length]);
-        revalidateCursor = (revalidateCursor + batch.length) % known.length;
-        proxyCache.revalidateFrames(batch, (f) => proxyKeyFor(playbackDisplay(f), size));
+        // A few at a time: with tens of thousands of cels each check takes a while
+        const since = performance.now();
+        for (let i = 0; i < Math.min(8, known.length) && (i === 0 || performance.now() - since < 8); i++) {
+          revalidateCursor = (revalidateCursor + 1) % known.length;
+          proxyCache.revalidateFrames([known[revalidateCursor]], (f) => proxyKeyFor(playbackDisplay(f), size));
+        }
       }
       const range = engine.getRange();
       const start = range?.start ?? 0;
@@ -7977,6 +7998,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       window.removeEventListener('pointerup', onInputUp, true);
       window.removeEventListener('pointercancel', onInputUp, true);
       window.removeEventListener('keydown', onKeyInput, true);
+      window.removeEventListener('scroll', onKeyInput, true);
       unsubProxyCache();
       unsubProxySwitch();
       window.removeEventListener(LUMINA_MEMORY_PRESSURE_EVENT, dropProxyPictures);
@@ -8322,7 +8344,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (let i = 0; i < 80 && !ids.every((id) => layersRef.current.some((l) => l.id === id)); i++) await new Promise((r) => setTimeout(r, 50));
   };
   const {
-    commitAnimationPlacement, placeAnimationEntries, copyAnimationEntries, pasteAnimationEntries,
+    commitAnimationPlacement, placeAnimationEntries, shiftPickedCels, holdPickedCels, deletePickedCels, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
     updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes, importVideoFrames,
@@ -8330,7 +8352,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, celHeldByHand: heldByHand, setEntryHoldByHand,
     buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
-    recordLayerCreation, asOneStep, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen,
+    recordLayerCreation, asOneStep, waitForLayerItem, waitForLayerModels, commitTilePatch, setIsAnimationTimelineOpen, ripple: animRipple,
     onCreateLayer, onReorderLayer, onSelectLayer, onUpdateLayerProps,
     // Timeline handlers read these callbacks after the workspace has rendered.
     get canManageLayer() { return canManageLayer; },
@@ -9844,6 +9866,42 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     linked: Boolean(videoObjects.soundFor(layer)),
     canLink: Boolean(videoObjects.looseSound(layer)),
   }));
+  const celStackRef = useRef<{ layers: LayerModel[]; children: ReturnType<typeof childrenByParent>; stacks: Map<string, ReturnType<typeof thumbStack>> } | null>(null);
+  /** The layers in a cel that is a folder, looked up once per change of the layers */
+  const celStack = (celId: string) => {
+    if (animLayersById.get(celId)?.layerType !== 'group') return null;
+    if (celStackRef.current?.layers !== layers) celStackRef.current = { layers, children: childrenByParent(layers), stacks: new Map() };
+    const { children, stacks } = celStackRef.current;
+    let stack = stacks.get(celId);
+    if (!stack) stacks.set(celId, stack = thumbStack(children, celId));
+    return stack;
+  };
+  /** Tracks and videos on the timeline from the top of the layer list down */
+  const timelineRowOrder = [...animFolders, ...timelineVideos.map((v) => v.layer)].sort((a, b) => b.sortOrder - a.sortOrder).map((l) => l.id);
+  const reorderShownLayers = (layerId: string, newSortOrder: number, ascendingIds?: string[]) => {
+    if (canvasBusyLock.isLocked()) return;
+    // One shot listed: its new order slots into the whole canvas' order
+    const ids = ascendingIds && currentShotIdRef.current
+      ? mergeShotOrder(tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id), ascendingIds)
+      : ascendingIds;
+    return onReorderLayer?.(layerId, newSortOrder, ids);
+  };
+  /** A track or video dropped beside another one on the timeline: the same as dropping its layer there */
+  const moveTimelineRow = (id: string, besideId: string, side: 'above' | 'below') => {
+    if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    const shown = shotLayers.filter((l) => l.layerType !== 'mask');
+    const plan = planLayerMove(shown, id, besideId, side);
+    const layer = shown.find((l) => l.id === id);
+    if (!plan || !layer) return;
+    if (!plan.parentChanges) {
+      const now = tidyLayerModels(shown).layers.map((l) => l.id);
+      if (now.join() !== plan.ascendingIds.join()) void reorderShownLayers(id, plan.sortOrder, plan.ascendingIds);
+      return;
+    }
+    const parent = plan.parentId ? shown.find((l) => l.id === plan.parentId) : undefined;
+    if (!canManageLayer(layer) || (parent && !(isOffline ? !parent.isLocked : folderAccess.canAdd(parent)))) return warn(t.layers.cannotMoveOthers, 3000);
+    void Promise.resolve(onUpdateLayerProps?.(id, { parentId: plan.parentId })).then(() => reorderShownLayers(id, plan.sortOrder, plan.ascendingIds));
+  };
   const openSplitByColor = (layerId: string) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isGuest || isCanvasViewer) return;
     setSplitColorLayerId(layerId);
@@ -11225,14 +11283,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           roomMembers={roomMembers && roomMembers.length > 0 ? roomMembers : members}
           onTransferLayer={onTransferLayer}
           onClaimLayer={(id) => { if (!canvasBusyLock.isLocked()) onClaimLayer?.(id); }}
-          onReorderLayer={(layerId, newSortOrder, ascendingIds) => {
-            if (canvasBusyLock.isLocked()) return;
-            // One shot listed: its new order slots into the whole canvas' order
-            const ids = ascendingIds && currentShotIdRef.current
-              ? mergeShotOrder(tidyLayerModels(layersRef.current).layers.filter((l) => l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id), ascendingIds)
-              : ascendingIds;
-            return onReorderLayer?.(layerId, newSortOrder, ids);
-          }}
+          onReorderLayer={reorderShownLayers}
           onUpdateLayerProps={updateLayerPropsFromPanel}
           localVisibility={localVisibility}
           onToggleLocalVisibility={toggleLocalVisibility}
@@ -12928,6 +12979,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 activeFolderId={animFolder?.id ?? null}
                 subscribeThumbnails={subscribeThumbnails}
                 getThumbnailsSnapshot={getThumbnailsSnapshot}
+                celStack={celStack}
+                onWantThumbnail={wantThumbnail}
                 activeLayer={activeLayer}
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
@@ -12944,11 +12997,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   editFolder: Boolean(animFolder && canManageLayer(animFolder)),
                   editFps: animFolder ? canManageLayer(animFolder) : timelineVideos.some((v) => v.canEdit),
                   addCel: canAddCel(animFolder),
-                  editableEntryIds: new Set(animTracks.flatMap((t) => t.entries).filter((e) => { const l = layers.find((x) => x.id === e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id)),
+                  editableEntryIds: new Set(animTracks.flatMap((t) => t.entries).filter((e) => { const l = animLayersById.get(e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id)),
                   addableFolderIds: new Set(animFolders.filter((f) => canAddCel(f)).map((f) => f.id)),
                   staysOnFolderIds: new Set(animFolders.filter((f) => f.meta?.animation?.holdLast || canManageLayer(f)).map((f) => f.id)),
                 }}
                 onPlaceEntries={placeAnimationEntries}
+                onShiftPicked={shiftPickedCels}
+                onHoldPicked={holdPickedCels}
+                onDeletePicked={(groups) => void deletePickedCels(groups)}
+                rowOrder={timelineRowOrder}
+                onMoveRow={isCanvasViewer ? undefined : moveTimelineRow}
                 onMoveTrackClip={moveAnimationTrackClip}
                 onBatchMoveTrackClips={batchMoveAnimationTrackClips}
                 onTrimTrackClip={trimAnimationTrackClip}
@@ -13094,7 +13152,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         totalFrames={animTimelineLength}
                         fps={animationEngine?.getFps() ?? 24}
                         labels={animFolder?.meta?.animation?.labels}
-                        editableEntryIds={new Set(animTracks.flatMap((tr) => tr.entries).filter((e) => { const l = layers.find((x) => x.id === e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id))}
+                        editableEntryIds={new Set(animTracks.flatMap((tr) => tr.entries).filter((e) => { const l = animLayersById.get(e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id))}
                         onSelectCell={selectAnimationCell}
                         onGoToFrame={(f) => animationEngine?.goTo(f)}
                         onUpdateCelMeta={updateAnimationCelMeta}
