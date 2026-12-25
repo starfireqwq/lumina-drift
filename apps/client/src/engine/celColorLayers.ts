@@ -1,4 +1,4 @@
-import { unpackPaintAreas, type LayerModel, type PaintArea } from '@atelier/shared';
+import { unpackPaintAreas, type CelPart, type LayerModel, type PaintArea } from '@atelier/shared';
 import { celEntriesOf, celLayerOf } from './AnimationEngine';
 import { inkOf, isPage, strengthOf } from './regionColor';
 import { entryFrames, type CelTarget } from './celScope';
@@ -13,14 +13,19 @@ export interface CelColorLayers {
   under: LayerModel | null;
   /** Everything that could be the line art */
   drawings: LayerModel[];
+  /** The layers made from the drawing: outline, coloured lines, shadows, highlights */
+  parts: Partial<Record<MadePart, LayerModel>>;
 }
+export type MadePart = Exclude<CelPart, 'source'>;
+/** From the bottom up, all between the base colours and the drawing */
+export const MADE_PARTS: readonly MadePart[] = ['shadow', 'light', 'lines', 'ink'];
 
 const isDrawing = (l: LayerModel) => l.layerType === 'raster' || l.layerType === 'vector';
 
 export function celColorLayers(layers: readonly LayerModel[], celId: string, lineName?: string | null): CelColorLayers | null {
   const cel = layers.find((l) => l.id === celId);
   if (!cel) return null;
-  if (cel.layerType !== 'group') return isDrawing(cel) ? { cel, line: cel, paint: null, under: null, drawings: [cel] } : null;
+  if (cel.layerType !== 'group') return isDrawing(cel) ? { cel, line: cel, paint: null, under: null, drawings: [cel], parts: {} } : null;
   const inside: LayerModel[] = [];
   const walk = (parentId: string, depth: number) => {
     if (depth > 8) return;
@@ -31,11 +36,13 @@ export function celColorLayers(layers: readonly LayerModel[], celId: string, lin
   };
   walk(celId, 0);
   const paint = inside.find((l) => l.layerType === 'raster' && l.meta?.celPaint) ?? null;
-  const drawings = inside.filter((l) => l !== paint);
+  const parts: CelColorLayers['parts'] = {};
+  for (const l of inside) for (const part of MADE_PARTS) if (l.meta?.celPart === part) parts[part] = l;
+  const drawings = inside.filter((l) => l !== paint && !MADE_PARTS.includes(l.meta?.celPart as MadePart));
   const line = (lineName ? drawings.find((l) => l.name === lineName) : undefined) ?? drawings[drawings.length - 1];
   if (!line) return null;
   const below = paint ? undefined : drawings[drawings.indexOf(line) - 1];
-  return { cel, line, paint, under: below?.layerType === 'raster' && below.parentId === line.parentId ? below : null, drawings };
+  return { cel, line, paint, under: below?.layerType === 'raster' && below.parentId === line.parentId ? below : null, drawings, parts };
 }
 
 /** `page`: line art scanned with its white paper */
@@ -48,6 +55,8 @@ const isLines = (kind: DrawingKind) => kind === 'line' || kind === 'page';
  */
 export function joinedLineArt(layers: readonly LayerModel[], found: CelColorLayers, kindOf: (l: LayerModel) => DrawingKind): CelColorLayers & { lines: LayerModel[] } {
   const shown = (l: LayerModel) => {
+    // Hidden because its outline and coloured lines are on layers of their own now
+    if (l.meta?.celPart === 'source') return true;
     let at: LayerModel | undefined = l;
     for (let hops = 0; at && at.id !== found.cel.id && hops < 10; hops++) {
       if (!at.isVisible) return false;
@@ -64,13 +73,13 @@ export function joinedLineArt(layers: readonly LayerModel[], found: CelColorLaye
   return { ...found, line, lines, under, paint: found.paint ?? (under && !isLines(kindOf(under)) ? under : null) };
 }
 
-/** Several line layers as one picture: the densest pixel of them all, faint layers as strong as the others */
-export function joinPixels(pictures: readonly Uint8Array[], width: number, height: number): Uint8Array {
+/** Several line layers as one picture: the densest pixel of them all; `even`: faint layers as strong as the others */
+export function joinPixels(pictures: readonly Uint8Array[], width: number, height: number, even = true): Uint8Array {
   if (pictures.length < 2) return pictures[0] ?? new Uint8Array(0);
   const from = pictures.map((px) => strengthOf(px, width, height).from), most = Math.max(...from);
   const out = new Uint8Array(pictures[0].length);
   pictures.forEach((px, k) => {
-    const gain = most / from[k], page = isPage(px, width * height), density = inkOf(px, width * height);
+    const gain = even ? most / from[k] : 1, page = isPage(px, width * height), density = inkOf(px, width * height);
     for (let i = 3; i < out.length; i += 4) {
       const ink = Math.min(255, Math.round(density(i - 3) * gain));
       if (ink > out[i]) { out[i - 3] = page ? 0 : px[i - 3]; out[i - 2] = page ? 0 : px[i - 2]; out[i - 1] = page ? 0 : px[i - 1]; out[i] = ink; }

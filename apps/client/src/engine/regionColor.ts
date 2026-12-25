@@ -21,6 +21,10 @@ export interface LineRegion {
   edge: boolean;
   /** Areas across a line: [id, length of the shared line] */
   near: Array<[number, number]>;
+  /** The part of `near` where only a coloured line or the edge of a marker patch is between them */
+  soft?: Array<[number, number]>;
+  /** The marker colour it was filled with in the drawing */
+  mark?: [number, number, number];
 }
 
 export interface RegionMap {
@@ -61,6 +65,26 @@ export function isPage(px: Uint8Array | Uint8ClampedArray, n: number): boolean {
   return opaque > seen * 0.5 && light > opaque * 0.5;
 }
 
+/** How coloured (0–255) an ink of this colour is; pencil grey and brownish black stay low */
+export const tint = (r: number, g: number, b: number) => Math.max(r, g, b) - Math.min(r, g, b);
+/** From here a line is a coloured one: the border of a shadow or highlight, not the outline */
+export const COLOURED = 76;
+
+/** The ink of a pixel: colour and strength (0–255). On a scanned page the white is taken out of it */
+export function inkAt(px: Uint8Array | Uint8ClampedArray, i: number, page: boolean, out: number[]): number {
+  const a = px[i + 3];
+  if (!page) {
+    if (!a) return 0;
+    const k = 255 / a;
+    out[0] = Math.min(255, px[i] * k); out[1] = Math.min(255, px[i + 1] * k); out[2] = Math.min(255, px[i + 2] * k);
+    return a;
+  }
+  const strength = ((255 - Math.min(px[i], px[i + 1], px[i + 2])) * a) / 255;
+  if (strength < 12) return 0;
+  for (let c = 0; c < 3; c++) out[c] = Math.max(0, Math.min(255, 255 - ((255 - px[i + c]) * 255) / strength));
+  return strength;
+}
+
 /** Line density per pixel. A scanned page counts its darkness, a line layer its opacity. */
 export function inkOf(px: Uint8Array | Uint8ClampedArray, n: number): (i: number) => number {
   return isPage(px, n)
@@ -87,7 +111,7 @@ export const lineFrom = (px: Uint8Array | Uint8ClampedArray, w: number, h: numbe
  * Flat patches of a light colour, as key animation marks shadows and highlights with: areas to colour, not
  * lines, however dense they are. Numbered from 1; null when there are none.
  */
-function markedPatches(px: Uint8Array | Uint8ClampedArray, width: number, height: number): Int32Array | null {
+export function markedPatches(px: Uint8Array | Uint8ClampedArray, width: number, height: number): { at: Int32Array; colors: Array<[number, number, number]> } | null {
   const n = width * height, reach = Math.max(5, Math.round(Math.max(width, height) / 300));
   const dist = new Uint16Array(n);
   let light = 0;
@@ -103,9 +127,11 @@ function markedPatches(px: Uint8Array | Uint8ClampedArray, width: number, height
   chamferDistanceTransform(dist, width, height);
   const out = new Int32Array(n), queue = new Int32Array(light);
   let count = 0;
+  const colors: Array<[number, number, number]> = [];
   for (let s = 0; s < n; s++) {
     if (out[s] || dist[s] < reach * 3) continue;
     const j = s * 4, id = ++count;
+    colors.push([px[j], px[j + 1], px[j + 2]]);
     let head = 0, tail = 0;
     queue[tail++] = s;
     out[s] = id;
@@ -123,7 +149,58 @@ function markedPatches(px: Uint8Array | Uint8ClampedArray, width: number, height
       if (p + width < n) take(p + width);
     }
   }
-  return count ? out : null;
+  return count ? { at: out, colors } : null;
+}
+
+/**
+ * Thin lines much fainter than the rest of the drawing: denser than what is on both sides of them, unlike the
+ * soft rim of a dark line. Marks them in `wall`; dust is left out.
+ */
+function faintLines(ink: Uint8Array, wall: Uint8Array, width: number, height: number, from: number) {
+  const n = width * height, big = Math.max(width, height), unit = Math.max(1, Math.round(big / 1800));
+  const reach = [2, 3, 5].map((d) => d * unit), ways = [[1, 0], [0, 1], [1, 1], [1, -1]];
+  const seen = new Uint8Array(n);
+  const inkAtXY = (x: number, y: number) => (x < 0 || y < 0 || x >= width || y >= height ? 255 : ink[y * width + x]);
+  let any = false;
+  for (let y = 0, p = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, p++) {
+      const v = ink[p];
+      if (v < from || wall[p]) continue;
+      const most = v - Math.max(5, v * 0.5);
+      for (const [dx, dy] of ways) {
+        if (reach.some((d) => inkAtXY(x - dx * d, y - dy * d) <= most && inkAtXY(x + dx * d, y + dy * d) <= most)) { seen[p] = 1; any = true; break; }
+      }
+    }
+  }
+  if (!any) return;
+  const least = Math.max(14, Math.round(big / 60)), queue = new Int32Array(n);
+  for (let s = 0; s < n; s++) {
+    if (seen[s] !== 1) continue;
+    let head = 0, tail = 0;
+    queue[tail++] = s;
+    seen[s] = 2;
+    while (head < tail) {
+      const p = queue[head++], x = p % width, y = (p - x) / width;
+      for (let v = Math.max(0, y - 1); v <= Math.min(height - 1, y + 1); v++) {
+        for (let u = Math.max(0, x - 1); u <= Math.min(width - 1, x + 1); u++) {
+          const q = v * width + u;
+          if (seen[q] === 1) { seen[q] = 2; queue[tail++] = q; }
+        }
+      }
+    }
+    if (tail < least) continue;
+    // Up to the dark line it runs into, where it is no longer thinner than its surroundings
+    for (let i = 0; i < tail; i++) wall[queue[i]] = 1;
+    for (let round = 0, start = 0; round < reach[1]; round++) {
+      const end = tail;
+      for (; start < end; start++) {
+        const p = queue[start], x = p % width;
+        for (const q of [x > 0 ? p - 1 : p, x + 1 < width ? p + 1 : p, p >= width ? p - width : p, p + width < n ? p + width : p]) {
+          if (!wall[q] && seen[q] !== 2 && ink[q] >= from) { wall[q] = 1; seen[q] = 2; queue[tail++] = q; }
+        }
+      }
+    }
+  }
 }
 
 /** Areas smaller than this are specks between lines: they take the colour next to them */
@@ -138,11 +215,16 @@ export function segmentLines(
 ): { map: RegionMap; labels: Uint16Array } {
   const n = width * height;
   const gap = clampGapPx(options.gap);
-  const ink = inkOf(px, n);
+  const density = inkOf(px, n), ink = new Uint8Array(n);
+  for (let p = 0; p < n; p++) ink[p] = Math.round(density(p * 4));
   const threshold = Math.max(1, Math.min(255, options.threshold));
+  const page = isPage(px, n);
   const dist = new Uint16Array(n);
-  const patch = markedPatches(px, width, height);
-  for (let p = 0; p < n; p++) dist[p] = ink(p * 4) >= threshold && !patch?.[p] ? 0 : 0xffff;
+  const patches = markedPatches(px, width, height), patch = patches?.at;
+  const wall = new Uint8Array(n);
+  for (let p = 0; p < n; p++) if (ink[p] >= threshold && !patch?.[p]) wall[p] = 1;
+  faintLines(ink, wall, width, height, Math.max(page ? 24 : 10, Math.round(threshold * 0.3)));
+  for (let p = 0; p < n; p++) dist[p] = wall[p] ? 0 : 0xffff;
   // Where a patch ends without a line around it, its edge is the line
   if (patch) {
     const edge: number[] = [];
@@ -151,10 +233,8 @@ export function segmentLines(
       const x = p % width, other = (q: number) => patch[q] !== patch[p] && dist[q] > 0;
       if ((x > 0 && other(p - 1)) || (x + 1 < width && other(p + 1)) || (p >= width && other(p - width)) || (p + width < n && other(p + width))) edge.push(p);
     }
-    for (const p of edge) dist[p] = 0;
+    for (const p of edge) { dist[p] = 0; wall[p] = 1; }
   }
-  const wall = new Uint8Array(n);
-  for (let p = 0; p < n; p++) if (!dist[p]) wall[p] = 1;
   chamferDistanceTransform(dist, width, height);
 
   // Areas are numbered in 32 bits first: a messy drawing can have more pieces than fit the small map
@@ -247,6 +327,7 @@ export function segmentLines(
     return { id: i + 1, area: 0, cx: 0, cy: 0, mxx: 0, myy: 0, mxy: 0, box: [width, height, 0, 0], seed: [0, 0], edge: false, near: [] };
   });
   const best = new Int32Array(regions.length).fill(-1);
+  const marked = regions.map(() => new Map<number, number>());
   for (let y = 0, p = 0; y < height; y++) {
     for (let x = 0; x < width; x++, p++) {
       const id = (wide[p] = renumber[wide[p]]);
@@ -260,6 +341,7 @@ export function segmentLines(
       if (x > r.box[2]) r.box[2] = x;
       if (y > r.box[3]) r.box[3] = y;
       if (x === 0 || y === 0 || x === width - 1 || y === height - 1) r.edge = true;
+      if (patch?.[p]) marked[id - 1].set(patch[p], (marked[id - 1].get(patch[p]) ?? 0) + 1);
       if (dist[p] > best[id - 1]) { best[id - 1] = dist[p]; r.seed = [x, y]; }
     }
   }
@@ -268,27 +350,31 @@ export function segmentLines(
     r.mxx = r.mxx / r.area - r.cx * r.cx;
     r.myy = r.myy / r.area - r.cy * r.cy;
     r.mxy = r.mxy / r.area - r.cx * r.cy;
+    for (const [id, count] of marked[r.id - 1]) if (count > r.area * 0.6) r.mark = patches!.colors[id - 1];
   }
   grow(() => true, Math.max(12, Math.round(Math.max(width, height) / 128)));
 
   const labels = new Uint16Array(n);
   for (let p = 0; p < n; p++) labels[p] = wide[p];
-  const shared = new Map<number, number>();
-  const touch = (a: number, b: number) => {
+  const shared = new Map<number, number>(), softly = new Map<number, number>(), tone = [0, 0, 0];
+  const touch = (a: number, b: number, p: number, q: number) => {
     if (a === b || !a || !b) return;
     const key = a < b ? a * 65536 + b : b * 65536 + a;
     shared.set(key, (shared.get(key) ?? 0) + 1);
+    if (patch?.[p] || patch?.[q] || (ink[p] >= 10 && inkAt(px, p * 4, page, tone) && tint(tone[0], tone[1], tone[2]) >= COLOURED)) softly.set(key, (softly.get(key) ?? 0) + 1);
   };
   for (let y = 0, p = 0; y < height; y++) {
     for (let x = 0; x < width; x++, p++) {
-      if (x + 1 < width) touch(labels[p], labels[p + 1]);
-      if (y + 1 < height) touch(labels[p], labels[p + width]);
+      if (x + 1 < width) touch(labels[p], labels[p + 1], p, p + 1);
+      if (y + 1 < height) touch(labels[p], labels[p + width], p, p + width);
     }
   }
   for (const [key, length] of shared) {
     const a = Math.floor(key / 65536), b = key % 65536;
     regions[a - 1].near.push([b, length]);
     regions[b - 1].near.push([a, length]);
+    const soft = softly.get(key);
+    if (soft) { (regions[a - 1].soft ??= []).push([b, soft]); (regions[b - 1].soft ??= []).push([a, soft]); }
   }
 
   const smallScale = Math.min(1, SMALL_SIDE / Math.max(width, height));
@@ -301,7 +387,9 @@ export function segmentLines(
   return { map: { width, height, regions, small, smallW, smallH, smallScale }, labels };
 }
 
-/** A palette entry's id; null = not known */
+export const sameMark = (a: readonly number[], b: readonly number[]) => a.every((v, c) => Math.abs(v - b[c]) <= 40);
+
+/** A palette entry's id (with the shade on it: "id/shade"); null = not known */
 export type RegionColor = string | number | null;
 
 export interface ColoredFrame {
@@ -313,9 +401,9 @@ export interface ColoredFrame {
 /** How likely each area of `to` is each area of `from`: rows of [index in from, share, how badly it fits], the rest is "something new". `known`: pairs of indices (from, to) that are certain */
 export const matchRegions = (from: RegionMap, to: RegionMap, known?: ReadonlyArray<readonly [number, number]>) => matchMoved(from, to, known).rows;
 
-function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonly [number, number]> = []): { rows: Array<Array<[number, number, number]>>; swallowed: Array<[number, number]> } {
+function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonly [number, number]> = []): { rows: Array<Array<[number, number, number]>>; swallowed: Array<[number, number]>; within: Array<Array<[number, number]>> } {
   const S = from.regions, T = to.regions;
-  if (!S.length || !T.length) return { rows: T.map(() => []), swallowed: [] };
+  if (!S.length || !T.length) return { rows: T.map(() => []), swallowed: [], within: T.map(() => []) };
   const size = Math.hypot(from.width, from.height);
   const sureOf = new Map(known.map(([j, i]) => [i, j])), sureTo = new Map(known.map(([j, i]) => [j, i]));
   const dx = new Float64Array(S.length), dy = new Float64Array(S.length); // where each source area has moved
@@ -335,7 +423,9 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     const loose = t.edge || s.edge ? 0.4 : 1;
     // Between two drawings an area hardly grows or shrinks to a third: more likely another one
     const jump = Math.max(0, area - 0.9) * 2;
-    return loose * (0.55 * area + 0.5 * wide + jump) + 0.5 * long + 0.5 * turn + (t.edge !== s.edge ? 0.25 : 0);
+    // The same marker colour means the same kind of shadow
+    const mark = !t.mark !== !s.mark ? 0.5 : t.mark && s.mark && !sameMark(t.mark, s.mark) ? 1 : 0;
+    return loose * (0.55 * area + 0.5 * wide + jump) + 0.5 * long + 0.5 * turn + (t.edge !== s.edge ? 0.25 : 0) + mark;
   }));
   const scale = to.smallScale, W = to.smallW, H = to.smallH;
   const sCells = S.map(() => [] as number[]);
@@ -348,6 +438,8 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
   const near = (r: LineRegion) => { const all = r.near.reduce((a, [, w]) => a + Math.sqrt(w), 0) || 1; return r.near.map(([id, w]) => [id - 1, Math.sqrt(w) / all] as const); };
   const sNear = S.map(near), tNear = T.map(near);
   const ROUNDS = 6;
+  /** Source areas lying whole in an area, with the share of it each takes */
+  let within: Array<Array<[number, number]>> = [];
   for (let round = 0; round < ROUNDS; round++) {
     const overlap = T.map(() => new Float64Array(S.length));
     for (let j = 0; j < S.length; j++) {
@@ -359,6 +451,9 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
         if (id) overlap[id - 1][j]++;
       }
     }
+    // Before anything has moved: a half would run to the middle of the whole it became
+    if (!round) within = T.map((_, i) => S.flatMap((_, j): Array<[number, number]> =>
+      (sCells[j].length >= 4 && overlap[i][j] >= sCells[j].length * WHOLE ? [[j, overlap[i][j] / tCells[i]]] : [])));
     const next = T.map((t, i) => {
       const row = new Float64Array(S.length);
       for (let j = 0; j < S.length; j++) {
@@ -434,8 +529,14 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     const was = i >= 0 && rows[i][0] ? S[rows[i][0][0]].area : Infinity;
     if (cells >= sCells[j].length * 0.8 && T[i].area - was >= s.area * 0.6) swallowed.push([j, i]);
   });
-  return { rows, swallowed };
+  return { rows, swallowed, within };
 }
+/** So much of an area has to lie in another to be a part of it */
+const WHOLE = 0.6;
+/** Parts of one colour have to make up this much of the area they became, parts of another no more than that */
+const JOINED = 0.6, STRANGE = 0.12;
+/** Two colours with this much each: no telling which one stays */
+const HALF = 0.38;
 
 export interface ColorGuess {
   color: RegionColor;
@@ -452,24 +553,41 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
   /** Per colour: the chance that every frame so far is wrong about it */
   const doubt = to.regions.map(() => new Map<string | number, number>());
   const leaks: Array<[number, RegionColor]> = [];
+  /** Areas that are plainly one nobody has coloured yet */
+  const open = new Set<number>();
   for (const [k, ref] of refs.entries()) {
     if (out.every(({ sure }) => sure >= CLEAR)) break;
     const trust = AGE ** k;
-    const { rows, swallowed } = matchMoved(ref.map, to);
+    const { rows, swallowed, within } = matchMoved(ref.map, to);
     if (!k) for (const [j, i] of swallowed) if (ref.colors[j]) leaks.push([i, ref.colors[j]]);
     rows.forEach((row, i) => {
       if (out[i].sure >= CLEAR) return;
+      if (!k && row[0] && row[0][1] > 0.5 && ref.colors[row[0][0]] === null) open.add(i);
       const says = new Map<string | number, number>();
       for (const [j, share, cost] of row) {
         const color = ref.colors[j];
         if (color === null) continue; // a frame that does not know this area itself has no say about it
         says.set(color, (says.get(color) ?? 0) + (share * trust) / (1 + Math.exp((cost - FIT) * STEEP)));
       }
+      // Several areas of one colour that have become one: none of them looks like it, together they are it.
+      // Only from the nearest frame: over a larger movement other things lie in this place
+      const parts = (k ? [] : within[i]).filter(([j]) => ref.colors[j] !== null);
+      const joined = new Map<string | number, [number, number]>();
+      for (const [j, share] of parts) { const was = joined.get(ref.colors[j]!) ?? [0, 0]; joined.set(ref.colors[j]!, [was[0] + share, was[1] + 1]); }
+      const [most, next] = [...joined].sort((x, y) => y[1][0] - x[1][0]);
+      if (most && most[1][1] > 1 && most[1][0] >= JOINED && (next?.[1][0] ?? 0) <= STRANGE) {
+        const own = says.get(most[0]) ?? 0;
+        says.clear();
+        says.set(most[0], Math.max(own, 0.9 * trust));
+      } else if (next && next[1][0] >= HALF) leaks.push([i, next[0]], [i, most[0]]); // two colours have run together
       for (const [color, v] of says) doubt[i].set(color, (doubt[i].get(color) ?? 1) * (1 - Math.min(0.99, v)));
       const list = [...doubt[i]].map(([color, d]) => [color, 1 - d] as const).sort((x, y) => y[1] - x[1]);
       if (list.length) out[i] = { color: list[0][0], sure: list[0][1] - (list[1]?.[1] ?? 0) };
     });
   }
+  // The rest of the picture says nothing about those: small ones, never asked about, get no far-fetched colour
+  const tiny = smallArea(to.width, to.height);
+  for (const i of open) if (out[i].sure < FAR_FETCHED && to.regions[i].area < tiny) out[i] = { color: null, sure: 0 };
   // Something with another colour has run into this area: ask, the line art probably has a gap there
   for (const [i, color] of leaks) if (out[i].color !== color) out[i] = { ...out[i], sure: Math.min(out[i].sure, SURE_ENOUGH - 0.01) };
   return out;
@@ -478,6 +596,8 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
 const CLEAR = 0.93;
 /** A fit this bad counts half; most right pairs are under 2, most wrong ones over 3 */
 const FIT = 2.2, STEEP = 2.5;
+/** Under this a colour is only what is left over from other areas */
+const FAR_FETCHED = 0.1;
 /** Each older frame counts a little less */
 const AGE = 0.9;
 

@@ -8101,6 +8101,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const group = k.layerType === 'group' || k.layerType === 'folder';
         const type: LayerType | null = group ? 'group' : k.layerType === 'raster' || k.layerType === 'vector' ? k.layerType : null;
         if (!type) continue; // masks, text and adjustment layers are not part of the drawing structure
+        // Made from the drawing by 跨格自動上色: the new cel gets its own once it is coloured
+        if (k.meta?.celPart && k.meta.celPart !== 'source') continue;
+        const isVisible = k.isVisible || k.meta?.celPart === 'source';
         const childMeta: LayerMeta = {};
         if (k.meta?.paletteColor) childMeta.paletteColor = k.meta.paletteColor;
         if (k.meta?.layerColor?.enabled) childMeta.layerColor = k.meta.layerColor;
@@ -8112,7 +8115,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         copies.set(k.id, made.id);
         last = made.id;
         if (!group) drawable = made.id;
-        if (k.opacity !== made.opacity || k.isVisible !== made.isVisible) await onUpdateLayerProps?.(made.id, { opacity: k.opacity, isVisible: k.isVisible });
+        if (k.opacity !== made.opacity || isVisible !== made.isVisible || k.clipToBelow) await onUpdateLayerProps?.(made.id, { opacity: k.opacity, isVisible, ...(k.clipToBelow ? { clipToBelow: true } : {}) });
         if (group) await copyInto(k.id, made.id, depth + 1);
       }
     };
@@ -8309,7 +8312,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
   inbetweenRef.current = inbetween;
   const celColor = useCelColor({
-    canvas, layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn, celScope, canEditPixels, canAddCel, createLayerWithUndo,
+    canvas, layersRef, layerManagerRef, scopedUndoRef, userRef, t, warn, celScope, canEditPixels, canAddCel, createLayerWithUndo, deleteLayerWithUndo,
     waitForLayerModels, waitForLayerItem, onUpdateLayerProps, onSelectLayer, commitTilePatch, updateUndoRedoState,
     tileSize: () => tileEngineRef.current?.tileSize ?? 256,
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,

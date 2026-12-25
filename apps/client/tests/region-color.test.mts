@@ -137,6 +137,24 @@ test('a figure whose outline is open in the next frame is asked about', () => {
   assert.deepEqual(stateAt(r, 130, 80), [2, 'auto']);
 });
 
+test('a skirt cut in two by a fold line is one area again when the line is gone', () => {
+  const cut = segmentLines(drawing(W, H, [{ x: 20, y: 20, w: 76, h: 120 }, { x: 96, y: 20, w: 74, h: 120 }]), W, H, { gap: 3, threshold: 64 });
+  const whole = segmentLines(drawing(W, H, [{ x: 20, y: 20, w: 150, h: 120 }]), W, H, { gap: 3, threshold: 64 });
+  const left = cut.labels[80 * W + 50] - 1, right = cut.labels[80 * W + 140] - 1, now = whole.labels[80 * W + 110] - 1;
+  assert.notEqual(left, right);
+  const guess = (a: number, b: number) => guessColors([{ map: cut.map, colors: cut.map.regions.map((_, i) => (i === left ? a : i === right ? b : 3)) }], whole.map)[now];
+  assert.equal(guess(1, 1).color, 1);
+  assert.ok(guess(1, 1).sure >= SURE_ENOUGH, String(guess(1, 1).sure));
+  // Halves of different colours: that is a question
+  assert.ok(guess(1, 4).sure < SURE_ENOUGH, String(guess(1, 4).sure));
+});
+test('an area nobody has coloured yet gets no far-fetched colour', () => {
+  const size = 1200, boxes = drawing(size, size, [{ x: 100, y: 100, w: 600, h: 600 }, { x: 800, y: 400, w: 11, h: 10 }]);
+  const cut = segmentLines(boxes, size, size, { gap: 0, threshold: 64 }), second = cut.labels[405 * size + 805] - 1;
+  assert.ok(second >= 0 && cut.map.regions[second].area < smallArea(size, size));
+  const [guess] = guessColors([{ map: cut.map, colors: cut.map.regions.map((_, i) => (i === second ? null : 1)) }], cut.map).slice(second);
+  assert.deepEqual(guess, { color: null, sure: 0 });
+});
 test('another colour for a palette entry changes that colour only', () => {
   const px = new Uint8Array([255, 0, 0, 255, 128, 0, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0]);
   assert.deepEqual([...recolorPixels(px, [255, 0, 0], [0, 100, 200])!], [0, 100, 200, 255, 0, 50, 100, 128, 0, 0, 255, 255, 0, 0, 0, 0]);

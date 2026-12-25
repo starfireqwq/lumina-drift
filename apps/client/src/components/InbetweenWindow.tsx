@@ -90,8 +90,9 @@ export const InbetweenWindow: React.FC<{ ops: InbetweenOps }> = ({ ops }) => {
       {lineNames.length > 1 && (
         <label className="flex items-center justify-between gap-2 text-neutral-300">
           <span className="shrink-0">{t.celColor.line}</span>
-          <select data-testid="inbetween-line" value={lineName ?? lineNames[lineNames.length - 1]} onChange={(e) => inbetweenStore.set({ lineName: e.target.value })}
+          <select data-testid="inbetween-line" value={lineName ?? ''} onChange={(e) => inbetweenStore.set({ lineName: e.target.value || null })}
             className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-700 bg-neutral-900 px-2 text-white">
+            <option value="">{t.celColor.lineAll}</option>
             {lineNames.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
         </label>

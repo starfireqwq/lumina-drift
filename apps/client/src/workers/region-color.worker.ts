@@ -5,7 +5,9 @@ import { doRegionWork, type RegionWork } from '../engine/regionColorJob';
 self.onmessage = ({ data }: MessageEvent<RegionWork>) => {
   try {
     const result = doRegionWork(data);
-    const buffers = !result ? [] : result instanceof Uint8Array ? [result.buffer] : [result.labels.buffer, result.map.small.buffer, ...(result.paint ? [result.paint.buffer] : [])];
+    const pixels = !result ? [] : result instanceof Uint8Array ? [result] : 'ink' in result ? [result.ink, result.lines]
+      : [result.labels, result.map.small, result.paint, result.shade.shadow, result.shade.light];
+    const buffers = [...new Set(pixels.flatMap((px) => (px ? [px.buffer] : [])))];
     self.postMessage({ result }, { transfer: buffers as Transferable[] });
   } catch (error) {
     self.postMessage({ error: String(error) });

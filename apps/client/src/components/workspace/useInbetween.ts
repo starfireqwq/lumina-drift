@@ -3,11 +3,11 @@ import {
   MAX_TWEEN_PINS, spacingPathPoints, type CelSpacing, type LayerModel, type TileData, type TweenPin, type UserPayload,
 } from '@atelier/shared';
 import { celEntriesOf, celLayerOf, type CelEntry } from '../../engine/AnimationEngine';
-import { celColorLayers } from '../../engine/celColorLayers';
+import { celColorLayers, drawingKind, joinedLineArt, joinPixels, type CelColorLayers, type DrawingKind } from '../../engine/celColorLayers';
 import type { CelTarget } from '../../engine/celScope';
 import { entryFrames } from '../../engine/celScope';
 import { tilesToRestore } from '../../engine/canvasSnapshots';
-import { MIN_FOUND, printOfPixels, printOfStrokes, TweenWorker, type TweenPicture } from '../../engine/inbetweenJob';
+import { MIN_FOUND, printOfPixels, printOfStrokes, TweenWorker, type TweenPicture, type TweenSource } from '../../engine/inbetweenJob';
 import type { LayerManager } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import type { VectorEngine } from '../../engine/VectorEngine';
@@ -94,7 +94,22 @@ export function useInbetween(deps: Deps): InbetweenOps {
     const entries = celEntriesOf(ref.current.layersRef.current, at.folderId);
     const a = linesOf(celLayerOf(entries.find((e) => e.id === at.firstId)));
     const b = linesOf(celLayerOf(entries.find((e) => e.id === at.secondId)), a?.line.name);
-    return a && b ? { ...at, entries, a: a.line, b: b.line, names: [...new Set(a.drawings.map((l) => l.name))] } : null;
+    return a && b ? { ...at, entries, a: a.line, b: b.line, first: a, second: b, names: [...new Set(a.drawings.map((l) => l.name))] } : null;
+  };
+  const versionOf = (l: LayerModel) => `${l.id}@${ref.current.layerManagerRef.current?.getLayerItem(l.id)?.version ?? 0}`;
+  const kinds = useRef(new Map<string, DrawingKind>());
+  /** No layer picked: outline, hair, coloured lines… on layers of their own are read as one drawing */
+  const sourceOf = async (found: CelColorLayers): Promise<TweenSource> => {
+    const { width, height } = ref.current.canvas!;
+    let lines = [found.line];
+    if (!inbetweenStore.get().lineName && found.drawings.length > 1) {
+      for (const l of found.drawings) if (!kinds.current.has(versionOf(l))) kinds.current.set(versionOf(l), drawingKind(await readPixels(l), width, height));
+      const joined = joinedLineArt(ref.current.layersRef.current, found, (l) => kinds.current.get(versionOf(l)) ?? 'empty').lines;
+      if (joined.length) lines = joined;
+    }
+    const pictures: Uint8Array[] = [];
+    for (const l of lines) pictures.push(await readPixels(l));
+    return { pixels: joinPixels(pictures, width, height, false), strokes: lines.every((l) => l.layerType === 'vector') ? lines.flatMap(strokesOf) : [] };
   };
   const between = (): CelEntry[] => {
     const at = spacingChart.get().open;
@@ -135,12 +150,13 @@ export function useInbetween(deps: Deps): InbetweenOps {
     let live = true, reading = false;
     readKey.current = '';
     const tick = async () => {
-      const { canvas, layerManagerRef } = ref.current;
+      const { canvas } = ref.current;
       const now = keys();
       if (reading || !canvas || canvasBusyLock.isLocked()) return;
       if (!now) return inbetweenStore.close();
-      const version = (l: LayerModel) => `${l.id}@${layerManagerRef.current?.getLayerItem(l.id)?.version ?? 0}`;
-      const key = [version(now.a), version(now.b), ...between().map((e) => { const l = linesOf(e.id, now.a.name)?.line; return l ? version(l) : e.id; })].join();
+      const version = versionOf;
+      const all = (f: CelColorLayers) => (lineName ? version(f.line) : f.drawings.map((l) => version(l) + (l.isVisible ? '' : '-')).join('+'));
+      const key = [all(now.first), all(now.second), ...between().map((e) => { const l = linesOf(e.id, now.a.name)?.line; return l ? version(l) : e.id; })].join();
       if (key === readKey.current) return;
       const sameKeys = key.split(',').slice(0, 2).join() === readKey.current.split(',').slice(0, 2).join();
       reading = true;
@@ -152,11 +168,10 @@ export function useInbetween(deps: Deps): InbetweenOps {
         inbetweenStore.set({ hand, lineNames: now.names });
         if (sameKeys) return;
         inbetweenStore.set({ loaded: null, result: null, look: null, finding: true });
-        const [a, b] = [now.a, now.b].map((l) => ({ l, strokes: strokesOf(l) }));
         worker.current ??= new TweenWorker();
         const got = await worker.current.ask({
           do: 'load', width: canvas.width, height: canvas.height, gap: AREA_GAP,
-          a: { pixels: await readPixels(a.l), strokes: a.strokes }, b: { pixels: await readPixels(b.l), strokes: b.strokes },
+          a: await sourceOf(now.first), b: await sourceOf(now.second),
         });
         if (live) inbetweenStore.set({ loaded: got, finding: !got.problem });
       } catch (error) { if (live) fail(error); } finally { reading = false; }

@@ -135,7 +135,7 @@ import type { AdjustmentKey } from '../adjustment/adjustment-keys';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
 import type { LiveLayerMeta } from '../live/live-layer';
 import type { CelSpacing } from '../animation/spacing';
-import type { CelPaintMeta, PaintSwatch } from '../animation/celPaint';
+import type { CelLook, CelPaintMeta, CelPart, PaintSwatch } from '../animation/celPaint';
 
 export type CelMark = 'key' | 'inbetween';
 
@@ -160,7 +160,7 @@ export interface LayerMeta {
    * holdLast: the last cel of the track stays on screen to the end of the timeline (set on new tracks; tracks
    * made before it, or imported, end where their last hold ends)
    */
-  animation?: { fps: number; shared?: boolean; length?: number; holdLast?: boolean; labels?: TimelineLabel[]; storyboard?: StoryboardDocument; palette?: PaintSwatch[] };
+  animation?: { fps: number; shared?: boolean; length?: number; holdLast?: boolean; labels?: TimelineLabel[]; storyboard?: StoryboardDocument; palette?: PaintSwatch[]; celLook?: CelLook };
   /**
    * On a cel (a child of an animation folder): how many timeline frames it stays on screen, and
    * ref = the cel it shows instead of itself (reusing one drawing; such entries are empty groups).
@@ -185,6 +185,10 @@ export interface LayerMeta {
   };
   /** On the colour layer of a cel: what 跨格自動上色 filled (animation/celPaint.ts); the palette is on the animation folder */
   celPaint?: CelPaintMeta;
+  /** On the other layers of a coloured cel: the shadow, highlight and line layers made from the drawing, and the drawing itself */
+  celPart?: CelPart;
+  /** A print of a line layer as it was made. Another print now = changed by hand since, so it is not made again */
+  celPrint?: string;
   /** Non-destructive keyframe transform track (supports interpolation & joint pivot) */
   keyframes?: TransformKeyframe[];
   /** On a group: 2D camera framing box whose motion is driven by `keyframes` */

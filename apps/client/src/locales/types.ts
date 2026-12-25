@@ -6482,6 +6482,27 @@ export interface Translations {
     recoloured: string;
     paletteNotYours: string;
     guess: string;
+    use: string;
+    useBase: string;
+    useShadow: string;
+    useLight: string;
+    useHint: string;
+    split: string;
+    splitHint: string;
+    mode: string;
+    modeHide: string;
+    modeNear: string;
+    modeOwn: string;
+    modeFixed: string;
+    fixedHint: string;
+    blend: string;
+    opacity: string;
+    border: string;
+    borderNone: string;
+    borderHint: string;
+    needBase: string;
+    linesKept: string;
+    parts: { ink: string; lines: string; shadow: string; light: string; };
   };
   celScope: {
     title: string;
