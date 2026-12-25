@@ -66,7 +66,7 @@ const CardPicture: React.FC<{ canvasId: string; src?: string; onNeed?: (canvasId
     observer.observe(place.current);
     return () => observer.disconnect();
   }, [canvasId, src, onNeed]);
-  if (src) return <img className="h-full w-full object-cover object-center" src={src} alt="" loading="lazy" decoding="async" />;
+  if (src) return <img className="h-full w-full object-contain object-center" src={src} alt="" loading="lazy" decoding="async" />;
   return <span ref={place}>{children}</span>;
 };
 
@@ -327,7 +327,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
               </button>
             </div>
           </div>
-          <div className="grid max-h-60 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+          <div className="grid max-h-[380px] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
             {openStack.resolved.map((canvas) => {
               const thumbnail = thumbnails[canvas.id];
               return (
@@ -337,7 +337,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                     onClick={() => onOpenCanvas(canvas.id)}
                     className="w-full text-left"
                   >
-                    <span className="flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900">
+                    <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded bg-neutral-900/90 p-1">
                       <CardPicture canvasId={canvas.id} src={thumbnail} onNeed={onNeedThumbnail}><Palette className="h-5 w-5 text-neutral-500" /></CardPicture>
                     </span>
                     <span className="mt-1 block truncate text-xs font-semibold text-neutral-100">{canvas.title}</span>
@@ -359,7 +359,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
         </div>
       ) : (
         canvases.length > 0 && (
-          <div className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+          <div className="grid max-h-[420px] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
             {/* Project Stack cards */}
             {activeStacks.map((stack) => {
               const cover = thumbnails[stack.resolved[0].id];
@@ -373,7 +373,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                   onDrop={(e) => handleDropOnStack(e, stack.id)}
                   className="atelier-gallery-item relative min-w-0 rounded-lg border border-indigo-500/50 bg-indigo-950/35 p-2 text-left hover:border-indigo-300"
                 >
-                  <span className="relative flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900 ring-1 ring-indigo-400/40">
+                  <span className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded bg-neutral-900/90 p-1 ring-1 ring-indigo-400/40">
                     <CardPicture canvasId={stack.resolved[0].id} src={cover} onNeed={onNeedThumbnail}><Layers className="h-5 w-5 text-indigo-300" /></CardPicture>
                     <span className="absolute right-1 top-1 rounded-full bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white">
                       {stack.resolved.length}
@@ -408,7 +408,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                       : 'border-neutral-700 bg-neutral-800/60 hover:border-cyan-400'
                   }`}
                 >
-                  <span className="flex h-16 items-center justify-center overflow-hidden rounded bg-neutral-900">
+                  <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded bg-neutral-900/90 p-1">
                     <CardPicture canvasId={canvas.id} src={thumbnail} onNeed={onNeedThumbnail}><Palette className="h-5 w-5 text-neutral-500" aria-hidden="true" /></CardPicture>
                   </span>
                   <span className="mt-1 block truncate text-xs font-semibold text-neutral-100" title={canvas.title}>{canvas.title}</span>

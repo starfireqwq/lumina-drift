@@ -1,28 +1,50 @@
 /**
- * Split-View Multi-Viewport Live Mirror Panel (M7.2)
+ * 即時分割副視口（M7.2 / 15.0a 效能與銳利度升級）
  *
- * Docked beside the main canvas so artists can zoom deep into lineart/details
- * while watching a synchronized 100% overview, horizontally flipped composition check,
- * grayscale value check, or high-contrast silhouette check with independent pan & zoom.
+ * - 優先使用 LayerManager.renderViewportRegion 直接以視口實際像素渲染可視區：
+ *   無論畫布多大、放大至 800%，每一像素皆銳利不模糊，且即時同步作畫中的筆跡。
+ * - 所有拖曳、縮放與筆畫更新透過單一 requestAnimationFrame 合併排程，降低延遲並避免多餘 React 重繪。
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Contrast, FlipHorizontal2, Maximize2, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useI18n } from '../../context/I18nContext';
 
 export type SplitViewCheckMode = 'normal' | 'mirror' | 'grayscale' | 'silhouette';
 
+export interface SplitViewportRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 interface SplitCanvasViewportProps {
   renderPreview: (target: HTMLCanvasElement, maxSide: number, options?: { paper?: boolean }) => boolean;
   subscribePreview: (refresh: () => void) => () => void;
+  canvasWidth?: number;
+  canvasHeight?: number;
+  renderRegion?: (
+    target: HTMLCanvasElement,
+    region: SplitViewportRegion,
+    options?: { paper?: boolean; includePreview?: boolean },
+  ) => boolean;
+  retainResolution?: (maxSide: number) => () => void;
   widthPercent: number;
   onResizePercent: (next: number) => void;
   onClose: () => void;
 }
 
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 8;
+
 export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
   renderPreview,
   subscribePreview,
+  canvasWidth = 0,
+  canvasHeight = 0,
+  renderRegion,
+  retainResolution,
   widthPercent,
   onResizePercent,
   onClose,
@@ -30,32 +52,31 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
   const { t } = useI18n();
   const m7 = t.m7;
   const viewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const proxyCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+
   const [mode, setMode] = useState<SplitViewCheckMode>('normal');
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [tick, setTick] = useState(0);
+  const [hudZoom, setHudZoom] = useState(1);
+
+  const modeRef = useRef<SplitViewCheckMode>('normal');
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const rafRef = useRef(0);
+  const renderPreviewRef = useRef(renderPreview);
+  const renderRegionRef = useRef(renderRegion);
+  const canvasSizeRef = useRef({ w: canvasWidth, h: canvasHeight });
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
-  useEffect(() => {
-    const unsub = subscribePreview(() => setTick((n) => n + 1));
-    // Also refresh once shortly after mount in case layers settled
-    const timer = window.setTimeout(() => setTick((n) => n + 1), 120);
-    return () => {
-      unsub();
-      window.clearTimeout(timer);
-    };
-  }, [subscribePreview]);
+  modeRef.current = mode;
+  renderPreviewRef.current = renderPreview;
+  renderRegionRef.current = renderRegion;
+  canvasSizeRef.current = { w: canvasWidth, h: canvasHeight };
 
-  useEffect(() => {
+  const drawNow = useCallback(() => {
     const dst = viewCanvasRef.current;
     const stage = stageRef.current;
     if (!dst || !stage) return;
-
-    if (!proxyCanvasRef.current) proxyCanvasRef.current = document.createElement('canvas');
-    const proxy = proxyCanvasRef.current;
-    const ok = renderPreview(proxy, 960, { paper: true });
 
     const rect = stage.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -72,27 +93,131 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
     ctx.fillStyle = '#12131a';
     ctx.fillRect(0, 0, cw, ch);
 
+    const curMode = modeRef.current;
+    const curZoom = zoomRef.current;
+    const curPan = panRef.current;
+    const { w: docW, h: docH } = canvasSizeRef.current;
+
+    const applyModeFilter = () => {
+      if (curMode === 'grayscale') ctx.filter = 'grayscale(100%)';
+      else if (curMode === 'silhouette') ctx.filter = 'grayscale(100%) contrast(280%)';
+      else ctx.filter = 'none';
+    };
+
+    // 優先使用局部高解析渲染：依目前副視口縮放與平移精確對應畫布座標，放大不模糊
+    const regionRenderer = renderRegionRef.current;
+    if (regionRenderer && docW > 0 && docH > 0) {
+      if (!scratchCanvasRef.current) scratchCanvasRef.current = document.createElement('canvas');
+      const scratch = scratchCanvasRef.current;
+      if (scratch.width !== cw || scratch.height !== ch) {
+        scratch.width = cw;
+        scratch.height = ch;
+      }
+      const fit = Math.min((cw - 24) / docW, (ch - 24) / docH);
+      const scale = Math.max(0.001, fit * curZoom);
+      const regionW = cw / scale;
+      const regionH = ch / scale;
+      // 鏡像模式下，往右拖曳對應畫布座標往左移，保持直覺跟手
+      const panCanvasX = (curMode === 'mirror' ? curPan.x : -curPan.x) * dpr / scale;
+      const panCanvasY = (-curPan.y * dpr) / scale;
+      const region: SplitViewportRegion = {
+        x: docW / 2 - regionW / 2 + panCanvasX,
+        y: docH / 2 - regionH / 2 + panCanvasY,
+        w: regionW,
+        h: regionH,
+      };
+      if (regionRenderer(scratch, region, { paper: true, includePreview: true })) {
+        ctx.save();
+        applyModeFilter();
+        if (curMode === 'mirror') {
+          ctx.translate(cw, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(scratch, 0, 0, cw, ch);
+        ctx.restore();
+        return;
+      }
+    }
+
+    // 備援路徑：無局部渲染器時動態提高共用預覽解析度
+    if (!proxyCanvasRef.current) proxyCanvasRef.current = document.createElement('canvas');
+    const proxy = proxyCanvasRef.current;
+    const dynamicSide = Math.max(512, Math.min(2048, Math.ceil(Math.max(cw, ch) * Math.max(1, curZoom))));
+    const ok = renderPreviewRef.current(proxy, dynamicSide, { paper: true });
     if (!ok || proxy.width === 0 || proxy.height === 0) return;
 
     const fit = Math.min((cw - 24) / proxy.width, (ch - 24) / proxy.height);
-    const drawW = proxy.width * fit * zoom;
-    const drawH = proxy.height * fit * zoom;
+    const drawW = proxy.width * fit * curZoom;
+    const drawH = proxy.height * fit * curZoom;
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    if (mode === 'grayscale') {
-      ctx.filter = 'grayscale(100%)';
-    } else if (mode === 'silhouette') {
-      ctx.filter = 'grayscale(100%) contrast(280%)';
-    } else {
-      ctx.filter = 'none';
-    }
-    ctx.translate(cw / 2 + pan.x * dpr, ch / 2 + pan.y * dpr);
-    if (mode === 'mirror') ctx.scale(-1, 1);
+    applyModeFilter();
+    ctx.translate(cw / 2 + curPan.x * dpr, ch / 2 + curPan.y * dpr);
+    if (curMode === 'mirror') ctx.scale(-1, 1);
     ctx.drawImage(proxy, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
-  }, [renderPreview, mode, zoom, pan, tick, widthPercent]);
+  }, []);
+
+  const scheduleDraw = useCallback(() => {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      drawNow();
+    });
+  }, [drawNow]);
+
+  useEffect(() => {
+    if (!retainResolution || renderRegion) return;
+    return retainResolution(1536);
+  }, [retainResolution, renderRegion]);
+
+  useEffect(() => {
+    const unsub = subscribePreview(scheduleDraw);
+    scheduleDraw();
+    const timer = window.setTimeout(scheduleDraw, 120);
+    return () => {
+      unsub();
+      window.clearTimeout(timer);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, [subscribePreview, scheduleDraw]);
+
+  useEffect(() => {
+    scheduleDraw();
+  }, [mode, widthPercent, canvasWidth, canvasHeight, scheduleDraw]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => scheduleDraw());
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [scheduleDraw]);
+
+  const setZoomSmooth = useCallback((nextZoom: number, pivotCssX?: number, pivotCssY?: number) => {
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(nextZoom * 100) / 100));
+    const prev = zoomRef.current;
+    if (clamped === prev) return;
+    if (pivotCssX !== undefined && pivotCssY !== undefined && stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      const ox = pivotCssX - rect.width / 2;
+      const oy = pivotCssY - rect.height / 2;
+      const ratio = clamped / prev;
+      panRef.current = {
+        x: ox - (ox - panRef.current.x) * ratio,
+        y: oy - (oy - panRef.current.y) * ratio,
+      };
+    }
+    zoomRef.current = clamped;
+    setHudZoom(clamped);
+    scheduleDraw();
+  }, [scheduleDraw]);
 
   const startResizeSplitter = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -117,7 +242,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
       style={{ width: `${widthPercent}%` }}
       className="relative flex h-full shrink-0 flex-col border-l border-neutral-700/80 bg-neutral-950 select-none"
     >
-      {/* Draggable splitter handle */}
+      {/* 可拖曳分割線 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -126,7 +251,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
         className="absolute inset-y-0 -left-1.5 z-20 w-3 cursor-col-resize hover:bg-indigo-500/30"
       />
 
-      {/* Header controls */}
+      {/* 頂部控制列 */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-neutral-800 bg-neutral-900/90 px-2 py-1 text-[11px] text-neutral-200">
         <span className="truncate font-semibold text-neutral-100">{m7.splitViewTitle}</span>
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -153,7 +278,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
           <button
             type="button"
             title={m7.splitZoomOut}
-            onClick={() => setZoom((z) => Math.max(0.4, Math.round((z / 1.25) * 100) / 100))}
+            onClick={() => setZoomSmooth(zoomRef.current / 1.25)}
             className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
           >
             <ZoomOut className="h-3.5 w-3.5" />
@@ -161,7 +286,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
           <button
             type="button"
             title={m7.splitZoomIn}
-            onClick={() => setZoom((z) => Math.min(4, Math.round((z * 1.25) * 100) / 100))}
+            onClick={() => setZoomSmooth(zoomRef.current * 1.25)}
             className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
           >
             <ZoomIn className="h-3.5 w-3.5" />
@@ -170,7 +295,12 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
             type="button"
             data-testid="split-view-reset"
             title={m7.splitReset}
-            onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
+            onClick={() => {
+              panRef.current = { x: 0, y: 0 };
+              zoomRef.current = 1;
+              setHudZoom(1);
+              scheduleDraw();
+            }}
             className="rounded px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
           >
             100%
@@ -187,24 +317,26 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
         </div>
       </div>
 
-      {/* Synchronized preview stage */}
+      {/* 同步高解析預覽畫布 */}
       <div
         ref={stageRef}
         onWheel={(e) => {
           e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-          setZoom((z) => Math.max(0.4, Math.min(4, Math.round(z * factor * 100) / 100)));
+          const rect = e.currentTarget.getBoundingClientRect();
+          const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+          setZoomSmooth(zoomRef.current * factor, e.clientX - rect.left, e.clientY - rect.top);
         }}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
-          dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+          dragRef.current = { startX: e.clientX, startY: e.clientY, origX: panRef.current.x, origY: panRef.current.y };
         }}
         onPointerMove={(e) => {
           if (!dragRef.current) return;
-          setPan({
+          panRef.current = {
             x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
             y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-          });
+          };
+          scheduleDraw();
         }}
         onPointerUp={() => { dragRef.current = null; }}
         onPointerCancel={() => { dragRef.current = null; }}
@@ -215,7 +347,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
           className="pointer-events-none absolute bottom-2 left-2 rounded-full border border-white/10 px-2 py-0.5 text-[10px] text-neutral-300"
           style={{ backgroundColor: 'rgba(16, 17, 25, 0.84)' }}
         >
-          {Math.round(zoom * 100)}% · {mode === 'mirror' ? m7.splitMirror : mode === 'grayscale' ? m7.splitGrayscale : mode === 'silhouette' ? m7.splitSilhouette : m7.splitNormal}
+          {Math.round(hudZoom * 100)}% · {mode === 'mirror' ? m7.splitMirror : mode === 'grayscale' ? m7.splitGrayscale : mode === 'silhouette' ? m7.splitSilhouette : m7.splitNormal}
         </div>
       </div>
     </div>

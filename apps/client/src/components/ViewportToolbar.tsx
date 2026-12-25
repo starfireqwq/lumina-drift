@@ -175,7 +175,7 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
         )}
         <Sep />
         {onOpenRuler && <button type="button" onClick={onOpenRuler} title={t.canvas.rulers} aria-label={t.canvas.rulers} className={btn}><Compass className="h-3.5 w-3.5" />{showRulerLabel && <span>{t.tools.ruler}</span>}</button>}
-        {onOpenReference && <button type="button" onClick={onOpenReference} title={t.canvas.referenceImage} aria-label={t.canvas.referenceImage} className={btn}><ImageIcon className="h-3.5 w-3.5" />{showRefLabel && <span>{t.reference.title}</span>}</button>}
+        {onOpenReference && <button type="button" onClick={onOpenReference} title={t.canvas.referenceImage} aria-label={t.canvas.referenceImage} className={btn}><ImageIcon className="h-3.5 w-3.5" />{showRefLabel && <span>{t.canvas.referenceShort}</span>}</button>}
         {onAddPinReference && (
           <button
             type="button"

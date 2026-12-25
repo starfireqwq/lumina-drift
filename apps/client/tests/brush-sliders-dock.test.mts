@@ -15,20 +15,20 @@ import { nearestSlidersDrop, type SlidersDropTarget } from '../src/components/wo
 const load = (layout: unknown) => loadDockLayout({ getItem: () => JSON.stringify(layout) ?? null });
 const defaults = () => loadDockLayout({ getItem: () => null });
 
-test('brush sliders start outside the default tool rail', () => {
+test('brush sliders start on the inner edge between the left dock and the canvas', () => {
   const layout = defaults();
   assert.equal(layout.railSide, 'left');
-  assert.deepEqual(layout.slidersDock, { edge: 'left', slot: 'outer' });
+  assert.deepEqual(layout.slidersDock, { edge: 'left', slot: 'inner' });
 });
 
-test('layouts without a sliders position keep the strip outside their tool rail', () => {
+test('layouts without a sliders position fall back to the default inner slot for their rail side', () => {
   for (const version of [4, 5, 6, LAYOUT_VERSION]) {
     for (const railSide of ['left', 'right'] as const) {
       const layout: Partial<DockLayoutState> = { ...defaults(), version, railSide };
       delete layout.slidersDock;
       const loaded = load(layout);
       assert.equal(loaded.version, LAYOUT_VERSION);
-      assert.deepEqual(loaded.slidersDock, { edge: railSide, slot: 'outer' });
+      assert.deepEqual(loaded.slidersDock, { edge: railSide, slot: 'inner' });
       assert.deepEqual(sanitizeDockLayout(layout)?.slidersDock, loaded.slidersDock);
     }
   }
@@ -36,7 +36,7 @@ test('layouts without a sliders position keep the strip outside their tool rail'
 
 test('invalid stored or imported positions fall back to the current rail side', () => {
   const layout = { ...defaults(), railSide: 'right' };
-  const expected = { edge: 'right', slot: 'outer' };
+  const expected = { edge: 'right', slot: 'inner' };
   for (const slidersDock of [null, {}, { edge: 'front', slot: 'outer' }, { edge: 'left', slot: 'unknown' }, { edge: 'top', slot: 'inner' }]) {
     assert.deepEqual(load({ ...layout, slidersDock }).slidersDock, expected);
     assert.deepEqual(sanitizeDockLayout({ ...layout, slidersDock })?.slidersDock, expected);
@@ -70,12 +70,12 @@ test('only the default rail-relative position follows a handedness change', () =
   dockActions.reset();
   try {
     dockActions.setRailSide('right');
-    assert.deepEqual(getDockLayout().slidersDock, { edge: 'right', slot: 'outer' });
+    assert.deepEqual(getDockLayout().slidersDock, { edge: 'right', slot: 'inner' });
     dockActions.setRailSide('left');
-    assert.deepEqual(getDockLayout().slidersDock, { edge: 'left', slot: 'outer' });
+    assert.deepEqual(getDockLayout().slidersDock, { edge: 'left', slot: 'inner' });
     for (const position of [
       { edge: 'right', slot: 'outer' },
-      { edge: 'left', slot: 'inner' },
+      { edge: 'left', slot: 'outer' },
       { edge: 'top', slot: 'outer' },
     ] as const) {
       dockActions.setRailSide('left');

@@ -995,9 +995,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [isCanvasPresented, setIsCanvasPresented] = useState(false);
   const requestRenderRef = useRef<() => void>(() => pixiAppRef.current?.render());
   const navigatorSubsRef = useRef(new Set<() => void>());
+  const splitViewSubsRef = useRef(new Set<() => void>());
   const subscribeNavigatorTick = useCallback((refresh: () => void) => {
     navigatorSubsRef.current.add(refresh);
     return () => { navigatorSubsRef.current.delete(refresh); };
+  }, []);
+  const subscribeSplitViewTick = useCallback((refresh: () => void) => {
+    splitViewSubsRef.current.add(refresh);
+    return () => { splitViewSubsRef.current.delete(refresh); };
   }, []);
   // While an animation plays, the navigator (and the mirror view) keep their picture: the frame
   // playback stops on is drawn once (a redraw per played frame only cost time)
@@ -1012,6 +1017,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, []);
   const renderNavigatorPreview = useCallback((target: HTMLCanvasElement, maxSide: number, options?: { paper?: boolean }) =>
     layerManagerRef.current?.renderNavigatorPreview(target, maxSide, options) ?? false, []);
+  const renderViewportRegion = useCallback((target: HTMLCanvasElement, region: { x: number; y: number; w: number; h: number }, options?: { paper?: boolean; includePreview?: boolean }) =>
+    layerManagerRef.current?.renderViewportRegion(target, region, options) ?? false, []);
   /** 同步檢視窗: keeps the shared proxy sharp enough for the panel (the navigator scales it down) */
   const retainPreviewResolution = useCallback((maxSide: number) =>
     layerManagerRef.current?.retainPreviewResolution(maxSide) ?? (() => {}), []);
@@ -1520,12 +1527,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
       const version = lm.getVisibleCompositeVersion();
-      void lm.getCanvasThumbnailAsync().then((url) => {
+      void lm.getCanvasThumbnailAsync(480).then((url) => {
         if (!isCurrent()) return;
         if (busy() || lm.getVisibleCompositeVersion() !== version) scheduleCanvasThumbnail();
         else if (url) onCanvasThumbnailRef.current?.(canvasId, url);
       });
-    }, 1200);
+    }, 600);
+  }, [canvas?.id]);
+
+  // 關閉視窗或卸載畫布時若有尚未落地的縮圖更新，立即同步擷取一次
+  useEffect(() => {
+    const flushNow = () => {
+      if (!canvasThumbTimerRef.current) return;
+      clearTimeout(canvasThumbTimerRef.current);
+      canvasThumbTimerRef.current = null;
+      const lm = layerManagerRef.current;
+      const canvasId = canvas?.id;
+      if (!lm || !canvasId) return;
+      const url = lm.getCanvasThumbnail(480);
+      if (url) onCanvasThumbnailRef.current?.(canvasId, url);
+    };
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      flushNow();
+    };
   }, [canvas?.id]);
 
   const remoteThumbAtRef = useRef(new Map<string, number>());
@@ -3383,6 +3409,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               lastNavigatorVersion = version;
               notifyNavigatorDirty();
             }
+          }
+          if (splitViewSubsRef.current.size) {
+            splitViewSubsRef.current.forEach((refresh) => refresh());
           }
           if (pipelineForRender?.hasPendingWork()) scheduleRender();
         });
@@ -13047,7 +13076,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             {splitViewOpen && !isPhone && (
               <SplitCanvasViewport
                 renderPreview={renderNavigatorPreview}
-                subscribePreview={subscribeNavigatorTick}
+                subscribePreview={subscribeSplitViewTick}
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                renderRegion={renderViewportRegion}
+                retainResolution={retainPreviewResolution}
                 widthPercent={splitViewPct}
                 onResizePercent={setSplitViewPct}
                 onClose={() => setSplitViewOpen(false)}

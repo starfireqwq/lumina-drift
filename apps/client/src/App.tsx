@@ -151,7 +151,24 @@ const MAX_THUMBS = 40;
 
 const loadThumbs = (): Record<string, string> => {
   try {
-    return JSON.parse(localStorage.getItem(THUMBS_KEY) || '{}');
+    const raw = JSON.parse(localStorage.getItem(THUMBS_KEY) || '{}') as Record<string, string>;
+    const cleaned: Record<string, string> = {};
+    let dropped = false;
+    for (const [id, val] of Object.entries(raw)) {
+      if (OfflineSessionStore.isOfflineCanvas(id) || typeof val !== 'string' || !val) {
+        dropped = true;
+        continue;
+      }
+      cleaned[id] = val;
+    }
+    if (dropped) {
+      try {
+        localStorage.setItem(THUMBS_KEY, JSON.stringify(cleaned));
+      } catch {
+        // 儲存空間已滿則僅於記憶體過濾
+      }
+    }
+    return cleaned;
   } catch {
     return {};
   }
@@ -343,6 +360,20 @@ const AppContent: React.FC = () => {
   // Without it, the logo, the 切換模式 menu item and the ServerModal button are not rendered.
   const openGateway = OfflineSessionStore.canUseOfflineMode() ? () => {
     if (importingLumina.current) return;
+    const leavingId = canvasIdRef.current;
+    if (leavingId && OfflineSessionStore.isOfflineCanvas(leavingId)) {
+      const access = projectAccessRef.current;
+      if (access?.renderPreviewDataUrl) {
+        void access.renderPreviewDataUrl(480).then((url) => {
+          if (url) {
+            handleCanvasThumbnail(leavingId, url);
+            void OfflineSessionStore.flushPendingWrites();
+          }
+        }).catch(() => {});
+      } else {
+        void OfflineSessionStore.flushPendingWrites().catch(() => {});
+      }
+    }
     if (gatewayTimerRef.current !== null) {
       window.clearTimeout(gatewayTimerRef.current);
       gatewayTimerRef.current = null;

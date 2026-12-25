@@ -169,7 +169,18 @@ function slimOfflineOpPayload(payload: any): any {
   return slim;
 }
 
-const LARGE_THUMBNAIL_CHARS = 90_000;
+const LARGE_THUMBNAIL_CHARS = 120_000;
+const CANVAS_THUMBNAIL_MAX_SIDE = 480;
+
+function canvasToThumbDataUrl(canvas: HTMLCanvasElement): string {
+  try {
+    const webp = canvas.toDataURL('image/webp', 0.86);
+    if (webp.startsWith('data:image/webp')) return webp;
+  } catch {
+    // 舊版環境不支援 WebP 時改退回 JPEG
+  }
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
 
 async function lighterPicture(dataUrl: string): Promise<string | null> {
   if (typeof Image === 'undefined' || typeof document === 'undefined') return null;
@@ -215,6 +226,7 @@ class OfflineSessionStoreImpl {
   private quotaRetryCanvases = new Set<string>();
   private bulkImporting = new Set<string>();
   private pendingBulkPersist = new Set<string>();
+  private pendingThumbWork = new Set<Promise<void>>();
 
   constructor() {
     this.loadFilePaths();
@@ -610,6 +622,9 @@ class OfflineSessionStoreImpl {
   }
 
   public async flushPendingWrites(): Promise<void> {
+    if (this.pendingThumbWork.size > 0) {
+      await Promise.allSettled([...this.pendingThumbWork]);
+    }
     const queued = new Set([...this.saveTimers.keys(), ...this.pendingBulkPersist, ...this.dirtyFullRewrite, ...this.quotaRetryCanvases]);
     this.pendingBulkPersist.clear();
     for (const id of queued) this.persistRecordNow(id);
@@ -895,11 +910,14 @@ class OfflineSessionStoreImpl {
     this.schedulePersist(canvasId);
     if (thumbnail.length <= LARGE_THUMBNAIL_CHARS) return;
     // The home page reads every canvas's thumbnail at once: keep the same picture in a tenth of the space
-    void lighterPicture(thumbnail).then((lighter) => {
+    const task = lighterPicture(thumbnail).then((lighter) => {
       if (!lighter || this.records.get(canvasId) !== record || record.thumbnail !== thumbnail) return;
       record.thumbnail = lighter;
       this.schedulePersist(canvasId);
+    }).finally(() => {
+      this.pendingThumbWork.delete(task);
     });
+    this.pendingThumbWork.add(task);
   }
 
   /** The thumbnail kept with a canvas, if there is one: never worked out for this */
@@ -913,10 +931,12 @@ class OfflineSessionStoreImpl {
     if (!record || record.thumbnail) return record?.thumbnail;
 
     const { canvas, layers } = record;
-    const scale = Math.min(1, 220 / Math.max(canvas.width, canvas.height));
-    const width = Math.max(1, Math.round(canvas.width * scale));
-    const height = Math.max(1, Math.round(canvas.height * scale));
-    const view = { canvasWidth: canvas.width, canvasHeight: canvas.height, width, height, placement: null };
+    const safeW = Math.max(1, Number(canvas.width) || 1);
+    const safeH = Math.max(1, Number(canvas.height) || 1);
+    const scale = Math.min(1, CANVAS_THUMBNAIL_MAX_SIDE / Math.max(safeW, safeH));
+    const width = Math.max(1, Math.round(safeW * scale));
+    const height = Math.max(1, Math.round(safeH * scale));
+    const view = { canvasWidth: safeW, canvasHeight: safeH, width, height, placement: null };
     const items: LayerCanvasItem[] = [];
 
     for (const layer of layers) {
@@ -948,7 +968,7 @@ class OfflineSessionStoreImpl {
     }
     if (this.records.get(canvasId) !== record) return;
     if (record.thumbnail) return record.thumbnail;
-    const thumbnail = compositeLayers(drawable, width, height, canvas.bgColor).toDataURL('image/jpeg', 0.82);
+    const thumbnail = canvasToThumbDataUrl(compositeLayers(drawable, width, height, canvas.bgColor));
     this.saveThumbnail(canvasId, thumbnail);
     return thumbnail;
   }

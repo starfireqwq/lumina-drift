@@ -142,7 +142,7 @@ export const getSideDockTotalWidth = (layout: DockLayoutState, side: 'left' | 'r
 };
 
 const defaultSlidersDock = (railSide: DockLayoutState['railSide']): SlidersDock =>
-  ({ edge: railSide, slot: 'outer' });
+  ({ edge: railSide, slot: 'inner' });
 
 const SWATCHES_WEIGHT = 0.8;
 /** The colour panel keeps room for the wheel and its shape switch */
@@ -877,7 +877,7 @@ export const dockActions = {
   setDesktopMode: (desktopMode: boolean) => commit({ ...state, desktopMode }),
   setRailSide: (railSide: 'left' | 'right') => {
     const { edge, slot } = state.slidersDock;
-    const slidersDock = edge === state.railSide && slot === 'outer' ? defaultSlidersDock(railSide) : state.slidersDock;
+    const slidersDock = edge === state.railSide && slot === 'inner' ? defaultSlidersDock(railSide) : state.slidersDock;
     commit({ ...state, railSide, slidersDock });
   },
   /** Left and right docks trade places (all panel columns move to the other side) */

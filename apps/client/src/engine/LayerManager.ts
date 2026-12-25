@@ -5035,6 +5035,7 @@ export class LayerManager {
   }
 
   private navigatorRT: RenderTexture | null = null;
+  private splitRegionRT: RenderTexture | null = null;
   /**
    * Low-res composite proxies shared by the navigator and the New View panel, one cache per paper
    * mode: 'asIs' = the paper / checkerboard as the main view shows them, 'on' / 'off' = paper forced
@@ -6633,7 +6634,7 @@ export class LayerManager {
   }
 
   public async getCanvasThumbnailAsync(
-    maxSide = 220, options: CanvasThumbnailOptions = {},
+    maxSide = 480, options: CanvasThumbnailOptions = {},
   ): Promise<string | null> {
     const startVersion = this.getVisibleCompositeVersion();
     const current = () => !this.destroyed && !this.isContextLost() && this.getVisibleCompositeVersion() === startVersion;
@@ -7146,8 +7147,95 @@ export class LayerManager {
     };
   }
 
+  /**
+   * 局部高解析即時渲染（供分割副視口使用）：直接以目標像素尺寸渲染可視區域，
+   * 無論畫布多大或放大倍率多高皆保持銳利，且可選擇即時包含筆刷預覽。
+   */
+  public renderViewportRegion(
+    targetCanvas: HTMLCanvasElement,
+    region: { x: number; y: number; w: number; h: number },
+    options: { paper?: boolean; includePreview?: boolean } = {},
+  ): boolean {
+    if (this.destroyed || this.isContextLost() || this.replaying) return false;
+    const tw = Math.max(1, Math.min(this.maxTextureSize, Math.round(targetCanvas.width)));
+    const th = Math.max(1, Math.min(this.maxTextureSize, Math.round(targetCanvas.height)));
+    const rw = Math.max(1, region.w);
+    const rh = Math.max(1, region.h);
+    if (!Number.isFinite(region.x) || !Number.isFinite(region.y) || !Number.isFinite(rw) || !Number.isFinite(rh)) return false;
+
+    try {
+      if (this.splitRegionRT?.width !== tw || this.splitRegionRT.height !== th) {
+        this.splitRegionRT?.destroy(true);
+        this.splitRegionRT = RenderTexture.create({ width: tw, height: th, resolution: 1 });
+      }
+      const restore: (() => void)[] = [];
+      const includePreview = options.includePreview !== false;
+      const hiddenDisplays = includePreview
+        ? [this.filterOverlaySprite, this.wrapAroundContainer, this.wrapShapeOverlay, ...this.sandwichCache.getOverlaySprites()]
+        : [this.previewContainer, this.filterOverlaySprite, this.wrapAroundContainer, this.wrapShapeOverlay, ...this.sandwichCache.getOverlaySprites()];
+      try {
+        for (const display of hiddenDisplays) {
+          if (!display?.visible) continue;
+          display.visible = false;
+          restore.push(() => { display.visible = true; });
+        }
+        if (options.paper !== undefined) {
+          const wantPaper = options.paper;
+          if (this.backgroundGraphic && this.backgroundGraphic.visible !== wantPaper) {
+            const prev = this.backgroundGraphic.visible;
+            this.backgroundGraphic.visible = wantPaper;
+            restore.push(() => { this.backgroundGraphic!.visible = prev; });
+          }
+          if (this.paperCheckerGraphic && this.paperCheckerGraphic.visible) {
+            this.paperCheckerGraphic.visible = false;
+            restore.push(() => { this.paperCheckerGraphic!.visible = true; });
+          }
+        }
+        for (const display of [...this.sandwichCache.getStackHidden(), ...this.filterUnderlay]) {
+          if (display.destroyed || display.renderable) continue;
+          display.renderable = true;
+          restore.push(() => { display.renderable = false; });
+        }
+        for (const item of this.layersMap.values()) {
+          if (!item.shown && item.model.layerType !== 'mask') continue;
+          for (const { sprite } of item.gpu?.values() ?? []) {
+            if (sprite.visible) continue;
+            sprite.visible = true;
+            restore.push(() => { sprite.visible = false; });
+          }
+        }
+
+        const scaleX = tw / rw;
+        const scaleY = th / rh;
+        this.refreshGroupSamples({ x: region.x, y: region.y, w: rw, h: rh }, Math.min(scaleX, scaleY), true);
+        const transform = new Matrix().translate(-region.x, -region.y).scale(scaleX, scaleY);
+        this.renderer.render({
+          container: this.rootContainer,
+          target: this.splitRegionRT,
+          clear: true,
+          clearColor: [0, 0, 0, 0],
+          transform,
+        });
+        const extracted = this.renderer.extract.canvas({ target: this.splitRegionRT }) as HTMLCanvasElement;
+        const ctx = targetCanvas.getContext('2d');
+        if (!ctx) return false;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(extracted, 0, 0, targetCanvas.width, targetCanvas.height);
+        ctx.restore();
+        return true;
+      } finally {
+        while (restore.length) restore.pop()!();
+      }
+    } catch {
+      return false;
+    }
+  }
+
   /** Small JPEG of the whole canvas (background + visible layers) for the canvas switcher. */
-  public getCanvasThumbnail(maxSide = 220, options: CanvasThumbnailOptions = {}): string | null {
+  public getCanvasThumbnail(maxSide = 480, options: CanvasThumbnailOptions = {}): string | null {
     if (this.isContextLost()) return null;
     this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
     const previewVisible = this.previewContainer.visible;
@@ -7410,7 +7498,7 @@ export class LayerManager {
       this.reader = null;
       this.onFlushReads = undefined;
       this.onThumbnail = this.onStageChange = this.onNavigatorChange = null;
-      this.compositeRT = this.navigatorRT = this.wrapRT = null;
+      this.compositeRT = this.navigatorRT = this.splitRegionRT = this.wrapRT = null;
       this.contextRecovery.resetOnDestroy();
       this.filterOverlaySprite = this.paperCheckerGraphic = null;
       this.resetNavigatorSlots();
@@ -7424,6 +7512,8 @@ export class LayerManager {
     this.compositeRT = null;
     this.navigatorRT?.destroy(true);
     this.navigatorRT = null;
+    this.splitRegionRT?.destroy(true);
+    this.splitRegionRT = null;
     this.resetNavigatorSlots();
     this.onNavigatorChange = null;
     for (const item of this.layersMap.values()) this.destroyItem(item);

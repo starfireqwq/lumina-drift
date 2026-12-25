@@ -128,11 +128,9 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
       setRecentCanvases(list);
       const kept: Record<string, string> = {};
       for (const canvas of list) {
-        if (thumbnails?.[canvas.id]) OfflineSessionStore.saveThumbnail(canvas.id, thumbnails[canvas.id]);
-        else {
-          const thumbnail = OfflineSessionStore.keptThumbnail(canvas.id);
-          if (thumbnail) kept[canvas.id] = thumbnail;
-        }
+        // 以 IndexedDB 內的最新離線縮圖為準，避免舊版 localStorage props 反覆覆蓋
+        const thumbnail = OfflineSessionStore.keptThumbnail(canvas.id);
+        if (thumbnail) kept[canvas.id] = thumbnail;
       }
       setOfflineThumbnails((prev) => ({ ...prev, ...kept }));
     }).catch((error) => console.warn('[Gateway] Failed to load offline canvases:', error));
@@ -700,7 +698,9 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const pickedPreviewUrl = picked ? getRoomPreviewUrl(picked) : undefined;
   const resumeRoom = resume.room;
   const resumePreview = !lastVisit ? undefined
-    : thumbnails?.[lastVisit.canvasId] ?? resume.thumb ?? (
+    : (lastVisit.mode === 'offline'
+      ? offlineThumbnails[lastVisit.canvasId] ?? OfflineSessionStore.keptThumbnail(lastVisit.canvasId) ?? resume.thumb ?? thumbnails?.[lastVisit.canvasId]
+      : thumbnails?.[lastVisit.canvasId] ?? resume.thumb) ?? (
       lastVisit.mode === 'online' && resumeRoom && !resumeRoom.hasPassword && !failedPreviews[resumeRoom.id]
         ? `${lastVisit.server}/api/share-preview/${encodeURIComponent(resumeRoom.id)}?v=${resumeRoom.latestSeq ?? 0}`
         : undefined);
@@ -791,7 +791,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
               aria-describedby={resumeNote ? 'gateway-resume-note' : undefined}
               className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1 text-left transition enabled:hover:bg-neutral-800/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:cursor-default"
             >
-              <span className={`flex h-16 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-800 bg-neutral-900 transition sm:h-20 sm:w-32${resumeDimmed ? ' opacity-50 grayscale' : ''}`}>
+              <span className={`flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-800 bg-neutral-900 p-1 transition sm:h-20 sm:w-20${resumeDimmed ? ' opacity-50 grayscale' : ''}`}>
                 {resumePreview ? (
                   <img
                     src={resumePreview}
@@ -968,7 +968,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
             {/* The gallery first: earlier canvases, project stacks & custom canvas presets */}
             <GalleryStacksSection
               canvases={recentCanvases}
-              thumbnails={{ ...offlineThumbnails, ...(thumbnails ?? {}) }}
+              thumbnails={{ ...(thumbnails ?? {}), ...offlineThumbnails }}
               onNeedThumbnail={makeThumbnail}
               onOpenCanvas={(id) => startSoloOffline(id)}
               onApplyPresetSize={(w, h) => {

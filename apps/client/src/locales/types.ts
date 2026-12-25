@@ -968,6 +968,7 @@ export interface Translations {
     wrapAroundHint: string;
     rulers: string;
     referenceImage: string;
+    referenceShort: string;
     filters: string;
     radialMenu: string;
     canvasSwitcher: string;
