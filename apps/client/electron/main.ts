@@ -1636,7 +1636,7 @@ ipcMain.handle('atelier:export-close-directory', (event, dirId: unknown): boolea
 
 // CSP-style single-file export picker & atomic writer (authorized via session token)
 const ALLOWED_EXPORT_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'svg', 'zip', 'lumina', 'glb',
+  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'svg', 'zip', 'lumina', 'glb', 'mp4', 'webm', 'gif',
 ]);
 const exportFileSessions = new Map<string, { filePath: string; extension: string }>();
 const MAX_EXPORT_FILE_SESSIONS = 16;

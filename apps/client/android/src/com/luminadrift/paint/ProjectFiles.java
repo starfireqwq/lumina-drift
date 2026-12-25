@@ -127,6 +127,7 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
         if (lower.endsWith(".webp")) return "image/webp";
         if (lower.endsWith(".gif")) return "image/gif";
         if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
         if (lower.endsWith(".psd")) return "image/vnd.adobe.photoshop";
         if (lower.endsWith(".kra")) return "application/octet-stream";
         if (lower.endsWith(".svg")) return "image/svg+xml";

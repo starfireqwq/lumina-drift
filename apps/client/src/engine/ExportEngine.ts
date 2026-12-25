@@ -395,6 +395,10 @@ export type ExportFormat =
   | 'svg'
   | 'layers_zip';
 
+/** GIF counts in hundredths of a second: each picture takes over what rounding left of the ones before, so the whole keeps its length */
+export const gifDelay = (before: number, hold: number, fps: number): number =>
+  (Math.round(((before + hold) * 100) / fps) - Math.round((before * 100) / fps)) * 10;
+
 export class ExportEngine {
   public static exportSvg(
     layers: ReadonlyArray<LayerModel>,
@@ -701,6 +705,7 @@ export class ExportEngine {
     const outW = region.width;
     const outH = region.height;
     const needsCrop = region.x !== 0 || region.y !== 0 || outW !== width || outH !== height;
+    let shownFrames = 0;
 
     for (let i = 0; i < frameCount; i++) {
       if (options?.signal?.aborted) throw createAbortError();
@@ -710,7 +715,8 @@ export class ExportEngine {
       if (!ctx) continue;
       const data = ctx.getImageData(0, 0, outW, outH).data;
       // A held cel is one GIF frame with a longer delay
-      const delay = Math.round((1000 / fps) * Math.max(1, hold));
+      const delay = gifDelay(shownFrames, Math.max(1, hold), fps);
+      shownFrames += Math.max(1, hold);
       if (transparent) {
         // One palette slot is see-through; each frame clears the last (dispose 2) so nothing shows through
         const palette = quantize(data, 256, { format: 'rgba4444', oneBitAlpha: true });

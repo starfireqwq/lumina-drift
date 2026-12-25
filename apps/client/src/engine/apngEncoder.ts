@@ -10,6 +10,12 @@ export interface ApngFrame {
   delayMs: number;
 }
 
+/** A list of frames, or something that makes each one when its turn comes (a long picture row need not be held at once) */
+export interface ApngFrameSource {
+  readonly length: number;
+  at(index: number): ApngFrame | undefined | Promise<ApngFrame>;
+}
+
 export interface ApngOptions {
   /** 0 loops forever */
   loops?: number;
@@ -56,7 +62,7 @@ export function apngDelay(delayMs: number): { num: number; den: number } {
   return { num: Math.max(1, Math.min(65535, ms)), den: 1000 };
 }
 
-export async function encodeApng(frames: readonly ApngFrame[], width: number, height: number, options: ApngOptions = {}): Promise<Uint8Array> {
+export async function encodeApng(frames: ApngFrameSource, width: number, height: number, options: ApngOptions = {}): Promise<Uint8Array> {
   if (frames.length === 0) throw new Error('APNG needs at least one frame');
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) throw new Error('bad APNG size');
   const deflate = options.deflate ?? streamDeflate;
@@ -78,8 +84,8 @@ export async function encodeApng(frames: readonly ApngFrame[], width: number, he
 
   let seq = 0;
   for (let i = 0; i < frames.length; i++) {
-    const frame = frames[i];
-    if (frame.rgba.length !== width * height * 4) throw new Error(`frame ${i} has the wrong size`);
+    const frame = await frames.at(i);
+    if (frame?.rgba.length !== width * height * 4) throw new Error(`frame ${i} has the wrong size`);
     const fctl = new Uint8Array(26);
     const fc = new DataView(fctl.buffer);
     const delay = apngDelay(frame.delayMs);
