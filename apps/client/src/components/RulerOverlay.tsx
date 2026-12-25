@@ -12,6 +12,9 @@ import {
   resolveCameraVanishingPoints,
   worldToCamera,
   computePerspectiveGridLines,
+  perspectiveInscribedEllipse,
+  perspectivePlaneAxes,
+  perspectivePlaneEllipseQuad,
   symmetryArrayLayout,
   sampleCurveRulerPoints,
   type PerspectiveGridPlane,
@@ -31,6 +34,7 @@ import {
   type Segment,
 } from '../utils/rulerLineStyle';
 import { RulerManager, RulerState } from '../engine/RulerManager';
+import { scene3dStore } from '../engine/reference3d/scene3dStore';
 import type { ViewportState } from '../engine/Viewport';
 import { Compass, Grid3x3, GripVertical, Layers, Minus, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
@@ -183,9 +187,17 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     return rulerMgr.subscribe((newState) => setState({ ...newState }));
   }, [rulerMgr]);
 
+  const [scene3dTick, setScene3dTick] = useState(0);
+  useEffect(() => scene3dStore.subscribe(() => setScene3dTick((n) => n + 1)), []);
+
   const hasGuides = state.guides.visible && state.guides.items.length > 0;
   const hasGrid = state.canvasGrid.enabled;
   const isRulerVisible = state.mode !== 'off' && state.boundSource?.enabled !== false;
+  const isPerspEllipseSnapped = isRulerVisible
+    && state.mode === 'persp_ellipse'
+    && Boolean(state.perspEllipse.snapToPerspective)
+    && Boolean(perspectivePlaneAxes(state.perspective));
+  const showPerspectiveGuides = isRulerVisible && (state.mode === 'perspective' || isPerspEllipseSnapped);
   const canEdit = state.boundSource?.editable ?? true;
   const noopSub = useCallback(() => () => {}, []);
   const snap = useSyncExternalStore(
@@ -195,17 +207,29 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   );
   const viewportZoom = getViewportSnapshot ? snap.zoom : (propZoom ?? 1);
 
+  const floor3DPlace = useMemo(
+    () => (showPerspectiveGuides && state.perspective.mode === 'camera' && state.perspective.grid?.alignFloor3D
+      ? rulerMgr.getLinkedFloorPlace()
+      : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showPerspectiveGuides, state.perspective.mode, state.perspective.grid?.alignFloor3D, state.boundSource?.ownerLayerId, scene3dTick],
+  );
+  const floorKey = floor3DPlace
+    ? `${floor3DPlace.x.toFixed(4)},${floor3DPlace.z.toFixed(4)},${floor3DPlace.height.toFixed(4)},${floor3DPlace.quarter ?? 0}`
+    : '';
+
   const perspectiveGridLines = useMemo(() => {
-    if (!isRulerVisible || state.mode !== 'perspective' || !state.perspective.grid?.enabled) return [];
-    return computePerspectiveGridLines(state.perspective, canvasWidth, canvasHeight);
-  }, [isRulerVisible, state.mode, state.perspective, canvasWidth, canvasHeight]);
+    if (!showPerspectiveGuides || !state.perspective.grid?.enabled) return [];
+    return computePerspectiveGridLines(state.perspective, canvasWidth, canvasHeight, floor3DPlace);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPerspectiveGuides, state.perspective, canvasWidth, canvasHeight, floorKey]);
 
   const cameraConfig = useMemo(
     () => (state.perspective.mode === 'camera' ? normalizeCameraConfig(state.perspective.camera) : null),
     [state.perspective],
   );
   const cameraGuides = useMemo(() => {
-    if (!isRulerVisible || state.mode !== 'perspective' || !cameraConfig) return null;
+    if (!showPerspectiveGuides || !cameraConfig) return null;
     return {
       fans: (['VP1', 'VP2', 'VP3'] as const).map((label) => ({ label, lines: cameraGuideFan(cameraConfig, label) })),
       horizon: cameraHorizonPolylines(cameraConfig),
@@ -213,7 +237,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
       horizonAnchor: projectCameraDirection(cameraConfig, worldToCamera(cameraConfig, [0, 0, 1])),
       rollHandle: cameraRollHandle(cameraConfig),
     };
-  }, [isRulerVisible, state.mode, cameraConfig]);
+  }, [showPerspectiveGuides, cameraConfig]);
 
   const sampledCurvePoints = useMemo(() => {
     if (!isRulerVisible || state.mode !== 'curve') return [];
@@ -811,7 +835,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         })()}
 
         {/* 2. 透視尺 (Perspective Ruler) + 2D 透視空間網格 (XY/XZ/YZ) / Isometric 30° Overlay */}
-        {isRulerVisible && state.mode === 'perspective' && (() => {
+        {showPerspectiveGuides && (() => {
           const { mode, horizonY, vp1, vp2, vp3, grid, vpLocked } = state.perspective;
           const isIsometric = mode === 'isometric';
           const canDragVp = canEdit && !vpLocked;
@@ -1243,7 +1267,81 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         {isRulerVisible && state.mode === 'persp_ellipse' && (() => {
           const pe = state.perspEllipse;
           const center = canvasToScreen(pe.centerX, pe.centerY);
-          const step = (pe.stepRadius || 64) * viewportZoom;
+          const stepCanvas = pe.stepRadius || 64;
+          const step = stepCanvas * viewportZoom;
+
+          if (isPerspEllipseSnapped) {
+            const plane = pe.plane ?? 'ground';
+            const planeLabel = plane === 'ground'
+              ? t.rulers.perspEllipsePlaneGround
+              : plane === 'left'
+                ? t.rulers.perspEllipsePlaneLeft
+                : t.rulers.perspEllipsePlaneRight;
+            const ringSizes = [1, 2, 3, 4].map((n) => n * stepCanvas * 2);
+            return (
+              <g data-testid="persp-ellipse-ruler-overlay" data-persp-ellipse-mode="plane" data-persp-ellipse-plane={plane}>
+                {ringSizes.map((size, idx) => {
+                  const quad = perspectivePlaneEllipseQuad(state.perspective, plane, { x: pe.centerX, y: pe.centerY }, size);
+                  if (!quad) return null;
+                  const { points, tangents } = perspectiveInscribedEllipse(quad, 72);
+                  const screenPts = points.map((p) => canvasToScreen(p.x, p.y));
+                  const screenQuad = quad.map((p) => canvasToScreen(p.x, p.y));
+                  const screenTangents = tangents.map((p) => canvasToScreen(p.x, p.y));
+                  const ellipsePath = `M ${screenPts.map((p) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' L ')} Z`;
+                  const quadPath = `M ${screenQuad.map((p) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' L ')} Z`;
+                  const isMain = idx === 1;
+                  return (
+                    <g key={size}>
+                      <path
+                        d={ellipsePath}
+                        fill="none"
+                        stroke="#38BDF8"
+                        strokeOpacity={isMain ? 0.9 : 0.45}
+                        strokeWidth={isMain ? 1.6 : 1}
+                        strokeDasharray={isMain ? undefined : '4 4'}
+                      />
+                      {pe.showTangentBox !== false && isMain && (
+                        <>
+                          <path
+                            d={quadPath}
+                            fill="none"
+                            stroke="#7DD3FC"
+                            strokeOpacity={0.55}
+                            strokeWidth={1}
+                            strokeDasharray="3 3"
+                          />
+                          <line x1={screenTangents[0].x} y1={screenTangents[0].y} x2={screenTangents[2].x} y2={screenTangents[2].y} stroke="#38BDF8" strokeOpacity={0.65} strokeWidth={1} />
+                          <line x1={screenTangents[1].x} y1={screenTangents[1].y} x2={screenTangents[3].x} y2={screenTangents[3].y} stroke="#A78BFA" strokeOpacity={0.7} strokeWidth={1} />
+                          {screenTangents.map((tp, ti) => (
+                            <circle key={ti} cx={tp.x} cy={tp.y} r={3} fill="#38BDF8" fillOpacity={0.85} />
+                          ))}
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
+                <circle
+                  cx={center.x}
+                  cy={center.y}
+                  r={11}
+                  fill="#0369A1"
+                  fillOpacity="0.4"
+                  stroke="#38BDF8"
+                  strokeWidth="2"
+                  className={canEdit ? 'pointer-events-auto cursor-move' : ''}
+                  onPointerDown={(e) => handlePointerDown({ type: 'persp_ellipse_center' }, e)}
+                />
+                <circle cx={center.x} cy={center.y} r={3} fill="#FFFFFF" />
+                <g transform={`translate(${center.x + 14}, ${center.y + 20})`}>
+                  <rect x={-4} y={-11} width={Math.max(120, (t.rulers.perspEllipseRuler.length + planeLabel.length + 3) * 6.4)} height={17} rx={4} fill="#0F172A" fillOpacity={0.86} stroke="#38BDF8" strokeOpacity={0.5} strokeWidth={0.8} />
+                  <text x={2} y={1} fill="#7DD3FC" fontSize="10.5" fontWeight="bold">
+                    {t.rulers.perspEllipseRuler} · {planeLabel}
+                  </text>
+                </g>
+              </g>
+            );
+          }
+
           const ratio = Math.max(0.08, Math.min(1, pe.minorRatio || 0.45));
           const screenAngle = pe.angleDeg + (snap.rotation * 180) / Math.PI;
           const rad = (screenAngle * Math.PI) / 180;

@@ -9,7 +9,7 @@ import type {
   PerspectiveLockedAxis,
   RulerMode,
 } from '@atelier/shared';
-import { createDefaultCameraConfig, isCurvedProjection, normalizeCameraConfig, PERSPECTIVE_GRID_OPACITY, PERSPECTIVE_GRID_SPACING, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
+import { createDefaultCameraConfig, isCurvedProjection, normalizeCameraConfig, PERSPECTIVE_GRID_OPACITY, PERSPECTIVE_GRID_SPACING, perspectivePlaneAxes, symmetryArrayLayout, SYMMETRY_ARRAY_GAP_MAX, SYMMETRY_ARRAY_GAP_MIN, SYMMETRY_ARRAY_MAX_COPIES, SYMMETRY_ARRAY_MAX_SIDE } from '@atelier/shared';
 import { RulerManager, RulerState } from '../engine/RulerManager';
 import { getRulerShapeSnapMode, setRulerShapeSnapMode, subscribeRulerShapeSnapMode, type RulerShapeSnapMode } from '../engine/rulerShapeSnap';
 import {
@@ -738,33 +738,81 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                 })}
               </div>
 
-              {grid.enabled && (
+              {grid.enabled && (() => {
+                const linkedFloor = state.perspective.mode === 'camera' && rulerMgr.getLinkedFloorPlace() != null;
+                const alignFloor = linkedFloor && Boolean(grid.alignFloor3D);
+                const meters = Math.max(0.25, Math.min(5, Number.isFinite(grid.floorSpacingMeters) ? Number(grid.floorSpacingMeters) : 1));
+                return (
                 <>
-                  <Row label={t.rulers.perspectiveGridSpacing} value={`${Math.round(grid.spacing)} px`}>
-                    <input
-                      type="range"
-                      data-testid="perspective-grid-spacing"
-                      min={PERSPECTIVE_GRID_SPACING[0]}
-                      max={PERSPECTIVE_GRID_SPACING[1]}
-                      step="5"
-                      disabled={!canEditActiveRuler}
-                      value={Math.round(grid.spacing)}
-                      aria-label={t.rulers.perspectiveGridSpacing}
-                      className="h-1.5 w-full cursor-pointer"
-                      onChange={(e) => rulerMgr.updatePerspectiveGrid({ spacing: parseInt(e.target.value, 10) })}
-                      onPointerUp={commitIfBound}
-                    />
-                    <Chips
-                      values={[40, 80, 120, 180]}
-                      current={Math.round(grid.spacing)}
-                      disabled={!canEditActiveRuler}
-                      label={(v) => `${v}`}
-                      onPick={(spacing) => {
-                        rulerMgr.updatePerspectiveGrid({ spacing });
-                        commitIfBound();
-                      }}
-                    />
-                  </Row>
+                  {linkedFloor && (
+                    <label className="flex items-start gap-2 text-[11px] text-neutral-300" title={t.rulers.perspGridAlign3DHint}>
+                      <input
+                        type="checkbox"
+                        data-testid="persp-grid-align-3d"
+                        disabled={!canEditActiveRuler}
+                        checked={Boolean(grid.alignFloor3D)}
+                        onChange={(e) => {
+                          rulerMgr.updatePerspectiveGrid({ alignFloor3D: e.target.checked, floorSpacingMeters: meters });
+                          commitIfBound();
+                        }}
+                        className="mt-0.5"
+                      />
+                      <span className="leading-snug">{t.rulers.perspGridAlign3D}</span>
+                    </label>
+                  )}
+                  {alignFloor ? (
+                    <Row label={t.rulers.perspGridSpacingMeters} value={`${meters.toFixed(2)} m`}>
+                      <input
+                        type="range"
+                        data-testid="perspective-grid-spacing-meters"
+                        min={0.25}
+                        max={5}
+                        step={0.25}
+                        disabled={!canEditActiveRuler}
+                        value={meters}
+                        aria-label={t.rulers.perspGridSpacingMeters}
+                        className="h-1.5 w-full cursor-pointer"
+                        onChange={(e) => rulerMgr.updatePerspectiveGrid({ floorSpacingMeters: parseFloat(e.target.value) })}
+                        onPointerUp={commitIfBound}
+                      />
+                      <Chips
+                        values={[0.5, 1, 2, 4]}
+                        current={meters}
+                        disabled={!canEditActiveRuler}
+                        label={(v) => `${v}m`}
+                        onPick={(floorSpacingMeters) => {
+                          rulerMgr.updatePerspectiveGrid({ floorSpacingMeters });
+                          commitIfBound();
+                        }}
+                      />
+                    </Row>
+                  ) : (
+                    <Row label={t.rulers.perspectiveGridSpacing} value={`${Math.round(grid.spacing)} px`}>
+                      <input
+                        type="range"
+                        data-testid="perspective-grid-spacing"
+                        min={PERSPECTIVE_GRID_SPACING[0]}
+                        max={PERSPECTIVE_GRID_SPACING[1]}
+                        step="5"
+                        disabled={!canEditActiveRuler}
+                        value={Math.round(grid.spacing)}
+                        aria-label={t.rulers.perspectiveGridSpacing}
+                        className="h-1.5 w-full cursor-pointer"
+                        onChange={(e) => rulerMgr.updatePerspectiveGrid({ spacing: parseInt(e.target.value, 10) })}
+                        onPointerUp={commitIfBound}
+                      />
+                      <Chips
+                        values={[40, 80, 120, 180]}
+                        current={Math.round(grid.spacing)}
+                        disabled={!canEditActiveRuler}
+                        label={(v) => `${v}`}
+                        onPick={(spacing) => {
+                          rulerMgr.updatePerspectiveGrid({ spacing });
+                          commitIfBound();
+                        }}
+                      />
+                    </Row>
+                  )}
                   <Row label={t.rulers.perspectiveGridOpacity} value={`${Math.round((grid.opacity ?? 0.35) * 100)}%`}>
                     <input
                       type="range"
@@ -780,7 +828,8 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
                     />
                   </Row>
                 </>
-              )}
+                );
+              })()}
             </div>
 
             <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-950/45 p-2.5" data-testid="ruler-shape-snap">
@@ -849,36 +898,93 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
         )}
 
         {/* Perspective Ellipse Controls */}
-        {state.mode === 'persp_ellipse' && (
+        {state.mode === 'persp_ellipse' && (() => {
+          const canSnapPlane = Boolean(perspectivePlaneAxes(state.perspective));
+          const snapped = canSnapPlane && Boolean(state.perspEllipse.snapToPerspective);
+          const activePlane = state.perspEllipse.plane ?? 'ground';
+          return (
           <div className="space-y-2">
-            <Row label={t.rulers.perspEllipseAngle} value={`${Math.round(state.perspEllipse.angleDeg)}°`}>
+            <label className="flex items-center gap-2 text-[11px] text-neutral-300">
               <input
-                type="range"
-                min="-180"
-                max="180"
-                step="1"
-                disabled={!canEditActiveRuler}
-                value={Math.round(state.perspEllipse.angleDeg)}
-                aria-label={t.rulers.perspEllipseAngle}
-                className="h-1.5 w-full cursor-pointer"
-                onChange={(e) => rulerMgr.updatePerspEllipse({ angleDeg: parseInt(e.target.value, 10) })}
-                onPointerUp={commitIfBound}
+                type="checkbox"
+                data-testid="persp-ellipse-snap-toggle"
+                disabled={!canEditActiveRuler || !canSnapPlane}
+                checked={snapped}
+                onChange={(e) => {
+                  rulerMgr.updatePerspEllipse({
+                    snapToPerspective: e.target.checked,
+                    plane: activePlane,
+                  });
+                  commitIfBound();
+                }}
               />
-            </Row>
-            <Row label={t.rulers.perspEllipseRatio} value={`${Math.round(state.perspEllipse.minorRatio * 100)}%`}>
-              <input
-                type="range"
-                min="8"
-                max="100"
-                step="1"
-                disabled={!canEditActiveRuler}
-                value={Math.round(state.perspEllipse.minorRatio * 100)}
-                aria-label={t.rulers.perspEllipseRatio}
-                className="h-1.5 w-full cursor-pointer"
-                onChange={(e) => rulerMgr.updatePerspEllipse({ minorRatio: parseInt(e.target.value, 10) / 100 })}
-                onPointerUp={commitIfBound}
-              />
-            </Row>
+              <span>{t.rulers.perspEllipseSnapPlane}</span>
+            </label>
+            {!canSnapPlane && (
+              <p className="text-[10px] text-amber-300/90">{t.rulers.perspEllipseRectilinearOnly}</p>
+            )}
+            {snapped && (
+              <div className="grid grid-cols-3 gap-1">
+                {(['ground', 'left', 'right'] as const).map((plane) => {
+                  const label = plane === 'ground'
+                    ? t.rulers.perspEllipsePlaneGround
+                    : plane === 'left'
+                      ? t.rulers.perspEllipsePlaneLeft
+                      : t.rulers.perspEllipsePlaneRight;
+                  return (
+                    <button
+                      key={plane}
+                      type="button"
+                      data-testid={`persp-ellipse-plane-${plane}`}
+                      disabled={!canEditActiveRuler}
+                      onClick={() => {
+                        rulerMgr.updatePerspEllipse({ plane });
+                        commitIfBound();
+                      }}
+                      className={`rounded px-1.5 py-1 text-[10px] font-medium transition ${
+                        activePlane === plane
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {!snapped && (
+              <>
+                <Row label={t.rulers.perspEllipseAngle} value={`${Math.round(state.perspEllipse.angleDeg)}°`}>
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    step="1"
+                    disabled={!canEditActiveRuler}
+                    value={Math.round(state.perspEllipse.angleDeg)}
+                    aria-label={t.rulers.perspEllipseAngle}
+                    className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updatePerspEllipse({ angleDeg: parseInt(e.target.value, 10) })}
+                    onPointerUp={commitIfBound}
+                  />
+                </Row>
+                <Row label={t.rulers.perspEllipseRatio} value={`${Math.round(state.perspEllipse.minorRatio * 100)}%`}>
+                  <input
+                    type="range"
+                    min="8"
+                    max="100"
+                    step="1"
+                    disabled={!canEditActiveRuler}
+                    value={Math.round(state.perspEllipse.minorRatio * 100)}
+                    aria-label={t.rulers.perspEllipseRatio}
+                    className="h-1.5 w-full cursor-pointer"
+                    onChange={(e) => rulerMgr.updatePerspEllipse({ minorRatio: parseInt(e.target.value, 10) / 100 })}
+                    onPointerUp={commitIfBound}
+                  />
+                </Row>
+              </>
+            )}
             <Row label={t.rulers.concentricStep} value={`${state.perspEllipse.stepRadius ?? 64} px`}>
               <input
                 type="range"
@@ -906,7 +1012,8 @@ export const RulerControlsModal: React.FC<RulerControlsModalProps> = ({
               <span>{t.rulers.perspEllipseTangentBox}</span>
             </label>
           </div>
-        )}
+          );
+        })()}
 
         {/* 2.1 Radial Line (集中線) Controls */}
         {state.mode === 'radial_line' && (

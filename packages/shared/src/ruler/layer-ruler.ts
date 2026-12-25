@@ -89,7 +89,7 @@ function normalizeSymmetry(input: unknown): SymmetryConfig | null {
 function normalizeGrid(input: unknown): PerspectiveGridConfig | null {
   const config = asRecord(input);
   if (!config) return null;
-  const { enabled, spacing, opacity, gridOrigin } = config;
+  const { enabled, spacing, opacity, gridOrigin, alignFloor3D, floorSpacingMeters } = config;
   const planes = asRecord(config.planes);
   if (typeof enabled !== 'boolean' || !isFiniteNumber(spacing) || !isOptionalNumber(opacity) ||
       !planes || typeof planes.xy !== 'boolean' || typeof planes.xz !== 'boolean' || typeof planes.yz !== 'boolean') return null;
@@ -101,6 +101,8 @@ function normalizeGrid(input: unknown): PerspectiveGridConfig | null {
     spacing: clamp(spacing, ...PERSPECTIVE_GRID_SPACING),
     ...(origin ? { gridOrigin: origin } : {}),
     ...(opacity === undefined ? {} : { opacity: clamp(opacity, ...PERSPECTIVE_GRID_OPACITY) }),
+    ...(typeof alignFloor3D === 'boolean' ? { alignFloor3D } : {}),
+    ...(isFiniteNumber(floorSpacingMeters) ? { floorSpacingMeters: clamp(floorSpacingMeters, 0.25, 5) } : {}),
   };
 }
 
@@ -184,8 +186,9 @@ function normalizeConcentric(input: unknown): ConcentricConfig | null {
 function normalizePerspEllipse(input: unknown): PerspEllipseConfig | null {
   const config = asRecord(input);
   if (!config) return null;
-  const { centerX, centerY, angleDeg, minorRatio, stepRadius, showTangentBox } = config;
+  const { centerX, centerY, angleDeg, minorRatio, stepRadius, showTangentBox, snapToPerspective, plane } = config;
   if (!isFiniteNumber(centerX) || !isFiniteNumber(centerY)) return null;
+  const validPlane = plane === 'ground' || plane === 'left' || plane === 'right' ? plane : undefined;
   return {
     centerX: clampCoordinate(centerX),
     centerY: clampCoordinate(centerY),
@@ -193,6 +196,8 @@ function normalizePerspEllipse(input: unknown): PerspEllipseConfig | null {
     minorRatio: isFiniteNumber(minorRatio) ? clamp(minorRatio, 0.08, 1) : 0.45,
     ...(isFiniteNumber(stepRadius) ? { stepRadius: clamp(stepRadius, 10, 4000) } : {}),
     ...(typeof showTangentBox === 'boolean' ? { showTangentBox } : {}),
+    ...(typeof snapToPerspective === 'boolean' ? { snapToPerspective } : {}),
+    ...(validPlane ? { plane: validPlane } : {}),
   };
 }
 

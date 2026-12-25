@@ -1,4 +1,11 @@
-import { computeCameraGridSegments, normalizeCameraConfig, snapCameraPoint, type CameraPerspectiveConfig } from './camera-perspective';
+import {
+  computeCamera3DFloorGridSegments,
+  computeCameraGridSegments,
+  normalizeCameraConfig,
+  snapCameraPoint,
+  type CameraFloorPlace,
+  type CameraPerspectiveConfig,
+} from './camera-perspective';
 /**
  * AtelierSync Ruler & Guideline System Math
  * Supports symmetry, perspective, parallel, concentric, radial line, and curve rulers.
@@ -68,6 +75,10 @@ export interface PerspectiveGridConfig {
   spacing: number;
   gridOrigin?: Point2D;
   opacity?: number;
+  /** Align ground/wall grid lines to the linked 3D scene floor in metres (camera mode only). */
+  alignFloor3D?: boolean;
+  /** Grid spacing in metres when `alignFloor3D` is enabled (0.25..5.0, default 1.0). */
+  floorSpacingMeters?: number;
 }
 
 export interface PerspectiveGridLine {
@@ -116,6 +127,10 @@ export interface PerspEllipseConfig {
   stepRadius?: number;
   /** Show tangent perspective bounding box & major/minor axis crosshairs */
   showTangentBox?: boolean;
+  /** Fit the ellipse inside a square on the active perspective ruler plane (rectilinear only). */
+  snapToPerspective?: boolean;
+  /** Active plane when `snapToPerspective` is enabled. */
+  plane?: 'ground' | 'left' | 'right';
 }
 
 export interface RadialLineConfig {
@@ -518,6 +533,7 @@ export function computePerspectiveGridLines(
   config: PerspectiveConfig,
   canvasWidth: number,
   canvasHeight: number,
+  floor3DPlace?: CameraFloorPlace | null,
 ): PerspectiveGridLine[] {
   const { grid, mode, horizonY, vp1, vp2, vp3 } = config;
   if (!grid?.enabled || canvasWidth <= 0 || canvasHeight <= 0 ||
@@ -532,7 +548,12 @@ export function computePerspectiveGridLines(
   };
   if (mode === 'camera') {
     const cam = normalizeCameraConfig(config.camera);
-    return cam ? computeCameraGridSegments(cam, grid.planes, spacing, origin) : [];
+    if (!cam) return [];
+    if (grid.alignFloor3D && floor3DPlace) {
+      const meters = Math.max(0.25, Math.min(5, Number.isFinite(grid.floorSpacingMeters) ? Number(grid.floorSpacingMeters) : 1));
+      return computeCamera3DFloorGridSegments(cam, grid.planes, meters, floor3DPlace);
+    }
+    return computeCameraGridSegments(cam, grid.planes, spacing, origin);
   }
   const xTicks = gridTicks(0, canvasWidth, origin.x, spacing, GRID_LINES_PER_FAMILY);
   const yTicks = gridTicks(0, canvasHeight, origin.y, spacing, GRID_LINES_PER_FAMILY);

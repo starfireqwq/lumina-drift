@@ -241,3 +241,132 @@ export function perspectiveShapeOutline(quad: Quad, kind: 'rect' | 'ellipse', se
     return map(0.5 + 0.5 * Math.cos(t), 0.5 + 0.5 * Math.sin(t));
   });
 }
+
+/**
+ * Inverse projective map from canvas point back to the unit square [0,1]x[0,1] of `quad`.
+ */
+export function inverseQuadMapper(quad: Quad): (pt: Point2D) => { u: number; v: number } | null {
+  const [p0, p1, p2, p3] = quad;
+  const sx = p0.x - p1.x + p2.x - p3.x;
+  const sy = p0.y - p1.y + p2.y - p3.y;
+  const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dy1 = p1.y - p2.y, dy2 = p3.y - p2.y;
+  const den = dx1 * dy2 - dx2 * dy1;
+  const g = Math.abs(den) < 1e-12 ? 0 : (sx * dy2 - dx2 * sy) / den;
+  const h = Math.abs(den) < 1e-12 ? 0 : (dx1 * sy - sx * dy1) / den;
+  const A = p1.x - p0.x + g * p1.x, B = p3.x - p0.x + h * p3.x, C = p0.x;
+  const D = p1.y - p0.y + g * p1.y, E = p3.y - p0.y + h * p3.y, F = p0.y;
+  // Cofactor inverse of 3x3 homography [[A, B, C], [D, E, F], [g, h, 1]]
+  const m00 = E - F * h, m01 = C * h - B, m02 = B * F - C * E;
+  const m10 = F * g - D, m11 = A - C * g, m12 = C * D - A * F;
+  const m20 = D * h - E * g, m21 = B * g - A * h, m22 = A * E - B * D;
+  const det = A * m00 + B * m10 + C * m20;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return () => null;
+  return (pt) => {
+    const w = m20 * pt.x + m21 * pt.y + m22;
+    if (!Number.isFinite(w) || Math.abs(w) < 1e-12) return null;
+    const u = (m00 * pt.x + m01 * pt.y + m02) / w;
+    const v = (m10 * pt.x + m11 * pt.y + m12) / w;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
+    return { u, v };
+  };
+}
+
+/** A square quad on `plane` centered at `center` with side length `size` (canvas px through center). */
+export function perspectivePlaneEllipseQuad(
+  config: PerspectiveConfig,
+  plane: PerspectivePlane,
+  center: Point2D,
+  size: number,
+): Quad | null {
+  return perspectivePlaneQuad(config, plane, center, Math.max(2, size), Math.max(2, size));
+}
+
+/** Inscribed ellipse points and exact mid-edge tangent points for a perspective square quad. */
+export function perspectiveInscribedEllipse(
+  quad: Quad,
+  segments = 96,
+): { points: Point2D[]; tangents: [Point2D, Point2D, Point2D, Point2D] } {
+  const map = quadMapper(quad);
+  const points = Array.from({ length: segments }, (_, i) => {
+    const t = (i / segments) * Math.PI * 2;
+    return map(0.5 + 0.5 * Math.cos(t), 0.5 + 0.5 * Math.sin(t));
+  });
+  return {
+    points,
+    tangents: [map(0.5, 0), map(1, 0.5), map(0.5, 1), map(0, 0.5)],
+  };
+}
+
+/**
+ * Solves the side length `size` of the concentric perspective square on `plane` around `center`
+ * whose inscribed ellipse passes through `pt`.
+ */
+export function perspectivePlaneEllipseSizeForPoint(
+  pt: Point2D,
+  config: PerspectiveConfig,
+  plane: PerspectivePlane,
+  center: Point2D,
+): number | null {
+  const baseDist = Math.hypot(pt.x - center.x, pt.y - center.y);
+  if (!Number.isFinite(baseDist) || baseDist < 1) return 2;
+  const evalRadius = (size: number): number | null => {
+    const quad = perspectivePlaneEllipseQuad(config, plane, center, size);
+    if (!quad) return null;
+    const uv = inverseQuadMapper(quad)(pt);
+    if (!uv) return null;
+    return Math.hypot(uv.u - 0.5, uv.v - 0.5);
+  };
+  // Fixed-point refinement converges quickly for well-behaved perspective quads
+  let size = Math.max(4, baseDist * 2);
+  let r = evalRadius(size);
+  if (r === null) return null;
+  for (let i = 0; i < 6; i++) {
+    if (r < 1e-4) break;
+    const nextSize = Math.max(2, Math.min(20000, size * (r / 0.5)));
+    const nextR = evalRadius(nextSize);
+    if (nextR === null) break;
+    size = nextSize;
+    r = nextR;
+    if (Math.abs(r - 0.5) < 1e-4) return size;
+  }
+  // Bracket + bisection polish for steep foreshortening
+  let lo = Math.max(2, size * 0.4);
+  let hi = Math.min(20000, size * 2.2);
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) * 0.5;
+    const mr = evalRadius(mid);
+    if (mr === null) break;
+    if (mr > 0.5) lo = mid;
+    else hi = mid;
+    if (Math.abs(mr - 0.5) < 1e-4) return mid;
+  }
+  return (lo + hi) * 0.5;
+}
+
+/**
+ * Snaps `pt` onto the ellipse inscribed inside a perspective square on `plane` centered at `center`.
+ * Guaranteed mathematically tangent to all 4 edges of the returned `quad`.
+ */
+export function snapPointToPerspectivePlaneEllipse(
+  pt: Point2D,
+  config: PerspectiveConfig,
+  plane: PerspectivePlane,
+  center: Point2D,
+  lockedSize?: number | null,
+): { point: Point2D; size: number; quad: Quad } | null {
+  const size = lockedSize != null && lockedSize > 0
+    ? lockedSize
+    : perspectivePlaneEllipseSizeForPoint(pt, config, plane, center);
+  if (!size || !Number.isFinite(size)) return null;
+  const quad = perspectivePlaneEllipseQuad(config, plane, center, size);
+  if (!quad) return null;
+  const uv = inverseQuadMapper(quad)(pt);
+  if (!uv) return null;
+  const theta = Math.atan2(uv.v - 0.5, uv.u - 0.5);
+  const map = quadMapper(quad);
+  return {
+    point: map(0.5 + 0.5 * Math.cos(theta), 0.5 + 0.5 * Math.sin(theta)),
+    size,
+    quad,
+  };
+}

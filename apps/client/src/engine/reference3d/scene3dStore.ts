@@ -395,6 +395,16 @@ export const scene3dStore = {
     for (const [lid, s] of layerScenes) if (test(lid, s)) return s.camera.lens;
     return canvasScene?.camera.lens ?? null;
   },
+  /** The 3D camera placement (x, z, height, quarter) matching `sharedLens(test)`. */
+  sharedCameraPlace(test: LensTest): { x: number; z: number; height: number; quarter?: number } | null {
+    const pick = (s: Scene3D) => ({ x: s.camera.x, z: s.camera.z, height: s.camera.height, quarter: s.camera.quarter });
+    const active = activeLayerId ? layerScenes.get(activeLayerId) : undefined;
+    if (active && test(activeLayerId, active)) return pick(active);
+    const canvasScene = scene && (edited || stored) && test(null, scene) ? scene : null;
+    if (canvasScene?.objects.length) return pick(canvasScene);
+    for (const [lid, s] of layerScenes) if (test(lid, s)) return pick(s);
+    return canvasScene ? pick(canvasScene) : null;
+  },
   /** The perspective ruler's camera was turned: every scene that follows it turns along */
   turnLens(lens: Lens) {
     let inUse = Boolean(scene && (edited || stored) && followsRuler(null, scene));

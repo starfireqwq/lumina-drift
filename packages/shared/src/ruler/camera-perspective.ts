@@ -500,6 +500,163 @@ const GRID_HALF_COUNT = 20;
  * Ground (xz) and wall (xy along the width axis, yz along the depth axis) grids for the camera.
  * The camera sits one unit above the ground; `origin` picks the grid's corner on the ground.
  */
+export interface CameraFloorPlace {
+  x: number;
+  z: number;
+  height: number;
+  quarter?: number;
+}
+
+/**
+ * Projects a 3D world point (Three.js right-handed, y up, camera looks along -z) through
+ * the same orientation and projection as `orientCamera` + `setStraightFrustum` (or curved lens).
+ */
+export function projectWorldPointToCamera(
+  cam: CameraPerspectiveConfig,
+  place: CameraFloorPlace,
+  world: Vec3,
+): { x: number; y: number; depth: number } | null {
+  const vx = world[0] - place.x;
+  const vy = world[1] - place.height;
+  const vz = world[2] - place.z;
+  const psi = (cam.yaw + 90 * (place.quarter ?? 0)) * DEG;
+  const cosP = Math.cos(psi);
+  const sinP = Math.sin(psi);
+  const x0 = vx * cosP + vz * sinP;
+  const y0 = vy;
+  const z0 = -vx * sinP + vz * cosP;
+  // Convert Three.js camera forward (-z0) into camera-perspective forward (+z)
+  const d = worldToCamera(cam, [x0, y0, -z0]);
+  const proj = cam.projection ?? 'rectilinear';
+  if (proj === 'rectilinear') {
+    if (d[2] <= 1e-4) return null;
+    const k = projectionScale(cam);
+    const u = k * (d[0] / d[2]);
+    const v = k * (d[1] / d[2]);
+    if (!Number.isFinite(u) || !Number.isFinite(v) || Math.abs(u) > 1e7 || Math.abs(v) > 1e7) return null;
+    return { x: cam.center.x + u, y: cam.center.y + v, depth: d[2] };
+  }
+  const dn = norm(d);
+  if (!dn) return null;
+  const pt = projectCameraDirection(cam, dn);
+  return pt ? { x: pt.x, y: pt.y, depth: d[2] } : null;
+}
+
+/**
+ * Clips a 3D world segment against the camera's forward plane (z = near) and projects it for
+ * exact alignment with Three.js `GridHelper(40, 40)` on y = 0.
+ */
+function clipRectilinearWorldSegment(
+  cam: CameraPerspectiveConfig,
+  place: CameraFloorPlace,
+  a: Vec3,
+  b: Vec3,
+  near = 0.05,
+): { x1: number; y1: number; x2: number; y2: number } | null {
+  const toCam = (w: Vec3): Vec3 => {
+    const vx = w[0] - place.x;
+    const vy = w[1] - place.height;
+    const vz = w[2] - place.z;
+    const psi = (cam.yaw + 90 * (place.quarter ?? 0)) * DEG;
+    const cosP = Math.cos(psi);
+    const sinP = Math.sin(psi);
+    return worldToCamera(cam, [vx * cosP + vz * sinP, vy, -(-vx * sinP + vz * cosP)]);
+  };
+  let ca = toCam(a);
+  let cb = toCam(b);
+  const aIn = ca[2] >= near;
+  const bIn = cb[2] >= near;
+  if (!aIn && !bIn) return null;
+  if (!aIn) {
+    const t = (near - ca[2]) / (cb[2] - ca[2]);
+    ca = [ca[0] + (cb[0] - ca[0]) * t, ca[1] + (cb[1] - ca[1]) * t, near];
+  } else if (!bIn) {
+    const t = (near - ca[2]) / (cb[2] - ca[2]);
+    cb = [ca[0] + (cb[0] - ca[0]) * t, ca[1] + (cb[1] - ca[1]) * t, near];
+  }
+  const k = projectionScale(cam);
+  const x1 = cam.center.x + k * (ca[0] / ca[2]);
+  const y1 = cam.center.y + k * (ca[1] / ca[2]);
+  const x2 = cam.center.x + k * (cb[0] / cb[2]);
+  const y2 = cam.center.y + k * (cb[1] / cb[2]);
+  if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
+  return { x1, y1, x2, y2 };
+}
+
+/**
+ * Ground (`y = 0`) and wall (`xy`, `yz`) grid segments aligned precisely to the linked 3D scene
+ * floor coordinates in metres. Matches Three.js `GridHelper(40, 40)` grid lines at 1.0 m spacing.
+ */
+export function computeCamera3DFloorGridSegments(
+  cam: CameraPerspectiveConfig,
+  planes: { xy: boolean; xz: boolean; yz: boolean },
+  spacingMeters: number,
+  place: CameraFloorPlace,
+): CameraGridSegment[] {
+  const s = clampNum(Number.isFinite(spacingMeters) ? spacingMeters : 1, 0.25, 5);
+  const proj = cam.projection ?? 'rectilinear';
+  const curved = isCurvedProjection(proj);
+  const segments: CameraGridSegment[] = [];
+  const halfExtent = Math.max(20, s * 20);
+  const centerIdxX = Math.round(place.x / s);
+  const centerIdxZ = Math.round(place.z / s);
+  const maxLines = 20;
+  const wallHeight = Math.max(8, s * 10);
+
+  const pushLine = (plane: CameraGridSegment['plane'], a: Vec3, b: Vec3) => {
+    if (!curved && proj === 'rectilinear') {
+      const seg = clipRectilinearWorldSegment(cam, place, a, b, 0.05);
+      if (seg) segments.push({ plane, ...seg });
+      return;
+    }
+    const samples = 40;
+    const pts: (Point2D | null)[] = [];
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const p: Vec3 = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      const projected = projectWorldPointToCamera(cam, place, p);
+      pts.push(projected ? { x: projected.x, y: projected.y } : null);
+    }
+    for (const run of splitRuns(pts, cam.frameWidth * 0.75)) {
+      for (let i = 1; i < run.length; i++) {
+        segments.push({ plane, x1: run[i - 1].x, y1: run[i - 1].y, x2: run[i].x, y2: run[i].y });
+      }
+    }
+  };
+
+  if (planes.xz) {
+    for (let i = -maxLines; i <= maxLines; i++) {
+      const wx = (centerIdxX + i) * s;
+      pushLine('xz', [wx, 0, place.z - halfExtent], [wx, 0, place.z + halfExtent]);
+      const wz = (centerIdxZ + i) * s;
+      pushLine('xz', [place.x - halfExtent, 0, wz], [place.x + halfExtent, 0, wz]);
+    }
+  }
+  if (planes.xy) {
+    const wz = centerIdxZ * s;
+    for (let i = -maxLines; i <= maxLines; i++) {
+      const wx = (centerIdxX + i) * s;
+      pushLine('xy', [wx, 0, wz], [wx, wallHeight, wz]);
+    }
+    for (let j = 0; j <= Math.ceil(wallHeight / s); j++) {
+      const wy = j * s;
+      pushLine('xy', [place.x - halfExtent, wy, wz], [place.x + halfExtent, wy, wz]);
+    }
+  }
+  if (planes.yz) {
+    const wx = centerIdxX * s;
+    for (let i = -maxLines; i <= maxLines; i++) {
+      const wz = (centerIdxZ + i) * s;
+      pushLine('yz', [wx, 0, wz], [wx, wallHeight, wz]);
+    }
+    for (let j = 0; j <= Math.ceil(wallHeight / s); j++) {
+      const wy = j * s;
+      pushLine('yz', [wx, wy, place.z - halfExtent], [wx, wy, place.z + halfExtent]);
+    }
+  }
+  return segments;
+}
+
 export function computeCameraGridSegments(
   cam: CameraPerspectiveConfig,
   planes: { xy: boolean; xz: boolean; yz: boolean },

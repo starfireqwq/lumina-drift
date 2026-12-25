@@ -2,6 +2,7 @@ import {
   cameraFromVanishingPoints,
   PERSPECTIVE_GRID_OPACITY,
   PERSPECTIVE_GRID_SPACING,
+  type CameraFloorPlace,
   type CameraFromPointsError,
   ActiveRulerMode,
   CanvasGuide,
@@ -25,6 +26,9 @@ import {
   perspEllipseMajorRadius,
   PerspectiveConfig,
   PerspectiveGridConfig,
+  perspectivePlaneAxes,
+  perspectivePlaneEllipseSizeForPoint,
+  perspectivePlaneFitCenter,
   Point2D,
   RadialLineConfig,
   resolveActiveLayerRuler,
@@ -34,6 +38,7 @@ import {
   snapParallelPoint,
   snapPerspEllipsePoint,
   snapPerspectivePoint,
+  snapPointToPerspectivePlaneEllipse,
   snapRadialLinePoint,
   SymmetryConfig,
   movedRulers,
@@ -85,6 +90,8 @@ type LayerContextOptions = {
 export interface RulerCameraLink {
   /** What a ruler of this layer (null: the canvas's own) has to show; null when no 3D scene goes with it */
   lensFor(owner: string | null): CameraPerspectiveConfig | null;
+  /** The 3D camera placement (x, z, height, quarter) linked to this ruler owner, if any. */
+  placeFor?(owner: string | null): CameraFloorPlace | null;
   /** The painter begins to change a ruler: 3D scenes that follow it change in one undo step, whose id this returns */
   started(): string;
   /** The painter turned the ruler's camera */
@@ -291,6 +298,11 @@ export class RulerManager {
 
   public setCameraLink(link: RulerCameraLink) {
     this.link = link;
+  }
+
+  /** Returns the linked 3D camera placement for the active ruler (null when not linked). */
+  public getLinkedFloorPlace(): CameraFloorPlace | null {
+    return this.link?.placeFor?.(this.state.boundSource?.ownerLayerId ?? null) ?? null;
   }
 
   /** Shows the camera of the 3D scene. Not a change by the painter, so nothing is written or undone */
@@ -502,6 +514,22 @@ export class RulerManager {
     next.angleDeg = clamp(next.angleDeg, -180, 180);
     next.minorRatio = clamp(next.minorRatio, 0.08, 1);
     if (next.stepRadius !== undefined) next.stepRadius = clamp(next.stepRadius, 12, 400);
+    // Keep the ellipse off the plane's vanishing line (e.g. ground ellipse at horizonY collapses to a flat line)
+    if (
+      next.snapToPerspective
+      && (partial.snapToPerspective === true || partial.plane !== undefined)
+      && perspectivePlaneAxes(this.state.perspective)
+    ) {
+      const plane = next.plane ?? 'ground';
+      const fitted = perspectivePlaneFitCenter(
+        this.state.perspective,
+        plane,
+        { x: next.centerX, y: next.centerY },
+        (next.stepRadius ?? 64) * 3.5,
+      );
+      next.centerX = fitted.x;
+      next.centerY = fitted.y;
+    }
     this.updateRulerSettings({ perspEllipse: next });
   }
 
@@ -755,7 +783,14 @@ export class RulerManager {
       const dy = pt.y - this.state.concentric.centerY;
       this.lockedConcentricRadius = Math.hypot(dx, dy);
     } else if (this.state.mode === 'persp_ellipse') {
-      this.lockedConcentricRadius = perspEllipseMajorRadius(pt, this.state.perspEllipse);
+      const pe = this.state.perspEllipse;
+      if (pe.snapToPerspective && perspectivePlaneAxes(this.state.perspective)) {
+        const plane = pe.plane ?? 'ground';
+        const solved = perspectivePlaneEllipseSizeForPoint(pt, this.state.perspective, plane, { x: pe.centerX, y: pe.centerY });
+        this.lockedConcentricRadius = solved ?? perspEllipseMajorRadius(pt, pe);
+      } else {
+        this.lockedConcentricRadius = perspEllipseMajorRadius(pt, pe);
+      }
     } else {
       this.lockedConcentricRadius = null;
     }
@@ -892,15 +927,33 @@ export class RulerManager {
     }
 
     if (this.state.mode === 'persp_ellipse') {
+      const pe = this.state.perspEllipse;
+      if (pe.snapToPerspective && perspectivePlaneAxes(this.state.perspective)) {
+        const plane = pe.plane ?? 'ground';
+        const snappedPlane = snapPointToPerspectivePlaneEllipse(
+          currentPt,
+          this.state.perspective,
+          plane,
+          { x: pe.centerX, y: pe.centerY },
+          this.lockedConcentricRadius,
+        );
+        if (snappedPlane) {
+          return {
+            point: snappedPlane.point,
+            snapped: true,
+            axisLabel: `${plane.toUpperCase()} (${Math.round(snappedPlane.size)} px)`,
+          };
+        }
+      }
       const { point, majorRadius } = snapPerspEllipsePoint(
         currentPt,
-        this.state.perspEllipse,
+        pe,
         this.lockedConcentricRadius,
       );
       return {
         point,
         snapped: true,
-        axisLabel: `${Math.round(this.state.perspEllipse.angleDeg)}° / ${Math.round(this.state.perspEllipse.minorRatio * 100)}% (R=${Math.round(majorRadius)})`,
+        axisLabel: `${Math.round(pe.angleDeg)}° / ${Math.round(pe.minorRatio * 100)}% (R=${Math.round(majorRadius)})`,
       };
     }
 

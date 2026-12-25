@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { PERSPECTIVE_GRID_OPACITY, PERSPECTIVE_GRID_SPACING } from '@atelier/shared';
+import { PERSPECTIVE_GRID_OPACITY, PERSPECTIVE_GRID_SPACING, perspectivePlaneAxes } from '@atelier/shared';
 import { Camera, Grid3x3, Lock, Magnet, Palette, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import { RulerManager, type RulerState } from '../../engine/RulerManager';
 import { scene3dStore } from '../../engine/reference3d/scene3dStore';
@@ -115,22 +115,57 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ canvasWidth, canvasH
             </div>
           </div>
 
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.gridDensityLabel}</span>
-              <span className="font-mono text-neutral-200">{Math.round(grid.spacing || 80)} px</span>
-            </div>
-            <input
-              type="range"
-              data-testid="ruler-prop-grid-spacing"
-              min={PERSPECTIVE_GRID_SPACING[0]}
-              max={PERSPECTIVE_GRID_SPACING[1]}
-              step={5}
-              value={Math.round(grid.spacing || 80)}
-              onChange={(e) => rulerMgr.updatePerspectiveGrid({ enabled: true, spacing: Number(e.target.value) })}
-              className="h-1.5 w-full accent-indigo-400"
-            />
-          </label>
+          {persp.mode === 'camera' && rulerMgr.getLinkedFloorPlace() != null && (
+            <label className="flex items-center gap-1.5 text-[10px] text-neutral-300" title={t.rulers.perspGridAlign3DHint}>
+              <input
+                type="checkbox"
+                data-testid="ruler-prop-grid-align-3d"
+                checked={Boolean(grid.alignFloor3D)}
+                onChange={(e) => rulerMgr.updatePerspectiveGrid({
+                  enabled: true,
+                  alignFloor3D: e.target.checked,
+                  floorSpacingMeters: Math.max(0.25, Math.min(5, Number.isFinite(grid.floorSpacingMeters) ? Number(grid.floorSpacingMeters) : 1)),
+                })}
+              />
+              <span>{t.rulers.perspGridAlign3D}</span>
+            </label>
+          )}
+
+          {persp.mode === 'camera' && rulerMgr.getLinkedFloorPlace() != null && grid.alignFloor3D ? (
+            <label className="block space-y-0.5">
+              <div className="flex justify-between text-[10px] text-neutral-400">
+                <span>{t.rulers.perspGridSpacingMeters}</span>
+                <span className="font-mono text-neutral-200">{(Math.max(0.25, Math.min(5, Number.isFinite(grid.floorSpacingMeters) ? Number(grid.floorSpacingMeters) : 1))).toFixed(2)} m</span>
+              </div>
+              <input
+                type="range"
+                data-testid="ruler-prop-grid-spacing-meters"
+                min={0.25}
+                max={5}
+                step={0.25}
+                value={Math.max(0.25, Math.min(5, Number.isFinite(grid.floorSpacingMeters) ? Number(grid.floorSpacingMeters) : 1))}
+                onChange={(e) => rulerMgr.updatePerspectiveGrid({ enabled: true, floorSpacingMeters: Number(e.target.value) })}
+                className="h-1.5 w-full accent-indigo-400"
+              />
+            </label>
+          ) : (
+            <label className="block space-y-0.5">
+              <div className="flex justify-between text-[10px] text-neutral-400">
+                <span>{t.rulers.gridDensityLabel}</span>
+                <span className="font-mono text-neutral-200">{Math.round(grid.spacing || 80)} px</span>
+              </div>
+              <input
+                type="range"
+                data-testid="ruler-prop-grid-spacing"
+                min={PERSPECTIVE_GRID_SPACING[0]}
+                max={PERSPECTIVE_GRID_SPACING[1]}
+                step={5}
+                value={Math.round(grid.spacing || 80)}
+                onChange={(e) => rulerMgr.updatePerspectiveGrid({ enabled: true, spacing: Number(e.target.value) })}
+                className="h-1.5 w-full accent-indigo-400"
+              />
+            </label>
+          )}
 
           <label className="block space-y-0.5">
             <div className="flex justify-between text-[10px] text-neutral-400">
@@ -235,31 +270,77 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ canvasWidth, canvasH
         </div>
       )}
 
-      {state.mode === 'persp_ellipse' && (
+      {state.mode === 'persp_ellipse' && (() => {
+        const canSnapPlane = Boolean(perspectivePlaneAxes(state.perspective));
+        const snapped = canSnapPlane && Boolean(state.perspEllipse.snapToPerspective);
+        const activePlane = state.perspEllipse.plane ?? 'ground';
+        return (
         <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-900/60 p-2">
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.perspEllipseAngle}</span>
-              <span className="font-mono text-neutral-200">{Math.round(state.perspEllipse.angleDeg)}°</span>
-            </div>
-            <input type="range" min={-180} max={180} value={Math.round(state.perspEllipse.angleDeg)}
-              onChange={(e) => rulerMgr.updatePerspEllipse({ angleDeg: Number(e.target.value) })} className="h-1.5 w-full accent-sky-400" />
+          <label className="flex items-center gap-1.5 text-[10px] text-neutral-300">
+            <input
+              type="checkbox"
+              data-testid="ruler-prop-persp-ellipse-snap"
+              disabled={!canSnapPlane}
+              checked={snapped}
+              onChange={(e) => rulerMgr.updatePerspEllipse({ snapToPerspective: e.target.checked, plane: activePlane })}
+            />
+            <span>{t.rulers.perspEllipseSnapPlane}</span>
           </label>
-          <label className="block space-y-0.5">
-            <div className="flex justify-between text-[10px] text-neutral-400">
-              <span>{t.rulers.perspEllipseRatio}</span>
-              <span className="font-mono text-neutral-200">{Math.round(state.perspEllipse.minorRatio * 100)}%</span>
+          {!canSnapPlane && (
+            <p className="text-[10px] text-amber-300/90">{t.rulers.perspEllipseRectilinearOnly}</p>
+          )}
+          {snapped && (
+            <div className="grid grid-cols-3 gap-1">
+              {(['ground', 'left', 'right'] as const).map((plane) => {
+                const label = plane === 'ground'
+                  ? t.rulers.perspEllipsePlaneGround
+                  : plane === 'left'
+                    ? t.rulers.perspEllipsePlaneLeft
+                    : t.rulers.perspEllipsePlaneRight;
+                return (
+                  <button
+                    key={plane}
+                    type="button"
+                    data-testid={`ruler-prop-persp-ellipse-plane-${plane}`}
+                    onClick={() => rulerMgr.updatePerspEllipse({ plane })}
+                    className={`rounded px-1.5 py-1 text-[10px] ${
+                      activePlane === plane ? 'bg-sky-600/45 text-sky-100 ring-1 ring-sky-400/60' : 'bg-neutral-800 text-neutral-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
-            <input type="range" min={8} max={100} value={Math.round(state.perspEllipse.minorRatio * 100)}
-              onChange={(e) => rulerMgr.updatePerspEllipse({ minorRatio: Number(e.target.value) / 100 })} className="h-1.5 w-full accent-sky-400" />
-          </label>
+          )}
+          {!snapped && (
+            <>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] text-neutral-400">
+                  <span>{t.rulers.perspEllipseAngle}</span>
+                  <span className="font-mono text-neutral-200">{Math.round(state.perspEllipse.angleDeg)}°</span>
+                </div>
+                <input type="range" min={-180} max={180} value={Math.round(state.perspEllipse.angleDeg)}
+                  onChange={(e) => rulerMgr.updatePerspEllipse({ angleDeg: Number(e.target.value) })} className="h-1.5 w-full accent-sky-400" />
+              </label>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] text-neutral-400">
+                  <span>{t.rulers.perspEllipseRatio}</span>
+                  <span className="font-mono text-neutral-200">{Math.round(state.perspEllipse.minorRatio * 100)}%</span>
+                </div>
+                <input type="range" min={8} max={100} value={Math.round(state.perspEllipse.minorRatio * 100)}
+                  onChange={(e) => rulerMgr.updatePerspEllipse({ minorRatio: Number(e.target.value) / 100 })} className="h-1.5 w-full accent-sky-400" />
+              </label>
+            </>
+          )}
           <label className="flex items-center gap-1.5 text-[10px] text-neutral-300">
             <input type="checkbox" checked={state.perspEllipse.showTangentBox !== false}
               onChange={(e) => rulerMgr.updatePerspEllipse({ showTangentBox: e.target.checked })} />
             <span>{t.rulers.perspEllipseTangentBox}</span>
           </label>
         </div>
-      )}
+        );
+      })()}
 
       {/* Canvas Grid quick toggle */}
       <div className="flex items-center justify-between rounded-lg border border-neutral-800 bg-neutral-900/60 px-2 py-1.5">

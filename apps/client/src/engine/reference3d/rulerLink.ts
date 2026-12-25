@@ -34,6 +34,7 @@ export const rulerLens = (): CameraPerspectiveConfig | null =>
 scene3dStore.setRulerTest((layerId, scene) => sharesCamera(mgr.state, layerId, scene), rulerLens);
 mgr.setCameraLink({
   lensFor: (owner) => preview ?? scene3dStore.sharedLens(goesWith(owner)),
+  placeFor: (owner) => scene3dStore.sharedCameraPlace(goesWith(owner)),
   started() {
     scene3dStore.checkpoint();
     return scene3dStore.stepId();
