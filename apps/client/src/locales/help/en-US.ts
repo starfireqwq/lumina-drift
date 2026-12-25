@@ -37,6 +37,19 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'ipad iphone ios tablet phone web offline home screen backup update browser safari',
   },
+  'file-objects': {
+    title: 'File objects (images and videos)',
+    summary: 'Imported images and videos keep their original file. Shrink, rotate and enlarge them as often as you like: they are always redrawn from the original and stay sharp.',
+    steps: [
+      'Image: drag it onto the canvas, or File → Import image…',
+      'Video: drag it onto the canvas, or click “Video” in the timeline. “Video object” keeps the whole video as one layer; “Trace frames” turns it into cels',
+      'A video is one bar in the timeline: drag the middle to move it, the ends to trim it, and pick a speed on the left. Its sound is a layer of its own that follows the video; click the chain to separate or link them',
+      'Right-click the layer for original size, replacing the file, rasterize (images) or turn into cels (videos)',
+      'Drawing on one asks first: turn it into an ordinary layer, or add a layer above',
+      'Originals up to 48 MB are stored in the work. Bigger videos stay on this device and other devices see a small copy. In a room you choose whether everyone gets the whole video',
+    ],
+    keywords: 'file object image video import mp4 mov original scale blurry sharp rasterize sound trim speed rotoscope',
+  },
   'canvas-snapshots': {
     title: 'Canvas snapshots',
     summary: 'Keep the whole canvas as it is now, to compare with later or go back to.',

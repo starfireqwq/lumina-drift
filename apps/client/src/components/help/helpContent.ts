@@ -597,6 +597,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
     keywords: ['對齊', '均分', '分布', '等間隔', '置中', '靠左', '靠右', '靠上', '靠下', '居中', '對齊畫布', '對齊選取範圍', '對齊對象', '輔助線', '垂直輔助線', '水平輔助線', '向量筆畫', '路徑線', '字形範圍', '文字框', '多圖層', '群組', 'align', 'distribute', 'guide', 'spacing', 'center', '整列', '对齐'],
   },
   { localized: 'layer-props', category: 'layers' },
+  { localized: 'file-objects', category: 'layers' },
   {
     id: 'local-eye', category: 'layers', title: '只在自己畫面隱藏',
     summary: '每列左側下方的小眼睛只影響你的畫面，不會影響其他畫師。',

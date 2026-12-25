@@ -3,7 +3,7 @@ export const LOCALIZED_HELP_IDS = [
   'undo', 'canvas-snapshots',
   'brush-tip', 'foil-brush', 'camera-3d',
   'selection', 'quick-mask',
-  'layer-props',
+  'layer-props', 'file-objects',
   'anim-timeline-view', 'anim-hold', 'anim-spacing', 'anim-multi-edit', 'anim-inbetween', 'anim-cel-color',
   'theme', 'swatches', 'popup-palette', 'gamepad', 'pen-buttons',
   'export', 'autosave', 'resize', 'performance', 'webApp',
