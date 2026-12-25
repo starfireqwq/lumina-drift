@@ -6635,6 +6635,7 @@ export interface Translations {
     onlyCurrent: string;
     ramp: string;
     rampHint: string;
+    rampCurve: string;
     first: string;
     last: string;
     notes: string;

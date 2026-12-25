@@ -1,5 +1,23 @@
-import type { FilterValues, LayerModel } from '@atelier/shared';
+import { evaluateEasing, type FilterValues, type KeyframeEasing, type LayerModel } from '@atelier/shared';
 import { celEntriesOf, celLayerOf, type CelEntry } from './AnimationEngine';
+
+export interface RampEasingSpec {
+  easing: KeyframeEasing;
+  bezier?: [number, number, number, number];
+}
+
+export interface FilterParamRange {
+  step?: number;
+  min?: number;
+  max?: number;
+}
+
+/** Evaluates ramp progress in [0, 1] using the chosen easing curve (defaults to linear). */
+export function evaluateRampProgress(t: number, curve?: RampEasingSpec | null): number {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  if (!curve || curve.easing === 'linear') return clamped;
+  return evaluateEasing(clamped, curve.easing, curve.bezier);
+}
 
 /** One layer that an edit made on several cels at once changes */
 export interface CelTarget {
@@ -153,22 +171,36 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const HEX = /^#[0-9a-f]{6}$/i;
 
 /** Filter settings part way from the first cel's to the last one's; settings that cannot be mixed keep the first */
-export function mixFilterValues(first: FilterValues, last: FilterValues, t: number, stepOf: (key: string) => number | undefined = () => undefined): FilterValues {
+export function mixFilterValues(
+  first: FilterValues,
+  last: FilterValues,
+  t: number,
+  stepOf: (key: string) => number | FilterParamRange | undefined = () => undefined,
+  curve?: RampEasingSpec | null,
+): FilterValues {
   if (t <= 0) return { ...first };
   if (t >= 1) return { ...last };
+  const u = evaluateRampProgress(t, curve);
   const out: FilterValues = { ...first };
   for (const [key, a] of Object.entries(first)) {
     const b = last[key];
     if (typeof a === 'number' && typeof b === 'number') {
-      const value = mix(a, b, t);
-      const step = stepOf(key);
+      let value = mix(a, b, u);
+      const spec = stepOf(key);
+      const step = typeof spec === 'number' ? spec : spec?.step;
+      const min = typeof spec === 'object' && spec ? spec.min : undefined;
+      const max = typeof spec === 'object' && spec ? spec.max : undefined;
+      if (typeof min === 'number' && Number.isFinite(min)) value = Math.max(min, value);
+      if (typeof max === 'number' && Number.isFinite(max)) value = Math.min(max, value);
       out[key] = step ? Number((Math.round(value / step) * step).toFixed(4)) : value;
     } else if (typeof a === 'string' && typeof b === 'string' && HEX.test(a) && HEX.test(b)) {
       const channel = (hex: string, at: number) => parseInt(hex.slice(at, at + 2), 16);
-      out[key] = '#' + [1, 3, 5].map((at) => Math.round(mix(channel(a, at), channel(b, at), t)).toString(16).padStart(2, '0')).join('');
+      out[key] = '#' + [1, 3, 5]
+        .map((at) => Math.max(0, Math.min(255, Math.round(mix(channel(a, at), channel(b, at), u)))).toString(16).padStart(2, '0'))
+        .join('');
     } else if (a && b && typeof a === 'object' && typeof b === 'object' && 'x' in a && 'y' in a && 'x' in b && 'y' in b) {
       const p = a as { x: number; y: number }, q = b as { x: number; y: number };
-      out[key] = { x: mix(p.x, q.x, t), y: mix(p.y, q.y, t) };
+      out[key] = { x: mix(p.x, q.x, u), y: mix(p.y, q.y, u) };
     }
   }
   return out;
@@ -177,13 +209,15 @@ export function mixFilterValues(first: FilterValues, last: FilterValues, t: numb
 export interface MixableBox { x: number; y: number; width: number; height: number; rotation: number }
 
 /** A transform box part way from the first cel's to the last one's, about its centre */
-export function mixBox<T extends MixableBox>(first: T, last: T, t: number): T {
+export function mixBox<T extends MixableBox>(first: T, last: T, t: number, curve?: RampEasingSpec | null): T {
   if (t <= 0) return first;
   if (t >= 1) return last;
-  const width = mix(first.width, last.width, t), height = mix(first.height, last.height, t);
-  const cx = mix(first.x + first.width / 2, last.x + last.width / 2, t);
-  const cy = mix(first.y + first.height / 2, last.y + last.height / 2, t);
-  return { ...first, x: cx - width / 2, y: cy - height / 2, width, height, rotation: mix(first.rotation, last.rotation, t) };
+  const u = evaluateRampProgress(t, curve);
+  const width = Math.max(1, mix(first.width, last.width, u));
+  const height = Math.max(1, mix(first.height, last.height, u));
+  const cx = mix(first.x + first.width / 2, last.x + last.width / 2, u);
+  const cy = mix(first.y + first.height / 2, last.y + last.height / 2, u);
+  return { ...first, x: cx - width / 2, y: cy - height / 2, width, height, rotation: mix(first.rotation, last.rotation, u) };
 }
 
 /** Up to `limit` of the list, spread evenly, the first and last always among them */

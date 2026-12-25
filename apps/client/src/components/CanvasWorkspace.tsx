@@ -5560,13 +5560,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (cels) {
         clearFilterPreview();
         const last = filter.last;
-        const steps = new Map((defForTargets?.params ?? []).map((param) => [param.key, 'step' in param ? param.step ?? 1 : undefined]));
+        const { easing: rampEasing, bezier: rampBezier } = celScopeStore.get();
+        const rampCurve = { easing: rampEasing, bezier: rampBezier };
+        const paramRanges = new Map((defForTargets?.params ?? []).map((param) => [
+          param.key,
+          param.kind === 'range'
+            ? { step: param.step ?? 1, min: param.min, max: param.max }
+            : ('step' in param ? { step: (param as { step?: number }).step } : undefined),
+        ]));
         const { ok } = await celScope.run(cels, async (target) => {
           const model = layersRef.current.find((entry) => entry.id === target.layerId);
           if (!model) throw new Error('layer is gone');
           if (defForTargets && !filterFitsLayer(defForTargets, model.layerType)) return 'noMatch';
           const result = await applyFilterToLayer(target.layerId, last
-            ? { id: filter.id, values: mixFilterValues(filter.values, last, target.t, (key) => steps.get(key)) } : filter);
+            ? { id: filter.id, values: mixFilterValues(filter.values, last, target.t, (key) => paramRanges.get(key), rampCurve) } : filter);
           if (result === 'ok') return 'done';
           if (result === 'unchanged') return 'same';
           if (result === 'not_editable') return 'notYours';

@@ -6924,6 +6924,7 @@ export const enUS: Translations = {
     onlyCurrent: 'This frame isn\'t selected, so only this frame changes',
     ramp: 'Gradual',
     rampHint: 'Set the first and last frame differently; the ones between are spread out',
+    rampCurve: 'Gradual speed curve',
     first: 'First',
     last: 'Last',
     notes: 'Notes',

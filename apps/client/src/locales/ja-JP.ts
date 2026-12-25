@@ -6925,6 +6925,7 @@ export const jaJP: Translations = {
     onlyCurrent: '今のコマは選択に入っていないため、このコマだけを変更します',
     ramp: '段階変化',
     rampHint: '最初と最後のコマを別の設定にし、間は自動で割り振ります',
+    rampCurve: '段階変化の速度カーブ',
     first: '最初',
     last: '最後',
     notes: '詳細',

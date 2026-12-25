@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { counterpartIn, entryFrames, mixBox, mixFilterValues, resolveCelScope, spread } from '../src/engine/celScope';
+import { counterpartIn, entryFrames, evaluateRampProgress, mixBox, mixFilterValues, resolveCelScope, spread } from '../src/engine/celScope';
 import { animationDisplay, celEntriesOf } from '../src/engine/AnimationEngine';
 import { mapVectorStroke } from '../src/components/workspace/tools/groupTransform';
+import { celScopeStore } from '../src/components/workspace/celScopeStore';
+import { evaluateEasing } from '@atelier/shared';
 
 const layer = (id: string, parentId: string | null, sortOrder: number, over: Record<string, unknown> = {}) => ({
   id, parentId, sortOrder, name: id, layerType: 'raster', isLocked: false, isVisible: true, meta: null, ownerId: 'me', ...over,
@@ -99,4 +101,72 @@ test('a vector line follows the same move as the pixels', () => {
   assert.deepEqual(moved.anchors.map((p) => [p.x, p.y, p.width]), [[25, 7, 4], [45, 27, 4]]);
   assert.equal(moved.anchors[0].cp1x, 29);
   assert.equal(moved.baseWidth, 8);
+});
+
+test('gradual ramp follows linear, easeIn, easeOut, easeInOut, step and cubicBezier curves strictly', () => {
+  const first = { offsetX: 0, radius: 0, color: '#000000' };
+  const last = { offsetX: 100, radius: 50, color: '#ff0000' };
+  const ts = [0, 0.25, 0.5, 0.75, 1];
+  const vals = (curve?: Parameters<typeof evaluateRampProgress>[1]) =>
+    ts.map((t) => mixFilterValues(first, last, t, (key) => (key === 'offsetX' ? { step: 0.1, min: -100, max: 100 } : { step: 0.1, min: 0, max: 100 }), curve).offsetX as number);
+
+  const linear = vals({ easing: 'linear' });
+  assert.deepEqual(linear, vals(undefined));
+  assert.deepEqual(linear, [0, 25, 50, 75, 100]);
+
+  const easeIn = vals({ easing: 'easeIn' });
+  assert.ok(easeIn[1] < linear[1] && easeIn[2] < linear[2] && easeIn[3] < linear[3], `easeIn=${easeIn}`);
+  assert.equal(easeIn[0], 0);
+  assert.equal(easeIn[4], 100);
+
+  const easeOut = vals({ easing: 'easeOut' });
+  assert.ok(easeOut[1] > linear[1] && easeOut[2] > linear[2] && easeOut[3] > linear[3], `easeOut=${easeOut}`);
+
+  const easeInOut = vals({ easing: 'easeInOut' });
+  assert.ok(easeInOut[1] < linear[1] && Math.abs(easeInOut[2] - 50) < 0.2 && easeInOut[3] > linear[3], `easeInOut=${easeInOut}`);
+
+  const step = vals({ easing: 'step' });
+  assert.deepEqual(step, [0, 0, 0, 0, 100]);
+
+  const bezier: [number, number, number, number] = [0.7, 0, 0.84, 0];
+  const custom = vals({ easing: 'cubicBezier', bezier });
+  ts.forEach((t, i) => {
+    const expected = Number((Math.round(evaluateEasing(t, 'cubicBezier', bezier) * 1000) / 10).toFixed(4));
+    assert.equal(custom[i], expected, `t=${t}: got ${custom[i]}, want ${expected}`);
+  });
+});
+
+test('overshoot cubic bezier clamps filter bounds, hex colors and transform box dimensions safely', () => {
+  const first = { radius: 0, opacity: 0, color: '#000000' };
+  const last = { radius: 10, opacity: 100, color: '#ffffff' };
+  const overshoot: [number, number, number, number] = [0.34, 1.56, 0.64, 1];
+  const rangeOf = (key: string) => (key === 'radius' ? { step: 0.1, min: 0, max: 10 } : { step: 1, min: 0, max: 100 });
+  for (const t of [0.25, 0.5, 0.75, 0.9]) {
+    const mixed = mixFilterValues(first, last, t, rangeOf, { easing: 'cubicBezier', bezier: overshoot });
+    assert.ok((mixed.radius as number) >= 0 && (mixed.radius as number) <= 10, `radius=${mixed.radius}`);
+    assert.ok((mixed.opacity as number) >= 0 && (mixed.opacity as number) <= 100, `opacity=${mixed.opacity}`);
+    assert.match(mixed.color as string, /^#[0-9a-f]{6}$/i);
+  }
+  const box = mixBox(
+    { x: 0, y: 0, width: 100, height: 100, rotation: 0 },
+    { x: 0, y: 0, width: 10, height: 10, rotation: 0 },
+    0.75,
+    { easing: 'cubicBezier', bezier: [0.34, 1.56, 0.64, 1] },
+  );
+  assert.ok(box.width >= 1 && box.height >= 1);
+});
+
+test('celScopeStore preserves curve during active pick adjustments and resets when clearing pick', () => {
+  celScopeStore.pick(null, []);
+  assert.equal(celScopeStore.get().easing, 'linear');
+  celScopeStore.pick('f', ['a', 'b', 'c']);
+  celScopeStore.setCurve({ easing: 'cubicBezier', bezier: [0.16, 1, 0.3, 1] });
+  // Adjusting pick within the same multi-selection preserves curve
+  celScopeStore.pick('f', ['a', 'b', 'c', 'd']);
+  assert.equal(celScopeStore.get().easing, 'cubicBezier');
+  assert.deepEqual(celScopeStore.get().bezier, [0.16, 1, 0.3, 1]);
+  // Clearing pick resets back to linear
+  celScopeStore.pick(null, []);
+  assert.equal(celScopeStore.get().easing, 'linear');
+  assert.equal(celScopeStore.get().bezier, undefined);
 });

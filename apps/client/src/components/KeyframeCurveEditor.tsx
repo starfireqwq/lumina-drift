@@ -22,6 +22,8 @@ export interface KeyframeCurveEditorProps {
   mode?: 'compact' | 'expanded';
   /** `compact` in a small window: without the words in front of the lists and the numbers of the curve */
   narrow?: boolean;
+  /** `compact` without the standalone preset dropdown (the 6 presets remain inside the curve popover) */
+  hidePresetSelect?: boolean;
   /** Prefix for data-testid attributes (default `'keyframe'`) */
   testIdPrefix?: string;
   onChange: (next: { easing: KeyframeEasing; bezier?: [number, number, number, number] }) => void;
@@ -57,6 +59,7 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
   disabled = false,
   mode = 'compact',
   narrow = false,
+  hidePresetSelect = false,
   testIdPrefix = 'keyframe',
   onChange,
 }) => {
@@ -167,26 +170,34 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
       const panelH = 336;
       const left = Math.max(8, Math.min(window.innerWidth - panelW - 8, rect.left - 80));
       const preferTop = rect.top - panelH - 8;
-      const top = preferTop >= 8 ? preferTop : Math.min(window.innerHeight - panelH - 8, rect.bottom + 8);
+      const top = preferTop >= 8
+        ? preferTop
+        : Math.max(8, Math.min(window.innerHeight - panelH - 8, rect.bottom + 8));
       setPopoverPos({ left, top });
     };
     reposition();
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
       setPopoverOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPopoverOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPopoverOpen(false);
+      }
     };
     window.addEventListener('resize', reposition);
+    window.addEventListener('pointerdown', onDown);
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('resize', reposition);
+      window.removeEventListener('pointerdown', onDown);
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [mode, popoverOpen]);
 
@@ -554,26 +565,28 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
         </select>
       </label>
 
-      <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400" title={t.animation.keyframePreset}>
-        <span className={narrow ? 'sr-only' : 'whitespace-nowrap'}>{t.animation.keyframePreset}</span>
-        <select
-          value={activePreset}
-          disabled={disabled}
-          data-testid={`${testIdPrefix}-preset-select`}
-          onChange={(e) => {
-            const preset = BEZIER_PRESETS.find((p) => p.id === e.target.value);
-            if (preset) onChange({ easing: 'cubicBezier', bezier: [...preset.bezier] });
-          }}
-          className="h-6 rounded border border-neutral-700 bg-neutral-900 px-1 text-[10px] text-white outline-none disabled:opacity-45"
-        >
-          <option value="">{t.animation.presetCustom}</option>
-          {BEZIER_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {presetLabel(p.id)}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!hidePresetSelect && (
+        <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400" title={t.animation.keyframePreset}>
+          <span className={narrow ? 'sr-only' : 'whitespace-nowrap'}>{t.animation.keyframePreset}</span>
+          <select
+            value={activePreset}
+            disabled={disabled}
+            data-testid={`${testIdPrefix}-preset-select`}
+            onChange={(e) => {
+              const preset = BEZIER_PRESETS.find((p) => p.id === e.target.value);
+              if (preset) onChange({ easing: 'cubicBezier', bezier: [...preset.bezier] });
+            }}
+            className="h-6 rounded border border-neutral-700 bg-neutral-900 px-1 text-[10px] text-white outline-none disabled:opacity-45"
+          >
+            <option value="">{t.animation.presetCustom}</option>
+            {BEZIER_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {presetLabel(p.id)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       {/* Mini 56px curve preview trigger -> opens 220x160 popover */}
       <button
@@ -605,7 +618,8 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
           <div
             ref={popoverRef}
             style={{ left: popoverPos.left, top: popoverPos.top, width: 264 }}
-            className="fixed z-[1200] rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-2.5 shadow-2xl backdrop-blur-md"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="fixed z-[1200] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-2.5 shadow-2xl backdrop-blur-md"
           >
             <div className="mb-1.5 text-[10px] font-semibold text-sky-300">
               {t.animation.curveEditorTitle}

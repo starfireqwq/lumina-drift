@@ -6924,6 +6924,7 @@ export const zhTW: Translations = {
     onlyCurrent: '目前的格不在選取的格裡，只會改這一格',
     ramp: '漸變',
     rampHint: '第一格和最後一格設成不同，中間自動分配',
+    rampCurve: '漸變速度曲線',
     first: '第一格',
     last: '最後一格',
     notes: '說明',

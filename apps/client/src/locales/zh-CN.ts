@@ -6924,6 +6924,7 @@ export const zhCN: Translations = {
     onlyCurrent: '当前的格不在选中的格里，只会改这一格',
     ramp: '渐变',
     rampHint: '第一格和最后一格设成不同，中间自动分配',
+    rampCurve: '渐变速度曲线',
     first: '第一格',
     last: '最后一格',
     notes: '说明',

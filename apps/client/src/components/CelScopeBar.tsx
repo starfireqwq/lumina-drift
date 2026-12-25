@@ -3,6 +3,7 @@ import { ChevronDown, Layers2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import type { CelScope } from '../engine/celScope';
 import { AtelierSwitch } from './AtelierSwitch';
+import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { celScopeStore, useCelScopeStore } from './workspace/celScopeStore';
 
 interface Props {
@@ -18,7 +19,7 @@ interface Props {
 /** 多格一起修改: says how many cels the next edit changes, with the switch to change just this one */
 export const CelScopeBar: React.FC<Props> = ({ scope, canRamp, belowBar, onSplitRepeats }) => {
   const { t } = useI18n();
-  const { off, ramp, end } = useCelScopeStore();
+  const { off, ramp, end, easing, bezier } = useCelScopeStore();
   const [open, setOpen] = useState(false);
   const c = t.celScope;
   const root = useRef<HTMLDivElement>(null);
@@ -73,12 +74,28 @@ export const CelScopeBar: React.FC<Props> = ({ scope, canRamp, belowBar, onSplit
           <AtelierSwitch checked={!off} onChange={(on) => celScopeStore.setOff(!on)} label={c.together.replace("{count}", String(count))} testId="cel-scope-switch" />
         </label>
         {!off && canRamp && (
-          <div className="flex items-center gap-1 border-l border-neutral-700 pl-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-1 border-l border-neutral-700 pl-2.5">
             <button type="button" data-testid="cel-scope-ramp" aria-pressed={ramp} title={c.rampHint} onClick={() => celScopeStore.setRamp(!ramp)}
               className={`h-7 whitespace-nowrap rounded-md px-2 font-medium transition ${ramp ? 'bg-indigo-600/30 text-indigo-100' : 'text-neutral-300 hover:bg-neutral-800'}`}>
               {c.ramp}
             </button>
-            {ramp && <>{endButton('first', c.first)}{endButton('last', c.last)}</>}
+            {ramp && (
+              <>
+                {endButton('first', c.first)}
+                {endButton('last', c.last)}
+                <div className="flex items-center pl-1" title={c.rampCurve}>
+                  <KeyframeCurveEditor
+                    mode="compact"
+                    narrow
+                    hidePresetSelect
+                    testIdPrefix="cel-scope-ramp"
+                    easing={easing}
+                    bezier={bezier}
+                    onChange={(next) => celScopeStore.setCurve(next)}
+                  />
+                </div>
+              </>
+            )}
           </div>
         )}
         {!off && notes > 0 && (

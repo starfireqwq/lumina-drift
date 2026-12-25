@@ -5,7 +5,7 @@ import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
 import { frameOnCorners, transformBoxAffine, transformedLiftBounds } from '../../../utils/transformProjection';
-import { mixBox, spread, type CelScope, type CelTarget } from '../../../engine/celScope';
+import { evaluateRampProgress, mixBox, spread, type CelScope, type CelTarget, type RampEasingSpec } from '../../../engine/celScope';
 import { celScopeStore } from '../celScopeStore';
 import type { Bounds, Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
@@ -40,10 +40,11 @@ function boxMatrix(from: TransformBox, to: TransformBox): Matrix {
 }
 
 /** The matrix part way between two placements of the lifted box (first and last cel of a run) */
-function mixedBoxMatrix(lifted: TransformBox, first: TransformBox, last: TransformBox, t: number): Matrix {
-  if (!first.basis && !last.basis) return boxMatrix(lifted, mixBox(first, last, t));
+function mixedBoxMatrix(lifted: TransformBox, first: TransformBox, last: TransformBox, t: number, curve?: RampEasingSpec | null): Matrix {
+  if (!first.basis && !last.basis) return boxMatrix(lifted, mixBox(first, last, t, curve));
+  const u = evaluateRampProgress(t, curve);
   const p = boxMatrix(lifted, first), q = boxMatrix(lifted, last);
-  const at = (a: number, b: number) => a + (b - a) * t;
+  const at = (a: number, b: number) => a + (b - a) * u;
   return new Matrix(at(p.a, q.a), at(p.b, q.b), at(p.c, q.c), at(p.d, q.d), at(p.tx, q.tx), at(p.ty, q.ty));
 }
 
@@ -128,7 +129,7 @@ export function useTransformTool(
   /** 多格一起修改: the picked cels this transform also changes, and the two ends when it differs along them */
   const celsRef = useRef<CelScope | null>(null);
   const rampBoxesRef = useRef<{ first: TransformBox; last: TransformBox; end: 'first' | 'last' } | null>(null);
-  const { ramp, end: rampEnd } = useSyncExternalStore(celScopeStore.subscribe, celScopeStore.get, celScopeStore.get);
+  const { ramp, end: rampEnd, easing: rampEasing, bezier: rampBezier } = useSyncExternalStore(celScopeStore.subscribe, celScopeStore.get, celScopeStore.get);
 
   /** The original pixels of layers transformed several times in a row */
   const carryRef = useRef<TransformCarry | null>(null);
@@ -933,7 +934,8 @@ export function useTransformTool(
     const lifted = transformInitialBoxRef.current;
     const boxes = rampBoxesRef.current;
     if (!boxes) return boxMatrix(lifted, transformBox);
-    return mixedBoxMatrix(lifted, boxes.end === 'first' ? transformBox : boxes.first, boxes.end === 'last' ? transformBox : boxes.last, t);
+    const { easing, bezier } = celScopeStore.get();
+    return mixedBoxMatrix(lifted, boxes.end === 'first' ? transformBox : boxes.first, boxes.end === 'last' ? transformBox : boxes.last, t, { easing, bezier });
   };
 
   const affineOf = (initBox: TransformBox, curBox: TransformBox): LiveAffine => {
@@ -1502,11 +1504,11 @@ export function useTransformTool(
     finishTransform();
   };
 
-  // The in-place preview follows the box (handles, numeric bar, nudges)
+  // The in-place preview follows the box (handles, numeric bar, nudges) and easing curve
   useEffect(() => {
     if (!isTransformActive || !inPlaceRef.current || applyingGroupRef.current) return;
     layerManagerRef.current?.setTransformPreview(previewPlaces());
-  }, [isTransformActive, transformBox, layerManagerRef, ramp, rampEnd]);
+  }, [isTransformActive, transformBox, layerManagerRef, ramp, rampEnd, rampEasing, rampBezier]);
 
   // Different settings on the first and the last cel: the box shows the end being set
   useEffect(() => {
