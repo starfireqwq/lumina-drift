@@ -207,8 +207,71 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
         filePath?: string;
         error?: string;
       }>,
+    deleteFile: (dirId: string, fileName: string) =>
+      ipcRenderer.invoke('atelier:export-delete-file', { dirId, fileName }) as Promise<{
+        ok: boolean;
+        error?: string;
+      }>,
     closeDirectory: (dirId: string) =>
       ipcRenderer.invoke('atelier:export-close-directory', dirId) as Promise<boolean>,
+  },
+  ffmpeg: {
+    probe: (customPath?: string) =>
+      ipcRenderer.invoke('atelier:ffmpeg-probe', { customPath }) as Promise<{
+        available: boolean;
+        path?: string;
+        version?: string;
+        encoders: { prores_ks: boolean; dnxhd: boolean; libvpx_vp9: boolean; png: boolean };
+        error?: string;
+      }>,
+    pickExecutable: () =>
+      ipcRenderer.invoke('atelier:ffmpeg-pick-executable') as Promise<{
+        canceled: boolean;
+        filePath?: string;
+        probe?: {
+          available: boolean;
+          path?: string;
+          version?: string;
+          encoders: { prores_ks: boolean; dnxhd: boolean; libvpx_vp9: boolean; png: boolean };
+          error?: string;
+        };
+      }>,
+    start: (payload: {
+      exePath: string;
+      fileId?: string;
+      dirId?: string;
+      fileName?: string;
+      width: number;
+      height: number;
+      fps: number;
+      format: 'prores-422-hq' | 'prores-4444' | 'dnxhr-hqx';
+      color: { primaries: string; trc: string; colorspace: string; range: 'tv' | 'pc' };
+      audioWavBytes?: Uint8Array;
+    }) =>
+      ipcRenderer.invoke('atelier:ffmpeg-start', payload) as Promise<{
+        ok: boolean;
+        sessionId?: string;
+        error?: string;
+      }>,
+    writeFrame: (payload: {
+      sessionId: string;
+      rgbaBytes: Uint8Array;
+      repeatCount: number;
+      frameIndex: number;
+    }) =>
+      ipcRenderer.invoke('atelier:ffmpeg-write-frame', payload) as Promise<{
+        ok: boolean;
+        failedFrameIndex?: number;
+        error?: string;
+      }>,
+    finish: (sessionId: string) =>
+      ipcRenderer.invoke('atelier:ffmpeg-finish', sessionId) as Promise<{
+        ok: boolean;
+        filePath?: string;
+        error?: string;
+      }>,
+    abort: (sessionId: string) =>
+      ipcRenderer.invoke('atelier:ffmpeg-abort', sessionId) as Promise<boolean>,
   },
   exportFile: {
     pickSavePath: (payload: { title?: string; defaultName: string; extension: string; filterName?: string }) =>

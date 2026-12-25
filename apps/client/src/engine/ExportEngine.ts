@@ -80,14 +80,24 @@ import {
   isWebCodecsVideoEncoderAvailable,
   probeWebCodecsAudioCandidate,
   resampleStereoPcm,
+  resolveVideoBitrateBps,
+  resolveVideoColorSpaceInit,
   stopMediaStream,
   unwrapMediaRecorderError,
   type AudioMuxFallbackReason,
+  type DesktopIntermediateFormat,
   type MixedAudioPcm,
+  type VideoBitratePreset,
+  type VideoColorRange,
+  type VideoColorSpaceTag,
   type VideoExportResolution,
   type VideoRecorderCandidate,
   type WebCodecsVideoCandidate,
 } from './videoExport';
+import { ExportFrameError } from './exportQueue';
+import { encodeStereoPcmToWav } from './wavEncoder';
+import { MovPngMuxer } from './movPngMuxer';
+import { WebmAlphaMuxer } from './webmAlphaMuxer';
 export type { LayerCanvasItem } from './layerComposite';
 
 /**
@@ -142,10 +152,22 @@ export interface AnimationVideoExportOptions {
   onProgress?: (info: {
     currentFrame: number;
     totalFrames: number;
-    backend: 'webcodecs' | 'mediarecorder';
+    backend: 'webcodecs' | 'mediarecorder' | 'mov-png' | 'ffmpeg';
   }) => void;
   forceBackend?: 'auto' | 'mediarecorder';
-  /** Phase 6.1: Pre-mixed stereo PCM audio track for MP4/WebM muxing */
+  /** A4.1: Preserve RGBA transparency (WebM alpha, MOV PNG-RGBA, ProRes 4444) */
+  transparent?: boolean;
+  /** A4.1: Bitrate tier preset (standard / high / master / custom) */
+  bitratePreset?: VideoBitratePreset;
+  /** A4.1: Custom bitrate in Mbps when bitratePreset === 'custom' */
+  customBitrateMbps?: number;
+  /** A4.1: Container color space metadata tag */
+  colorSpaceTag?: VideoColorSpaceTag;
+  /** A4.1: Container color range (limited / full) */
+  colorRange?: VideoColorRange;
+  /** A4.1: Optional desktop intermediate format */
+  intermediateFormat?: DesktopIntermediateFormat;
+  /** Phase 6.1: Pre-mixed stereo PCM audio track for MP4/WebM/MOV muxing */
   audioMix?: MixedAudioPcm | null;
   /** Phase 6.1: Set false to export video-only even if audioMix is provided */
   includeAudio?: boolean;
@@ -759,11 +781,22 @@ export class ExportEngine {
     const region = resolveExportRegion(width, height, options?.cropRegion);
 
     if (options?.forceBackend !== 'mediarecorder' && isWebCodecsVideoEncoderAvailable()) {
-      const webCodecsCandidates = buildWebCodecsCandidates(region.width, region.height, format, resolution);
+      const bitrateOverride = resolveVideoBitrateBps(
+        resolution,
+        options?.bitratePreset ?? 'standard',
+        options?.customBitrateMbps,
+      );
+      const wantsAlphaWebm = format === 'webm' && Boolean(options?.transparent);
+      const webCodecsCandidates = buildWebCodecsCandidates(region.width, region.height, format, resolution, {
+        bitrateOverride,
+        alpha: wantsAlphaWebm,
+      });
       for (const candidate of webCodecsCandidates) {
         if (options?.signal?.aborted) throw createAbortError();
         try {
-          const blob = await this.encodeVideoOfflineWebCodecs(candidate, nextFrame, frameCount, region, fps, options);
+          const blob = wantsAlphaWebm
+            ? await this.encodeWebmAlphaOfflineWebCodecs(candidate, nextFrame, frameCount, region, fps, options)
+            : await this.encodeVideoOfflineWebCodecs(candidate, nextFrame, frameCount, region, fps, options);
           if (blob) return blob;
         } catch (err) {
           if (isAbortError(err)) throw err;
@@ -772,6 +805,9 @@ export class ExportEngine {
             unwrapMediaRecorderError(err).message
           );
         }
+      }
+      if (wantsAlphaWebm) {
+        throw new Error('Transparent WebM encoding (VP9/VP8 Alpha) is not supported on this device.');
       }
     }
 
@@ -805,6 +841,10 @@ export class ExportEngine {
     options?: AnimationVideoExportOptions
   ): Promise<Blob | null> {
     const safeFps = Math.max(1, fps || 12);
+    const resolvedColor = resolveVideoColorSpaceInit(
+      options?.colorSpaceTag ?? 'rec709',
+      options?.colorRange ?? 'limited',
+    );
     const baseConfig: VideoEncoderConfig = {
       codec: candidate.webCodecsCodec,
       width: candidate.width,
@@ -875,7 +915,17 @@ export class ExportEngine {
         fastStart: 'in-memory',
         firstTimestampBehavior: 'offset',
       });
-      addVideoChunk = (chunk, meta) => muxer.addVideoChunk(chunk, meta);
+      addVideoChunk = (chunk, meta) => {
+        const enrichedMeta: EncodedVideoChunkMetadata | undefined = meta
+          ? {
+              ...meta,
+              decoderConfig: meta.decoderConfig
+                ? { ...meta.decoderConfig, colorSpace: resolvedColor.webCodecs }
+                : undefined,
+            }
+          : undefined;
+        muxer.addVideoChunk(chunk, enrichedMeta);
+      };
       if (probedAudio) {
         addAudioChunk = (chunk, meta) => muxer.addAudioChunk(chunk, meta);
       }
@@ -905,7 +955,17 @@ export class ExportEngine {
           : {}),
         firstTimestampBehavior: 'offset',
       });
-      addVideoChunk = (chunk, meta) => muxer.addVideoChunk(chunk, meta);
+      addVideoChunk = (chunk, meta) => {
+        const enrichedMeta: EncodedVideoChunkMetadata | undefined = meta
+          ? {
+              ...meta,
+              decoderConfig: meta.decoderConfig
+                ? { ...meta.decoderConfig, colorSpace: resolvedColor.webCodecs }
+                : undefined,
+            }
+          : undefined;
+        muxer.addVideoChunk(chunk, enrichedMeta);
+      };
       if (probedAudio) {
         addAudioChunk = (chunk, meta) => muxer.addAudioChunk(chunk, meta);
       }
@@ -964,7 +1024,14 @@ export class ExportEngine {
         if (options?.signal?.aborted) throw createAbortError();
         if (encoderError) throw encoderError;
 
-        const { canvas, hold } = await nextFrame(i);
+        let frameOut: { canvas: HTMLCanvasElement; hold: number };
+        try {
+          frameOut = await nextFrame(i);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
+        }
+        const { canvas, hold } = frameOut;
         if (options?.signal?.aborted) throw createAbortError();
         if (encoderError) throw encoderError;
 
@@ -981,6 +1048,8 @@ export class ExportEngine {
           const vf = new VideoFrame(animCanvas, { timestamp, duration });
           try {
             encoder.encode(vf, { keyFrame: logicalFrame === 0 || logicalFrame % keyInterval === 0 });
+          } catch (err) {
+            throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
           } finally {
             vf.close();
           }
@@ -1103,6 +1172,562 @@ export class ExportEngine {
       }
       animCanvas.width = 0;
       animCanvas.height = 0;
+    }
+  }
+
+  /**
+   * A4.1: Dual-encoder offline WebCodecs VP9/VP8 with Alpha (`AlphaMode=1` + `BlockAdditions`).
+   * Main encoder carries straight/un-premultiplied RGB color; alpha encoder carries grayscale alpha
+   * with strictly matched timestamps and keyframe intervals.
+   */
+  private static async encodeWebmAlphaOfflineWebCodecs(
+    candidate: WebCodecsVideoCandidate,
+    nextFrame: (i: number) => Promise<{ canvas: HTMLCanvasElement; hold: number }>,
+    frameCount: number,
+    region: ExportCropRect,
+    fps: number,
+    options?: AnimationVideoExportOptions
+  ): Promise<Blob | null> {
+    const safeFps = Math.max(1, fps || 12);
+    const resolvedColor = resolveVideoColorSpaceInit(
+      options?.colorSpaceTag ?? 'rec709',
+      options?.colorRange ?? 'limited',
+    );
+    const baseConfig: VideoEncoderConfig = {
+      codec: candidate.webCodecsCodec,
+      width: candidate.width,
+      height: candidate.height,
+      bitrate: candidate.bitrate,
+      framerate: safeFps,
+    };
+
+    let selectedConfig: VideoEncoderConfig | null = null;
+    for (const hw of ['no-preference', 'prefer-software'] as const) {
+      const probe: VideoEncoderConfig = { ...baseConfig, hardwareAcceleration: hw };
+      try {
+        const res = await VideoEncoder.isConfigSupported(probe);
+        if (res.supported) {
+          selectedConfig = res.config ?? probe;
+          break;
+        }
+      } catch {
+        // ignore unsupported acceleration mode
+      }
+    }
+    if (!selectedConfig) return null;
+
+    const wantsAudio = options?.includeAudio !== false;
+    const rawAudioMix = wantsAudio ? (options?.audioMix ?? null) : null;
+    const hasMixedAudio = Boolean(rawAudioMix && rawAudioMix.mixedTrackCount > 0 && rawAudioMix.frameCount > 0);
+    let probedAudio: Awaited<ReturnType<typeof probeWebCodecsAudioCandidate>> = null;
+    let audioFallbackReason: AudioMuxFallbackReason = 'none';
+    if (!wantsAudio) audioFallbackReason = 'disabled';
+    else if (!rawAudioMix) audioFallbackReason = 'no-tracks';
+    else if (!hasMixedAudio) audioFallbackReason = rawAudioMix.missingAssetIds.length > 0 ? 'unlinked' : 'no-tracks';
+    else {
+      probedAudio = await probeWebCodecsAudioCandidate('webm', rawAudioMix.sampleRate, 2);
+      if (!probedAudio) audioFallbackReason = 'encoder-unsupported';
+    }
+
+    const colorChunks: Array<{ data: Uint8Array; isKey: boolean; timestampUs: number; durationUs?: number }> = [];
+    const alphaChunks: Array<{ data: Uint8Array; isKey: boolean; timestampUs: number }> = [];
+    let encoderError: Error | null = null;
+
+    const copyChunkBytes = (chunk: EncodedVideoChunk): Uint8Array => {
+      const out = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(out);
+      return out;
+    };
+
+    const colorEncoder = new VideoEncoder({
+      output: (chunk) => {
+        try {
+          colorChunks.push({
+            data: copyChunkBytes(chunk),
+            isKey: chunk.type === 'key',
+            timestampUs: chunk.timestamp,
+            durationUs: chunk.duration ?? undefined,
+          });
+        } catch (err) {
+          encoderError = unwrapMediaRecorderError(err);
+        }
+      },
+      error: (err) => {
+        encoderError = unwrapMediaRecorderError(err);
+      },
+    });
+
+    const alphaEncoder = new VideoEncoder({
+      output: (chunk) => {
+        try {
+          alphaChunks.push({
+            data: copyChunkBytes(chunk),
+            isKey: chunk.type === 'key',
+            timestampUs: chunk.timestamp,
+          });
+        } catch (err) {
+          encoderError = unwrapMediaRecorderError(err);
+        }
+      },
+      error: (err) => {
+        encoderError = unwrapMediaRecorderError(err);
+      },
+    });
+
+    const rgbaCanvas = document.createElement('canvas');
+    rgbaCanvas.width = candidate.width;
+    rgbaCanvas.height = candidate.height;
+    const rgbaCtx = rgbaCanvas.getContext('2d', { willReadFrequently: true })!;
+    rgbaCtx.imageSmoothingEnabled = true;
+    rgbaCtx.imageSmoothingQuality = 'high';
+
+    const rgbCanvas = document.createElement('canvas');
+    rgbCanvas.width = candidate.width;
+    rgbCanvas.height = candidate.height;
+    const rgbCtx = rgbCanvas.getContext('2d')!;
+
+    const alphaCanvas = document.createElement('canvas');
+    alphaCanvas.width = candidate.width;
+    alphaCanvas.height = candidate.height;
+    const alphaCtx = alphaCanvas.getContext('2d')!;
+
+    const waitDrain = async (enc: VideoEncoder) => {
+      if (enc.encodeQueueSize <= 6) return;
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          enc.removeEventListener('dequeue', onDeq);
+          resolve();
+        };
+        const onDeq = () => { if (enc.encodeQueueSize <= 3) finish(); };
+        const timer = setTimeout(finish, 30);
+        enc.addEventListener('dequeue', onDeq);
+      });
+    };
+
+    try {
+      const alphaConfig: VideoEncoderConfig = {
+        ...selectedConfig,
+        bitrate: Math.max(500_000, Math.round((selectedConfig.bitrate ?? candidate.bitrate) * 0.5)),
+      };
+      colorEncoder.configure(selectedConfig);
+      alphaEncoder.configure(alphaConfig);
+
+      const keyInterval = Math.max(1, Math.round(safeFps * 2));
+      let logicalFrame = 0;
+
+      for (let i = 0; i < frameCount; i++) {
+        if (options?.signal?.aborted) throw createAbortError();
+        if (encoderError) throw encoderError;
+
+        let frameOut: { canvas: HTMLCanvasElement; hold: number };
+        try {
+          frameOut = await nextFrame(i);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
+        }
+        const { canvas, hold } = frameOut;
+
+        rgbaCtx.clearRect(0, 0, candidate.width, candidate.height);
+        rgbaCtx.drawImage(canvas, region.x, region.y, region.width, region.height, 0, 0, candidate.width, candidate.height);
+        const srcImg = rgbaCtx.getImageData(0, 0, candidate.width, candidate.height);
+        const src = srcImg.data;
+        const rgbImg = rgbCtx.createImageData(candidate.width, candidate.height);
+        const alphaImg = alphaCtx.createImageData(candidate.width, candidate.height);
+        const rgbData = rgbImg.data;
+        const aData = alphaImg.data;
+        for (let p = 0; p < src.length; p += 4) {
+          const a = src[p + 3];
+          rgbData[p] = src[p];
+          rgbData[p + 1] = src[p + 1];
+          rgbData[p + 2] = src[p + 2];
+          rgbData[p + 3] = 255;
+          aData[p] = a;
+          aData[p + 1] = a;
+          aData[p + 2] = a;
+          aData[p + 3] = 255;
+        }
+        rgbCtx.putImageData(rgbImg, 0, 0);
+        alphaCtx.putImageData(alphaImg, 0, 0);
+
+        const repeatCount = Math.max(1, Math.floor(hold) || 1);
+        for (let k = 0; k < repeatCount; k++) {
+          if (options?.signal?.aborted) throw createAbortError();
+          if (encoderError) throw encoderError;
+          await Promise.all([waitDrain(colorEncoder), waitDrain(alphaEncoder)]);
+
+          const timestamp = computeFrameTimestampUs(logicalFrame, safeFps);
+          const duration = computeFrameDurationUs(logicalFrame, 1, safeFps);
+          const keyFrame = logicalFrame === 0 || logicalFrame % keyInterval === 0;
+          const colorVf = new VideoFrame(rgbCanvas, { timestamp, duration });
+          const alphaVf = new VideoFrame(alphaCanvas, { timestamp, duration });
+          try {
+            colorEncoder.encode(colorVf, { keyFrame });
+            alphaEncoder.encode(alphaVf, { keyFrame });
+          } catch (err) {
+            throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
+          } finally {
+            colorVf.close();
+            alphaVf.close();
+          }
+          logicalFrame++;
+        }
+
+        options?.onProgress?.({
+          currentFrame: i + 1,
+          totalFrames: frameCount,
+          backend: 'webcodecs',
+        });
+      }
+
+      if (options?.signal?.aborted) throw createAbortError();
+      await Promise.all([colorEncoder.flush(), alphaEncoder.flush()]);
+      if (encoderError) throw encoderError;
+
+      const pairCount = Math.min(colorChunks.length, alphaChunks.length);
+      if (pairCount === 0) {
+        throw new Error('Transparent WebM encoder produced no paired frames');
+      }
+
+      const muxer = new WebmAlphaMuxer({
+        codec: candidate.muxerCodec === 'V_VP8' ? 'V_VP8' : 'V_VP9',
+        width: candidate.width,
+        height: candidate.height,
+        frameRate: safeFps,
+        colorTag: {
+          matrixCoefficients: resolvedColor.iso.matrix,
+          range: resolvedColor.iso.matroskaRange,
+          transferCharacteristics: resolvedColor.iso.transfer,
+          primaries: resolvedColor.iso.primaries,
+        },
+        audio: probedAudio
+          ? {
+              codec: 'A_OPUS',
+              sampleRate: probedAudio.candidate.sampleRate,
+              numberOfChannels: probedAudio.candidate.numberOfChannels,
+            }
+          : null,
+      });
+
+      // Align alpha chunk by timestamp to guard against any codec reordering
+      const alphaByTs = new Map<number, (typeof alphaChunks)[number]>();
+      for (const ac of alphaChunks) alphaByTs.set(ac.timestampUs, ac);
+      for (let i = 0; i < pairCount; i++) {
+        const cc = colorChunks[i];
+        const ac = alphaByTs.get(cc.timestampUs) ?? alphaChunks[i];
+        muxer.addVideoAlphaFrame({
+          colorData: cc.data,
+          alphaData: ac.data,
+          isKey: cc.isKey,
+          timestampUs: cc.timestampUs,
+          durationUs: cc.durationUs,
+        });
+      }
+
+      if (probedAudio && rawAudioMix && hasMixedAudio) {
+        let audioEncoder: AudioEncoder | null = null;
+        let audioError: Error | null = null;
+        let encodedAudioChunks = 0;
+        let audioCodecPrivate: Uint8Array | undefined;
+        try {
+          const pcm = resampleStereoPcm(
+            rawAudioMix.left,
+            rawAudioMix.right,
+            rawAudioMix.sampleRate,
+            probedAudio.candidate.sampleRate,
+          );
+          const targetFrames = Math.min(
+            pcm.left.length,
+            Math.max(1, Math.round((logicalFrame / safeFps) * pcm.sampleRate)),
+          );
+          audioEncoder = new AudioEncoder({
+            output: (chunk, meta) => {
+              try {
+                if (!audioCodecPrivate && meta?.decoderConfig?.description) {
+                  const desc = meta.decoderConfig.description;
+                  audioCodecPrivate =
+                    desc instanceof Uint8Array
+                      ? desc.slice()
+                      : new Uint8Array(desc as ArrayBufferLike).slice();
+                }
+                const data = new Uint8Array(chunk.byteLength);
+                chunk.copyTo(data);
+                muxer.addAudioChunk(
+                  { data, isKey: chunk.type === 'key', timestampUs: chunk.timestamp },
+                  audioCodecPrivate,
+                );
+                encodedAudioChunks++;
+              } catch (err) {
+                audioError = unwrapMediaRecorderError(err);
+              }
+            },
+            error: (err) => {
+              audioError = unwrapMediaRecorderError(err);
+            },
+          });
+          audioEncoder.configure(probedAudio.config);
+          const chunkSize = 960;
+          const channels = probedAudio.candidate.numberOfChannels;
+          for (let offset = 0; offset < targetFrames; offset += chunkSize) {
+            if (options?.signal?.aborted) throw createAbortError();
+            if (audioError) throw audioError;
+            const len = Math.min(chunkSize, targetFrames - offset);
+            const planar = new Float32Array(len * channels);
+            planar.set(pcm.left.subarray(offset, offset + len), 0);
+            if (channels > 1) planar.set(pcm.right.subarray(offset, offset + len), len);
+            const audioData = new AudioData({
+              format: 'f32-planar',
+              sampleRate: pcm.sampleRate,
+              numberOfFrames: len,
+              numberOfChannels: channels,
+              timestamp: Math.round((offset * 1_000_000) / pcm.sampleRate),
+              data: planar,
+            });
+            try { audioEncoder.encode(audioData); } finally { audioData.close(); }
+          }
+          await audioEncoder.flush();
+          if (audioError) throw audioError;
+          if (encodedAudioChunks > 0) {
+            options?.onAudioMuxed?.({
+              codec: probedAudio.candidate.webCodecsCodec,
+              sampleRate: pcm.sampleRate,
+              channels,
+              tracks: rawAudioMix.mixedTrackCount,
+            });
+          } else {
+            options?.onAudioFallback?.('encode-failed');
+          }
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          options?.onAudioFallback?.('encode-failed');
+        } finally {
+          try { if (audioEncoder && audioEncoder.state !== 'closed') audioEncoder.close(); } catch { /* ignore */ }
+        }
+      } else if (audioFallbackReason !== 'none' && options?.includeAudio !== false && rawAudioMix !== undefined) {
+        options?.onAudioFallback?.(audioFallbackReason);
+      }
+
+      const bytes = muxer.finalize();
+      return new Blob([bytes as BlobPart], { type: 'video/webm' });
+    } finally {
+      try { if (colorEncoder.state !== 'closed') colorEncoder.close(); } catch { /* ignore */ }
+      try { if (alphaEncoder.state !== 'closed') alphaEncoder.close(); } catch { /* ignore */ }
+      rgbaCanvas.width = 0;
+      rgbaCanvas.height = 0;
+      rgbCanvas.width = 0;
+      rgbCanvas.height = 0;
+      alphaCanvas.width = 0;
+      alphaCanvas.height = 0;
+    }
+  }
+
+  /**
+   * A4.1: Pure-TS lossless QuickTime MOV export (PNG-in-MOV with optional RGBA alpha & PCM audio).
+   * Works offline across desktop, web, and mobile with zero external binaries.
+   */
+  public static async exportMovPngAnimation(
+    nextFrame: (i: number) => Promise<{ canvas: HTMLCanvasElement; hold: number }>,
+    frameCount: number,
+    width: number,
+    height: number,
+    fps: number = 24,
+    options?: AnimationVideoExportOptions & { targetWidth?: number; targetHeight?: number }
+  ): Promise<Blob> {
+    if (frameCount <= 0) throw new Error('No animation frames to export');
+    if (options?.signal?.aborted) throw createAbortError();
+    const region = resolveExportRegion(width, height, options?.cropRegion);
+    const outW = Math.max(2, Math.round(options?.targetWidth || region.width));
+    const outH = Math.max(2, Math.round(options?.targetHeight || region.height));
+    const alpha = options?.transparent !== false;
+    const bgFill = alpha ? null : '#FFFFFF';
+    const resolvedColor = resolveVideoColorSpaceInit(
+      options?.colorSpaceTag ?? 'rec709',
+      options?.colorRange ?? 'limited',
+    );
+    const wantsAudio = options?.includeAudio !== false;
+    const rawAudioMix = wantsAudio ? (options?.audioMix ?? null) : null;
+    const hasMixedAudio = Boolean(rawAudioMix && rawAudioMix.mixedTrackCount > 0 && rawAudioMix.frameCount > 0);
+
+    const muxer = new MovPngMuxer({
+      width: outW,
+      height: outH,
+      fps: Math.max(1, fps || 24),
+      alpha,
+      colorTag: {
+        primaries: resolvedColor.iso.primaries,
+        transfer: resolvedColor.iso.transfer,
+        matrix: resolvedColor.iso.matrix,
+        fullRange: resolvedColor.iso.fullRange,
+      },
+      audioPcm: hasMixedAudio && rawAudioMix
+        ? { left: rawAudioMix.left, right: rawAudioMix.right, sampleRate: rawAudioMix.sampleRate }
+        : null,
+    });
+
+    try {
+      for (let i = 0; i < frameCount; i++) {
+        if (options?.signal?.aborted) throw createAbortError();
+        let frameOut: { canvas: HTMLCanvasElement; hold: number };
+        try {
+          frameOut = await nextFrame(i);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
+        }
+        const scaled = cropAndScaleCanvas(frameOut.canvas, region, outW, outH, bgFill);
+        const pngBlob = await this.canvasToBlob(scaled, 'image/png');
+        const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+        scaled.width = 0;
+        scaled.height = 0;
+        muxer.addFrame(pngBytes, Math.max(1, Math.floor(frameOut.hold) || 1));
+        options?.onProgress?.({ currentFrame: i + 1, totalFrames: frameCount, backend: 'mov-png' });
+        if (i % 4 === 3) await new Promise<void>((r) => setTimeout(r, 0));
+      }
+      if (options?.signal?.aborted) throw createAbortError();
+      if (hasMixedAudio && rawAudioMix) {
+        options?.onAudioMuxed?.({ codec: 'pcm_s16le', sampleRate: rawAudioMix.sampleRate, channels: 2, tracks: rawAudioMix.mixedTrackCount });
+      }
+      const bytes = muxer.finalize();
+      return new Blob([bytes as BlobPart], { type: 'video/quicktime' });
+    } finally {
+      muxer.dispose();
+    }
+  }
+
+  /**
+   * A4.1 (Option B): Desktop-only streaming intermediate export via user-installed system FFmpeg.
+   * Supports ProRes 422 HQ, ProRes 4444 (alpha), and DNxHR HQX with atomic temp-file cleanup.
+   */
+  public static async exportFfmpegIntermediateAnimation(
+    opts: {
+      exePath: string;
+      format: 'prores-422-hq' | 'prores-4444' | 'dnxhr-hqx';
+      destination: { fileId: string } | { dirId: string; fileName: string };
+      nextFrame: (i: number) => Promise<{ canvas: HTMLCanvasElement; hold: number }>;
+      frameCount: number;
+      width: number;
+      height: number;
+      targetWidth?: number;
+      targetHeight?: number;
+      fps: number;
+      options?: AnimationVideoExportOptions;
+    },
+  ): Promise<{ filePath: string }> {
+    const bridge = (window as unknown as {
+      atelierDesktop?: {
+        ffmpeg?: {
+          start: (p: {
+            exePath: string;
+            fileId?: string;
+            dirId?: string;
+            fileName?: string;
+            width: number;
+            height: number;
+            fps: number;
+            format: 'prores-422-hq' | 'prores-4444' | 'dnxhr-hqx';
+            color: { primaries: string; trc: string; colorspace: string; range: 'tv' | 'pc' };
+            audioWavBytes?: Uint8Array;
+          }) => Promise<{ ok: boolean; sessionId?: string; error?: string }>;
+          writeFrame: (p: {
+            sessionId: string;
+            rgbaBytes: Uint8Array;
+            repeatCount: number;
+            frameIndex: number;
+          }) => Promise<{ ok: boolean; failedFrameIndex?: number; error?: string }>;
+          finish: (id: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+          abort: (id: string) => Promise<boolean>;
+        };
+      };
+    }).atelierDesktop?.ffmpeg;
+
+    if (!bridge) throw new Error('System FFmpeg export is only available in the desktop app.');
+    if (opts.frameCount <= 0) throw new Error('No animation frames to export');
+    if (opts.options?.signal?.aborted) throw createAbortError();
+
+    const region = resolveExportRegion(opts.width, opts.height, opts.options?.cropRegion);
+    const outW = Math.max(2, Math.floor((opts.targetWidth || region.width) / 2) * 2);
+    const outH = Math.max(2, Math.floor((opts.targetHeight || region.height) / 2) * 2);
+    const alpha = opts.format === 'prores-4444' && opts.options?.transparent !== false;
+    const bgFill = alpha ? null : '#FFFFFF';
+    const resolvedColor = resolveVideoColorSpaceInit(
+      opts.options?.colorSpaceTag ?? 'rec709',
+      opts.options?.colorRange ?? 'limited',
+    );
+    const wantsAudio = opts.options?.includeAudio !== false;
+    const rawAudioMix = wantsAudio ? (opts.options?.audioMix ?? null) : null;
+    const audioWavBytes =
+      rawAudioMix && rawAudioMix.mixedTrackCount > 0 && rawAudioMix.frameCount > 0
+        ? encodeStereoPcmToWav(rawAudioMix.left, rawAudioMix.right, rawAudioMix.sampleRate, { bitDepth: 16 })
+        : undefined;
+
+    const startRes = await bridge.start({
+      exePath: opts.exePath,
+      ...('fileId' in opts.destination ? { fileId: opts.destination.fileId } : opts.destination),
+      width: outW,
+      height: outH,
+      fps: Math.max(1, opts.fps || 24),
+      format: opts.format,
+      color: resolvedColor.ffmpeg,
+      audioWavBytes,
+    });
+    if (!startRes.ok || !startRes.sessionId) {
+      throw new Error(startRes.error || 'Failed to start FFmpeg session');
+    }
+    const sessionId = startRes.sessionId;
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = outW;
+    workCanvas.height = outH;
+    const ctx = workCanvas.getContext('2d', { willReadFrequently: true })!;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    let finished = false;
+    try {
+      for (let i = 0; i < opts.frameCount; i++) {
+        if (opts.options?.signal?.aborted) throw createAbortError();
+        let frameOut: { canvas: HTMLCanvasElement; hold: number };
+        try {
+          frameOut = await opts.nextFrame(i);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
+        }
+        ctx.clearRect(0, 0, outW, outH);
+        if (bgFill) {
+          ctx.fillStyle = bgFill;
+          ctx.fillRect(0, 0, outW, outH);
+        }
+        ctx.drawImage(frameOut.canvas, region.x, region.y, region.width, region.height, 0, 0, outW, outH);
+        const img = ctx.getImageData(0, 0, outW, outH);
+        const rgbaBytes = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+        const writeRes = await bridge.writeFrame({
+          sessionId,
+          rgbaBytes,
+          repeatCount: Math.max(1, Math.floor(frameOut.hold) || 1),
+          frameIndex: i,
+        });
+        if (!writeRes.ok) {
+          throw new ExportFrameError(writeRes.error || 'FFmpeg frame write failed', writeRes.failedFrameIndex ?? i);
+        }
+        opts.options?.onProgress?.({ currentFrame: i + 1, totalFrames: opts.frameCount, backend: 'ffmpeg' });
+      }
+      if (opts.options?.signal?.aborted) throw createAbortError();
+      const endRes = await bridge.finish(sessionId);
+      finished = true;
+      if (!endRes.ok || !endRes.filePath) {
+        throw new Error(endRes.error || 'FFmpeg finalization failed');
+      }
+      return { filePath: endRes.filePath };
+    } finally {
+      if (!finished) {
+        await bridge.abort(sessionId).catch(() => {});
+      }
+      workCanvas.width = 0;
+      workCanvas.height = 0;
     }
   }
 
@@ -1303,6 +1928,10 @@ export class ExportEngine {
     onProgress?: (current: number, total: number, fileName: string) => void;
     /** When provided (e.g. Electron folder export), streams each file directly instead of buffering a ZIP */
     onWriteFile?: (fileName: string, data: Uint8Array) => Promise<void>;
+    /** A4.1: Optional WAV audio sidecar bundled alongside the image sequence */
+    audioWav?: { fileName: string; bytes: Uint8Array } | null;
+    /** A4.1: Optional cleanup callback invoked for already-written files when cancelled mid-export */
+    onCleanupWrittenFile?: (fileName: string) => Promise<void>;
   }): Promise<{ blob?: Blob; fileCount: number; fileNames: string[] }> {
     const planned = planSequenceFrames(opts.segments, opts.frameMode);
     if (planned.length === 0) throw new Error('No animation frames to export');
@@ -1323,47 +1952,77 @@ export class ExportEngine {
     let cachedTime = -1;
     let cachedBytes: Uint8Array | null = null;
 
-    for (let i = 0; i < planned.length; i++) {
-      if (opts.signal?.aborted) throw createAbortError();
-      const entry = planned[i];
-      const fileName = formatSequenceFileName(entry.outputIndex, opts.naming);
+    const cleanupWritten = async () => {
+      if (!opts.onCleanupWrittenFile) return;
+      for (const name of fileNames) {
+        await opts.onCleanupWrittenFile(name).catch(() => {});
+      }
+    };
 
-      let bytes: Uint8Array;
-      if (entry.sourceTime === cachedTime && cachedBytes) {
-        bytes = cachedBytes;
-      } else {
-        const rendered = await opts.renderFrame(entry.sourceTime);
+    try {
+      for (let i = 0; i < planned.length; i++) {
         if (opts.signal?.aborted) throw createAbortError();
-        const finalCanvas = needsTransform
-          ? cropAndScaleCanvas(rendered, region, outW, outH, bgFill)
-          : rendered;
-        const blob = await this.canvasToBlob(finalCanvas, 'image/png');
-        bytes = new Uint8Array(await blob.arrayBuffer());
-        if (finalCanvas !== rendered) {
-          finalCanvas.width = 0;
-          finalCanvas.height = 0;
+        const entry = planned[i];
+        const fileName = formatSequenceFileName(entry.outputIndex, opts.naming);
+
+        let bytes: Uint8Array;
+        if (entry.sourceTime === cachedTime && cachedBytes) {
+          bytes = cachedBytes;
+        } else {
+          let rendered: HTMLCanvasElement;
+          try {
+            rendered = await opts.renderFrame(entry.sourceTime);
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            throw new ExportFrameError(unwrapMediaRecorderError(err).message, i);
+          }
+          if (opts.signal?.aborted) throw createAbortError();
+          const finalCanvas = needsTransform
+            ? cropAndScaleCanvas(rendered, region, outW, outH, bgFill)
+            : rendered;
+          const blob = await this.canvasToBlob(finalCanvas, 'image/png');
+          bytes = new Uint8Array(await blob.arrayBuffer());
+          if (finalCanvas !== rendered) {
+            finalCanvas.width = 0;
+            finalCanvas.height = 0;
+          }
+          cachedTime = entry.sourceTime;
+          cachedBytes = bytes;
         }
-        cachedTime = entry.sourceTime;
-        cachedBytes = bytes;
+
+        if (opts.onWriteFile) {
+          await opts.onWriteFile(fileName, bytes);
+        } else {
+          zip!.file(fileName, bytes);
+        }
+        fileNames.push(fileName);
+        opts.onProgress?.(i + 1, planned.length, fileName);
+        // Yield briefly to keep UI/abort button responsive
+        if (i % 4 === 3) await new Promise<void>((r) => setTimeout(r, 0));
       }
 
-      if (opts.onWriteFile) {
-        await opts.onWriteFile(fileName, bytes);
-      } else {
-        zip!.file(fileName, bytes);
+      if (opts.audioWav && opts.audioWav.bytes.byteLength > 0) {
+        if (opts.signal?.aborted) throw createAbortError();
+        if (opts.onWriteFile) {
+          await opts.onWriteFile(opts.audioWav.fileName, opts.audioWav.bytes);
+        } else {
+          zip!.file(opts.audioWav.fileName, opts.audioWav.bytes);
+        }
+        fileNames.push(opts.audioWav.fileName);
       }
-      fileNames.push(fileName);
-      opts.onProgress?.(i + 1, planned.length, fileName);
-      // Yield briefly to keep UI/abort button responsive
-      if (i % 4 === 3) await new Promise<void>((r) => setTimeout(r, 0));
-    }
 
-    if (zip) {
-      if (opts.signal?.aborted) throw createAbortError();
-      const blob = await zip.generateAsync({ type: 'blob' });
-      return { blob, fileCount: fileNames.length, fileNames };
+      if (zip) {
+        if (opts.signal?.aborted) throw createAbortError();
+        const blob = await zip.generateAsync({ type: 'blob' });
+        return { blob, fileCount: fileNames.length, fileNames };
+      }
+      return { fileCount: fileNames.length, fileNames };
+    } catch (err) {
+      if (isAbortError(err)) {
+        await cleanupWritten();
+      }
+      throw err;
     }
-    return { fileCount: fileNames.length, fileNames };
   }
 
   /**

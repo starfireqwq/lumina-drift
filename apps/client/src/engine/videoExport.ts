@@ -1,5 +1,148 @@
 export type VideoExportFormat = 'mp4' | 'webm' | 'mov';
 export type VideoExportResolution = '1080p' | '2k' | '4k';
+export type VideoBitratePreset = 'standard' | 'high' | 'master' | 'custom';
+export type VideoColorSpaceTag = 'rec709' | 'srgb' | 'bt601';
+export type VideoColorRange = 'limited' | 'full';
+export type DesktopIntermediateFormat =
+  | 'none'
+  | 'mov-png-rgba'
+  | 'prores-422-hq'
+  | 'prores-4444'
+  | 'dnxhr-hqx';
+
+export interface ResolvedVideoColorSpace {
+  tag: VideoColorSpaceTag;
+  range: VideoColorRange;
+  /** WebCodecs VideoColorSpaceInit compatible object */
+  webCodecs: VideoColorSpaceInit;
+  /** ISO/IEC 23091-2 / QuickTime colr nclx / Matroska Colour numeric codes */
+  iso: {
+    primaries: number;
+    transfer: number;
+    matrix: number;
+    fullRange: boolean;
+    matroskaRange: 1 | 2;
+  };
+  /** FFmpeg CLI flag names */
+  ffmpeg: {
+    primaries: string;
+    trc: string;
+    colorspace: string;
+    range: 'tv' | 'pc';
+  };
+}
+
+export function resolveVideoBitrateBps(
+  resolution: VideoExportResolution = '4k',
+  preset: VideoBitratePreset = 'standard',
+  customMbps?: number,
+): number {
+  if (preset === 'custom') {
+    const raw = typeof customMbps === 'number' && Number.isFinite(customMbps) ? customMbps : 16;
+    return Math.round(Math.max(1, Math.min(200, raw)) * 1_000_000);
+  }
+  if (preset === 'high') {
+    switch (resolution) {
+      case '1080p': return 12_000_000;
+      case '2k': return 20_000_000;
+      case '4k':
+      default: return 35_000_000;
+    }
+  }
+  if (preset === 'master') {
+    switch (resolution) {
+      case '1080p': return 25_000_000;
+      case '2k': return 45_000_000;
+      case '4k':
+      default: return 80_000_000;
+    }
+  }
+  return getVideoBitrateForResolution(resolution);
+}
+
+export function resolveVideoColorSpaceInit(
+  tag: VideoColorSpaceTag = 'rec709',
+  range: VideoColorRange = 'limited',
+): ResolvedVideoColorSpace {
+  const fullRange = range === 'full';
+  if (tag === 'srgb') {
+    return {
+      tag,
+      range,
+      webCodecs: {
+        primaries: 'bt709',
+        transfer: 'iec61966-2-1',
+        matrix: 'bt709',
+        fullRange,
+      },
+      iso: {
+        primaries: 1,
+        transfer: 13,
+        matrix: 1,
+        fullRange,
+        matroskaRange: fullRange ? 2 : 1,
+      },
+      ffmpeg: {
+        primaries: 'bt709',
+        trc: 'iec61966-2-1',
+        colorspace: 'bt709',
+        range: fullRange ? 'pc' : 'tv',
+      },
+    };
+  }
+  if (tag === 'bt601') {
+    return {
+      tag,
+      range,
+      webCodecs: {
+        primaries: 'smpte170m',
+        transfer: 'smpte170m',
+        matrix: 'smpte170m',
+        fullRange,
+      },
+      iso: {
+        primaries: 6,
+        transfer: 6,
+        matrix: 6,
+        fullRange,
+        matroskaRange: fullRange ? 2 : 1,
+      },
+      ffmpeg: {
+        primaries: 'smpte170m',
+        trc: 'smpte170m',
+        colorspace: 'smpte170m',
+        range: fullRange ? 'pc' : 'tv',
+      },
+    };
+  }
+  return {
+    tag: 'rec709',
+    range,
+    webCodecs: {
+      primaries: 'bt709',
+      transfer: 'bt709',
+      matrix: 'bt709',
+      fullRange,
+    },
+    iso: {
+      primaries: 1,
+      transfer: 1,
+      matrix: 1,
+      fullRange,
+      matroskaRange: fullRange ? 2 : 1,
+    },
+    ffmpeg: {
+      primaries: 'bt709',
+      trc: 'bt709',
+      colorspace: 'bt709',
+      range: fullRange ? 'pc' : 'tv',
+    },
+  };
+}
+
+export function intermediateSupportsAlpha(format: DesktopIntermediateFormat): boolean {
+  return format === 'mov-png-rgba' || format === 'prores-4444';
+}
 
 export interface VideoSizeLimits {
   maxLongSide: number;
@@ -370,10 +513,16 @@ export function buildWebCodecsCandidates(
   srcWidth: number,
   srcHeight: number,
   format: 'mp4' | 'webm' = 'mp4',
-  resolution: VideoExportResolution = '4k'
+  resolution: VideoExportResolution = '4k',
+  opts?: { bitrateOverride?: number; alpha?: boolean }
 ): WebCodecsVideoCandidate[] {
   const tierResolutions: VideoExportResolution[] =
     resolution === '4k' ? ['4k', '2k', '1080p'] : resolution === '2k' ? ['2k', '1080p'] : ['1080p'];
+
+  const bitrateOverride =
+    typeof opts?.bitrateOverride === 'number' && Number.isFinite(opts.bitrateOverride) && opts.bitrateOverride > 0
+      ? Math.round(opts.bitrateOverride)
+      : null;
 
   const tiers: Array<{ width: number; height: number; bitrate: number }> = [];
   const seenDims = new Set<string>();
@@ -382,7 +531,7 @@ export function buildWebCodecsCandidates(
     const key = `${dims.width}x${dims.height}`;
     if (seenDims.has(key)) continue;
     seenDims.add(key);
-    tiers.push({ ...dims, bitrate: getVideoBitrateForResolution(tier) });
+    tiers.push({ ...dims, bitrate: bitrateOverride ?? getVideoBitrateForResolution(tier) });
   }
 
   const out: WebCodecsVideoCandidate[] = [];
@@ -444,6 +593,12 @@ export function buildWebCodecsCandidates(
       });
     }
   };
+
+  if (format === 'webm' && opts?.alpha) {
+    // Transparent WebM strictly uses WebM/VP9 or VP8 candidates (never falls back to opaque MP4)
+    addWebm();
+    return out;
+  }
 
   if (format === 'mp4') {
     addMp4();

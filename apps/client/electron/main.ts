@@ -23,6 +23,15 @@ if (process.platform === 'win32') {
 import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
+import {
+  abortAllFfmpegSessions,
+  abortFfmpegSession,
+  finishFfmpegSession,
+  probeSystemFfmpeg,
+  startFfmpegSession,
+  writeFfmpegFrame,
+  type FfmpegIntermediateFormat,
+} from './ffmpegBridge';
 import { AUTOSAVE_KEEP, autoSaveProjectStem, autoSaveStem, nextAutoSaveName, parseAutoSaveName, planAutoSavePrune, sortAutoSaveVersions } from './autosaveVersions';
 import { addAuthorizedProjectPath, getAuthorizedProjectPathKey, normalizeProjectPathKey, parseAuthorizedProjectPaths } from './projectPathAuthorization';
 import { clipVideoCandidates, clipVideoMime, MAX_CLIP_VIDEO_BYTES } from './clipLinkedVideo';
@@ -1629,6 +1638,40 @@ ipcMain.handle(
   }
 );
 
+ipcMain.handle(
+  'atelier:export-delete-file',
+  async (
+    event,
+    payload: { dirId?: unknown; fileName?: unknown }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isAuthorizedMainSender(event)) {
+      return { ok: false, error: 'Unauthorized IPC sender' };
+    }
+    if (typeof payload?.dirId !== 'string') {
+      return { ok: false, error: 'Invalid export directory session' };
+    }
+    const dirPath = exportDirectories.get(payload.dirId);
+    if (!dirPath) {
+      return { ok: false, error: 'Export directory session expired or unknown' };
+    }
+    if (!isSafeFlatFileName(payload.fileName)) {
+      return { ok: false, error: 'Invalid export filename' };
+    }
+    const targetPath = path.resolve(dirPath, payload.fileName);
+    if (path.dirname(targetPath) !== dirPath) {
+      return { ok: false, error: 'Path traversal rejected' };
+    }
+    try {
+      await fs.promises.unlink(targetPath);
+      return { ok: true };
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ENOENT') return { ok: true };
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+);
+
 ipcMain.handle('atelier:export-close-directory', (event, dirId: unknown): boolean => {
   if (!isAuthorizedMainSender(event) || typeof dirId !== 'string') return false;
   return exportDirectories.delete(dirId);
@@ -1636,7 +1679,7 @@ ipcMain.handle('atelier:export-close-directory', (event, dirId: unknown): boolea
 
 // CSP-style single-file export picker & atomic writer (authorized via session token)
 const ALLOWED_EXPORT_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'svg', 'zip', 'lumina', 'glb', 'mp4', 'webm', 'gif',
+  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tga', 'psd', 'tif', 'tiff', 'ora', 'kra', 'svg', 'zip', 'lumina', 'glb', 'mp4', 'webm', 'mov', 'wav', 'gif',
 ]);
 const exportFileSessions = new Map<string, { filePath: string; extension: string }>();
 const MAX_EXPORT_FILE_SESSIONS = 16;
@@ -1976,8 +2019,140 @@ function flushWebStorage(window?: BrowserWindow | null) {
 app.on('before-quit', () => flushWebStorage(mainWindow));
 // The browser may hold small settings back for minutes; 3D scenes are among them and a crash would lose them
 setInterval(() => flushWebStorage(mainWindow), 10_000).unref();
+ipcMain.handle('atelier:ffmpeg-probe', async (event, payload?: { customPath?: unknown }) => {
+  if (!isAuthorizedMainSender(event)) {
+    return { available: false, encoders: { prores_ks: false, dnxhd: false, libvpx_vp9: false, png: false }, error: 'Unauthorized IPC sender' };
+  }
+  const customPath = typeof payload?.customPath === 'string' ? payload.customPath : undefined;
+  return probeSystemFfmpeg(customPath);
+});
+
+ipcMain.handle('atelier:ffmpeg-pick-executable', async (event) => {
+  if (!isAuthorizedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) {
+    return { canceled: true };
+  }
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '選擇系統 FFmpeg 執行檔',
+    properties: ['openFile'],
+    filters: process.platform === 'win32'
+      ? [{ name: 'Executable', extensions: ['exe'] }]
+      : undefined,
+  });
+  if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+  const filePath = path.resolve(result.filePaths[0]);
+  const probe = await probeSystemFfmpeg(filePath);
+  return { canceled: false, filePath, probe };
+});
+
+const ALLOWED_FFMPEG_FORMATS = new Set<FfmpegIntermediateFormat>(['prores-422-hq', 'prores-4444', 'dnxhr-hqx']);
+
+ipcMain.handle(
+  'atelier:ffmpeg-start',
+  async (
+    event,
+    payload: {
+      exePath?: unknown;
+      fileId?: unknown;
+      dirId?: unknown;
+      fileName?: unknown;
+      width?: unknown;
+      height?: unknown;
+      fps?: unknown;
+      format?: unknown;
+      color?: { primaries?: unknown; trc?: unknown; colorspace?: unknown; range?: unknown };
+      audioWavBytes?: unknown;
+    },
+  ) => {
+    if (!isAuthorizedMainSender(event)) {
+      return { ok: false, error: 'Unauthorized IPC sender' };
+    }
+    if (typeof payload?.exePath !== 'string' || !payload.exePath.trim()) {
+      return { ok: false, error: 'Invalid FFmpeg executable path' };
+    }
+    if (typeof payload?.format !== 'string' || !ALLOWED_FFMPEG_FORMATS.has(payload.format as FfmpegIntermediateFormat)) {
+      return { ok: false, error: 'Unsupported FFmpeg intermediate format' };
+    }
+    // Output destination must come from an authorized picker session (single file or directory)
+    let outputPath: string | null = null;
+    if (typeof payload?.fileId === 'string') {
+      const fileSession = exportFileSessions.get(payload.fileId);
+      if (fileSession) {
+        outputPath = fileSession.filePath;
+        exportFileSessions.delete(payload.fileId);
+      }
+    } else if (typeof payload?.dirId === 'string' && isSafeFlatFileName(payload?.fileName)) {
+      const dirPath = exportDirectories.get(payload.dirId);
+      if (dirPath) {
+        const resolved = path.resolve(dirPath, payload.fileName);
+        if (path.dirname(resolved) === dirPath) outputPath = resolved;
+      }
+    }
+    if (!outputPath) {
+      return { ok: false, error: 'Export output destination is not authorized' };
+    }
+    const width = Number(payload?.width);
+    const height = Number(payload?.height);
+    const fps = Number(payload?.fps);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) {
+      return { ok: false, error: 'Invalid video dimensions' };
+    }
+    const audioWavBytes = payload?.audioWavBytes instanceof Uint8Array ? payload.audioWavBytes : undefined;
+    return startFfmpegSession({
+      exePath: payload.exePath.trim(),
+      outputPath,
+      width,
+      height,
+      fps: Number.isFinite(fps) ? fps : 24,
+      format: payload.format as FfmpegIntermediateFormat,
+      color: {
+        primaries: typeof payload?.color?.primaries === 'string' ? payload.color.primaries : 'bt709',
+        trc: typeof payload?.color?.trc === 'string' ? payload.color.trc : 'bt709',
+        colorspace: typeof payload?.color?.colorspace === 'string' ? payload.color.colorspace : 'bt709',
+        range: payload?.color?.range === 'pc' ? 'pc' : 'tv',
+      },
+      audioWavBytes,
+    });
+  },
+);
+
+ipcMain.handle(
+  'atelier:ffmpeg-write-frame',
+  async (
+    event,
+    payload: { sessionId?: unknown; rgbaBytes?: unknown; repeatCount?: unknown; frameIndex?: unknown },
+  ) => {
+    if (!isAuthorizedMainSender(event)) {
+      return { ok: false, error: 'Unauthorized IPC sender' };
+    }
+    if (typeof payload?.sessionId !== 'string' || !(payload?.rgbaBytes instanceof Uint8Array)) {
+      return { ok: false, error: 'Invalid FFmpeg frame payload' };
+    }
+    const repeatCount = Number(payload?.repeatCount);
+    const frameIndex = Number(payload?.frameIndex);
+    return writeFfmpegFrame(
+      payload.sessionId,
+      payload.rgbaBytes,
+      Number.isFinite(repeatCount) ? repeatCount : 1,
+      Number.isFinite(frameIndex) ? frameIndex : 0,
+    );
+  },
+);
+
+ipcMain.handle('atelier:ffmpeg-finish', async (event, sessionId: unknown) => {
+  if (!isAuthorizedMainSender(event) || typeof sessionId !== 'string') {
+    return { ok: false, error: 'Unauthorized or invalid session ID' };
+  }
+  return finishFfmpegSession(sessionId);
+});
+
+ipcMain.handle('atelier:ffmpeg-abort', async (event, sessionId: unknown) => {
+  if (!isAuthorizedMainSender(event) || typeof sessionId !== 'string') return false;
+  return abortFfmpegSession(sessionId);
+});
+
 app.on('before-quit', () => {
   for (const dir of lockedShotFolders) void releaseShotFolderLock(dir);
+  void abortAllFfmpegSessions();
 });
 
 app.on('window-all-closed', () => {

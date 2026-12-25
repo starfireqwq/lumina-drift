@@ -62,10 +62,17 @@ import {
   getVideoExtensionFromBlob,
   isWebCodecsAudioEncoderAvailable,
   isWebCodecsVideoEncoderAvailable,
+  resolveVideoBitrateBps,
   unwrapMediaRecorderError,
   type AudioMuxFallbackReason,
+  type DesktopIntermediateFormat,
+  type VideoBitratePreset,
+  type VideoColorRange,
+  type VideoColorSpaceTag,
   type VideoExportResolution,
 } from '../engine/videoExport';
+import { ExportFrameError, ExportQueueController, type ExportQueueSnapshot } from '../engine/exportQueue';
+import { encodeStereoPcmToWav, type WavBitDepth } from '../engine/wavEncoder';
 import type {
   AnimationCelExportPlan,
   AnimationExportPlan,
@@ -89,13 +96,47 @@ export interface CompositeExportRequest {
 interface DesktopExportFolderBridge {
   pickDirectory: (title?: string) => Promise<{ canceled: boolean; dirId?: string; dirPath?: string }>;
   writeFile: (dirId: string, fileName: string, data: Uint8Array) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  deleteFile?: (dirId: string, fileName: string) => Promise<{ ok: boolean; error?: string }>;
   closeDirectory: (dirId: string) => Promise<boolean>;
+}
+
+interface DesktopExportFileBridge {
+  pickSavePath: (payload: { title?: string; defaultName: string; extension: string; filterName?: string }) => Promise<{
+    canceled: boolean;
+    fileId?: string;
+    filePath?: string;
+  }>;
+}
+
+interface FfmpegProbeInfo {
+  available: boolean;
+  path?: string;
+  version?: string;
+  encoders: { prores_ks: boolean; dnxhd: boolean; libvpx_vp9: boolean; png: boolean };
+  error?: string;
+}
+
+interface DesktopFfmpegBridge {
+  probe: (customPath?: string) => Promise<FfmpegProbeInfo>;
+  pickExecutable: () => Promise<{ canceled: boolean; filePath?: string; probe?: FfmpegProbeInfo }>;
 }
 
 function getDesktopExportFolder(): DesktopExportFolderBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as unknown as { atelierDesktop?: { exportFolder?: DesktopExportFolderBridge } })
     .atelierDesktop?.exportFolder;
+}
+
+function getDesktopExportFile(): DesktopExportFileBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { atelierDesktop?: { exportFile?: DesktopExportFileBridge } })
+    .atelierDesktop?.exportFile;
+}
+
+function getDesktopFfmpeg(): DesktopFfmpegBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { atelierDesktop?: { ffmpeg?: DesktopFfmpegBridge } })
+    .atelierDesktop?.ffmpeg;
 }
 
 export interface AnimationExportModalProps {
@@ -155,6 +196,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
 }) => {
   const { t, language } = useI18n();
   const folderBridge = getDesktopExportFolder();
+  const fileBridge = getDesktopExportFile();
+  const ffmpegBridge = getDesktopFfmpeg();
   const hasFolderBridge = Boolean(folderBridge);
   const webCodecsReady = useMemo(() => isWebCodecsVideoEncoderAvailable(), []);
   const audioEncoderReady = useMemo(() => isWebCodecsAudioEncoderAvailable(), []);
@@ -170,9 +213,25 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   // A1 Sprite Sheet layout: 0 columns = square-ish grid
   const [spriteColumns, setSpriteColumns] = useState(0);
   const [spritePadding, setSpritePadding] = useState(2);
-  const [videoContainer, setVideoContainer] = useState<'mp4' | 'webm'>('mp4');
+  const [videoContainer, setVideoContainer] = useState<'mp4' | 'webm' | 'mov-png'>('mp4');
+  const [intermediateFormat, setIntermediateFormat] = useState<DesktopIntermediateFormat>('none');
+  const [videoTransparent, setVideoTransparent] = useState<boolean>(false);
+  const [bitratePreset, setBitratePreset] = useState<VideoBitratePreset>('high');
+  const [customBitrateMbps, setCustomBitrateMbps] = useState<number>(24);
+  const [colorSpaceTag, setColorSpaceTag] = useState<VideoColorSpaceTag>('rec709');
+  const [colorRange, setColorRange] = useState<VideoColorRange>('limited');
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [videoResolution, setVideoResolution] = useState<VideoExportResolution>('4k');
+  const [seqIncludeWav, setSeqIncludeWav] = useState<boolean>(true);
+  const [seqWavBitDepth, setSeqWavBitDepth] = useState<WavBitDepth>(16);
+  const [ffmpegProbe, setFfmpegProbe] = useState<FfmpegProbeInfo | null>(null);
+  const [ffmpegCustomPath, setFfmpegCustomPath] = useState<string>(() => {
+    try { return globalThis.localStorage?.getItem('atelier_ffmpeg_custom_path') ?? ''; } catch { return ''; }
+  });
+  const [ffmpegProbing, setFfmpegProbing] = useState(false);
+  const queueRef = useRef<ExportQueueController | null>(null);
+  if (!queueRef.current) queueRef.current = new ExportQueueController();
+  const [queueSnap, setQueueSnap] = useState<ExportQueueSnapshot>(() => queueRef.current!.getSnapshot());
   const [scope, setScope] = useState<AnimationExportScope>('folder');
   /** 多鏡頭: the current shot (the usual options), the whole film as one file, or one file per shot */
   const [shotScope, setShotScope] = useState<'current' | 'film' | 'each'>('current');
@@ -222,6 +281,54 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [progressText, setProgressText] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Persists multi-shot queue directory handle & collected blobs across pause/resume/retry cycles
+  const queueDirIdRef = useRef<string | null>(null);
+  const queueCollectedRef = useRef<Array<{ name: string; blob: Blob }>>([]);
+
+  // Subscribe to multi-shot export queue snapshots
+  useEffect(() => queueRef.current?.subscribe(setQueueSnap), []);
+
+  // Release any held queue directory session when modal closes or unmounts
+  useEffect(() => {
+    if (!open && queueDirIdRef.current && folderBridge) {
+      const id = queueDirIdRef.current;
+      queueDirIdRef.current = null;
+      void folderBridge.closeDirectory(id).catch(() => {});
+    }
+  }, [open, folderBridge]);
+
+  useEffect(() => () => {
+    if (queueDirIdRef.current && folderBridge) {
+      const id = queueDirIdRef.current;
+      queueDirIdRef.current = null;
+      void folderBridge.closeDirectory(id).catch(() => {});
+    }
+  }, [folderBridge]);
+
+  // Auto-probe system FFmpeg when desktop export modal opens (Option B: zero bundled binaries)
+  const runFfmpegProbe = async (overridePath?: string) => {
+    if (!ffmpegBridge) return;
+    setFfmpegProbing(true);
+    try {
+      const target = (overridePath ?? ffmpegCustomPath).trim() || undefined;
+      const res = await ffmpegBridge.probe(target);
+      setFfmpegProbe(res);
+    } catch {
+      setFfmpegProbe({
+        available: false,
+        encoders: { prores_ks: false, dnxhd: false, libvpx_vp9: false, png: false },
+      });
+    } finally {
+      setFfmpegProbing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && ffmpegBridge && ffmpegProbe === null) {
+      void runFfmpegProbe();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, ffmpegBridge]);
 
   // Sync defaults when opening modal
   useEffect(() => {
@@ -348,18 +455,29 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
     ]);
   };
 
+  const videoSupportsAlpha =
+    intermediateFormat === 'prores-4444' ||
+    (intermediateFormat === 'none' && (videoContainer === 'webm' || videoContainer === 'mov-png'));
+
   const handleStopExport = () => {
     abortRef.current?.abort();
+    queueRef.current?.cancel();
   };
 
-  const handleRunExport = async () => {
+  const handleRunExport = async (queueAction: 'fresh' | 'resume' | 'retry' = 'fresh') => {
     if (!canExportNow) return;
-    if (confirmExport && !await confirmExport()) return;
+    if (queueAction === 'fresh' && confirmExport && !await confirmExport()) return;
     setStatusNotice(null);
     const controller = new AbortController();
     abortRef.current = controller;
 
-    let pickedDirId: string | null = null;
+    let keepDirOpen = false;
+    let pickedDirId: string | null = queueAction === 'fresh' ? null : queueDirIdRef.current;
+    if (queueAction === 'fresh' && queueDirIdRef.current && folderBridge) {
+      const staleId = queueDirIdRef.current;
+      queueDirIdRef.current = null;
+      void folderBridge.closeDirectory(staleId).catch(() => {});
+    }
     const ensureFolderWriter = async (dest: 'zip' | 'folder') => {
       if (dest !== 'folder' || !folderBridge) return undefined;
       if (pickedDirId) {
@@ -376,6 +494,11 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         const res = await folderBridge.writeFile(pick.dirId!, fileName, data);
         if (!res.ok) throw new Error(res.error || 'Write failed');
       };
+    };
+
+    const cleanupFolderFile = async (fileName: string) => {
+      if (!pickedDirId || !folderBridge?.deleteFile) return;
+      await folderBridge.deleteFile(pickedDirId, fileName).catch(() => {});
     };
 
     const exportBusy = canvasBusyLock.acquire({
@@ -410,7 +533,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       const multiShot = shotScope !== 'current' && Boolean(exportShots?.length);
       const eachShots = shotScope === 'each' && exportShots?.length ? exportShots.filter((sh) => !sh.disabled) : null;
       let run: AnimationExportShot | null = null;
-      const collected: Array<{ name: string; blob: Blob }> = [];
+      if (queueAction === 'fresh') queueCollectedRef.current = [];
+      const collected = queueCollectedRef.current;
       const fileSafe = (name: string) => name.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'shot';
       const planFor = (req: AnimationExportPlanRequest) => planExport({
         ...req,
@@ -426,7 +550,10 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       const finish = () => {
         if (!eachShots) onClose();
       };
-      const runOne = async (): Promise<void> => {
+      const runOne = async (
+        jobSignal: AbortSignal = controller.signal,
+        onJobProgress?: (cur: number, tot: number) => void,
+      ): Promise<string | undefined> => {
         if (mode === 'apng' || mode === 'spritesheet') {
           // Transparent frames: APNG keeps full alpha, a sprite sheet is cut out by game engines
           const plan = planFor({
@@ -494,11 +621,14 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         }
 
         if (mode === 'mp4' || mode === 'gif') {
+          const wantsAlpha =
+            (mode === 'gif' && gifTransparent) ||
+            (mode === 'mp4' && videoSupportsAlpha && videoTransparent);
           const plan = planFor({
             scope,
             useRange: rangeMode === 'playback',
             range: { start: resolvedRange.start, end: resolvedRange.end },
-            transparent: mode === 'gif' && gifTransparent,
+            transparent: wantsAlpha,
             useCamera: applyingCamera,
           });
           if (!plan || plan.segments.length === 0) {
@@ -511,6 +641,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               .filter((l) => isSubtitleLayer(l) && l.isVisible !== false)
               .map((l) => normalizeSubtitleMeta(l.meta?.subtitle));
             const next = async (i: number) => {
+              onJobProgress?.(i + 1, total);
               exportBusy.update({
                 progress: Math.round(((i + 1) / Math.max(1, total)) * 100),
                 detail: `${i + 1}/${total}`,
@@ -544,7 +675,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             const effectiveCrop = applyingCamera ? null : cameraCropRect;
             if (mode === 'gif') {
               blob = await ExportEngine.exportGifAnimation(next, total, plan.width, plan.height, fps, {
-                signal: controller.signal,
+                signal: jobSignal,
                 cropRegion: effectiveCrop,
                 transparent: gifTransparent,
               });
@@ -565,6 +696,102 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                       48000
                     )
                   : null;
+              const targetDims = computeVideoExportDimensionsForResolution(
+                exportRegion.width,
+                exportRegion.height,
+                videoResolution,
+              );
+              const videoOpts = {
+                signal: jobSignal,
+                cropRegion: effectiveCrop,
+                transparent: wantsAlpha,
+                bitratePreset,
+                customBitrateMbps,
+                colorSpaceTag,
+                colorRange,
+                intermediateFormat,
+                includeAudio,
+                audioMix,
+              };
+
+              // Option B: System FFmpeg intermediate export (ProRes 422 HQ / ProRes 4444 / DNxHR HQX)
+              if (
+                intermediateFormat !== 'none' &&
+                intermediateFormat !== 'mov-png-rgba' &&
+                ffmpegBridge &&
+                ffmpegProbe?.available &&
+                ffmpegProbe.path
+              ) {
+                const defaultName = run
+                  ? `${fileSafe(run.label)}_${intermediateFormat}_${Date.now()}.mov`
+                  : `animation_${intermediateFormat}_${Date.now()}.mov`;
+                let destination: { fileId: string } | { dirId: string; fileName: string } | null = null;
+                if (eachShots) {
+                  if (!pickedDirId && folderBridge) {
+                    const pick = await folderBridge.pickDirectory(t.animation.exportPickFolder);
+                    if (pick.canceled || !pick.dirId) return undefined;
+                    pickedDirId = pick.dirId;
+                  }
+                  if (pickedDirId) destination = { dirId: pickedDirId, fileName: defaultName };
+                } else if (fileBridge) {
+                  const picked = await fileBridge.pickSavePath({
+                    title: t.animation.exportModalTitle,
+                    defaultName,
+                    extension: 'mov',
+                    filterName: 'QuickTime MOV',
+                  });
+                  if (picked.canceled || !picked.fileId) return undefined;
+                  destination = { fileId: picked.fileId };
+                }
+                if (!destination) throw new Error('Desktop save dialog is unavailable');
+                await ExportEngine.exportFfmpegIntermediateAnimation({
+                  exePath: ffmpegProbe.path,
+                  format: intermediateFormat,
+                  destination,
+                  nextFrame: next,
+                  frameCount: total,
+                  width: plan.width,
+                  height: plan.height,
+                  targetWidth: targetDims.width,
+                  targetHeight: targetDims.height,
+                  fps,
+                  options: videoOpts,
+                });
+                emitSubtitleSidecar();
+                if (!eachShots) {
+                  setStatusNotice({ kind: 'success', text: t.animation.exportFolderDone.replace('{count}', '1') });
+                }
+                return defaultName;
+              }
+
+              // Pure-TS lossless PNG-in-MOV (alpha + optional PCM audio)
+              if (videoContainer === 'mov-png' || intermediateFormat === 'mov-png-rgba') {
+                blob = await ExportEngine.exportMovPngAnimation(
+                  next,
+                  total,
+                  plan.width,
+                  plan.height,
+                  fps,
+                  {
+                    ...videoOpts,
+                    targetWidth: targetDims.width,
+                    targetHeight: targetDims.height,
+                    onProgress: ({ currentFrame, totalFrames }) => {
+                      setProgressText(
+                        t.animation.exportEncodingFrame
+                          .replace('{current}', String(currentFrame))
+                          .replace('{total}', String(totalFrames))
+                      );
+                    },
+                  },
+                );
+                const outName = `animation_${Date.now()}.mov`;
+                deliver(blob, outName);
+                emitSubtitleSidecar();
+                finish();
+                return outName;
+              }
+
               const audioFallbackRef: { reason: AudioMuxFallbackReason } = { reason: 'none' };
               blob = await ExportEngine.exportVideoAnimation(
                 next,
@@ -575,10 +802,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 videoContainer,
                 videoResolution,
                 {
-                  signal: controller.signal,
-                  cropRegion: effectiveCrop,
-                  includeAudio,
-                  audioMix,
+                  ...videoOpts,
                   onAudioFallback: (reason) => {
                     audioFallbackRef.reason = reason;
                   },
@@ -592,7 +816,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 }
               );
               const ext = getVideoExtensionFromBlob(blob, videoContainer);
-              deliver(blob, `animation_${Date.now()}.${ext}`);
+              const outName = `animation_${Date.now()}.${ext}`;
+              deliver(blob, outName);
               emitSubtitleSidecar();
               if (
                 includeAudio &&
@@ -610,21 +835,22 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               } else {
                 finish();
               }
-              return;
+              return outName;
             }
-            const ext = mode === 'gif' ? 'gif' : getVideoExtensionFromBlob(blob, videoContainer);
-            deliver(blob, `animation_${Date.now()}.${ext}`);
+            const ext = 'gif';
+            const outName = `animation_${Date.now()}.${ext}`;
+            deliver(blob, outName);
             emitSubtitleSidecar();
             finish();
+            return outName;
           } finally {
             plan.done();
           }
-          return;
         }
 
         if (mode === 'sequence') {
           const writer = await ensureFolderWriter(seqDestination);
-          if (writer === null) return; // User cancelled directory picker
+          if (writer === null) return undefined; // User cancelled directory picker
           const plan = planFor({
             scope,
             useRange: rangeMode === 'playback',
@@ -634,9 +860,36 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           });
           if (!plan || plan.segments.length === 0) {
             setStatusNotice({ kind: 'error', text: t.animation.noFramesToExport });
-            return;
+            return undefined;
           }
           try {
+            let audioWav: { fileName: string; bytes: Uint8Array } | null = null;
+            if (seqIncludeWav && !multiShot) {
+              const playableAudioTracks: PlayableAudioTrackItem[] = audioLayers
+                .filter((layer) => isAudioLayer(layer) && layer.isVisible)
+                .map((layer) => ({
+                  layerId: layer.id,
+                  meta: normalizeAudioTrackMeta(layer.meta?.audio),
+                }));
+              if (playableAudioTracks.length > 0) {
+                const audioMix = await renderMixedAudioTrack(
+                  playableAudioTracks,
+                  resolvedRange.start,
+                  resolvedRange.end,
+                  fps,
+                  48000,
+                );
+                if (audioMix && audioMix.mixedTrackCount > 0 && audioMix.frameCount > 0) {
+                  const totalTicks = plan.segments.reduce((s, seg) => s + Math.max(1, Math.floor(seg.hold) || 1), 0);
+                  const wavBytes = encodeStereoPcmToWav(audioMix.left, audioMix.right, audioMix.sampleRate, {
+                    bitDepth: seqWavBitDepth,
+                    targetDurationSec: totalTicks / Math.max(1, fps),
+                  });
+                  const base = run ? `${fileSafe(run.label)}_${seqPrefix || 'sequence'}` : (seqPrefix || 'sequence');
+                  audioWav = { fileName: `${base}_audio.wav`, bytes: wavBytes };
+                }
+              }
+            }
             const res = await ExportEngine.exportImageSequence({
               segments: plan.segments,
               renderFrame: (time) => plan.render(time),
@@ -656,8 +909,11 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 zeroPad: seqZeroPad,
                 extension: 'png',
               },
-              signal: controller.signal,
+              signal: jobSignal,
+              audioWav,
+              onCleanupWrittenFile: writer ? cleanupFolderFile : undefined,
               onProgress: (cur, tot) => {
+                onJobProgress?.(cur, tot);
                 exportBusy.update({
                   progress: Math.round((cur / Math.max(1, tot)) * 100),
                   detail: `${cur}/${tot}`,
@@ -669,32 +925,75 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               onWriteFile: writer,
             });
             if (res.blob) {
-              deliver(res.blob, `${seqPrefix || 'sequence'}_${Date.now()}.zip`);
+              const zipName = `${seqPrefix || 'sequence'}_${Date.now()}.zip`;
+              deliver(res.blob, zipName);
               finish();
-            } else {
-              setStatusNotice({
-                kind: 'success',
-                text: t.animation.exportFolderDone.replace('{count}', String(res.fileCount)),
-              });
+              return zipName;
             }
+            setStatusNotice({
+              kind: 'success',
+              text: t.animation.exportFolderDone.replace('{count}', String(res.fileCount)),
+            });
+            return `${res.fileCount} files`;
           } finally {
             plan.done();
           }
-          return;
         }
+        return undefined;
       };
       if (mode === 'apng' || mode === 'spritesheet' || mode === 'mp4' || mode === 'gif' || mode === 'sequence') {
-        for (const r of eachShots ?? [null]) {
-          run = r;
-          await runOne();
-          if (controller.signal.aborted) break;
+        if (eachShots && eachShots.length > 0 && queueRef.current) {
+          const queue = queueRef.current;
+          if (queueAction === 'fresh') {
+            queue.enqueue(
+              eachShots.map((sh) => ({
+                id: `shot-${sh.id}`,
+                shotId: sh.id,
+                shotName: sh.label,
+                totalFrames: Math.max(1, resolvedRange.frameCount),
+              })),
+              true,
+            );
+          } else if (queueAction === 'resume') {
+            queue.resume();
+          }
+          const shotById = new Map(eachShots.map((sh) => [sh.id, sh]));
+          const finalSnap = await queue.start(async (job, ctx) => {
+            run = shotById.get(job.shotId) ?? null;
+            if (!run) throw new ExportFrameError(`Shot not found: ${job.shotName}`, 0, job.shotId);
+            if (ctx.isPauseRequested()) return { paused: true };
+            const outputName = await runOne(ctx.signal, ctx.onProgress);
+            return { outputName, paused: ctx.isPauseRequested() };
+          });
+          if (finalSnap.failedCount > 0 || finalSnap.paused) {
+            if (pickedDirId) {
+              queueDirIdRef.current = pickedDirId;
+              keepDirOpen = true;
+            }
+          }
+          if (finalSnap.failedCount > 0) {
+            const firstFail = finalSnap.jobs.find((j) => j.status === 'failed');
+            setStatusNotice({
+              kind: 'error',
+              text: firstFail?.failedFrameIndex
+                ? `${firstFail.shotName}: ${t.animation.exportQueueFailedFrame.replace('{frame}', String(firstFail.failedFrameIndex))} — ${firstFail.errorMessage ?? ''}`
+                : `${t.animation.exportFailed}: ${firstFail?.errorMessage ?? ''}`,
+            });
+            return;
+          }
+          if (finalSnap.paused) return;
+          if (finalSnap.jobs.some((j) => j.status === 'cancelled')) return;
+        } else {
+          run = null;
+          await runOne(controller.signal);
         }
+        queueCollectedRef.current = [];
+        queueDirIdRef.current = null;
         if (eachShots && collected.length) {
           const { default: JSZip } = await import('jszip');
           const zip = new JSZip();
           for (const item of collected) {
             if (/\.zip$/i.test(item.name)) {
-              // An image sequence: its frames go in a folder named after the shot
               const inner = await JSZip.loadAsync(await item.blob.arrayBuffer());
               const dir = item.name.replace(/\.zip$/i, '');
               for (const [path, file] of Object.entries(inner.files)) {
@@ -818,7 +1117,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       }
     } finally {
       exportBusy.release();
-      if (pickedDirId && folderBridge) {
+      if (!keepDirOpen && pickedDirId && folderBridge) {
+        if (queueDirIdRef.current === pickedDirId) queueDirIdRef.current = null;
         void folderBridge.closeDirectory(pickedDirId).catch(() => {});
       }
       abortRef.current = null;
@@ -1088,32 +1388,226 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             ).length;
             const unlinkedActiveCount = mixPlan.clips.length - linkedActiveCount;
 
+            const effectiveBitrateMbps = Math.round(
+              resolveVideoBitrateBps(videoResolution, bitratePreset, customBitrateMbps) / 1_000_000
+            );
+            const proresReady = Boolean(ffmpegProbe?.available && ffmpegProbe.encoders.prores_ks);
+            const dnxhrReady = Boolean(ffmpegProbe?.available && ffmpegProbe.encoders.dnxhd);
+
             return (
               <div className="space-y-2.5 rounded-xl border border-neutral-800 bg-neutral-900/50 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-neutral-300">{t.animation.exportVideoContainer}</span>
-                  <div className="flex items-center gap-1" role="radiogroup" aria-label={t.animation.exportVideoContainer}>
-                    {(['mp4', 'webm'] as const).map((fmt) => (
+                  <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label={t.animation.exportVideoContainer}>
+                    {([
+                      { id: 'mp4', label: 'MP4', inter: 'none' as DesktopIntermediateFormat },
+                      { id: 'webm', label: 'WebM', inter: 'none' as DesktopIntermediateFormat },
+                      { id: 'mov-png', label: t.animation.exportContainerMovPng, inter: 'mov-png-rgba' as DesktopIntermediateFormat },
+                    ]).map((opt) => {
+                      const active = intermediateFormat === opt.inter && (opt.inter !== 'none' || videoContainer === opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`anim-export-container-${opt.id}`}
+                          disabled={busy}
+                          onClick={() => {
+                            setVideoContainer(opt.id as 'mp4' | 'webm' | 'mov-png');
+                            setIntermediateFormat(opt.inter);
+                            if (opt.id === 'mp4') setVideoTransparent(false);
+                          }}
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                            active
+                              ? 'border-indigo-400/80 bg-indigo-500/20 text-white'
+                              : 'border-neutral-700 bg-neutral-900/70 text-neutral-400 hover:text-neutral-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                    {proresReady && (
+                      <>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={intermediateFormat === 'prores-422-hq'}
+                          data-testid="anim-export-container-prores422"
+                          disabled={busy}
+                          onClick={() => { setIntermediateFormat('prores-422-hq'); setVideoTransparent(false); }}
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                            intermediateFormat === 'prores-422-hq'
+                              ? 'border-indigo-400/80 bg-indigo-500/20 text-white'
+                              : 'border-neutral-700 bg-neutral-900/70 text-neutral-400 hover:text-neutral-200'
+                          }`}
+                        >
+                          ProRes 422 HQ
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={intermediateFormat === 'prores-4444'}
+                          data-testid="anim-export-container-prores4444"
+                          disabled={busy}
+                          onClick={() => setIntermediateFormat('prores-4444')}
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                            intermediateFormat === 'prores-4444'
+                              ? 'border-indigo-400/80 bg-indigo-500/20 text-white'
+                              : 'border-neutral-700 bg-neutral-900/70 text-neutral-400 hover:text-neutral-200'
+                          }`}
+                        >
+                          ProRes 4444
+                        </button>
+                      </>
+                    )}
+                    {dnxhrReady && (
                       <button
-                        key={fmt}
                         type="button"
                         role="radio"
-                        aria-checked={videoContainer === fmt}
-                        data-testid={`anim-export-container-${fmt}`}
+                        aria-checked={intermediateFormat === 'dnxhr-hqx'}
+                        data-testid="anim-export-container-dnxhr"
                         disabled={busy}
-                        onClick={() => setVideoContainer(fmt)}
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium uppercase transition ${
-                          videoContainer === fmt
+                        onClick={() => { setIntermediateFormat('dnxhr-hqx'); setVideoTransparent(false); }}
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                          intermediateFormat === 'dnxhr-hqx'
                             ? 'border-indigo-400/80 bg-indigo-500/20 text-white'
                             : 'border-neutral-700 bg-neutral-900/70 text-neutral-400 hover:text-neutral-200'
                         }`}
                       >
-                        {fmt}
+                        DNxHR HQX
                       </button>
-                    ))}
+                    )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
+
+                {/* Transparency toggle */}
+                <div className="space-y-1 border-t border-neutral-800/70 pt-2">
+                  <label className={`flex items-center gap-2 text-xs ${videoSupportsAlpha ? 'cursor-pointer text-neutral-200' : 'text-neutral-500'}`}>
+                    <input
+                      type="checkbox"
+                      data-testid="anim-export-video-transparent"
+                      checked={videoSupportsAlpha && videoTransparent}
+                      disabled={busy || !videoSupportsAlpha}
+                      onChange={(e) => setVideoTransparent(e.target.checked)}
+                    />
+                    <span>{t.animation.exportTransparentBg}</span>
+                  </label>
+                  {!videoSupportsAlpha && (
+                    <p className="text-[10px] leading-snug text-neutral-500">{t.animation.exportAlphaUnsupportedHint}</p>
+                  )}
+                </div>
+
+                {/* Bitrate & Color space tags */}
+                <div className="grid grid-cols-1 gap-2 border-t border-neutral-800/70 pt-2">
+                  <label className="flex flex-col gap-1 text-[11px] text-neutral-300">
+                    <span className="flex items-center justify-between">
+                      <span>{t.animation.exportBitrateLabel}</span>
+                      <span className="font-mono text-[10px] text-indigo-300">{effectiveBitrateMbps} Mbps</span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        data-testid="anim-export-bitrate-preset"
+                        value={bitratePreset}
+                        disabled={busy || intermediateFormat !== 'none'}
+                        onChange={(e) => setBitratePreset(e.target.value as VideoBitratePreset)}
+                        className="min-w-[140px] flex-1 rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-200 outline-none"
+                      >
+                        <option value="standard">{t.animation.exportBitrateStandard}</option>
+                        <option value="high">{t.animation.exportBitrateHigh}</option>
+                        <option value="master">{t.animation.exportBitrateMaster}</option>
+                        <option value="custom">{t.animation.exportBitrateCustom}</option>
+                      </select>
+                      {bitratePreset === 'custom' && intermediateFormat === 'none' && (
+                        <input
+                          type="number"
+                          min={1}
+                          max={200}
+                          step={1}
+                          data-testid="anim-export-bitrate-custom"
+                          value={customBitrateMbps}
+                          disabled={busy}
+                          onChange={(e) => setCustomBitrateMbps(Math.max(1, Math.min(200, Number(e.target.value) || 16)))}
+                          className="w-20 rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 font-mono text-xs text-neutral-100"
+                        />
+                      )}
+                    </div>
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px] text-neutral-300">
+                    <span>{t.animation.exportColorSpaceLabel}</span>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <select
+                        data-testid="anim-export-color-space"
+                        value={colorSpaceTag}
+                        disabled={busy}
+                        onChange={(e) => setColorSpaceTag(e.target.value as VideoColorSpaceTag)}
+                        className="min-w-0 w-full rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-200 outline-none"
+                      >
+                        <option value="rec709">Rec.709</option>
+                        <option value="srgb">sRGB</option>
+                        <option value="bt601">BT.601</option>
+                      </select>
+                      <select
+                        data-testid="anim-export-color-range"
+                        value={colorRange}
+                        disabled={busy}
+                        onChange={(e) => setColorRange(e.target.value as VideoColorRange)}
+                        className="min-w-0 w-full rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-200 outline-none"
+                      >
+                        <option value="limited">{t.animation.exportColorRangeLimited}</option>
+                        <option value="full">{t.animation.exportColorRangeFull}</option>
+                      </select>
+                    </div>
+                  </label>
+                </div>
+
+                {/* Desktop-only Option B: System FFmpeg probe status */}
+                {ffmpegBridge && (
+                  <div className="space-y-1 rounded-lg border border-neutral-800 bg-neutral-950/50 px-2.5 py-2 text-[10px]" data-testid="anim-export-ffmpeg-box">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-semibold text-neutral-300">{t.animation.exportFfmpegTitle}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busy || ffmpegProbing}
+                          data-testid="anim-export-ffmpeg-rescan"
+                          onClick={() => void runFfmpegProbe()}
+                          className="rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-700 disabled:opacity-50"
+                        >
+                          {t.animation.exportFfmpegRescan}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || ffmpegProbing}
+                          data-testid="anim-export-ffmpeg-pick"
+                          onClick={async () => {
+                            const picked = await ffmpegBridge.pickExecutable();
+                            if (!picked.canceled && picked.filePath) {
+                              setFfmpegCustomPath(picked.filePath);
+                              try { globalThis.localStorage?.setItem('atelier_ffmpeg_custom_path', picked.filePath); } catch { /* ignore */ }
+                              if (picked.probe) setFfmpegProbe(picked.probe);
+                              else void runFfmpegProbe(picked.filePath);
+                            }
+                          }}
+                          className="rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-700 disabled:opacity-50"
+                        >
+                          {t.animation.exportFfmpegPickExe}
+                        </button>
+                      </div>
+                    </div>
+                    <p className={ffmpegProbe?.available ? 'text-emerald-300/90' : 'text-neutral-400'}>
+                      {ffmpegProbe?.available
+                        ? t.animation.exportFfmpegFound.replace('{version}', ffmpegProbe.version || 'ffmpeg')
+                        : t.animation.exportFfmpegMissing}
+                    </p>
+                    {!ffmpegProbe?.available && (
+                      <p className="text-neutral-500">{t.animation.exportFfmpegHint}</p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800/70 pt-2">
                   <span className="text-xs text-neutral-300">{t.replay.resolution}</span>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-300">
@@ -1248,6 +1742,115 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                     </select>
                   </label>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Multi-shot export queue status & controls (A4.1) */}
+          {queueSnap.jobs.length > 0 && (
+            <div
+              data-testid="anim-export-queue"
+              className="space-y-1.5 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-indigo-200">{t.animation.exportQueueTitle}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] text-neutral-300">
+                    {t.animation.exportQueueSummary
+                      .replace('{done}', String(queueSnap.completedCount))
+                      .replace('{failed}', String(queueSnap.failedCount))
+                      .replace('{pending}', String(queueSnap.pendingCount))}
+                  </span>
+                  {queueSnap.running && !queueSnap.paused && (
+                    <button
+                      type="button"
+                      data-testid="anim-queue-pause"
+                      onClick={() => queueRef.current?.pause()}
+                      className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-200"
+                    >
+                      {t.animation.exportQueuePause}
+                    </button>
+                  )}
+                  {queueSnap.paused && (
+                    <button
+                      type="button"
+                      data-testid="anim-queue-resume"
+                      onClick={() => {
+                        void handleRunExport('resume');
+                      }}
+                      className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-200"
+                    >
+                      {t.animation.exportQueueResume}
+                    </button>
+                  )}
+                  {!queueSnap.running && queueSnap.failedCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="anim-queue-retry-failed"
+                      onClick={() => {
+                        queueRef.current?.retryAllFailed();
+                        void handleRunExport('retry');
+                      }}
+                      className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] text-rose-200"
+                    >
+                      {t.animation.exportQueueRetryFailed}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="max-h-32 space-y-1 overflow-y-auto pr-1">
+                {queueSnap.jobs.map((job) => {
+                  const pct = job.totalFrames > 0 ? Math.min(100, Math.round((job.currentFrame / job.totalFrames) * 100)) : 0;
+                  const statusLabel =
+                    job.status === 'running' ? t.animation.exportQueueStatusRunning
+                    : job.status === 'paused' ? t.animation.exportQueueStatusPaused
+                    : job.status === 'done' ? t.animation.exportQueueStatusDone
+                    : job.status === 'failed' ? t.animation.exportQueueStatusFailed
+                    : job.status === 'cancelled' ? t.animation.exportQueueStatusCancelled
+                    : t.animation.exportQueueStatusPending;
+                  return (
+                    <div key={job.id} className="rounded-lg border border-neutral-800 bg-neutral-900/70 px-2 py-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="min-w-0 truncate font-medium text-neutral-200">{job.shotName}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className={
+                            job.status === 'done' ? 'text-emerald-300'
+                            : job.status === 'failed' ? 'text-rose-300'
+                            : job.status === 'running' ? 'text-indigo-300'
+                            : 'text-neutral-400'
+                          }>
+                            {statusLabel} {job.status === 'running' ? `${pct}%` : ''}
+                          </span>
+                          {(job.status === 'failed' || job.status === 'cancelled') && !queueSnap.running && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (queueRef.current?.retryJob(job.id)) {
+                                  void handleRunExport('retry');
+                                }
+                              }}
+                              className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-800"
+                            >
+                              {t.animation.exportQueueRetry}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {job.status === 'failed' && (
+                        <p className="mt-0.5 truncate text-[10px] text-rose-300/90">
+                          {job.failedFrameIndex
+                            ? t.animation.exportQueueFailedFrame.replace('{frame}', String(job.failedFrameIndex))
+                            : ''} {job.errorMessage ?? ''}
+                        </p>
+                      )}
+                      {job.status === 'running' && (
+                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-neutral-800">
+                          <div className="h-full bg-indigo-400 transition-all" style={{ width: `${pct}%` }} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1562,6 +2165,31 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                     />
                     <span>{t.animation.exportTransparentBg}</span>
                   </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800/70 pt-2">
+                    <label className="flex items-center gap-2 text-xs text-neutral-200">
+                      <input
+                        type="checkbox"
+                        data-testid="anim-seq-include-wav"
+                        checked={seqIncludeWav}
+                        disabled={busy}
+                        onChange={(e) => setSeqIncludeWav(e.target.checked)}
+                      />
+                      <span>{t.animation.exportIncludeWavBundle}</span>
+                    </label>
+                    {seqIncludeWav && (
+                      <select
+                        aria-label={t.animation.exportWavBitDepth}
+                        data-testid="anim-seq-wav-depth"
+                        value={seqWavBitDepth}
+                        disabled={busy}
+                        onChange={(e) => setSeqWavBitDepth(Number(e.target.value) === 24 ? 24 : 16)}
+                        className="rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 font-mono text-[10px] text-neutral-200"
+                      >
+                        <option value={16}>16-bit</option>
+                        <option value={24}>24-bit</option>
+                      </select>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
