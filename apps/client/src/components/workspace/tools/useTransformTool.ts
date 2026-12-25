@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Container, Matrix, RenderTexture, Sprite, Texture } from 'pixi.js';
-import type { LayerModel, SelectionSnapshot, VectorStroke } from '@atelier/shared';
+import type { LayerModel, LiveAffine, SelectionSnapshot, VectorStroke } from '@atelier/shared';
 import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
-import { transformBoxAffine, transformedLiftBounds } from '../../../utils/transformProjection';
+import { frameOnCorners, transformBoxAffine, transformedLiftBounds } from '../../../utils/transformProjection';
 import { mixBox, spread, type CelScope, type CelTarget } from '../../../engine/celScope';
 import { celScopeStore } from '../celScopeStore';
 import type { Bounds, Point, ToolContext } from './toolContext';
@@ -115,6 +115,12 @@ export function useTransformTool(
   const isPasteRef = useRef(false);
   const quickMaskOnlyRef = useRef(false);
   const inPlaceRef = useRef<InPlaceTransform | null>(null);
+  /** Where the file objects being moved were when the transform began */
+  const placesRef = useRef('');
+  const placesOf = (ids: readonly string[]) => JSON.stringify(ids.map((id) => ctx.fileObject?.corners(layersRef.current.find((l) => l.id === id)) ?? null));
+  /** The layer is a file object shown moved but not touched yet: its own pixels may still be replaced */
+  const movesFile = (layerId: string) => Boolean(inPlaceRef.current && !applyingGroupRef.current &&
+    ctx.fileObject?.corners(layersRef.current.find((l) => l.id === layerId)));
   // The selection lifted with the pixels (alpha = coverage): transformed with them on apply, so the
   // selection follows the moved content instead of being dropped
   const transformMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -490,7 +496,7 @@ export function useTransformTool(
     return { ...rect, content };
   };
 
-  const startTransformMode = async (mode: DistortMode | 'transform' = 'transform', layer = activeLayerRef.current, forceLift = false) => {
+  const startTransformMode = async (mode: DistortMode | 'transform' = 'transform', layer = activeLayerRef.current, forceLift = false): Promise<void> => {
     if (ctx.rejectAdjustmentPixels(layer)) return;
     if (transformLayerIdRef.current) {
       if (mode === 'puppet') setDistortMode(mode);
@@ -584,6 +590,12 @@ export function useTransformTool(
       return;
     }
     // Several cels picked on the timeline: the same change goes to each of them
+    if (liveLayer && mode !== 'transform' && ctx.fileObject?.corners(layer)) {
+      // A file object moves, scales and turns; bending it needs pixels of its own
+      if (await ctx.fileObject.ask(layer, 'edit') !== 'raster') return;
+      const now = layersRef.current.find((l) => l.id === layer.id);
+      return now && !ctx.livePaintBlock?.(now) ? startTransformMode(mode, now, forceLift) : undefined;
+    }
     let cels = multi || liveLayer || mode === 'puppet' ? null : ctx.celScope?.resolve(layer.id) ?? null;
     if ((mode !== 'transform' && isGroup) || (mode === 'puppet' && ctx.celScope?.resolve(layer.id))) {
       if (cels || mode === 'puppet') warn(ctx.celScope!.texts().onlyThisCel, 3500);
@@ -607,6 +619,7 @@ export function useTransformTool(
       } else setTransformBox(initialBox);
       transformLayerIdRef.current = layer.id;
       transformTargetIdsRef.current = ids;
+      placesRef.current = placesOf(ids);
       transformSelectionBeforeRef.current = selBefore;
       transformInitialBoxRef.current = initialBox;
       transformSourceCanvasRef.current = source;
@@ -620,6 +633,20 @@ export function useTransformTool(
       ctx.requestRender();
     };
     try {
+      if (liveLayer) {
+        // Its last change may still be on its way to the canvas
+        await ctx.fileObject?.drawn(liveLayer);
+        if (!isCurrent()) return;
+      }
+      const corners = liveLayer ? ctx.fileObject?.corners(layersRef.current.find((l) => l.id === liveLayer)) : null;
+      if (corners && manager?.canPreviewTransformInPlace(ids)) {
+        const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
+        const x = Math.min(...xs), y = Math.min(...ys);
+        inPlaceRef.current = { ids, isGroup: false, multi: false, content: [null] };
+        install(null, x, y, Math.max(...xs) - x, Math.max(...ys) - y);
+        setTransformBox(frameOnCorners(transformInitialBoxRef.current, corners));
+        return;
+      }
       // Without a selection the layers are previewed where they are in the stack (lines above stay
       // above, clipping and masks show live) and lifted only on apply; the distort modes lift now.
       if (mode === 'transform' && !forceLift && (liveLayer || !selectionEngineRef.current?.hasSelection()) &&
@@ -716,7 +743,7 @@ export function useTransformTool(
    * lifted, so cancelling leaves the layer as it was.
    */
   const startFloatingPaste = (source: HTMLCanvasElement, x: number, y: number, layer = activeLayerRef.current) => {
-    if (ctx.rejectAdjustmentPixels(layer)) return;
+    if (ctx.rejectPixelEdit(layer)) return;
     if (transformLayerIdRef.current) return;
     if (!layer || !canEditPixels(layer)) {
       warn('請先選取自己可編輯、未鎖定的圖層，再貼上。', 3000);
@@ -835,6 +862,8 @@ export function useTransformTool(
     label: string,
     moveSelection?: () => boolean,
     mapStroke?: (stroke: VectorStroke) => VectorStroke,
+    /** The whole change as one matrix; null = a file object cannot follow it and keeps the pixels */
+    matrix: LiveAffine | null = null,
   ) => {
     const lm = layerManagerRef.current;
     const id = transformLayerIdRef.current;
@@ -878,6 +907,9 @@ export function useTransformTool(
         return;
       }
       for (const { layerId } of edits) baseline(layerId);
+      for (const edit of edits) {
+        if (matrix || edit.afterTiles.length) Object.assign(edit, ctx.fileObject?.follow(edit.layerId, matrix));
+      }
       if (!moveSelection?.()) selectionEngineRef.current?.clearSelection();
       const selectionAfter = selectionEngineRef.current?.exportSnapshot() ?? null;
       const groupOpId = `op_group_transform_${Date.now()}_${nextGroupOp++}`;
@@ -902,6 +934,11 @@ export function useTransformTool(
     const boxes = rampBoxesRef.current;
     if (!boxes) return boxMatrix(lifted, transformBox);
     return mixedBoxMatrix(lifted, boxes.end === 'first' ? transformBox : boxes.first, boxes.end === 'last' ? transformBox : boxes.last, t);
+  };
+
+  const affineOf = (initBox: TransformBox, curBox: TransformBox): LiveAffine => {
+    const { a, b, c, d, e, f } = transformBoxAffine(initBox, curBox);
+    return [a, b, c, d, e, f];
   };
 
   /** In-place preview: the layers of this cel follow the box, the faint ones stand where they will end up */
@@ -950,7 +987,7 @@ export function useTransformTool(
    */
   const editCels = async (
     cels: CelScope, label: string, tool: 'transform' | 'warp',
-    edit: (target: CelTarget, rect: { x: number; y: number; w: number; h: number }) => { tiles: ReturnType<typeof boxTiles>; draw: (source: HTMLCanvasElement) => void; stroke?: (s: VectorStroke) => VectorStroke },
+    edit: (target: CelTarget, rect: { x: number; y: number; w: number; h: number }) => { tiles: ReturnType<typeof boxTiles>; draw: (source: HTMLCanvasElement) => void; stroke?: (s: VectorStroke) => VectorStroke; matrix?: LiveAffine },
     region: { x: number; y: number; w: number; h: number } | null, mask: HTMLCanvasElement | null,
     onFirst: () => SelectionSnapshot | null, onWritten?: (layerId: string) => void,
   ) => {
@@ -967,7 +1004,9 @@ export function useTransformTool(
       const layer = layersRef.current.find((l) => l.id === layerId);
       const item = lm.getLayerItem(layerId);
       if (!layer || !item || layerManagerRef.current !== lm) throw new Error('layer is gone');
-      if (!canEditPixels(layer) || ctx.livePaintBlock?.(layer)) return layer.isLocked ? 'locked' : 'notYours';
+      const follows = tool === 'transform' && !coverage && Boolean(ctx.fileObject?.corners(layer));
+      if (!canEditPixels(layer) || (!follows && ctx.livePaintBlock?.(layer))) return layer.isLocked ? 'locked' : 'notYours';
+      if (follows) await ctx.fileObject!.drawn(layerId);
       let rect = region;
       if (!rect) {
         const content = await readTransformContentBounds(lm, layerId, width, height, te.tileSize, pixelBudget());
@@ -980,7 +1019,7 @@ export function useTransformTool(
       if (lm.getLayerItem(layerId) !== item || lm.getLayerVersion(layerId) !== version) throw new Error('layer changed meanwhile');
       if (tool === 'transform') carry.lift(layerId, version, { x: x + w / 2, y: y + h / 2 }, Boolean(coverage));
       const source = liftTransformPixels(pixels, w, h, coverage);
-      const { tiles, draw, stroke } = edit(target, rect);
+      const { tiles, draw, stroke, matrix } = edit(target, rect);
       const work = diffTilesAsync(lm, layerId, tiles, () => {
         if (coverage) lm.writeRegion(layerId, x, y, w, h, pixels);
         else lm.clearLayerRegion(layerId, x, y, w, h);
@@ -995,7 +1034,7 @@ export function useTransformTool(
       const added = removed?.length && stroke ? removed.map(stroke) : undefined;
       const selectionAfter = first ? onFirst() : null;
       pushGroupTransformUndo(scopedUndoRef.current, `op_cel_${tool}_${Date.now()}_${nextGroupOp++}`,
-        [{ layerId, beforeTiles, afterTiles, ...(added ? { vectorRemovedStrokes: removed, vectorAddedStrokes: added } : null) }],
+        [{ layerId, beforeTiles, afterTiles, ...(follows && ctx.fileObject!.follow(layerId, matrix ?? null)), ...(added ? { vectorRemovedStrokes: removed, vectorAddedStrokes: added } : null) }],
         userId, label, first ? selectionBefore : null, selectionAfter);
       first = false;
       const vector = added && { vectorRemovedIds: removed!.map(({ id }) => id), vectorAdded: added };
@@ -1027,6 +1066,7 @@ export function useTransformTool(
       return {
         tiles: boxTiles({ x: rect.x, y: rect.y, width: rect.w, height: rect.h, rotation: 0 }, to),
         draw: (source) => paintPlaced(target.layerId, source, place, to, false),
+        matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty],
         stroke: mask ? undefined : (s) => mapVectorStroke(s, { a: m.a, b: m.b, c: m.c, d: m.d, e: m.tx, f: m.ty }),
       };
     }, region, mask, () => {
@@ -1091,14 +1131,22 @@ export function useTransformTool(
       cancelTransform();
       warn(message, 3500);
     };
+    // Someone else moved it in the meantime: the box no longer lies on it
+    if (placesOf(live.ids) !== placesRef.current) return fail('其他裝置更新了此圖層，已取消變形。');
     // A live layer: the box's matrix goes into its recipe
     if (!live.isGroup && ctx.livePaintBlock?.(layer)) {
-      const { a, b, c, d, e, f } = transformBoxAffine(initBox, curBox);
-      const result = ctx.liveTransform?.(layerId, { kind: 'affine', matrix: [a, b, c, d, e, f] });
+      const result = ctx.liveTransform?.(layerId, { kind: 'affine', matrix: affineOf(initBox, curBox) });
       if (result) {
         applyingGroupRef.current = false;
-        lm.setTransformPreview(null);
+        const shown = result === 'handled' ? previewPlaces() : null;
         finishTransform();
+        if (shown) {
+          // The moved display stays until the layer has its new pixels, so nothing jumps back in between
+          lm.setTransformPreview(shown);
+          ctx.fileObject?.hold(layerId, () => {
+            if (layerManagerRef.current === lm && !inPlaceRef.current) lm.setTransformPreview(null);
+          });
+        }
         ctx.requestRender();
         return;
       }
@@ -1113,7 +1161,7 @@ export function useTransformTool(
           if (!ok) return fail(live.multi ? '選取的圖層在目前的範圍內沒有可變形的內容，或圖層剛有變動。' : '這個資料夾在目前的範圍內沒有可變形的內容，或圖層剛有變動。');
           applyingGroupRef.current = false;
           applyGroup(childTiles(initBox, curBox), (id, source) => drawTransform(id, source, curBox, initBox, childBoxes(id, initBox, curBox)),
-            live.multi ? '多圖層變形' : '資料夾變形', undefined, (stroke) => transformGroupVectorStroke(stroke, initBox, curBox));
+            live.multi ? '多圖層變形' : '資料夾變形', undefined, (stroke) => transformGroupVectorStroke(stroke, initBox, curBox), affineOf(initBox, curBox));
           return;
         }
         const lifted = await liftSelectionForTransform(layer, isCurrent);
@@ -1199,10 +1247,17 @@ export function useTransformTool(
 
     if (isGroup) {
       applyGroup(childTiles(initBox, curBox), (id, source) => drawTransform(id, source, curBox, initBox, childBoxes(id, initBox, curBox)),
-        multiTargetsRef.current ? '多圖層變形' : '資料夾變形', () => moveSelectionWith(curBox, initBox), (stroke) => transformGroupVectorStroke(stroke, initBox, curBox));
+        multiTargetsRef.current ? '多圖層變形' : '資料夾變形', () => moveSelectionWith(curBox, initBox), (stroke) => transformGroupVectorStroke(stroke, initBox, curBox),
+        transformMaskCanvasRef.current ? null : affineOf(initBox, curBox));
       return false;
     }
 
+    const model = layersRef.current.find((l) => l.id === layerId);
+    if (!isPasteRef.current && model && ctx.livePaintBlock?.(model)) {
+      cancelTransform();
+      ctx.liveTransform?.(layerId, { kind: 'affine', matrix: affineOf(initBox, curBox) });
+      return false;
+    }
     return applySingle(layerId, curBox, initBox);
   };
 
@@ -1499,6 +1554,7 @@ export function useTransformTool(
     cancelTransform,
     cancelPendingTransform,
     cancelStaleTransform,
+    movesFile,
     applyMeshWarp,
     reset,
   };

@@ -344,7 +344,7 @@ export function useFillTools(ctx: ToolContext) {
     const te = tileEngineRef.current;
     if (!sel || !canvas || !layer || !te || !layerManagerRef.current) return;
     if (pts.length < 3) return;
-    if (ctx.rejectAdjustmentPixels(layer)) return;
+    if (ctx.rejectPixelEdit(layer)) return;
     if (!canEditPixels(layer)) {
       warn('請先選取自己可編輯、未鎖定的圖層，再使用套索填充。', 3000);
       return;
@@ -466,7 +466,7 @@ export function useFillTools(ctx: ToolContext) {
   };
 
   const startPaintUnfilled = (local: Point, targetLayer: LayerModel): boolean => {
-    if (ctx.rejectAdjustmentPixels(targetLayer)) return false;
+    if (ctx.rejectPixelEdit(targetLayer)) return false;
     if (!canEditPixels(targetLayer)) {
       warn('請先選取自己可編輯、未鎖定的圖層，再使用間隙填充筆。', 3000);
       return false;
@@ -605,7 +605,7 @@ export function useFillTools(ctx: ToolContext) {
 
     if (pts.length < 3) return;
 
-    if (ctx.rejectAdjustmentPixels(activeLayer)) return;
+    if (ctx.rejectPixelEdit(activeLayer)) return;
     if (activeLayer.isLocked) {
       warn('⚠️ 此圖層目前已被鎖定，無法進行智能填色！', 3000);
       return;
@@ -941,7 +941,7 @@ export function useFillTools(ctx: ToolContext) {
       if (cached) cached.retained = false;
       overrides.onSettled?.();
     };
-    if (ctx.rejectAdjustmentPixels(targetLayer)) return reject();
+    if (ctx.rejectPixelEdit(targetLayer)) return reject();
     if (!canvas || resolveFullFill.current || !layerManagerRef.current || !viewportRef.current || !tileEngineRef.current || !pixiAppRef.current) return reject();
     const activeItem = layerManagerRef.current.getLayerItem(targetLayer.id);
     if (!activeItem) return reject();

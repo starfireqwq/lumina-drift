@@ -96,6 +96,27 @@ export function rotateTransformFrame(lifted: TransformBox, box: TransformBox, an
 }
 
 /**
+ * A frame that lies on `corners` (clockwise from the content's top left) while the content, lifted from
+ * `lifted`, stays where it is. A slanted picture gets the upright frame.
+ */
+export function frameOnCorners(lifted: TransformBox, corners: readonly Point[]): TransformBox {
+  const [p, q, , s] = corners;
+  const width = Math.hypot(q.x - p.x, q.y - p.y), height = Math.hypot(s.x - p.x, s.y - p.y);
+  const dot = (q.x - p.x) * (s.x - p.x) + (q.y - p.y) * (s.y - p.y);
+  if (width < 1e-6 || height < 1e-6 || Math.abs(dot) > 1e-4 * width * height) return lifted;
+  const rotation = Math.atan2(q.y - p.y, q.x - p.x);
+  if (Math.abs(rotation) < 1e-6) return lifted;
+  const cos = Math.cos(rotation), sin = Math.sin(rotation);
+  const centre = { x: (q.x + s.x) / 2, y: (q.y + s.y) / 2 };
+  const from = boxCentre(lifted);
+  const dx = from.x - centre.x, dy = from.y - centre.y;
+  return {
+    x: centre.x - width / 2, y: centre.y - height / 2, width, height, rotation,
+    basis: { a: cos / width, b: -sin / height, c: sin / width, d: cos / height, tx: (dx * cos + dy * sin) / width, ty: (dy * cos - dx * sin) / height },
+  };
+}
+
+/**
  * CSS matrix (transform-origin 0 0) that places the lifted preview image (its natural size is the
  * lifted size) inside the frame element drawn by projectTransformBox.
  */

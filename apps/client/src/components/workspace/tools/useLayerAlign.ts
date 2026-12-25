@@ -413,6 +413,7 @@ export function useLayerAlign(ctx: ToolContext, deps: AlignDeps) {
               extra.metaAfter = metaAfter;
               deps.updateLayerMeta(layerId, metaAfter);
             }
+            Object.assign(extra, ctx.fileObject?.follow(layerId, [1, 0, 0, 1, dx, dy]));
             let vector: { vectorRemovedIds: string[]; vectorAdded: VectorStroke[] } | null = null;
             const strokes = live.layerType === 'vector' ? vectorEngineRef.current?.getStrokes(layerId) ?? [] : [];
             if (strokes.length) {

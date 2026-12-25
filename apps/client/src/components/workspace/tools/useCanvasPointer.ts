@@ -686,7 +686,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // eyedropper and the transform tools act on it
     const liveBlock = isReadOnlyTool || currentTool === 'transform' || currentTool === 'mesh_warp' ? null : ctx.livePaintBlock?.(targetLayer);
     if (liveBlock) {
-      warn(liveBlock, 3500);
+      if (targetLayer && ctx.fileObject?.corners(targetLayer)) void ctx.fileObject.ask(targetLayer, 'paint');
+      else warn(liveBlock, 3500);
       return;
     }
     if (!eraserTail && isLassoErase()) {

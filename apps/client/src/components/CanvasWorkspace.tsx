@@ -772,7 +772,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   roomMembers = [],
   folderAccess,
   onReorderLayer: sendLayerOrder,
-  onUpdateLayerProps: sendLayerProps,
+  onUpdateLayerProps: sendProps,
   onRegisterGetLayerCanvases,
   onRegisterBakeScreentone,
   onRegisterRecordLayerCreation,
@@ -860,6 +860,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     currentCanvasRole === 'owner' ||
     currentCanvasRole === 'admin' ||
     Boolean(canvas && user?.id && canvas.ownerId === user.id);
+  // Whoever changes a file object is the one who sends the others its new pixels
+  const sendLayerProps = useMemo(() => sendProps && ((...[layerId, props]: Parameters<typeof sendProps>) => {
+    if (props.meta?.live) liveLayersRef.current?.fileObject.claim(layerId, props.meta);
+    return sendProps(layerId, props);
+  }), [sendProps]);
   /** A painter in someone else's room works at the size the host chose */
   const canResizeCanvas = isP2PRoomActive ? p2pRoom.role === 'host' : isOffline || isAdmin;
   // A phone keeps this layout when turned sideways; 桌面模式 switches it to the desktop layout.
@@ -2393,6 +2398,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn(t.layers.adjustment.pixelWarning);
     return true;
   };
+  /** Also refuses live layers, which are drawn from their recipe; a file object asks what to do */
+  const rejectPixelEdit = (layer: LayerModel | null | undefined) => {
+    if (rejectAdjustmentPixels(layer)) return true;
+    const live = liveLayersRef.current;
+    const blocked = live?.paintBlockMessage(layer);
+    if (!layer || !live || !blocked) return false;
+    if (live.fileObject.corners(layer)) void live.fileObject.ask(layer, 'edit');
+    else warn(blocked, 3500);
+    return true;
+  };
   const canEditPixels = (raw: LayerModel) => {
     if (webglRecoveryCanvasIdRef.current === canvas?.id || layerManagerRef.current?.isContextLost()) return false;
     if (raw.layerType === 'group' || raw.layerType === 'adjustment') return false;
@@ -2470,6 +2485,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     refreshLayerThumbnail,
     canEditPixels,
     rejectAdjustmentPixels,
+    rejectPixelEdit,
+    fileObject: {
+      corners: (layer) => liveLayersRef.current?.fileObject.corners(layer) ?? null,
+      ask: async (layer, why) => await liveLayersRef.current?.fileObject.ask(layer, why) ?? null,
+      follow: (layerId, matrix) => liveLayersRef.current?.fileObject.follow(layerId, matrix) ?? null,
+      drawn: async (layerId) => { await liveLayersRef.current?.fileObject.drawn(layerId); },
+      hold: (layerId, release) => { liveLayersRef.current?.fileObject.hold(layerId, release); },
+      claim: (layerId, meta) => { liveLayersRef.current?.fileObject.claim(layerId, meta); },
+    },
     livePaintBlock: (layer) => liveLayersRef.current?.paintBlockMessage(layer) ?? null,
     liveTransform: (layerId, step) => liveLayersRef.current?.handleTransform(layerId, step) ?? null,
     warn,
@@ -4685,7 +4709,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     layerId: string,
     params: { density: number; angleRad: number; dotScale: number }
   ) => {
-    if (rejectAdjustmentPixels(layersRef.current.find((layer) => layer.id === layerId))) return;
+    if (rejectPixelEdit(layersRef.current.find((layer) => layer.id === layerId))) return;
     if (!layerManagerRef.current || !webglFilterEngineRef.current || !activeLayer || !tileEngineRef.current) return;
     const item = layerManagerRef.current.getLayerItem(layerId);
     if (!item) return;
@@ -4729,7 +4753,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // Comic Panels & Speech Balloons Stamping onto Layer
   const handleBakeComicToLayer = (comicCanvas: HTMLCanvasElement) => {
-    if (rejectAdjustmentPixels(activeLayerRef.current)) return false;
+    if (rejectPixelEdit(activeLayerRef.current)) return false;
     if (!activeLayer || !canEditPixels(activeLayer) || !layerManagerRef.current || !tileEngineRef.current || !pixiAppRef.current) {
       setPermissionWarning('請選取可編輯的圖層，再套用分鏡或對話氣泡。');
       setTimeout(() => setPermissionWarning(null), 3000);
@@ -7151,8 +7175,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         return;
       }
-      if (transformLayerIdRef.current === latestBroadcastOp.layerId ||
-          transformTargetIdsRef.current.includes(latestBroadcastOp.layerId)) {
+      if ((transformLayerIdRef.current === latestBroadcastOp.layerId ||
+          transformTargetIdsRef.current.includes(latestBroadcastOp.layerId)) && !transform.movesFile(latestBroadcastOp.layerId)) {
         // Restore the lifted pixels before applying a patch based on the committed layer.
         cancelTransform();
         setPermissionWarning('其他裝置更新了此圖層，已取消變形。');
@@ -9258,6 +9282,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         timestamp: Date.now(),
         desc: '向下合併',
         layerRemoved: removed,
+        // The picture below is an ordinary layer from now on
+        ...liveLayersRef.current?.fileObject.follow(below.id, null),
       });
       updateUndoRedoState();
       commitTilePatch(below.id, afterTiles, false, '向下合併', true);
@@ -9640,7 +9666,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     tileSize: () => tileEngineRef.current?.tileSize ?? 256,
     snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
     readLayerItems: () => readLayerItems({ canvas: canvas ?? { width: 1024, height: 1024 }, layers: layersRef.current, displayLayersFor, animEngineRef, layerManagerRef, vectorEngineRef }),
-    editBlockedReason: (l) => (canEditPixels(l) ? null : t.toolsM6.layerLocked),
+    editBlockedReason: (l) => (canEditPixels(l) ? liveLayersRef.current?.paintBlockMessage(l) ?? null : t.toolsM6.layerLocked),
     waitForLayerItem,
     commitTilePatch,
     updateUndoRedoState,
@@ -9710,6 +9736,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     waitForLayerItem,
     requestRender: () => requestRenderRef.current(),
     updateUndoRedoState,
+    addLayerAbove: (layer) => {
+      // Right inside an animation folder it would be a cel of its own
+      if (!onCreateLayer || layersRef.current.some((l) => l.id === layer.parentId && isAnimationFolder(l))) return null;
+      const n = layersRef.current.filter((l) => l.layerType !== 'vector' && l.layerType !== 'group').length + 1;
+      return () => createLayerWithUndo(t.layers.defaultRasterName.replace('{n}', String(n)), 'normal', 'raster', layer.id, layer.parentId ?? null);
+    },
   });
   liveLayersRef.current = liveLayers;
   const openSplitByColor = (layerId: string) => {
@@ -9817,6 +9849,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     userId: userRef.current?.id || user?.id || 'guest',
     getViewCenter,
     importPlacement,
+    onFileObject: (layer) => liveLayersRef.current?.fileObject.claim(layer.id, layer.meta),
+    fileObjectText: { step: t.liveLayers.importStep, tooBig: t.liveLayers.originalTooBig },
     onCreateLayer,
     onReorderLayer,
     waitForLayerItem,
@@ -10178,7 +10212,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const clearActiveLayerWithUndo = () => {
     const layer = activeLayerRef.current;
-    if (rejectAdjustmentPixels(layer)) return;
+    if (rejectPixelEdit(layer)) return;
     if (selectionEngineRef.current?.hasSelection()) {
       selection.deleteSelection('清除選取內容');
       return;

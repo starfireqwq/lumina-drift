@@ -8,8 +8,9 @@
  * - clone: shows another layer or folder, moved by an offset, optionally as an M×N array
  * - transform: a clone of a hidden 「（原圖）」 layer drawn through affine / perspective / mesh steps
  * - fill: a generated pattern (focus lines, speed lines, halftone, noise, paper)
- * - file: an image file on this computer (only the file name travels with the project)
+ * - file: an image file (檔案物件): the original travels with the work, or only its name when it is linked
  */
+import { isAttachmentHash } from '../canvas/layer-attachments';
 
 export type LiveLayerKind = 'clone' | 'transform' | 'fill' | 'file';
 
@@ -85,14 +86,30 @@ export interface LiveFileParams {
   /** Image size in pixels */
   width: number;
   height: number;
+  /** Where the image is; versions before 1.8.8 know only this (see `matrix`) */
   placement: { x: number; y: number; scale: number };
+  /** Image pixels to canvas pixels; absent = `placement` */
+  matrix?: LiveAffine;
+  /** Absent = the plain smoothing of layers made before 1.8.8 */
+  resample?: ResampleKind;
+  /**
+   * 檔案物件: the original file is kept with the work, cut into attachments in this order. Absent = the
+   * layer only remembers where the file is.
+   */
+  parts?: string[];
+  mime?: string;
 }
+
+/** The most pieces one original is cut into (each up to MAX_ATTACHMENT_BYTES) */
+export const LIVE_FILE_MAX_PARTS = 8;
 
 export interface LiveLayerBake {
   /** +1 on every bake */
   rev: number;
   /** liveFingerprint() of the pixels as baked: tells when another version drew on the layer */
   fingerprint: string;
+  /** What was drawn (file layers): the same recipe over the same pixels needs no drawing when the work is opened */
+  recipe?: string;
 }
 
 interface LiveBase {
@@ -152,12 +169,16 @@ function numbers(raw: unknown, length: number, min = -1e6, max = 1e6): number[] 
   return out;
 }
 
+function affine(raw: unknown): LiveAffine | null {
+  const m = numbers(raw, 6);
+  return m && Math.abs(m[0] * m[3] - m[1] * m[2]) >= 1e-9 ? m as LiveAffine : null;
+}
+
 function normalizeStep(raw: unknown): LiveTransformStep | null {
   if (!record(raw)) return null;
   if (raw.kind === 'affine') {
-    const m = numbers(raw.matrix, 6);
-    if (!m || Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-9) return null;
-    return { kind: 'affine', matrix: m as LiveAffine };
+    const matrix = affine(raw.matrix);
+    return matrix && { kind: 'affine', matrix };
   }
   if (raw.kind === 'warp') {
     const mode = raw.mode === 'perspective' ? 'perspective' : raw.mode === 'mesh' ? 'mesh' : null;
@@ -209,7 +230,68 @@ function normalizeFile(raw: Record<string, unknown>): LiveFileParams | null {
   };
   const rel = typeof raw.relativePath === 'string' ? normalizeRelativePath(raw.relativePath) : null;
   if (rel) params.relativePath = rel;
+  const matrix = affine(raw.matrix);
+  if (matrix) params.matrix = matrix;
+  const resample = RESAMPLE_KINDS.find((kind) => kind === raw.resample);
+  if (resample) params.resample = resample;
+  if (Array.isArray(raw.parts) && raw.parts.length && raw.parts.length <= LIVE_FILE_MAX_PARTS && raw.parts.every(isAttachmentHash)) {
+    params.parts = [...raw.parts];
+    if (typeof raw.mime === 'string' && /^(image|video)\/[\w.+-]{1,60}$/.test(raw.mime)) params.mime = raw.mime;
+  }
   return params;
+}
+
+/** Image pixels to canvas pixels */
+export function liveFileMatrix({ matrix, placement }: Pick<LiveFileParams, 'matrix' | 'placement'>): LiveAffine {
+  return matrix ?? [placement.scale, 0, 0, placement.scale, placement.x, placement.y];
+}
+
+/**
+ * The same image put somewhere else. A size or a turn that is a rounding error away from the original
+ * pixels lands on them, so 10 % and back is the picture as it was.
+ */
+export function placeLiveFile(params: LiveFileParams, matrix: LiveAffine): LiveFileParams {
+  let [a, b, c, d, e, f] = matrix;
+  const near = 0.25 / Math.max(params.width, params.height);
+  const whole = [a, b, c, d].map(Math.round);
+  if ([a, b, c, d].every((v, i) => Math.abs(whole[i]) <= 1 && Math.abs(v - whole[i]) < near) && Math.abs(whole[0] * whole[3] - whole[1] * whole[2]) === 1) {
+    [a, b, c, d] = whole.map((v) => v || 0); // no -0
+    e = Math.round(e) || 0;
+    f = Math.round(f) || 0;
+  }
+  return {
+    ...params,
+    matrix: [a, b, c, d, e, f],
+    placement: { x: e, y: f, scale: Math.min(1000, Math.max(0.001, Math.sqrt(Math.abs(a * d - b * c)))) },
+  };
+}
+
+/** The corners of the image on the canvas, clockwise from its top left */
+export function liveFileCorners(params: LiveFileParams): Array<{ x: number; y: number }> {
+  const [a, b, c, d, e, f] = liveFileMatrix(params);
+  const { width: w, height: h } = params;
+  return [[0, 0], [w, 0], [w, h], [0, h]].map(([x, y]) => ({ x: a * x + c * y + e, y: b * x + d * y + f }));
+}
+
+/** The recipe after everything on the canvas moved by dx, dy and the canvas may have another size; null = the same */
+export function movedLiveLayer(live: LiveLayerMeta, dx: number, dy: number): LiveLayerMeta {
+  // The fingerprint is measured on the canvas as it was
+  const bake = { ...live.bake, fingerprint: '' };
+  if (live.kind === 'file') {
+    const [a, b, c, d, e, f] = liveFileMatrix(live.params);
+    return { ...live, bake, params: { ...live.params, ...(live.params.matrix ? { matrix: [a, b, c, d, e + dx, f + dy] as LiveAffine } : {}), placement: { ...live.params.placement, x: live.params.placement.x + dx, y: live.params.placement.y + dy } } };
+  }
+  if (live.kind === 'transform') {
+    const steps = live.params.steps.map((step): LiveTransformStep => {
+      if (step.kind === 'affine') {
+        const [a, b, c, d, e, f] = step.matrix;
+        return { kind: 'affine', matrix: [a, b, c, d, e + dx - a * dx - c * dy, f + dy - b * dx - d * dy] };
+      }
+      return { ...step, bounds: { ...step.bounds, x: step.bounds.x + dx, y: step.bounds.y + dy }, points: step.points.map((v, i) => v + (i % 2 ? dy : dx)) };
+    });
+    return { ...live, bake, params: { ...live.params, steps } };
+  }
+  return { ...live, bake };
 }
 
 /** A path below the project's folder: forward slashes, no drive, no leading slash, no "..". Else null */
@@ -230,6 +312,7 @@ export function normalizeLiveLayerMeta(raw: unknown): LiveLayerMeta | null {
     rev: int(bakeRaw.rev, 0, 0, 0x7fffffff),
     fingerprint: typeof bakeRaw.fingerprint === 'string' ? bakeRaw.fingerprint.slice(0, 16_384) : '',
   };
+  if (typeof bakeRaw.recipe === 'string') bake.recipe = bakeRaw.recipe.slice(0, 64);
   const base: LiveBase = { bake };
   if (raw.detached === true) {
     base.detached = true;

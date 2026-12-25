@@ -1,5 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
-import type { BlendMode, CanvasModel, LayerModel, LayerType, ScopedUndoOp, TileData } from '@atelier/shared';
+import type { BlendMode, CanvasModel, LayerMeta, LayerModel, LayerType, LiveFileParams, ScopedUndoOp, TileData } from '@atelier/shared';
+import { placeLiveFile } from '@atelier/shared';
 import type { LayerCanvasItem } from '../../engine/ExportEngine';
 import type { LayerManager } from '../../engine/LayerManager';
 import type { TileEngine } from '../../engine/TileEngine';
@@ -8,7 +9,9 @@ import type { AnimationEngine } from '../../engine/AnimationEngine';
 import type { StrokePipeline } from '../../engine/StrokePipeline';
 import type { scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
-import { imageEntries, ImageImportError, loadImageEntry, type DroppedImages } from '../../utils/imageImport';
+import { takeOriginal } from '../../engine/liveLayer/fileSource';
+import { resampleChoice } from '../../engine/resample';
+import { imageEntries, ImageImportError, loadImageEntry, readImageEntry, type DroppedImages } from '../../utils/imageImport';
 import type { CanvasProjectAccess } from '../CanvasWorkspace';
 
 export interface WorkspaceProjectAccessBridgeOptions {
@@ -309,7 +312,11 @@ export interface WorkspaceImageImportBridgeOptions<TTarget> {
     layerType?: LayerType,
     aboveLayerId?: string | null,
     parentId?: string | null,
+    extra?: { meta?: LayerMeta | null },
   ) => void | Promise<LayerModel | null | undefined> | LayerModel | null | undefined;
+  /** Name of the undo step, and what to say when an original is too big to keep */
+  fileObjectText: { step: string; tooBig: string };
+  onFileObject?: (layer: LayerModel) => void;
   onReorderLayer?: (layerId: string, newSortOrder: number, orderedIds?: string[]) => Promise<unknown> | unknown;
   waitForLayerItem: (layerId: string) => Promise<unknown>;
   diffTilesAsync: (
@@ -334,6 +341,16 @@ export interface WorkspaceImageImportBridgeOptions<TTarget> {
   ) => void;
   startTransformMode: (mode: 'transform', layer: LayerModel) => Promise<unknown> | void;
   warn: (msg: string, ms?: number) => void;
+}
+
+/** A picture as it comes in: as big as the canvas allows (never enlarged), on whole pixels, round `at` */
+export function firstPlace(params: Omit<LiveFileParams, 'placement'>, canvas: { width: number; height: number }, at: { x: number; y: number }): LiveFileParams {
+  const { width: w, height: h } = params;
+  const scale = Math.min(1, canvas.width / w, canvas.height / h);
+  const width = Math.max(1, Math.round(w * scale)), height = Math.max(1, Math.round(h * scale));
+  const x = Math.max(0, Math.min(canvas.width - width, Math.round(at.x - width / 2)));
+  const y = Math.max(0, Math.min(canvas.height - height, Math.round(at.y - height / 2)));
+  return placeLiveFile({ ...params, placement: { x, y, scale } }, [width / w, 0, 0, height / h, x, y]);
 }
 
 function sameTileData(a: TileData['data'], b: TileData['data'] | undefined): boolean {
@@ -450,6 +467,7 @@ export function useWorkspaceImageImportBridge<TTarget>(
       let { aboveId, parentId, toBottom } = cur.importPlacement(opts.target);
       let failed = 0;
       let fromWeb = false;
+      let tooBig = 0;
       let last: { layer: LayerModel; stamped: Promise<unknown> } | null = null;
       const stampedAll: Promise<unknown>[] = [];
 
@@ -459,16 +477,26 @@ export function useWorkspaceImageImportBridge<TTarget>(
           progress: Math.round(((idx + 0.25) / entries.length) * 100),
           detail: `${idx + 1}/${entries.length} · ${entry.name}`,
         });
-        let source: HTMLCanvasElement;
+        // The original stays with the work (檔案物件); one that is too big comes in as pixels
+        let source: HTMLCanvasElement | null = null;
+        let place: LiveFileParams | null = null;
         try {
-          source = await loadImageEntry(entry, cur.canvas.width, cur.canvas.height);
+          const file = await readImageEntry(entry);
+          const taken = await takeOriginal(file, entry.file?.name ?? `${entry.name}.png`, lm.deviceProfile.isConstrained ? 16_000_000 : 120_000_000);
+          if (taken) place = { ...firstPlace(taken.params, cur.canvas, c), resample: resampleChoice('transform') };
+          else {
+            tooBig++;
+            source = await loadImageEntry(entry, cur.canvas.width, cur.canvas.height, file);
+          }
         } catch (err) {
           failed++;
           if (err instanceof ImageImportError && err.fromWeb) fromWeb = true;
           continue;
         }
         if (cur.layerManagerRef.current !== lm) return;
-        const created = (await cur.onCreateLayer(entry.name, 'normal', 'raster', aboveId, parentId)) || null;
+        const created = (await cur.onCreateLayer(entry.name, 'normal', 'raster', aboveId, parentId,
+          place ? { meta: { live: { kind: 'file', params: place, bake: { rev: 0, fingerprint: '' } } } } : undefined)) || null;
+        if (created && place) cur.onFileObject?.(created);
         const item = created && (await cur.waitForLayerItem(created.id));
         if (!created || !item || cur.layerManagerRef.current !== lm) break;
         let undoModel = created;
@@ -481,10 +509,20 @@ export function useWorkspaceImageImportBridge<TTarget>(
           }
           toBottom = false;
         }
-        const x = Math.max(0, Math.min(cur.canvas.width - source.width, Math.round(c.x - source.width / 2)));
-        const y = Math.max(0, Math.min(cur.canvas.height - source.height, Math.round(c.y - source.height / 2)));
-        const stamped = stampImportedImage(undoModel, source, x, y);
-        stampedAll.push(stamped);
+        let stamped: Promise<unknown> = Promise.resolve();
+        if (source) {
+          const x = Math.max(0, Math.min(cur.canvas.width - source.width, Math.round(c.x - source.width / 2)));
+          const y = Math.max(0, Math.min(cur.canvas.height - source.height, Math.round(c.y - source.height / 2)));
+          stamped = stampImportedImage(undoModel, source, x, y);
+          stampedAll.push(stamped);
+        } else {
+          cur.pushUndoEntry({
+            opId: `op_import_image_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            userId: cur.userId, layerId: undoModel.id, opType: 'STROKE', beforeTiles: [], afterTiles: [],
+            timestamp: Date.now(), desc: cur.fileObjectText.step, layerCreated: { model: undoModel },
+          });
+          cur.updateUndoRedoState();
+        }
         last = { layer: created, stamped };
         importBusy.update({
           progress: Math.round(((idx + 1) / entries.length) * 100),
@@ -509,6 +547,7 @@ export function useWorkspaceImageImportBridge<TTarget>(
             ? '網頁圖片讀不到（對方網站不允許），請先存到電腦再拖進來。'
             : `${failed} 張圖片無法讀取。`
           : '',
+        tooBig ? cur.fileObjectText.tooBig : '',
         skipped ? `略過 ${skipped} 個非圖片檔。` : '',
         tooMany ? `一次最多 ${entries.length} 張，其餘沒有匯入。` : '',
       ].filter(Boolean);

@@ -10,6 +10,7 @@ import type { VectorEngine } from '../../../engine/VectorEngine';
 import type { StrokePipeline } from '../../../engine/StrokePipeline';
 import type { ScopedUndoManager } from '../../../engine/ScopedUndoManager';
 import type { CelScopeOps } from '../useCelScope';
+import type { FileObjectOps } from '../useLiveLayers';
 
 export type Point = { x: number; y: number };
 export type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
@@ -66,6 +67,10 @@ export interface ToolContext {
    * pixels move), 'rejected' = not allowed (a message was shown), null = not a live layer.
    */
   liveTransform?: (layerId: string, step: LiveTransformStep) => 'handled' | 'rejected' | null;
+  /** 檔案物件: pictures drawn from their file, never painted on */
+  fileObject?: FileObjectOps;
+  /** An edit of the pixels themselves: refused (with a notice or a question) on adjustment and live layers */
+  rejectPixelEdit: (layer: LayerModel | null | undefined) => boolean;
   /** 多格一起修改: the cels picked on the timeline that an edit on the active layer also changes */
   celScope?: CelScopeOps;
   /** 跨格自動上色 is open: a click of the bucket answers for the area under it */

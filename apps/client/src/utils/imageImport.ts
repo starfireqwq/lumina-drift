@@ -101,21 +101,24 @@ async function decode(blob: Blob): Promise<{ src: CanvasImageSource; w: number; 
   }
 }
 
-/** Decodes one image and scales it down (never up) to fit maxW × maxH; throws ImageImportError */
-export async function loadImageEntry(entry: ImageEntry, maxW: number, maxH: number): Promise<HTMLCanvasElement> {
+/** The image file itself; throws ImageImportError */
+export async function readImageEntry(entry: ImageEntry): Promise<Blob> {
+  if (entry.file) return entry.file;
   let blob: Blob;
-  if (entry.file) {
-    blob = entry.file;
-  } else {
-    try {
-      const res = await fetch(entry.url!);
-      if (!res.ok) throw new Error(String(res.status));
-      blob = await res.blob();
-    } catch {
-      throw new ImageImportError('讀不到這張網頁圖片', true);
-    }
-    if (!blob.type.startsWith('image/')) throw new ImageImportError('拖進來的不是圖片', true);
+  try {
+    const res = await fetch(entry.url!);
+    if (!res.ok) throw new Error(String(res.status));
+    blob = await res.blob();
+  } catch {
+    throw new ImageImportError('讀不到這張網頁圖片', true);
   }
+  if (!blob.type.startsWith('image/')) throw new ImageImportError('拖進來的不是圖片', true);
+  return blob;
+}
+
+/** Decodes one image and scales it down (never up) to fit maxW × maxH; throws ImageImportError */
+export async function loadImageEntry(entry: ImageEntry, maxW: number, maxH: number, file?: Blob): Promise<HTMLCanvasElement> {
+  const blob = file ?? await readImageEntry(entry);
   let decoded: Awaited<ReturnType<typeof decode>>;
   try {
     decoded = await decode(blob);

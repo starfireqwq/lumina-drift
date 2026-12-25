@@ -2,6 +2,7 @@ import type { TransformKeyframe } from '../animation/keyframes';
 import type { TweenPin } from '../animation/spacing';
 import type { LayerRulerMeta } from '../ruler/layer-ruler';
 import type { PerspectiveConfig, Point2D } from '../ruler/ruler-math';
+import { movedLiveLayer, normalizeLiveLayerMeta } from '../live/live-layer';
 import type { LayerMeta } from '../types/models';
 
 export interface CanvasResizeMove {
@@ -72,6 +73,11 @@ export function resizedLayerMeta(meta: LayerMeta | null | undefined, { dx, dy, f
   if (moves && Array.isArray(meta.celPaint?.areas)) {
     // x, y, palette id, state
     out.celPaint = { ...meta.celPaint, areas: meta.celPaint.areas.map((v, i) => (i % 4 === 0 ? v + dx : i % 4 === 1 ? v + dy : v)) };
+    changed = true;
+  }
+  const live = normalizeLiveLayerMeta(meta.live);
+  if (live) {
+    out.live = movedLiveLayer(live, dx, dy);
     changed = true;
   }
   if (meta.keyframes?.length) {

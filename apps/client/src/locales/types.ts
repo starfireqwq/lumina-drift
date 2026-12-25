@@ -4520,6 +4520,18 @@ export interface Translations {
     menuEditFill: string;
     menuReloadFile: string;
     menuRelinkFile: string;
+    menuResetFile: string;
+    menuReplaceFile: string;
+    menuFollowFile: string;
+    menuEmbedFile: string;
+    menuRasterize: string;
+    importStep: string;
+    originalMissing: string;
+    originalTooBig: string;
+    fileEmbedded: string;
+    fileAsk: string;
+    fileAskAbove: string;
+    exportFiles: string;
     cloneSuffix: string;
     originalSuffix: string;
     arrayFolder: string;
@@ -4549,7 +4561,6 @@ export interface Translations {
     cancel: string;
     arrayOnlyMove: string;
     fillNoTransform: string;
-    fileMoveScale: string;
     liquifyBlocked: string;
     tooManySteps: string;
     transformDone: string;

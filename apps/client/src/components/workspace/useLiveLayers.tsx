@@ -4,16 +4,21 @@
  */
 import React, { useEffect, useRef, useState, type RefObject } from 'react';
 import {
-  compressTileBuffer,
   liveArrayOffsets,
+  liveFileCorners,
+  liveFileMatrix,
   liveSourceProblem,
+  movedLiveLayer,
   normalizeLiveLayerMeta,
+  placeLiveFile,
   type BlendMode,
   type LayerMeta,
   type LayerModel,
   type LayerPropsSnapshot,
   type LayerType,
+  type LiveAffine,
   type LiveArray,
+  type LiveFileParams,
   type LiveFillParams,
   type LiveLayerMeta,
   type LiveTransformStep,
@@ -23,18 +28,20 @@ import {
 import type { LayerManager } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import type { Translations } from '../../locales';
-import { canvasToTiles, LiveLayerHost } from '../../engine/liveLayer/LiveLayerHost';
+import { LiveLayerHost } from '../../engine/liveLayer/LiveLayerHost';
 import { contentBounds, parseTileKey, tileKeyOf } from '../../engine/liveLayer/liveClone';
-import { appendStep, integerTranslation, translation } from '../../engine/liveLayer/liveTransform';
+import { decodeOriginal, originalKey, originals, readOriginal, takeOriginal } from '../../engine/liveLayer/fileSource';
+import { appendStep, integerTranslation, isIdentityAffine, multiplyAffine, translation } from '../../engine/liveLayer/liveTransform';
 import { resampleChoice } from '../../engine/resample';
 import { defaultFillParams } from '../../engine/liveLayer/liveFill';
 import {
-  canFollowFiles, fileContentHash, forgetLinkHandle, LINKABLE_TYPES, pickLinkedImage, readLinkedFile, saveLinkHandle,
+  canFollowFiles, fileContentHash, LINKABLE_TYPES, pickLinkedImage, readLinkedFile, saveLinkHandle,
 } from '../../engine/liveLayer/liveFileLinks';
 import { generatePaperTexture } from '../../engine/paperTexture';
 import { OfflineSessionStore } from '../../services/offlineStore';
 import { LiveArrayDialog, LiveFillPanel } from '../LiveLayerPanels';
-import { atelierConfirm } from '../atelierDialogStore';
+import { layerAttachments } from '../../services/layerAttachments';
+import { atelierChoose, atelierConfirm } from '../atelierDialogStore';
 import type { useLayerEditHistory } from './useLayerEditHistory';
 
 export interface LiveMenuItem {
@@ -79,6 +86,26 @@ interface Deps {
   waitForLayerItem: (layerId: string) => Promise<unknown>;
   requestRender: () => void;
   updateUndoRedoState: () => void;
+  /** A new empty layer right above this one, undoable; null where it would become a cel of its own */
+  addLayerAbove: (layer: LayerModel) => (() => Promise<unknown>) | null;
+}
+
+type FileLive = Extract<LiveLayerMeta, { kind: 'file' }>;
+
+/** 檔案物件 for the tools that change pixels or move layers */
+export interface FileObjectOps {
+  /** Its image's corners on the canvas (clockwise from the top left); null = not a file object */
+  corners: (layer: LayerModel | null | undefined) => Array<{ x: number; y: number }> | null;
+  /** Asks what to do instead of changing its pixels. 'raster' = it is an ordinary layer now */
+  ask: (layer: LayerModel, why: 'paint' | 'edit') => Promise<'raster' | 'above' | null>;
+  /** Its pixels were moved by `matrix` (null = changed in a way the file cannot follow): what goes into that undo step */
+  follow: (layerId: string, matrix: LiveAffine | null) => { metaBefore: LayerMeta | null; metaAfter: LayerMeta } | null;
+  /** Resolves once a live layer shows its recipe */
+  drawn: (layerId: string) => Promise<void>;
+  /** `release` runs in the moment the layer gets the pixels of its new recipe */
+  hold: (layerId: string, release: () => void) => void;
+  /** This user gave the layer this meta */
+  claim: (layerId: string, meta: LayerMeta | null | undefined) => void;
 }
 
 export const liveOf = (layer: LayerModel | null | undefined): LiveLayerMeta | null =>
@@ -92,6 +119,18 @@ export const isDrivenLiveLayer = (layer: LayerModel | null | undefined) => {
 
 const newBake = () => ({ rev: 0, fingerprint: '' });
 
+const fileOf = (layer: LayerModel | null | undefined): FileLive | null => {
+  const live = liveOf(layer);
+  return live?.kind === 'file' && !live.detached ? live : null;
+};
+
+/** Another image in the same place: as wide on the canvas as the one before, round the same middle */
+export function swapFile(old: LiveFileParams, next: Omit<LiveFileParams, 'placement'>): LiveFileParams {
+  const s = old.width / next.width;
+  const inner: LiveAffine = [s, 0, 0, s, old.width / 2 - next.width * s / 2, old.height / 2 - next.height * s / 2];
+  return placeLiveFile({ ...next, resample: old.resample ?? next.resample, placement: old.placement }, multiplyAffine(liveFileMatrix(old), inner));
+}
+
 export function useLiveLayers(deps: Deps) {
   const depsRef = useRef(deps);
   depsRef.current = deps;
@@ -103,6 +142,18 @@ export function useLiveLayers(deps: Deps) {
   const activeIdRef = useRef<string | null>(null);
   const linkStamps = useRef(new Map<string, number>()).current;
   const warnedLinks = useRef(new Set<string>()).current;
+  /** File objects whose original has not arrived from the room yet */
+  const waiting = useRef(new Map<string, readonly string[]>()).current;
+  const asking = useRef(false);
+  const holds = useRef(new Map<string, () => void>()).current;
+  const release = (layerId: string) => {
+    const done = holds.get(layerId);
+    holds.delete(layerId);
+    done?.();
+  };
+  /** Recipes on their way into the layer list */
+  const sent = useRef(new Map<string, string>()).current;
+  const maxPixels = () => (depsRef.current.layerManagerRef.current?.deviceProfile.isConstrained ? 16_000_000 : 120_000_000);
 
   // One host per canvas
   useEffect(() => {
@@ -131,6 +182,7 @@ export function useLiveLayers(deps: Deps) {
       },
       updateMeta: (id, meta) => depsRef.current.onUpdateLayerProps?.(id, { meta }),
       requestRender: () => depsRef.current.requestRender(),
+      onWrite: release,
       onDetached: (layer, reason) => {
         const d = depsRef.current;
         d.warn((reason === 'edited' ? d.t.liveLayers.detachedEdited : d.t.liveLayers.detachedSource).replace('{name}', () => layer.name), 5000);
@@ -142,7 +194,27 @@ export function useLiveLayers(deps: Deps) {
           return null;
         }
       },
-      readLinkedImage: async (layer, live) => {
+      readOriginal: async (layer, live) => {
+        originals.maxPixels = maxPixels();
+        if (live.params.parts) {
+          const key = originalKey(live.params);
+          const known = originals.get(key);
+          if (known) return known;
+          const blob = await readOriginal(live.params);
+          if (!blob) {
+            // The room still has to send it; a work opened alone has lost it. The last picture stays
+            waiting.set(layer.id, live.params.parts);
+            if (!depsRef.current.isRoom && !warnedLinks.has(layer.id)) {
+              warnedLinks.add(layer.id);
+              depsRef.current.warn(depsRef.current.t.liveLayers.originalMissing.replace('{name}', () => live.params.fileName), 4500);
+            }
+            return null;
+          }
+          waiting.delete(layer.id);
+          const decoded = await decodeOriginal(blob, maxPixels()).catch(() => null);
+          if (decoded) originals.set(key, decoded);
+          return decoded;
+        }
         const projectFilePath = OfflineSessionStore.getCanvasFilePath(canvasId);
         const read = await readLinkedFile(canvasId, layer.id, false, {
           projectFilePath,
@@ -159,21 +231,29 @@ export function useLiveLayers(deps: Deps) {
         }
         linkStamps.set(layer.id, read.file.lastModified);
         const hash = await fileContentHash(read.file);
+        const known = originals.get(hash);
+        if (known && hash === live.params.contentHash) return known;
+        const decoded = await decodeOriginal(read.file, maxPixels()).catch(() => null);
+        if (!decoded) return null;
+        originals.set(hash, decoded);
         if (hash !== live.params.contentHash) {
-          void d.onUpdateLayerProps?.(layer.id, { meta: { ...layer.meta, live: { ...live, params: { ...live.params, contentHash: hash } } } });
+          const { width, height } = decoded;
+          void d.onUpdateLayerProps?.(layer.id, { meta: { ...layer.meta, live: { ...live, params: { ...live.params, contentHash: hash, width, height } } } });
           if (live.params.contentHash) d.warn(d.t.liveLayers.fileUpdated.replace('{name}', () => live.params.fileName), 2500);
         }
-        try {
-          return await createImageBitmap(read.file);
-        } catch {
-          return null;
-        }
+        return decoded;
       },
       onBakeProgress: (_id, done, total) => setFillBusy(done >= total ? null : Math.round((done / total) * 100)),
     });
     hostRef.current = host;
     host.sync();
+    const stopWaiting = layerAttachments.onArrival((hash) => {
+      for (const [id, parts] of waiting) if (parts.includes(hash)) host.refresh(id);
+    });
     return () => {
+      stopWaiting();
+      waiting.clear();
+      originals.clear();
       host.dispose();
       if (hostRef.current === host) hostRef.current = null;
     };
@@ -193,7 +273,7 @@ export function useLiveLayers(deps: Deps) {
       try {
         for (const layer of depsRef.current.layersRef.current ?? []) {
           const live = liveOf(layer);
-          if (live?.kind !== 'file' || live.detached || !linkStamps.has(layer.id)) continue;
+          if (live?.kind !== 'file' || live.detached || live.params.parts || !linkStamps.has(layer.id)) continue;
           const read = await readLinkedFile(canvasId, layer.id, false);
           if (read.ok && read.file.lastModified !== linkStamps.get(layer.id)) {
             linkStamps.set(layer.id, read.file.lastModified);
@@ -235,6 +315,7 @@ export function useLiveLayers(deps: Deps) {
   const setRecipe = async (layer: LayerModel, live: LiveLayerMeta, desc: string, undo = true) => {
     const before = layer.meta ?? null;
     const after: LayerMeta = { ...layer.meta, live: { ...live, bake: live.bake ?? newBake() } };
+    sent.set(layer.id, JSON.stringify(live.params));
     await depsRef.current.onUpdateLayerProps?.(layer.id, { meta: after });
     if (undo) pushProps(layer.id, { meta: before }, { meta: after }, desc);
   };
@@ -347,8 +428,53 @@ export function useLiveLayers(deps: Deps) {
     const before = layer.meta ?? null;
     hostRef.current?.flushAll();
     await depsRef.current.onUpdateLayerProps?.(layer.id, { meta });
-    pushProps(layer.id, { meta: before }, { meta }, s.menuDetach);
-    if (depsRef.current.canvasId) void forgetLinkHandle(depsRef.current.canvasId, layer.id);
+    pushProps(layer.id, { meta: before }, { meta }, fileOf(layer) ? s.menuRasterize : s.menuDetach);
+  };
+
+  const askFile = async (layer: LayerModel, why: 'paint' | 'edit'): Promise<'raster' | 'above' | null> => {
+    const d = depsRef.current;
+    if (!fileOf(layer) || asking.current) return null;
+    if (d.readOnly || !d.canManageLayer(layer)) {
+      d.warn(s.paintBlockedFile, 3500);
+      return null;
+    }
+    const addAbove = why === 'paint' ? d.addLayerAbove(layer) : null;
+    asking.current = true;
+    try {
+      const answer = await atelierChoose(s.fileAsk.replace('{name}', () => layer.name), {
+        title: s.kindFile, confirmLabel: s.menuRasterize, ...(addAbove && { otherLabel: s.fileAskAbove }),
+      });
+      const now = layerById(layer.id);
+      if (answer === 'confirm' && now && fileOf(now)) {
+        await hostRef.current?.drawn(layer.id);
+        await detach(layerById(layer.id) ?? now);
+        for (let i = 0; i < 40 && fileOf(layerById(layer.id)); i++) await new Promise((resolve) => setTimeout(resolve, 16));
+        return 'raster';
+      }
+      if (answer === 'other' && addAbove) {
+        await addAbove();
+        return 'above';
+      }
+      return null;
+    } finally {
+      asking.current = false;
+    }
+  };
+
+  const followFile = (layerId: string, matrix: LiveAffine | null) => {
+    const layer = layerById(layerId);
+    const live = fileOf(layer);
+    if (!layer || !live) return null;
+    const metaBefore = layer.meta ?? null;
+    const metaAfter: LayerMeta = { ...layer.meta };
+    if (matrix) {
+      // The pixels were moved just now: they are no longer what was drawn from the file
+      const params = placeLiveFile({ ...live.params, resample: resampleChoice('transform') }, multiplyAffine(matrix, liveFileMatrix(live.params)));
+      metaAfter.live = { ...movedLiveLayer(live, 0, 0), params } as FileLive;
+    } else delete metaAfter.live;
+    hostRef.current?.noteForeignEdit(layerId);
+    void depsRef.current.onUpdateLayerProps?.(layerId, { meta: metaAfter });
+    return { metaBefore, metaAfter };
   };
 
   const applyTransform = async (layer: LayerModel, live: Extract<LiveLayerMeta, { kind: 'transform' }>) => {
@@ -404,99 +530,85 @@ export function useLiveLayers(deps: Deps) {
     if (!edit.created) pushProps(layer.id, { meta: edit.original }, { meta: layer.meta ?? null }, s.menuEditFill);
   };
 
-  const linkFile = async (relink: LayerModel | null) => {
+  /** Asks for a picture; `replace` = the file object it is for, else a new one above the selected layer */
+  const linkFile = async (replace: LayerModel | null, embed = false) => {
     const d = depsRef.current;
     const projectFilePath = d.canvasId ? OfflineSessionStore.getCanvasFilePath(d.canvasId) : null;
     const picked = await pickLinkedImage(projectFilePath);
     if (!picked || !d.canvasId) return;
     if (!LINKABLE_TYPES.includes(picked.file.type)) return d.warn(s.fileFormat, 3000);
-    let bitmap: ImageBitmap;
+    // This device cannot read the file again by itself: the original goes into the work
+    const follows = Boolean(picked.handle || picked.relativePath);
+    let params: Omit<LiveFileParams, 'placement'>;
     try {
-      bitmap = await createImageBitmap(picked.file);
+      if (embed || !follows) {
+        const taken = await takeOriginal(picked.file, picked.file.name, maxPixels());
+        if (!taken) return d.warn(s.originalTooBig, 4500);
+        params = taken.params;
+      } else {
+        const { width, height, canvas } = await decodeOriginal(picked.file, maxPixels());
+        canvas.width = canvas.height = 0;
+        params = {
+          fileName: picked.file.name, contentHash: await fileContentHash(picked.file), width, height,
+          ...(picked.relativePath ? { relativePath: picked.relativePath } : {}),
+        };
+      }
     } catch {
       return d.warn(s.fileFormat, 3000);
     }
-    const { width, height } = bitmap;
-    bitmap.close();
+    params.resample = resampleChoice('transform');
+    const old = fileOf(replace);
+    if (replace && old) {
+      if (picked.handle && !embed) await saveLinkHandle(d.canvasId, replace.id, picked.handle);
+      linkStamps.delete(replace.id);
+      warnedLinks.delete(replace.id);
+      await setRecipe(replace, { ...old, params: swapFile(old.params, params) }, embed ? s.menuReplaceFile : s.menuRelinkFile);
+      hostRef.current?.refresh(replace.id);
+      return;
+    }
+    const { width, height } = params;
     let scale = 1;
     if (width > d.canvasWidth * 2 || height > d.canvasHeight * 2) {
       if (await atelierConfirm(s.fileTooBig.replace('{w}', String(width)).replace('{h}', String(height)))) {
         scale = Math.min(d.canvasWidth / width, d.canvasHeight / height);
       }
     }
-    const params = {
-      fileName: picked.file.name,
-      ...(picked.relativePath ? { relativePath: picked.relativePath } : {}),
-      contentHash: await fileContentHash(picked.file),
-      width,
-      height,
-      placement: { x: Math.round((d.canvasWidth - width * scale) / 2), y: Math.round((d.canvasHeight - height * scale) / 2), scale },
-    };
-    const existing = relink ? liveOf(relink) : null;
-    if (relink && existing?.kind === 'file') {
-      if (picked.handle) await saveLinkHandle(d.canvasId, relink.id, picked.handle);
-      linkStamps.delete(relink.id);
-      await setRecipe(relink, { ...existing, params: { ...existing.params, ...params, placement: existing.params.placement } }, s.menuRelinkFile);
-      hostRef.current?.refresh(relink.id);
-      return;
-    }
+    const placement = { x: Math.round((d.canvasWidth - width * scale) / 2), y: Math.round((d.canvasHeight - height * scale) / 2), scale };
     const active = d.layersRef.current?.find((l) => l.id === activeIdRef.current) ?? null;
-    const name = picked.file.name.replace(/\.[^.]+$/, '');
-    if (!picked.handle && !picked.relativePath) {
-      // This device cannot read the file again: an ordinary import
-      await importOnce(picked.file, name, active, params.placement);
-      d.warn(s.fileUnsupported, 4000);
-      return;
-    }
-    const live: LiveLayerMeta = { kind: 'file', params, bake: newBake() };
-    const created = await d.onCreateLayer?.(name, 'normal', 'raster', active?.id ?? null, active?.parentId ?? null, { meta: { live } });
+    const live: LiveLayerMeta = { kind: 'file', params: placeLiveFile({ ...params, placement }, liveFileMatrix({ placement })), bake: newBake() };
+    const created = await d.onCreateLayer?.(params.fileName.replace(/\.[^.]+$/, ''), 'normal', 'raster', active?.id ?? null, active?.parentId ?? null, { meta: { live } });
     if (!created) return;
+    fileObject.claim(created.id, created.meta);
     if (picked.handle) await saveLinkHandle(d.canvasId, created.id, picked.handle);
     await d.waitForLayerItem(created.id);
     pushCreated(created, s.kindFile);
     d.onSelectLayer?.(created.id);
+    if (!follows) d.warn(s.fileUnsupported, 4000);
   };
 
-  const importOnce = async (file: File, name: string, above: LayerModel | null, placement: { x: number; y: number; scale: number }) => {
+  /** A linked file goes into the work, so it is there on every device */
+  const embedFile = async (layer: LayerModel) => {
     const d = depsRef.current;
-    const lm = d.layerManagerRef.current;
-    const created = await d.onCreateLayer?.(name, 'normal', 'raster', above?.id ?? null, above?.parentId ?? null, {});
-    if (!created || !lm) return;
-    await d.waitForLayerItem(created.id);
-    const bitmap = await createImageBitmap(file);
-    const grid = { width: d.canvasWidth, height: d.canvasHeight, tileSize: d.tileSize() };
-    const x0 = Math.max(0, Math.floor(placement.x)), y0 = Math.max(0, Math.floor(placement.y));
-    const x1 = Math.min(grid.width, Math.ceil(placement.x + bitmap.width * placement.scale));
-    const y1 = Math.min(grid.height, Math.ceil(placement.y + bitmap.height * placement.scale));
-    const tiles: TileData[] = [];
-    if (x1 > x0 && y1 > y0) {
-      const canvas = document.createElement('canvas');
-      canvas.width = x1 - x0;
-      canvas.height = y1 - y0;
-      canvas.getContext('2d')!.drawImage(bitmap, placement.x - x0, placement.y - y0, bitmap.width * placement.scale, bitmap.height * placement.scale);
-      const parts = new Map<string, Uint8Array | null>();
-      canvasToTiles(canvas, x0, y0, grid, parts);
-      canvas.width = canvas.height = 0;
-      for (const [key, px] of parts) {
-        if (!px) continue;
-        const { col, row } = parseTileKey(key);
-        const w = Math.min(grid.tileSize, grid.width - col * grid.tileSize);
-        const h = Math.min(grid.tileSize, grid.height - row * grid.tileSize);
-        const { data, compression } = compressTileBuffer(px, 'lz4');
-        tiles.push({ col, row, width: w, height: h, compression, data, byteLength: data.byteLength });
-      }
-    }
-    bitmap.close();
-    if (tiles.length) {
-      lm.applyTiles(created.id, tiles);
-      d.commitTilePatch(created.id, tiles, false, s.kindFile);
-    }
-    d.scopedUndoRef.current?.push({
-      opId: `op_live_import_${Date.now()}`, opType: 'STROKE', userId: d.userId(), layerId: created.id,
-      beforeTiles: [], afterTiles: tiles, timestamp: Date.now(), desc: s.kindFile, layerCreated: { model: created },
+    const live = fileOf(layer);
+    if (!d.canvasId || !live) return;
+    const read = await readLinkedFile(d.canvasId, layer.id, true, {
+      projectFilePath: OfflineSessionStore.getCanvasFilePath(d.canvasId), relativePath: live.params.relativePath,
     });
-    d.updateUndoRedoState();
-    d.onSelectLayer?.(created.id);
+    if (!read.ok) return d.warn(s.fileMissing.replace('{name}', () => live.params.fileName), 4000);
+    const taken = await takeOriginal(read.file, live.params.fileName, maxPixels()).catch(() => undefined);
+    if (taken === undefined) return d.warn(s.fileFormat, 3000);
+    if (!taken) return d.warn(s.originalTooBig, 4500);
+    const { relativePath: _path, ...params } = live.params;
+    await setRecipe(layer, { ...live, params: { ...params, ...taken.params } }, s.menuEmbedFile);
+    d.warn(s.fileEmbedded, 2500);
+  };
+
+  /** One image pixel on one canvas pixel, upright, round the same middle */
+  const resetFile = (layer: LayerModel, live: FileLive) => {
+    const [p, , q] = liveFileCorners(live.params);
+    const { width, height } = live.params;
+    const next = placeLiveFile({ ...live.params, resample: resampleChoice('transform') }, [1, 0, 0, 1, (p.x + q.x - width) / 2, (p.y + q.y - height) / 2]);
+    void setRecipe(layer, { ...live, params: next }, s.menuResetFile);
   };
 
   const reloadFile = async (layer: LayerModel) => {
@@ -530,10 +642,17 @@ export function useLiveLayers(deps: Deps) {
       if (live.kind === 'transform') items.push({ id: 'apply', label: s.menuApplyTransform, disabledReason: blocked ?? manage, onClick: () => void applyTransform(layer, live) });
       if (live.kind === 'fill') items.push({ id: 'fill', label: s.menuEditFill, disabledReason: blocked ?? manage, onClick: () => void openFill(layer) });
       if (live.kind === 'file') {
-        items.push({ id: 'reload', label: s.menuReloadFile, disabledReason: blocked ?? manage, onClick: () => void reloadFile(layer) });
-        items.push({ id: 'relink', label: s.menuRelinkFile, disabledReason: blocked ?? manage, onClick: () => void linkFile(layer) });
+        items.push({ id: 'resetFile', label: s.menuResetFile, disabledReason: blocked ?? manage, onClick: () => resetFile(layer, live) });
+        if (live.params.parts) {
+          items.push({ id: 'replace', label: s.menuReplaceFile, disabledReason: blocked ?? manage, onClick: () => void linkFile(layer, true) });
+          if (canFollowFiles()) items.push({ id: 'relink', label: s.menuFollowFile, disabledReason: blocked ?? manage, onClick: () => void linkFile(layer) });
+        } else {
+          items.push({ id: 'reload', label: s.menuReloadFile, disabledReason: blocked ?? manage, onClick: () => void reloadFile(layer) });
+          items.push({ id: 'relink', label: s.menuRelinkFile, disabledReason: blocked ?? manage, onClick: () => void linkFile(layer) });
+          items.push({ id: 'embed', label: s.menuEmbedFile, disabledReason: blocked ?? manage, onClick: () => void embedFile(layer) });
+        }
       }
-      items.push({ id: 'detach', label: s.menuDetach, disabledReason: blocked ?? manage, onClick: () => void detach(layer) });
+      items.push({ id: 'detach', label: live.kind === 'file' ? s.menuRasterize : s.menuDetach, disabledReason: blocked ?? manage, onClick: () => void detach(layer) });
       if (src) items.push({ id: 'clone', label: s.menuClone, disabledReason: blocked, onClick: () => void createClone(layer) });
       return items;
     }
@@ -593,16 +712,11 @@ export function useLiveLayers(deps: Deps) {
         return 'rejected';
       }
       next = { ...live, params: { ...live.params, steps, resample } };
-    } else if (live.kind === 'file' && snapped.kind === 'affine') {
-      const [a, b, c, dd, e, f] = snapped.matrix;
-      if (Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6 || Math.abs(a - dd) > 1e-4 || a <= 0) {
-        d.warn(s.fileMoveScale, 3500);
-        return 'rejected';
-      }
-      const p = live.params.placement;
-      next = { ...live, params: { ...live.params, placement: { x: a * p.x + e, y: dd * p.y + f, scale: p.scale * a } } };
+    } else if (live.kind === 'file' && step.kind === 'affine') {
+      if (isIdentityAffine(step.matrix, 1e-7)) return 'handled';
+      next = { ...live, params: placeLiveFile({ ...live.params, resample }, multiplyAffine(step.matrix, liveFileMatrix(live.params))) };
     } else {
-      d.warn(live.kind === 'fill' ? s.fillNoTransform : s.fileMoveScale, 3500);
+      d.warn(live.kind === 'fill' ? s.fillNoTransform : s.paintBlockedFile, 3500);
       return 'rejected';
     }
     if (!next) return 'rejected';
@@ -637,10 +751,33 @@ export function useLiveLayers(deps: Deps) {
     hostRef.current?.noteTiles(layerId, tiles);
   };
 
+  const fileObject: FileObjectOps = {
+    claim: (layerId, meta) => hostRef.current?.claim(layerId, meta),
+    corners: (layer) => {
+      const live = fileOf(layer);
+      return live && liveFileCorners(live.params);
+    },
+    ask: askFile,
+    follow: followFile,
+    drawn: async (layerId) => {
+      const recipe = sent.get(layerId);
+      for (let i = 0; recipe && i < 40 && JSON.stringify(liveOf(layerById(layerId))?.params) !== recipe; i++) await new Promise((resolve) => setTimeout(resolve, 16));
+      sent.delete(layerId);
+      hostRef.current?.sync();
+      await hostRef.current?.drawn(layerId);
+    },
+    hold: (layerId, done) => {
+      release(layerId);
+      holds.set(layerId, done);
+      setTimeout(() => { if (holds.get(layerId) === done) release(layerId); }, 4000);
+    },
+  };
+
   return {
     hostRef,
     menuItems,
     paintBlockMessage,
+    fileObject,
     handleTransform,
     noteTiles,
     noteForeignEdit: (layerId: string) => hostRef.current?.noteForeignEdit(layerId),

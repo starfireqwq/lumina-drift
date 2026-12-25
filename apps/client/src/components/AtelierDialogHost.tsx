@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, HelpCircle, Info } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { AtelierModal, modalButton } from './AtelierModal';
-import { atelierAlert, getActiveAtelierDialog, resolveActiveAtelierDialog, subscribeAtelierDialog } from './atelierDialogStore';
+import { atelierAlert, getActiveAtelierDialog, resolveActiveAtelierDialog, subscribeAtelierDialog, type AtelierDialogAnswer } from './atelierDialogStore';
 import { OverlayPresence } from './OverlayPresence';
 import { PanelWindowPortal } from './workspace/PanelWindowPortal';
 
@@ -29,7 +29,7 @@ export function AtelierDialogHost() {
   const isDanger = rendered.tone === 'danger';
   const Icon = isDanger ? AlertTriangle : isConfirm ? HelpCircle : Info;
   const title = rendered.title ?? (isDanger ? t.dialog.dangerTitle : isConfirm ? t.dialog.confirmTitle : t.dialog.alertTitle);
-  const settle = (accepted: boolean) => {
+  const settle = (accepted: AtelierDialogAnswer) => {
     if (getActiveAtelierDialog() === rendered) resolveActiveAtelierDialog(accepted);
   };
 
@@ -48,6 +48,11 @@ export function AtelierDialogHost() {
             {isConfirm && (
               <button type="button" className={modalButton.secondary} data-atelier-dialog-cancel="" onClick={() => settle(false)}>
                 {rendered.cancelLabel ?? t.dialog.cancel}
+              </button>
+            )}
+            {rendered.otherLabel && (
+              <button type="button" className={modalButton.primary} data-atelier-dialog-other="" onClick={() => settle('other')}>
+                {rendered.otherLabel}
               </button>
             )}
             <button type="submit" className={isDanger ? modalButton.danger : modalButton.primary} data-atelier-dialog-confirm="" autoFocus>

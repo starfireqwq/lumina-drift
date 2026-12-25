@@ -398,7 +398,7 @@ export function useSelectionTools(ctx: ToolContext) {
     }
     const r = override ?? selectedRegion();
     if (!r || !canvas) return;
-    if (override && ctx.rejectAdjustmentPixels(r.layer)) return;
+    if (ctx.rejectPixelEdit(r.layer)) return;
     if (!ctx.canEditPixels(r.layer)) {
       ctx.warn('請先選取自己可編輯、未鎖定的圖層。');
       return;
@@ -499,7 +499,7 @@ export function useSelectionTools(ctx: ToolContext) {
       ctx.warn(t.selectionPlus.noSelection);
       return;
     }
-    if (ctx.rejectAdjustmentPixels(layer)) return;
+    if (ctx.rejectPixelEdit(layer)) return;
     if (!layer || !lm.getLayerItem(layer.id) || !ctx.canEditPixels(layer)) {
       ctx.warn(t.selectionPlus.notEditable);
       return;

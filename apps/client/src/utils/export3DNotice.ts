@@ -1,8 +1,8 @@
 /**
  * Files other than .lumina cannot hold a 3D layer: it becomes a picture, or is left out. This says so
- * before the file is written.
+ * before the file is written. Files with layers get a 檔案物件 as the pixels it shows now.
  */
-import type { LayerModel } from '@atelier/shared';
+import { normalizeLiveLayerMeta, type LayerModel } from '@atelier/shared';
 import type { Translations } from '../locales/types';
 import { atelierConfirm, type AtelierDialogOptions } from '../components/atelierDialogStore';
 import { isReferenceOnly3DLayer } from '../engine/layerComposite';
@@ -30,13 +30,23 @@ export function layersIn3DExport(layers: readonly LayerModel[], kind: Export3DKi
   return { flattened: names(found.filter((l) => !reference.includes(l))), hidden: [], leftOut: names(reference) };
 }
 
+export function filesInExport(layers: readonly LayerModel[], kind: Export3DKind): string[] {
+  if (kind !== 'layered') return [];
+  return layers.filter((l) => {
+    const live = l.layerType === 'raster' ? normalizeLiveLayerMeta(l.meta?.live) : null;
+    return live?.kind === 'file' && !live.detached;
+  }).map(({ name }) => name);
+}
+
 /** False when the painter would rather not write the file */
 export async function confirm3DExport(
   layers: readonly LayerModel[], kind: Export3DKind | null, t: Translations, options?: Pick<AtelierDialogOptions, 'targetWindow'>,
 ): Promise<boolean> {
   if (!kind) return true;
   const { flattened, hidden, leftOut } = layersIn3DExport(layers, kind);
-  if (!flattened.length && !leftOut.length) return true;
+  const files = filesInExport(layers, kind);
+  const has3D = flattened.length > 0 || leftOut.length > 0;
+  if (!has3D && !files.length) return true;
   const s = t.export.scene3d;
   const list = (names: string[]) => (names.length > 5 ? `${names.slice(0, 5).join(', ')} … (${names.length})` : names.join(', '));
   const line = (text: string, names: string[]) => (names.length ? [text.replace('{names}', () => list(names))] : []);
@@ -44,6 +54,7 @@ export async function confirm3DExport(
     ...line(s.flattened, flattened),
     ...line(s.hidden, hidden),
     ...line(kind === 'vector' ? s.noRoom : s.leftOut, leftOut),
-    s.keep,
-  ].join('\n\n'), { ...options, title: flattened.length ? s.title : s.titleLeftOut, confirmLabel: s.proceed });
+    ...(has3D ? [s.keep] : []),
+    ...line(t.liveLayers.exportFiles, files),
+  ].join('\n\n'), { ...options, title: flattened.length ? s.title : has3D ? s.titleLeftOut : t.liveLayers.kindFile, confirmLabel: s.proceed });
 }

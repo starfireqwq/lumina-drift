@@ -1,4 +1,4 @@
-import { computeStrokeBounds, type LayerModel, type ScopedUndoOp, type SelectionSnapshot, type TileData, type VectorStroke } from '@atelier/shared';
+import { computeStrokeBounds, type LayerMeta, type LayerModel, type ScopedUndoOp, type SelectionSnapshot, type TileData, type VectorStroke } from '@atelier/shared';
 import { compositeLayers, type LayerCanvasItem } from '../../../engine/layerComposite';
 import type { LayerManager } from '../../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../../engine/ScopedUndoManager';
@@ -167,6 +167,9 @@ export type GroupTransformEdit = {
   afterTiles: TileData[];
   vectorRemovedStrokes?: VectorStroke[];
   vectorAddedStrokes?: VectorStroke[];
+  /** A file object's recipe moves with its pixels */
+  metaBefore?: LayerMeta | null;
+  metaAfter?: LayerMeta | null;
 };
 
 export function pushGroupTransformUndo(

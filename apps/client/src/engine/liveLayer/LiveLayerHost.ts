@@ -13,16 +13,19 @@ import {
   compressTileBuffer,
   LiveFingerprintBuilder,
   liveArrayOffsets,
+  liveFileMatrix,
   liveFingerprintCellSums,
   liveFingerprintsMatch,
   liveSourceId,
   normalizeLiveLayerMeta,
   type LayerModel,
+  type LiveFileParams,
   type LiveLayerMeta,
   type TileCoord,
   type TileData,
 } from '@atelier/shared';
 import type { LayerManager } from '../LayerManager';
+import { originalKey, placeOriginal, type DecodedOriginal } from './fileSource';
 import { composeCloneTile, parseTileKey, planClone, tileKeyOf, tileRect, tilesBounds, tilesInRect, type TileGrid, type TileKey } from './liveClone';
 import { renderTransformSteps, stepsAsTranslation } from './liveTransform';
 import { renderFillTiles } from './liveFillWorkerClient';
@@ -43,10 +46,12 @@ export interface LiveHostDeps {
   commitTiles(layerId: string, tiles: TileData[], kind?: LiveLayerMeta['kind']): void;
   updateMeta(layerId: string, meta: LayerModel['meta']): void | Promise<void>;
   requestRender(): void;
+  /** The layer gets its new pixels right after this (or it turned out to have them) */
+  onWrite(layerId: string): void;
   onDetached(layer: LayerModel, reason: 'edited' | 'source-missing'): void;
   paperTile(kind: string): Uint8Array | null;
-  /** The linked image of a file layer, or null when it cannot be read here */
-  readLinkedImage(layer: LayerModel, live: Extract<LiveLayerMeta, { kind: 'file' }>): Promise<CanvasImageSource & { width: number; height: number } | null>;
+  /** The original of a file layer, or null when it cannot be read here (yet) */
+  readOriginal(layer: LayerModel, live: Extract<LiveLayerMeta, { kind: 'file' }>): Promise<DecodedOriginal | null>;
   /** Busy indicator for slow bakes (fill on a big canvas) */
   onBakeProgress?(layerId: string, done: number, total: number): void;
 }
@@ -72,19 +77,37 @@ interface LiveState {
   rev: number;
   /** Fingerprint stamped by this session's last commit */
   lastFp?: string;
+  /** live.bake.rev when the recipe changed: a later one means somebody has drawn it */
+  asked: number;
 }
 
 const BAKE_DELAY = 120;
 const ROOM_COMMIT_DELAY = 5000;
 const SOLO_COMMIT_DELAY = 400;
+/** Whoever changes a shared file object hands on its new pixels; the others step in when nothing has come by then */
+const STAND_IN_DELAY = 4000;
 const READ_CHUNK = 48;
 
 const recipeKey = (live: LiveLayerMeta) => JSON.stringify([live.kind, live.params, live.detached ?? false]);
+
+/** Two devices that drew the same file object the same way have the same mark */
+export function fileRecipeMark(params: LiveFileParams): string {
+  const text = JSON.stringify([originalKey(params), liveFileMatrix(params), params.resample ?? null]);
+  let a = 0x811c9dc5, b = 0x1000193;
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193);
+    b = Math.imul(b + text.charCodeAt(i), 0x85ebca6b) ^ (b >>> 13);
+  }
+  return `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+}
 
 export class LiveLayerHost {
   private states = new Map<string, LiveState>();
   private ticker: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
+  private committing: string | null = null;
+  /** File objects this user changed last, and into what */
+  private mine = new Map<string, string>();
 
   constructor(private deps: LiveHostDeps) {
     this.ticker = setInterval(() => this.tick(), 1000);
@@ -106,10 +129,24 @@ export class LiveLayerHost {
     for (const id of this.states.keys()) this.flushCommit(id);
   }
 
+  /** Resolves when this layer shows its recipe (or after `ms`: its file may be missing) */
+  async drawn(layerId: string, ms = 2500): Promise<void> {
+    const until = Date.now() + ms;
+    for (let s = this.states.get(layerId); s && (s.running || s.dirty) && Date.now() < until && !this.disposed; s = this.states.get(layerId)) {
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+  }
+
   /** True while any live layer still has a bake running or queued */
   isSettled(): boolean {
     for (const s of this.states.values()) if (s.running || s.dirty) return false;
     return true;
+  }
+
+  /** This user changed the layer (or put it in): its new pixels go out from here */
+  claim(layerId: string, meta: LayerModel['meta'] | undefined) {
+    const live = normalizeLiveLayerMeta(meta?.live);
+    if (live?.kind === 'file') this.mine.set(layerId, fileRecipeMark(live.params));
   }
 
   private live(layer: LayerModel | undefined): LiveLayerMeta | null {
@@ -136,14 +173,19 @@ export class LiveLayerHost {
       const key = recipeKey(live);
       const state = this.states.get(layer.id);
       if (!state) {
+        // Drawn exactly like this before it was saved: nothing to do until something changes
+        const drawn = live.kind === 'file' && Boolean(live.bake.fingerprint) && live.bake.recipe === fileRecipeMark(live.params);
         this.states.set(layer.id, {
-          recipe: key, dirty: 'all', running: false, timer: null, abort: null, bakedVersion: '', seenVersion: '',
-          pending: new Map(), commitTimer: null, sums: null, checked: false, suspect: false, rev: live.bake.rev,
+          recipe: key, dirty: drawn ? null : 'all', asked: live.bake.rev, running: false, timer: null, abort: null, bakedVersion: '', seenVersion: '',
+          pending: new Map(), commitTimer: null, sums: null, checked: live.kind === 'file' && Boolean(live.bake.recipe), suspect: false, rev: live.bake.rev,
         });
         this.schedule(layer.id, 400);
       } else if (state.recipe !== key) {
         state.recipe = key;
         state.dirty = 'all';
+        state.asked = live.bake.rev;
+        // An undo brings back the fingerprint of an earlier picture: that is no sign of an edit
+        if (live.kind === 'file') state.checked = true;
         if (live.kind === 'fill' || live.kind === 'file') state.abort?.abort();
         this.schedule(layer.id, BAKE_DELAY);
       }
@@ -160,6 +202,13 @@ export class LiveLayerHost {
 
   /** Pixels of `layerId` changed (null = anywhere): redraw the live layers that read it */
   noteTiles(layerId: string, coords: readonly TileCoord[] | null) {
+    const own = this.states.get(layerId);
+    // Written by a tool or an undo, not by a bake: what was measured no longer holds
+    if (own && this.committing !== layerId) own.sums = null;
+    this.noteSource(layerId, coords);
+  }
+
+  private noteSource(layerId: string, coords: readonly TileCoord[] | null) {
     if (this.disposed || !this.states.size) return;
     const layers = this.deps.getLayers();
     const byId = new Map(layers.map((l) => [l.id, l]));
@@ -189,6 +238,8 @@ export class LiveLayerHost {
     if (!s) return;
     s.suspect = true;
     s.sums = null;
+    // A file object always goes back to what its file says
+    if (this.live(this.deps.getLayers().find((l) => l.id === layerId))?.kind === 'file') s.dirty = 'all';
     this.schedule(layerId, 600);
   }
 
@@ -245,6 +296,14 @@ export class LiveLayerHost {
     if (!this.deps.isReady() || !lm.getLayerItem(id) || this.deps.isBusy(id) || !this.deps.canBake(layer)) {
       if (this.deps.canBake(layer)) this.schedule(id, 500);
       return;
+    }
+    if (live.kind === 'file' && s.suspect) {
+      s.suspect = false;
+      // The others' pixels are the ones this recipe asks for
+      if (s.checked && live.bake.rev > s.asked && live.bake.recipe === fileRecipeMark(live.params) && this.mine.get(id) !== live.bake.recipe) {
+        s.dirty = null;
+        return;
+      }
     }
     s.running = true;
     const dirty = s.dirty;
@@ -409,24 +468,10 @@ export class LiveLayerHost {
       return ok ? result : null;
     }
     // file
-    const image = await this.deps.readLinkedImage(layer, live);
-    if (!image || signal.aborted) return null;
-    const { x, y, scale } = live.params.placement;
-    const dx0 = Math.max(0, Math.floor(x));
-    const dy0 = Math.max(0, Math.floor(y));
-    const dx1 = Math.min(grid.width, Math.ceil(x + image.width * scale));
-    const dy1 = Math.min(grid.height, Math.ceil(y + image.height * scale));
+    const original = await this.deps.readOriginal(layer, live);
+    if (!original || signal.aborted) return null;
     const outputs = new Set(mine());
-    if (dx1 > dx0 && dy1 > dy0) {
-      const canvas = document.createElement('canvas');
-      canvas.width = dx1 - dx0;
-      canvas.height = dy1 - dy0;
-      const ctx = canvas.getContext('2d')!;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(image, x - dx0, y - dy0, image.width * scale, image.height * scale);
-      canvasToTiles(canvas, dx0, dy0, grid, result);
-      canvas.width = canvas.height = 0;
-    }
+    placeOriginal(original, live.params, grid, (canvas, x, y) => canvasToTiles(canvas, x, y, grid, result));
     for (const k of outputs) if (!result.has(k)) result.set(k, null);
     return result;
   }
@@ -457,14 +502,20 @@ export class LiveLayerHost {
         else s.sums.delete(key);
       }
     }
+    this.deps.onWrite(id);
     if (!changed.length) return;
     lm.applyTiles(id, changed);
     for (const t of changed) s.pending.set(tileKeyOf(t.col, t.row), t);
     this.deps.requestRender();
     // Clones of this layer follow
-    this.noteTiles(id, changed.map((t) => ({ col: t.col, row: t.row })));
+    this.noteSource(id, changed.map((t) => ({ col: t.col, row: t.row })));
     if (s.commitTimer) clearTimeout(s.commitTimer);
-    s.commitTimer = setTimeout(() => this.flushCommit(id), this.deps.isRoom() ? ROOM_COMMIT_DELAY : SOLO_COMMIT_DELAY);
+    const live = this.live(this.deps.getLayers().find((l) => l.id === id));
+    // A file object changes once per move, not while its source is being painted
+    const delay = !this.deps.isRoom() ? SOLO_COMMIT_DELAY
+      : live?.kind !== 'file' ? ROOM_COMMIT_DELAY
+        : this.mine.get(id) === fileRecipeMark(live.params) ? SOLO_COMMIT_DELAY : STAND_IN_DELAY;
+    s.commitTimer = setTimeout(() => this.flushCommit(id), delay);
   }
 
   private flushCommit(id: string) {
@@ -479,7 +530,15 @@ export class LiveLayerHost {
     const tiles = [...s.pending.values()];
     s.pending.clear();
     if (!layer || !live || !grid) return;
-    this.deps.commitTiles(id, tiles, live.kind);
+    // Only when the tiles are what the recipe says now
+    const mark = live.kind === 'file' && !s.dirty && !s.running ? fileRecipeMark(live.params) : undefined;
+    if (mark && live.bake.rev > s.asked && live.bake.recipe === mark && this.deps.isRoom() && this.mine.get(id) !== mark) return;
+    this.committing = id;
+    try {
+      this.deps.commitTiles(id, tiles, live.kind);
+    } finally {
+      this.committing = null;
+    }
     void (async () => {
       const lm = this.deps.getManager();
       if (!s.sums && lm) await this.readSums(id, s, lm, grid);
@@ -489,7 +548,7 @@ export class LiveLayerHost {
       const fresh = this.deps.getLayers().find((l) => l.id === id);
       const freshLive = this.live(fresh);
       if (!fresh || !freshLive || freshLive.detached) return;
-      await this.deps.updateMeta(id, { ...fresh.meta, live: { ...freshLive, bake: { rev: s.rev, fingerprint } } });
+      await this.deps.updateMeta(id, { ...fresh.meta, live: { ...freshLive, bake: { rev: s.rev, fingerprint, ...(mark && { recipe: mark }) } } });
     })();
   }
 
