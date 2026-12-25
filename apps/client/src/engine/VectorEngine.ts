@@ -8,7 +8,9 @@ import {
   fitPointsToBezier,
   hitTestVectorStroke,
   pinchVectorStroke,
-  renderVectorStrokeToCanvas,
+  applyVectorTaperPreset,
+  booleanVectorStrokes,
+  setVectorAnchorWidth,
   sampleBezierSegment,
   simplifyVectorStroke,
   TileCoord,
@@ -16,7 +18,11 @@ import {
   VectorBoundingBox,
   vectorSimplifyTolerance,
   VectorStroke,
+  type VectorBooleanOp,
+  type VectorStrokeBrushMeta,
+  type VectorTaperPreset,
 } from '@atelier/shared';
+import { renderVectorBrushStrokeToCanvas } from './vectorBrushRenderer';
 import { TileEngine } from './TileEngine';
 import { changedParts, overlappingStrokes, withBounds, type VectorPointDensity } from './vectorEditing';
 import type { LayerManager } from './LayerManager';
@@ -146,6 +152,34 @@ export class VectorEngine {
 
   // layerId -> list of vector strokes
   private layerStrokes = new Map<string, VectorStroke[]>();
+  /** Per-stroke rendered tile LRU cache (keyed by strokeId + revision + area) so editing one stroke reuses neighbours */
+  private strokeTileCache = new Map<string, Uint8ClampedArray>();
+  private strokeTileCacheBytes = 0;
+  private static readonly MAX_STROKE_CACHE_BYTES = 128 * 1024 * 1024;
+
+  private strokeRevisionKey(s: VectorStroke): string {
+    const b = s.brush ? `${s.brush.brushId}:${s.brush.seed}:${JSON.stringify(s.brush.snapshot ?? {})}` : 'plain';
+    const first = s.anchors[0];
+    const last = s.anchors[s.anchors.length - 1];
+    return `${s.id}|${s.color}|${s.opacity}|${s.baseWidth}|${s.taperPreset ?? ''}|${s.closed ? 1 : 0}|${s.anchors.length}|${s.holes?.length ?? 0}|${s.fillColor ?? ''}|${first?.x ?? 0},${first?.y ?? 0},${first?.width ?? 0}|${last?.x ?? 0},${last?.y ?? 0},${last?.width ?? 0}|${s.bounds.minX},${s.bounds.minY},${s.bounds.maxX},${s.bounds.maxY}|${b}`;
+  }
+
+  private evictStrokeCacheForIds(ids: Iterable<string>) {
+    const idSet = new Set(ids);
+    if (idSet.size === 0) return;
+    for (const [key, buf] of this.strokeTileCache) {
+      const strokeId = key.slice(0, key.indexOf('|'));
+      if (idSet.has(strokeId)) {
+        this.strokeTileCacheBytes -= buf.byteLength;
+        this.strokeTileCache.delete(key);
+      }
+    }
+  }
+
+  public clearStrokeTileCache() {
+    this.strokeTileCache.clear();
+    this.strokeTileCacheBytes = 0;
+  }
 
   constructor(tileEngine: TileEngine, canvasWidth: number = 2048, canvasHeight: number = 2048) {
     this.tileEngine = tileEngine;
@@ -168,6 +202,144 @@ export class VectorEngine {
 
   public setStrokes(layerId: string, strokes: VectorStroke[]) {
     this.layerStrokes.set(layerId, [...strokes]);
+  }
+
+  /** Applies (or clears) a deterministic brush binding on selected strokes or the entire layer. */
+  public async applyBrushToStrokes(
+    targetRT: VectorTarget,
+    layerId: string,
+    strokeIds: readonly string[] | null,
+    brush: VectorStrokeBrushMeta | undefined,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<VectorEditResult> {
+    const list = this.getStrokes(layerId);
+    const filter = strokeIds && strokeIds.length > 0 ? new Set(strokeIds) : null;
+    const removed: VectorStroke[] = [];
+    const added: VectorStroke[] = [];
+    const nextList = list.map((s) => {
+      if (filter && !filter.has(s.id)) return s;
+      const changed: VectorStroke = { ...s, brush: brush ? { ...brush, snapshot: brush.snapshot ? { ...brush.snapshot } : undefined } : undefined };
+      removed.push(s);
+      added.push(changed);
+      return changed;
+    });
+    if (removed.length === 0) return EMPTY_EDIT;
+    this.evictStrokeCacheForIds(removed.map((s) => s.id));
+    this.layerStrokes.set(layerId, nextList);
+    const area = this.editArea(removed, added);
+    if (!area) return { ...EMPTY_EDIT, removed, added };
+    const loaded = new Map<string, LayerTile>();
+    const dirty: LayerTile[] = [];
+    const chunkSize = 12;
+    const total = area.coords.length;
+    for (let i = 0; i < total; i += chunkSize) {
+      const slice = area.coords.slice(i, i + chunkSize);
+      const batch = this.redrawTiles({ coords: slice, mask: area.mask }, nextList, (coords) => {
+        for (const tile of this.readTiles(targetRT, coords)) loaded.set(tileKey(tile), tile);
+        return loaded;
+      });
+      dirty.push(...batch);
+      this.writeTiles(targetRT, batch);
+      onProgress?.(Math.min(total, i + chunkSize), total);
+      if (i + chunkSize < total) await new Promise<void>((r) => setTimeout(r, 0));
+    }
+    return {
+      removed, added,
+      beforeTiles: dirty.map((t) => packTile(loaded.get(tileKey(t))!)),
+      dirtyTiles: dirty.map(packTile),
+      bounds: { minX: area.x, minY: area.y, maxX: area.x + area.w, maxY: area.y + area.h },
+    };
+  }
+
+  /** Applies a start/end taper preset onto selected strokes or the entire layer. */
+  public applyTaperToStrokes(
+    targetRT: VectorTarget,
+    layerId: string,
+    strokeIds: readonly string[] | null,
+    preset: VectorTaperPreset,
+  ): VectorEditResult {
+    const list = this.getStrokes(layerId);
+    const filter = strokeIds && strokeIds.length > 0 ? new Set(strokeIds) : null;
+    const removed: VectorStroke[] = [];
+    const added: VectorStroke[] = [];
+    const nextList = list.map((s) => {
+      if (filter && !filter.has(s.id)) return s;
+      const changed = applyVectorTaperPreset(s, preset);
+      if (changed === s) return s;
+      removed.push(s);
+      added.push(changed);
+      return changed;
+    });
+    if (removed.length === 0) return EMPTY_EDIT;
+    this.evictStrokeCacheForIds(removed.map((s) => s.id));
+    return this.applyEdit(targetRT, layerId, nextList, removed, added);
+  }
+
+  /** Updates a single anchor's local width and re-renders only its affected tiles. */
+  public setAnchorWidth(
+    targetRT: VectorTarget,
+    layerId: string,
+    strokeId: string,
+    anchorIndex: number,
+    width: number,
+    falloffAnchors = 0,
+  ): VectorEditResult {
+    const list = this.getStrokes(layerId);
+    const target = list.find((s) => s.id === strokeId);
+    if (!target) return EMPTY_EDIT;
+    const changed = setVectorAnchorWidth(target, anchorIndex, width, falloffAnchors);
+    if (changed === target) return EMPTY_EDIT;
+    this.evictStrokeCacheForIds([strokeId]);
+    const nextList = list.map((s) => (s.id === strokeId ? changed : s));
+    return this.applyEdit(targetRT, layerId, nextList, [target], [changed]);
+  }
+
+  /** Order 23: Applies a closed-path boolean op (union/subtract/intersect/exclude) onto selected strokes. */
+  public applyBooleanOp(
+    targetRT: VectorTarget,
+    layerId: string,
+    strokeIds: readonly string[],
+    op: VectorBooleanOp,
+    preserveGroup = true,
+  ): VectorEditResult {
+    const list = this.getStrokes(layerId);
+    const idSet = new Set(strokeIds);
+    const subjects = list.filter((s) => idSet.has(s.id) && s.closed && s.anchors.length >= 3);
+    if (subjects.length < 2) return EMPTY_EDIT;
+    const { strokes: produced } = booleanVectorStrokes(subjects, op, { preserveGroup });
+    if (produced.length === 0) return EMPTY_EDIT;
+    const removedIds = subjects.map((s) => s.id);
+    this.evictStrokeCacheForIds(removedIds);
+    return this.replaceStrokes(targetRT, layerId, removedIds, produced);
+  }
+
+  /** Order 23: Restores original source paths from an editable boolean group. */
+  public expandBooleanGroup(targetRT: VectorTarget, layerId: string, groupId: string): VectorEditResult {
+    const list = this.getStrokes(layerId);
+    const members = list.filter((s) => s.booleanGroup?.groupId === groupId);
+    const host = members.find((s) => (s.booleanGroup?.sources.length ?? 0) > 0);
+    if (!host?.booleanGroup) return EMPTY_EDIT;
+    const removedIds = list.filter((s) => s.id === host.id || s.booleanGroup?.groupId === groupId).map((s) => s.id);
+    const restored = host.booleanGroup.sources.map((s) => ({ ...s }));
+    this.evictStrokeCacheForIds(removedIds);
+    return this.replaceStrokes(targetRT, layerId, removedIds, restored);
+  }
+
+  /** Order 23: Commits an editable boolean group permanently, dropping source history. */
+  public commitBooleanGroup(targetRT: VectorTarget, layerId: string, groupId: string): VectorEditResult {
+    const list = this.getStrokes(layerId);
+    const removed: VectorStroke[] = [];
+    const added: VectorStroke[] = [];
+    for (const s of list) {
+      if (s.booleanGroup?.groupId === groupId) {
+        removed.push(s);
+        const { booleanGroup: _dropped, ...plain } = s;
+        added.push(plain);
+      }
+    }
+    if (removed.length === 0) return EMPTY_EDIT;
+    this.evictStrokeCacheForIds(removed.map((s) => s.id));
+    return this.replaceStrokes(targetRT, layerId, removed.map((s) => s.id), added);
   }
 
   /** Adds (or replaces, by id) a stroke definition without touching pixels. */
@@ -704,7 +876,53 @@ export class VectorEngine {
     } else ctx.clearRect(0, 0, w, h);
     ctx.save();
     ctx.translate(-x, -y);
-    for (const s of strokes) renderVectorStrokeToCanvas(ctx, s, { x, y, w, h });
+    for (const s of strokes) {
+      if (s.brush) {
+        const key = `${this.strokeRevisionKey(s)}@${x},${y},${w},${h}`;
+        let cached = this.strokeTileCache.get(key);
+        if (!cached) {
+          const single = this.scratch[slot + 4] ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+          if (single.canvas.width < w || single.canvas.height < h) {
+            single.canvas.width = Math.max(w, single.canvas.width);
+            single.canvas.height = Math.max(h, single.canvas.height);
+          } else single.clearRect(0, 0, w, h);
+          single.save();
+          single.translate(-x, -y);
+          renderVectorBrushStrokeToCanvas(single, s, { x, y, w, h });
+          single.restore();
+          cached = new Uint8ClampedArray(single.getImageData(0, 0, w, h).data);
+          while (this.strokeTileCacheBytes + cached.byteLength > VectorEngine.MAX_STROKE_CACHE_BYTES && this.strokeTileCache.size > 0) {
+            const oldestKey = this.strokeTileCache.keys().next().value;
+            if (!oldestKey) break;
+            const oldest = this.strokeTileCache.get(oldestKey)!;
+            this.strokeTileCacheBytes -= oldest.byteLength;
+            this.strokeTileCache.delete(oldestKey);
+          }
+          this.strokeTileCache.set(key, cached);
+          this.strokeTileCacheBytes += cached.byteLength;
+        } else {
+          // LRU bump
+          this.strokeTileCache.delete(key);
+          this.strokeTileCache.set(key, cached);
+        }
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const dst = imgData.data;
+        for (let i = 0; i < dst.length; i += 4) {
+          const sa = cached[i + 3] / 255;
+          if (sa <= 0) continue;
+          const da = dst[i + 3] / 255;
+          const oa = sa + da * (1 - sa);
+          if (oa <= 0) continue;
+          dst[i] = Math.round((cached[i] * sa + dst[i] * da * (1 - sa)) / oa);
+          dst[i + 1] = Math.round((cached[i + 1] * sa + dst[i + 1] * da * (1 - sa)) / oa);
+          dst[i + 2] = Math.round((cached[i + 2] * sa + dst[i + 2] * da * (1 - sa)) / oa);
+          dst[i + 3] = Math.round(oa * 255);
+        }
+        ctx.putImageData(imgData, 0, 0);
+      } else {
+        renderVectorBrushStrokeToCanvas(ctx, s, { x, y, w, h });
+      }
+    }
     ctx.restore();
     return ctx.getImageData(0, 0, w, h).data;
   }

@@ -24,6 +24,7 @@ import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useFoilLayer, useFoilLook } from './workspace/useFoilLayer';
 import { useSplitLayerByColor } from './workspace/useSplitLayerByColor';
 import { useM4ToolsBridge } from './workspace/useM4ToolsBridge';
+import { useFrequencySeparation } from './workspace/useFrequencySeparation';
 import { applyLayerLayout, useCanvasSnapshots } from './workspace/useCanvasSnapshots';
 import { canvasSnapshotStore } from '../engine/canvasSnapshots';
 import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
@@ -494,7 +495,8 @@ import { VectorOverlay } from './VectorOverlay';
 import { VectorPointBar } from './workspace/VectorPointBar';
 import { VectorEngine } from '../engine/VectorEngine';
 import { SoftProofController } from '../engine/color/SoftProofController';
-import { grayscaleFilterStyle, toggleGrayscaleView, useGrayscaleView } from '../engine/color/grayscaleView';
+import { colorViewFilterStyle, toggleGrayscaleView, useColorViewState } from '../engine/color/grayscaleView';
+import { getSubViewItemBlob, getSubViewState } from '../services/subViewStore';
 import { filterDraftFactor, filterFitsLayer, filterLabel, filterPointParam, getFilter, type FilterJob } from '../utils/filterRegistry';
 import { collectFilterTargetLayers } from '../utils/filterTargets';
 import { collectGroupTransformLayers } from './workspace/tools/groupTransform';
@@ -978,7 +980,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasMountRef = useRef<HTMLDivElement>(null);
-  const grayscaleView = useGrayscaleView();
+  const colorViewState = useColorViewState();
+  const grayscaleView = colorViewState.mode === 'grayscale';
   const pixiAppRef = useRef<Application | null>(null);
   const viewportRef = useRef<CanvasViewport | null>(null);
   const wheelZoomRef = useRef<ReturnType<typeof createSmoothZoomController> | null>(null);
@@ -10021,6 +10024,70 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onUpdateLayerProps,
     sendLayerProps,
   });
+  const freqSep = useFrequencySeparation({
+    canvasWidth: canvas?.width ?? 1024,
+    canvasHeight: canvas?.height ?? 1024,
+    layersRef,
+    activeLayerRef,
+    layerManagerRef,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    snapshotLayerTiles: async (l) => (await snapshotLayerContent(l)).tiles,
+    waitForLayerItem,
+    commitTilePatch,
+    updateUndoRedoState,
+    asOneStep,
+    onCreateLayer,
+    onUpdateLayerProps,
+  });
+
+  // Order 22: Sample clean canvas or active reference image pixels for palette role extraction
+  useEffect(() => {
+    const decodeToRgba = async (src: string | Blob): Promise<Uint8ClampedArray | null> => {
+      try {
+        const blob = typeof src === 'string' ? await (await fetch(src)).blob() : src;
+        const bitmap = await createImageBitmap(blob);
+        try {
+          const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+          const w = Math.max(1, Math.round(bitmap.width * scale));
+          const h = Math.max(1, Math.round(bitmap.height * scale));
+          const off = document.createElement('canvas');
+          off.width = w;
+          off.height = h;
+          const ctx = off.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return null;
+          ctx.drawImage(bitmap, 0, 0, w, h);
+          return ctx.getImageData(0, 0, w, h).data;
+        } finally {
+          bitmap.close();
+        }
+      } catch {
+        return null;
+      }
+    };
+    const onSampleCanvas = (ev: Event) => {
+      const resolve = (ev as CustomEvent<{ resolve: (px: Uint8ClampedArray | null) => void }>).detail?.resolve;
+      if (!resolve) return;
+      const thumb = layerManagerRef.current?.getCanvasThumbnail(256, { mimeType: 'image/png' });
+      if (!thumb) { resolve(null); return; }
+      void decodeToRgba(thumb).then(resolve);
+    };
+    const onSampleRef = (ev: Event) => {
+      const resolve = (ev as CustomEvent<{ resolve: (px: Uint8ClampedArray | null) => void }>).detail?.resolve;
+      if (!resolve) return;
+      const sv = getSubViewState();
+      const item = sv.items[sv.activeIndex] ?? sv.items[0];
+      if (!item) { resolve(null); return; }
+      void getSubViewItemBlob(item.id)
+        .then((blob) => (blob ? decodeToRgba(blob) : item.objectUrl ? decodeToRgba(item.objectUrl) : null))
+        .then(resolve);
+    };
+    window.addEventListener('lumina:sample-canvas-pixels', onSampleCanvas);
+    window.addEventListener('lumina:sample-reference-pixels', onSampleRef);
+    return () => {
+      window.removeEventListener('lumina:sample-canvas-pixels', onSampleCanvas);
+      window.removeEventListener('lumina:sample-reference-pixels', onSampleRef);
+    };
+  }, []);
   const snapshots = useCanvasSnapshots({
     ...layoutDeps,
     canvasId: canvas?.id ?? 'default',
@@ -12098,6 +12165,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onVectorPointCountDone={vector.commitPointCount}
         onVectorAddPoint={vector.addVectorPoint}
         onVectorEvenWidth={vector.evenVectorWidth}
+        onVectorApplyBrush={(brush, allInLayer) => { void vector.applyBrushToVectors(brush, allInLayer); }}
+        onVectorApplyTaper={vector.applyTaperToVectors}
+        onVectorBooleanOp={(op) => { vector.applyBooleanToVectors(op); }}
+        vectorBooleanGroupSelected={Boolean(vector.selectedBooleanGroupId)}
+        onVectorBooleanExpand={() => { vector.expandSelectedBooleanGroup(); }}
+        onVectorBooleanCommit={() => { vector.commitSelectedBooleanGroup(); }}
         vectorSplitHandles={vector.splitHandles}
         onVectorSplitHandles={vector.setSplitHandles}
         vectorPickMany={vector.pickMany}
@@ -12419,8 +12492,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               className={`atelier-canvas-viewport relative min-h-0 min-w-0 flex-1 overflow-hidden ${defaultCanvasCursorClass}`}
             >
               {/* Dedicated Pixi Canvas Host Layer (isolated from React DOM reconciler) */}
-              <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented} data-grayscale-view={grayscaleView || undefined}
-                style={{ filter: grayscaleFilterStyle(grayscaleView) }}
+              <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented}
+                data-grayscale-view={grayscaleView || undefined}
+                data-color-view-mode={colorViewState.mode !== 'normal' ? colorViewState.mode : undefined}
+                style={{ filter: colorViewFilterStyle(colorViewState) }}
                 className="atelier-canvas-surface pointer-events-none absolute inset-0 z-0 select-none" />
               {canvas && (
                 <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
@@ -13712,6 +13787,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               />
             </Suspense>
           )}
+          {freqSep.modal}
           {splitColorLayerId && (() => {
             const target = layers.find((l) => l.id === splitColorLayerId);
             if (!target) return null;

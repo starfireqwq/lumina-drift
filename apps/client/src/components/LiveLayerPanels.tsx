@@ -4,6 +4,7 @@ import { LIVE_ARRAY_MAX_COPIES, LIVE_FILL_GENERATORS, type LiveArray, type LiveF
 import { AtelierModal, modalButton } from './AtelierModal';
 import { useI18n } from '../context/I18nContext';
 import { FILL_PARAM_SPECS, defaultFillParams, type FillParamSpec } from '../engine/liveLayer/liveFill';
+import { importLayerPattern } from '../engine/layerPatternImages';
 
 /** 分身陣列: columns, rows and the step between copies */
 export const LiveArrayDialog: React.FC<{
@@ -82,13 +83,15 @@ export const LiveFillPanel: React.FC<{
       );
     }
     if (spec.kind === 'select') {
+      const optionLabel = (o: string) =>
+        paperNames[o] ?? (s.params as Record<string, string>)[`opt_${o}`] ?? o;
       return (
         <label key={spec.key} className="flex items-center justify-between gap-2 text-[11px] text-neutral-300">
           {label(spec.key)}
           <select value={typeof current === 'string' ? current : spec.def} data-live-fill={spec.key}
             onChange={(e) => setParam(spec.key, e.target.value)}
             className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-neutral-100">
-            {spec.options.map((o) => <option key={o} value={o}>{paperNames[o] ?? o}</option>)}
+            {spec.options.map((o) => <option key={o} value={o}>{optionLabel(o)}</option>)}
           </select>
         </label>
       );
@@ -138,6 +141,29 @@ export const LiveFillPanel: React.FC<{
           </span>
         </div>
         {FILL_PARAM_SPECS[draft.generator].map(row)}
+        {draft.generator === 'pattern' && draft.params.kind === 'custom' && (
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded border border-neutral-700 bg-neutral-950/60 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
+            <span>{draft.params.patternHash ? s.patternReplace : s.patternImport}</span>
+            <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (!file) return;
+              void importLayerPattern(file).then((ref) => {
+                if (!ref) return;
+                push({
+                  ...draft,
+                  params: { ...draft.params, kind: 'custom', patternHash: ref.hash, patternWidth: ref.width, patternHeight: ref.height },
+                }, true);
+              });
+            }} />
+          </label>
+        )}
+        {draft.generator === 'gradient' && (
+          <LiveFillGradientStopsEditor
+            value={draft}
+            onChange={(stopsJson) => push({ ...draft, params: { ...draft.params, stopsJson } }, true)}
+          />
+        )}
       </div>
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className="text-[11px] text-neutral-500">{busy !== null ? s.fillBusy.replace('{pct}', String(busy)) : ''}</span>
@@ -146,6 +172,52 @@ export const LiveFillPanel: React.FC<{
           <button type="button" className={modalButton.primary} data-action="live-fill-done"
             onClick={() => { if (timer.current) { clearTimeout(timer.current); onChange(draft); } onDone(); }}>{s.apply}</button>
         </span>
+      </div>
+    </div>
+  );
+};
+
+interface FillStop { offset: number; color: string }
+
+function parseStopsSafe(value: LiveFillParams): FillStop[] {
+  const raw = typeof value.params.stopsJson === 'string' ? value.params.stopsJson : '';
+  if (raw) {
+    try {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr) && arr.length >= 2) {
+        return arr.map((item) => ({
+          offset: Math.max(0, Math.min(1, Number(item.offset ?? 0) || 0)),
+          color: typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color) ? item.color : '#000000',
+        })).sort((a, b) => a.offset - b.offset);
+      }
+    } catch { /* fallback */ }
+  }
+  const c2 = typeof value.params.color2 === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.params.color2) ? value.params.color2 : '#ffffff';
+  return [{ offset: 0, color: value.color.slice(0, 7) }, { offset: 1, color: c2 }];
+}
+
+const LiveFillGradientStopsEditor: React.FC<{ value: LiveFillParams; onChange: (stopsJson: string) => void }> = ({ value, onChange }) => {
+  const { t } = useI18n();
+  const s = t.liveLayers;
+  const stops = parseStopsSafe(value);
+  const emit = (next: FillStop[]) => onChange(JSON.stringify([...next].sort((a, b) => a.offset - b.offset)));
+  const css = `linear-gradient(to right, ${stops.map((st) => `${st.color} ${Math.round(st.offset * 100)}%`).join(', ')})`;
+  return (
+    <div className="space-y-1.5 rounded border border-neutral-800 bg-neutral-950/60 p-2" data-testid="live-fill-stops-editor">
+      <div className="h-3.5 w-full rounded border border-neutral-700" style={{ background: css }} />
+      {stops.map((st, idx) => (
+        <div key={idx} className="flex items-center gap-1.5 text-[10px]">
+          <input type="color" value={st.color} onChange={(e) => emit(stops.map((x, i) => (i === idx ? { ...x, color: e.target.value } : x)))} className="h-5 w-7 shrink-0" />
+          <input type="range" min={0} max={1} step={0.01} value={st.offset} onChange={(e) => emit(stops.map((x, i) => (i === idx ? { ...x, offset: Number(e.target.value) } : x)))} className="min-w-0 flex-1" />
+          <span className="w-8 text-right font-mono text-neutral-400">{Math.round(st.offset * 100)}%</span>
+          {stops.length > 2 && (
+            <button type="button" onClick={() => emit(stops.filter((_, i) => i !== idx))} className="rounded px-1 text-rose-300 hover:bg-rose-950/40">×</button>
+          )}
+        </div>
+      ))}
+      <div className="flex gap-1.5">
+        <button type="button" onClick={() => emit([...stops, { offset: 0.5, color: '#808080' }])} className="flex-1 rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] hover:bg-neutral-800">{s.addStop}</button>
+        <button type="button" onClick={() => emit(stops.map((st) => ({ ...st, offset: Math.round((1 - st.offset) * 100) / 100 })))} className="flex-1 rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] hover:bg-neutral-800">{s.reverseStops}</button>
       </div>
     </div>
   );

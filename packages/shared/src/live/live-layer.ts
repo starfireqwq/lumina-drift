@@ -21,7 +21,7 @@ export const LIVE_ARRAY_MAX_COPIES = 64;
 export const LIVE_CHAIN_MAX_DEPTH = 4;
 export const LIVE_TRANSFORM_MAX_STEPS = 8;
 export const LIVE_WARP_MAX_GRID = 16;
-export const LIVE_FILL_GENERATORS = ['focusLines', 'speedLines', 'halftone', 'noise', 'paper'] as const;
+export const LIVE_FILL_GENERATORS = ['focusLines', 'speedLines', 'halftone', 'noise', 'paper', 'gradient', 'pattern'] as const;
 export type LiveFillGenerator = typeof LIVE_FILL_GENERATORS[number];
 
 export interface LiveArray {
@@ -208,9 +208,10 @@ function normalizeFill(raw: Record<string, unknown>): LiveFillParams | null {
     let count = 0;
     for (const [key, value] of Object.entries(raw.params)) {
       if (count >= 32 || key.length > 32) break;
+      const maxStrLen = key === 'stopsJson' ? 8192 : 64;
       if (typeof value === 'number' && Number.isFinite(value)) params[key] = value;
       else if (typeof value === 'boolean') params[key] = value;
-      else if (typeof value === 'string' && value.length <= 64) params[key] = value;
+      else if (typeof value === 'string' && value.length <= maxStrLen) params[key] = value;
       else continue;
       count++;
     }

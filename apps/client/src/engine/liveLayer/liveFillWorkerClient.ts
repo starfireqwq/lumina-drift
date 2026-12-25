@@ -43,7 +43,13 @@ function ensure(): Worker | null {
  */
 export async function renderFillTiles(
   fill: LiveFillParams,
-  ctx: { width: number; height: number; dpi?: number; paper?: Uint8Array | null },
+  ctx: {
+    width: number;
+    height: number;
+    dpi?: number;
+    paper?: Uint8Array | null;
+    patternTile?: { width: number; height: number; data: Uint8Array } | null;
+  },
   tiles: FillTileJob[],
   onBatch: (batch: FillTileResult[]) => void,
   signal?: AbortSignal,
@@ -55,7 +61,13 @@ export async function renderFillTiles(
   const w = ensure();
   if (!w) {
     // No worker (tests, very old browsers): draw here
-    const render = createFillRenderer(fill, { width: ctx.width, height: ctx.height, dpi: ctx.dpi, paperTile: () => ctx.paper ?? null });
+    const render = createFillRenderer(fill, {
+      width: ctx.width,
+      height: ctx.height,
+      dpi: ctx.dpi,
+      paperTile: () => ctx.paper ?? null,
+      patternTile: ctx.patternTile ?? null,
+    });
     for (const t of tiles) {
       if (signal?.aborted) return false;
       onBatch([{ col: t.col, row: t.row, px: render(t.x, t.y, t.w, t.h) }]);
@@ -66,6 +78,15 @@ export async function renderFillTiles(
   return new Promise<boolean>((resolve, reject) => {
     jobs.set(id, { onBatch, resolve, reject });
     signal?.addEventListener('abort', () => w.postMessage({ cancel: id }), { once: true });
-    w.postMessage({ id, fill, width: ctx.width, height: ctx.height, dpi: ctx.dpi, paper: ctx.paper ?? null, tiles });
+    w.postMessage({
+      id,
+      fill,
+      width: ctx.width,
+      height: ctx.height,
+      dpi: ctx.dpi,
+      paper: ctx.paper ?? null,
+      patternTile: ctx.patternTile ?? null,
+      tiles,
+    });
   });
 }

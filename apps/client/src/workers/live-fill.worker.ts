@@ -10,6 +10,7 @@ interface Request {
   height: number;
   dpi?: number;
   paper?: Uint8Array | null;
+  patternTile?: { width: number; height: number; data: Uint8Array } | null;
   tiles: Array<{ col: number; row: number; x: number; y: number; w: number; h: number }>;
 }
 type Cancel = { cancel: number };
@@ -27,9 +28,9 @@ scope.onmessage = async ({ data }) => {
     cancelled.add(data.cancel);
     return;
   }
-  const { id, fill, width, height, dpi, paper, tiles } = data;
+  const { id, fill, width, height, dpi, paper, patternTile, tiles } = data;
   try {
-    const render = createFillRenderer(fill, { width, height, dpi, paperTile: () => paper ?? null });
+    const render = createFillRenderer(fill, { width, height, dpi, paperTile: () => paper ?? null, patternTile: patternTile ?? null });
     let batch: Array<{ col: number; row: number; px: Uint8Array | null }> = [];
     let transfer: Transferable[] = [];
     let started = performance.now();

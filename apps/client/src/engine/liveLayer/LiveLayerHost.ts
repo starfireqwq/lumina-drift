@@ -11,6 +11,7 @@
  */
 import {
   compressTileBuffer,
+  isAttachmentHash,
   LiveFingerprintBuilder,
   liveArrayOffsets,
   liveFileMatrix,
@@ -18,12 +19,14 @@ import {
   liveFingerprintsMatch,
   liveSourceId,
   normalizeLiveLayerMeta,
+  unpackPatternImage,
   type LayerModel,
   type LiveFileParams,
   type LiveLayerMeta,
   type TileCoord,
   type TileData,
 } from '@atelier/shared';
+import { layerAttachments } from '../../services/layerAttachments';
 import type { LayerManager } from '../LayerManager';
 import { originalKey, placeOriginal, type DecodedOriginal } from './fileSource';
 import { composeCloneTile, parseTileKey, planClone, tileKeyOf, tileRect, tilesBounds, tilesInRect, type TileGrid, type TileKey } from './liveClone';
@@ -468,8 +471,26 @@ export class LiveLayerHost {
         return { col, row, x: r.x, y: r.y, w: r.w, h: r.h };
       });
       const paper = live.params.generator === 'paper' ? this.deps.paperTile(String(live.params.params.kind ?? 'coldPress')) : null;
+      let patternTile: { width: number; height: number; data: Uint8Array } | null = null;
+      if (live.params.generator === 'pattern' && live.params.params.kind === 'custom') {
+        const hash = String(live.params.params.patternHash ?? '');
+        const pw = Number(live.params.params.patternWidth ?? 0);
+        const ph = Number(live.params.params.patternHeight ?? 0);
+        if (isAttachmentHash(hash) && pw > 0 && ph > 0) {
+          const bytes = await layerAttachments.waitFor(hash, 3000);
+          const unpacked = bytes ? unpackPatternImage({ hash, width: pw, height: ph }, bytes) : null;
+          if (unpacked) {
+            const raw = unpacked.data as Uint8Array | Uint8ClampedArray;
+            patternTile = {
+              width: unpacked.width,
+              height: unpacked.height,
+              data: raw instanceof Uint8Array ? raw : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+            };
+          }
+        }
+      }
       let done = 0;
-      const ok = await renderFillTiles(live.params, { width: grid.width, height: grid.height, dpi: this.deps.dpi(), paper }, jobs, (batch) => {
+      const ok = await renderFillTiles(live.params, { width: grid.width, height: grid.height, dpi: this.deps.dpi(), paper, patternTile }, jobs, (batch) => {
         for (const t of batch) result.set(tileKeyOf(t.col, t.row), t.px);
         done += batch.length;
         this.deps.onBakeProgress?.(layer.id, done, jobs.length);

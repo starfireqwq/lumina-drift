@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, insertVectorAnchor, LayerModel, setVectorAnchorCount, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSegmentLength, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorSimplifyStrength } from '@atelier/shared';
+import { connectVectorStrokes, evaluatePressureCurve, hitTestVectorStroke, insertVectorAnchor, LayerModel, setVectorAnchorCount, setVectorAnchorWidth, simplifyVectorStroke, TileData, ToolType, VectorEraserMode, vectorSegmentLength, vectorSimplifyTolerance, VectorStroke, VectorWidthMode, type VectorBooleanOp, type VectorSimplifyStrength, type VectorStrokeBrushMeta, type VectorTaperPreset } from '@atelier/shared';
 import { LayerHierarchy } from '../../../engine/layerHierarchy';
 import { useRasterIntersectEraser } from './useRasterIntersectEraser';
 import { VectorEditResult, type VectorLiveEdit } from '../../../engine/VectorEngine';
 import { RulerManager } from '../../../engine/RulerManager';
 import { startTabletStroke, type TabletStroke } from '../../../engine/tabletInput';
 import {
-  bendSegment, buildPenStroke, createPreviewStore, deletePoints, evenWidth, getVectorCleanup, hitTestNodes, isCornerAnchor, keepClosed,
+  anchorWidthHandles, bendSegment, buildPenStroke, createPreviewStore, deletePoints, evenWidth, getVectorCleanup, hitTestNodes, isCornerAnchor, keepClosed,
   moveAnchor, moveHandle, movePoints, nearestOnStroke, newVectorStrokeId, PenPoint, pointsByStroke, pointsInBox, pointsLeft,
   samePoint, shownHandles, toggleCorner, type VectorBox, type VectorPoint,
 } from '../../../engine/vectorEditing';
@@ -514,6 +514,87 @@ export function useVectorTools(ctx: ToolContext) {
     finishVectorGesture();
   };
 
+  /** Order 20: Applies (or clears) a deterministic brush binding to selected strokes or the entire layer. */
+  const applyBrushToVectors = async (brush: VectorStrokeBrushMeta | undefined, applyToAll = false) => {
+    commitPointCount();
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    const lm = layerManagerRef.current;
+    if (!layer || !engine || !lm || !editableVectorTarget(layer)) return;
+    const ids = applyToAll ? null : (selectedStrokeIdsRef.current.length > 0 ? [...selectedStrokeIdsRef.current] : vectorSel ? [vectorSel.strokeId] : null);
+    const res = await engine.applyBrushToStrokes(engine.targetForLayer(lm, layer.id), layer.id, ids, brush);
+    if (res.added.length === 0 && res.removed.length === 0) return;
+    commitVectorEditResult(layer.id, res, brush ? '套用向量筆刷' : '清除向量筆刷');
+    finishVectorGesture();
+  };
+
+  /** Order 20: Applies a start/end taper preset to selected strokes or the entire layer. */
+  const applyTaperToVectors = (preset: VectorTaperPreset, applyToAll = false) => {
+    commitPointCount();
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    const lm = layerManagerRef.current;
+    if (!layer || !engine || !lm || !editableVectorTarget(layer)) return;
+    const ids = applyToAll ? null : (selectedStrokeIdsRef.current.length > 0 ? [...selectedStrokeIdsRef.current] : vectorSel ? [vectorSel.strokeId] : null);
+    const res = engine.applyTaperToStrokes(engine.targetForLayer(lm, layer.id), layer.id, ids, preset);
+    if (res.added.length === 0 && res.removed.length === 0) return;
+    commitVectorEditResult(layer.id, res, '套用起收筆曲線');
+    finishVectorGesture();
+  };
+
+  /** Order 23: Closed-path boolean ops (union/subtract/intersect/exclude), expand & commit. */
+  const applyBooleanToVectors = (op: VectorBooleanOp, preserveGroup = true) => {
+    commitPointCount();
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    const lm = layerManagerRef.current;
+    if (!layer || !engine || !lm || !editableVectorTarget(layer)) return false;
+    const ids = [...selectedStrokeIdsRef.current];
+    if (ids.length < 2) return false;
+    const res = engine.applyBooleanOp(engine.targetForLayer(lm, layer.id), layer.id, ids, op, preserveGroup);
+    if (res.added.length === 0 && res.removed.length === 0) return false;
+    commitVectorEditResult(layer.id, res, '路徑布林運算');
+    setSelectedStrokeIds(res.added.map((s) => s.id));
+    selectPoint(null);
+    finishVectorGesture();
+    return true;
+  };
+
+  const expandSelectedBooleanGroup = () => {
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    const lm = layerManagerRef.current;
+    if (!layer || !engine || !lm || !editableVectorTarget(layer)) return false;
+    const stroke = vectorStrokesList.find((s) => selectedStrokeIdsRef.current.includes(s.id) && s.booleanGroup);
+    if (!stroke?.booleanGroup) return false;
+    const res = engine.expandBooleanGroup(engine.targetForLayer(lm, layer.id), layer.id, stroke.booleanGroup.groupId);
+    if (res.added.length === 0 && res.removed.length === 0) return false;
+    commitVectorEditResult(layer.id, res, '拆回原路徑');
+    setSelectedStrokeIds(res.added.map((s) => s.id));
+    selectPoint(null);
+    finishVectorGesture();
+    return true;
+  };
+
+  const commitSelectedBooleanGroup = () => {
+    const layer = activeLayerRef.current;
+    const engine = vectorEngineRef.current;
+    const lm = layerManagerRef.current;
+    if (!layer || !engine || !lm || !editableVectorTarget(layer)) return false;
+    const stroke = vectorStrokesList.find((s) => selectedStrokeIdsRef.current.includes(s.id) && s.booleanGroup);
+    if (!stroke?.booleanGroup) return false;
+    const res = engine.commitBooleanGroup(engine.targetForLayer(lm, layer.id), layer.id, stroke.booleanGroup.groupId);
+    if (res.added.length === 0 && res.removed.length === 0) return false;
+    commitVectorEditResult(layer.id, res, '確定合併路徑');
+    finishVectorGesture();
+    return true;
+  };
+
+  const selectedBooleanGroupId = useMemo(() => {
+    const hit = vectorStrokesList.find((s) => selectedStrokeIds.includes(s.id) && s.booleanGroup);
+    return hit?.booleanGroup?.groupId ?? null;
+  }, [vectorStrokesList, selectedStrokeIds]);
+
   const clearPoints = () => {
     setSelectedStrokeIds([]);
     selectPoints([]);
@@ -548,6 +629,31 @@ export function useVectorTools(ctx: ToolContext) {
     setByHand(pointerType === 'touch' || pointerType === 'pen');
     const points = pointsLeft(strokes, pickedPoints);
     const many = points.length > 1; // several points have no handles on show
+    // Order 20: check local width drag handles on the selected anchor first
+    const selWidthIdx = !many && vectorSel && vectorSel.index >= 0 ? vectorSel.index : -1;
+    const selStrokeForWidth = selWidthIdx >= 0 ? strokeById(layer.id, vectorSel!.strokeId) : null;
+    if (selStrokeForWidth && selWidthIdx < selStrokeForWidth.anchors.length) {
+      const wHandles = anchorWidthHandles(selStrokeForWidth, selWidthIdx, 16 / zoom);
+      const hitRad = grabRadius(pointerType) / zoom;
+      const wh = wHandles.find((h) => Math.hypot(h.x - local.x, h.y - local.y) <= hitRad);
+      if (wh) {
+        setSelectedStrokeIds([selStrokeForWidth.id]);
+        vectorDragRef.current = {
+          originals: [selStrokeForWidth],
+          next: null,
+          from: { x: local.x, y: local.y },
+          slack: 0.5 / zoom,
+          move: (dx, dy) => {
+            const curX = local.x + dx;
+            const curY = local.y + dy;
+            const proj = Math.abs((curX - wh.anchorX) * wh.nx + (curY - wh.anchorY) * wh.ny);
+            const nextWidth = Math.max(0.4, Math.min(500, proj * 2));
+            return [setVectorAnchorWidth(selStrokeForWidth, selWidthIdx, nextWidth, 0)];
+          },
+        };
+        return;
+      }
+    }
     const hit = hitTestNodes(strokes, local, grabRadius(pointerType) / zoom, vectorSel?.strokeId ?? null, many ? -1 : vectorSel?.index ?? -1, minHandle);
     const onLine = hit ? null : strokes.find((s) => hitTestVectorStrokeAt(s, local, (pointerType === 'touch' ? 14 : 6) / zoom));
     const strokeId = hit?.strokeId ?? onLine?.id;
@@ -607,6 +713,7 @@ export function useVectorTools(ctx: ToolContext) {
       drag((dx, dy) => keepClosed(stroke, moveAnchor(stroke, i, { x: a.x + dx, y: a.y + dy }), i));
       return;
     }
+    if (handle === 'width') return;
     const start = shownHandles(stroke, vectorSel?.index ?? -1, minHandle).find((h) => h.index === i && h.handle === handle) ?? local;
     const real = handle === 'cp1' ? { x: a.cp1x!, y: a.cp1y! } : { x: a.cp2x!, y: a.cp2y! };
     const shownLength = Math.hypot(start.x - a.x, start.y - a.y);
@@ -1008,6 +1115,12 @@ export function useVectorTools(ctx: ToolContext) {
     cancelLiveEdit,
     addVectorPoint,
     evenVectorWidth,
+    applyBrushToVectors,
+    applyTaperToVectors,
+    applyBooleanToVectors,
+    expandSelectedBooleanGroup,
+    commitSelectedBooleanGroup,
+    selectedBooleanGroupId,
     applyVectorPayload,
     simplifyVectorLines,
     connectVectorLines,

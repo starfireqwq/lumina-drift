@@ -33,7 +33,7 @@ export const LiveFillHandlesOverlay: React.FC<LiveFillHandlesOverlayProps> = ({
 
   if (canvasWidth <= 0 || canvasHeight <= 0) return null;
   const gen = value.generator;
-  if (gen !== 'focusLines' && gen !== 'speedLines' && gen !== 'halftone') return null;
+  if (gen !== 'focusLines' && gen !== 'speedLines' && gen !== 'halftone' && gen !== 'gradient' && gen !== 'pattern') return null;
 
   const startDrag = (onMoveCanvas: (cx: number, cy: number) => void) => (e: React.PointerEvent) => {
     e.preventDefault();
@@ -229,6 +229,85 @@ export const LiveFillHandlesOverlay: React.FC<LiveFillHandlesOverlayProps> = ({
       gradEnd: round2(Math.max(gStart, gEnd)),
     });
   };
+
+  if (gen === 'gradient') {
+    const x0 = Number(value.params.x0 ?? 0.15) * canvasWidth;
+    const y0 = Number(value.params.y0 ?? 0.5) * canvasHeight;
+    const x1 = Number(value.params.x1 ?? 0.85) * canvasWidth;
+    const y1 = Number(value.params.y1 ?? 0.5) * canvasHeight;
+    const p0 = canvasToScreen(x0, y0);
+    const p1 = canvasToScreen(x1, y1);
+    const gType = String(value.params.type ?? 'linear');
+    const radius = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    const rx = Math.abs(p1.x - p0.x);
+    const ry = Math.abs(p1.y - p0.y);
+    return (
+      <svg data-testid="live-fill-handles" className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible">
+        {gType === 'radial' && (
+          <circle cx={p0.x} cy={p0.y} r={Math.max(4, radius)} fill="none" stroke="#38bdf8" strokeWidth={1.3} strokeDasharray="5 4" />
+        )}
+        {gType === 'ellipse' && (
+          <ellipse cx={p0.x} cy={p0.y} rx={Math.max(4, rx)} ry={Math.max(4, ry)} fill="none" stroke="#38bdf8" strokeWidth={1.3} strokeDasharray="5 4" />
+        )}
+        <line x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke="#38bdf8" strokeWidth={1.8} strokeDasharray="4 3" />
+        <circle
+          cx={p0.x} cy={p0.y} r={7} fill="#0284c7" stroke="#ffffff" strokeWidth={2}
+          className="pointer-events-auto cursor-move"
+          onPointerDown={startDrag((x, y) => patchParams({
+            x0: round2(clamp(x / canvasWidth, -0.5, 1.5)),
+            y0: round2(clamp(y / canvasHeight, -0.5, 1.5)),
+          }))}
+        />
+        <circle
+          cx={p1.x} cy={p1.y} r={7} fill="#bae6fd" stroke="#0f172a" strokeWidth={2}
+          className="pointer-events-auto cursor-move"
+          onPointerDown={startDrag((x, y) => patchParams({
+            x1: round2(clamp(x / canvasWidth, -0.5, 1.5)),
+            y1: round2(clamp(y / canvasHeight, -0.5, 1.5)),
+          }))}
+        />
+      </svg>
+    );
+  }
+
+  if (gen === 'pattern') {
+    const ox = Number(value.params.offsetX ?? 0) * canvasWidth;
+    const oy = Number(value.params.offsetY ?? 0) * canvasHeight;
+    const cx = canvasWidth * 0.5 + ox;
+    const cy = canvasHeight * 0.5 + oy;
+    const scale = Number(value.params.scale ?? 1);
+    const angleDeg = Number(value.params.angle ?? 0);
+    const rad = (angleDeg * Math.PI) / 180;
+    const arm = 80 * Math.max(0.25, Math.min(4, scale));
+    const pCenter = canvasToScreen(cx, cy);
+    const pTip = canvasToScreen(cx + Math.cos(rad) * arm, cy + Math.sin(rad) * arm);
+    return (
+      <svg data-testid="live-fill-handles" className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible">
+        <line x1={pCenter.x} y1={pCenter.y} x2={pTip.x} y2={pTip.y} stroke="#a78bfa" strokeWidth={1.6} strokeDasharray="4 3" />
+        <circle
+          cx={pCenter.x} cy={pCenter.y} r={7} fill="#7c3aed" stroke="#ffffff" strokeWidth={2}
+          className="pointer-events-auto cursor-move"
+          onPointerDown={startDrag((x, y) => patchParams({
+            offsetX: round2(clamp((x - canvasWidth * 0.5) / canvasWidth, -1, 1)),
+            offsetY: round2(clamp((y - canvasHeight * 0.5) / canvasHeight, -1, 1)),
+          }))}
+        />
+        <circle
+          cx={pTip.x} cy={pTip.y} r={6.5} fill="#ddd6fe" stroke="#0f172a" strokeWidth={2}
+          className="pointer-events-auto cursor-grab"
+          onPointerDown={startDrag((x, y) => {
+            const curOx = Number(valueRef.current.params.offsetX ?? 0) * canvasWidth;
+            const curOy = Number(valueRef.current.params.offsetY ?? 0) * canvasHeight;
+            const dx = x - (canvasWidth * 0.5 + curOx);
+            const dy = y - (canvasHeight * 0.5 + curOy);
+            const nextAngle = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+            const nextScale = clamp(Math.hypot(dx, dy) / 80, 0.15, 8);
+            patchParams({ angle: Math.round(nextAngle), scale: round2(nextScale) });
+          })}
+        />
+      </svg>
+    );
+  }
 
   return (
     <svg

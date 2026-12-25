@@ -1,6 +1,19 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { stabilizerLevelToPercent, stabilizerPercentToLevel, ToolType, VectorEraserMode, VectorWidthMode } from '@atelier/shared';
+import {
+  buildVectorBrushSnapshot,
+  checkVectorBrushCompatibility,
+  stabilizerLevelToPercent,
+  stabilizerPercentToLevel,
+  ToolType,
+  VECTOR_TAPER_PRESETS,
+  VectorEraserMode,
+  VectorWidthMode,
+  type VectorStrokeBrushMeta,
+  type VectorTaperPreset,
+} from '@atelier/shared';
+import { getBrushLibrary, subscribeBrushLibrary } from '../../services/brushLibrary';
+import type { Translations } from '../../locales';
 import {
   AlignLeft,
   ArrowLeftRight,
@@ -530,6 +543,12 @@ export interface ToolOptionsBarProps {
   onVectorPointCountDone?: () => void;
   onVectorAddPoint?: () => void;
   onVectorEvenWidth?: () => void;
+  onVectorApplyBrush?: (brush: VectorStrokeBrushMeta | undefined, allInLayer: boolean) => void;
+  onVectorApplyTaper?: (preset: VectorTaperPreset, allInLayer: boolean) => void;
+  onVectorBooleanOp?: (op: 'union' | 'subtract' | 'intersect' | 'exclude') => void;
+  vectorBooleanGroupSelected?: boolean;
+  onVectorBooleanExpand?: () => void;
+  onVectorBooleanCommit?: () => void;
   vectorSplitHandles?: boolean;
   onVectorSplitHandles?: (on: boolean) => void;
   vectorPickMany?: boolean;
@@ -1477,6 +1496,39 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             <button type="button" data-testid="vector-even-width" title={tr.animPro.vector.evenWidthTooltip} onClick={p.onVectorEvenWidth} className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
               {tr.animPro.vector.evenWidth}
             </button>
+            <VectorBrushTaperControls
+              t={tr}
+              onApplyBrush={p.onVectorApplyBrush}
+              onApplyTaper={p.onVectorApplyTaper}
+            />
+            {p.onVectorBooleanOp && (
+              <span className="flex shrink-0 items-center gap-0.5" data-testid="vector-boolean-controls">
+                {(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => {
+                  const lbl = op === 'union' ? tr.animPro.vector.boolUnion
+                    : op === 'subtract' ? tr.animPro.vector.boolSubtract
+                      : op === 'intersect' ? tr.animPro.vector.boolIntersect
+                        : tr.animPro.vector.boolExclude;
+                  return (
+                    <button key={op} type="button" data-testid={`vector-bool-${op}`} onClick={() => p.onVectorBooleanOp?.(op)}
+                      className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-1.5 py-1 text-[10px] text-neutral-200 hover:bg-neutral-800">
+                      {lbl}
+                    </button>
+                  );
+                })}
+                {p.vectorBooleanGroupSelected && (
+                  <>
+                    <button type="button" data-testid="vector-bool-expand" onClick={p.onVectorBooleanExpand}
+                      className="shrink-0 whitespace-nowrap rounded-md border border-amber-600/60 px-1.5 py-1 text-[10px] text-amber-200 hover:bg-amber-950/40">
+                      {tr.animPro.vector.boolExpand}
+                    </button>
+                    <button type="button" data-testid="vector-bool-commit" onClick={p.onVectorBooleanCommit}
+                      className="shrink-0 whitespace-nowrap rounded-md border border-emerald-600/60 px-1.5 py-1 text-[10px] text-emerald-200 hover:bg-emerald-950/40">
+                      {tr.animPro.vector.boolCommit}
+                    </button>
+                  </>
+                )}
+              </span>
+            )}
             <button type="button" data-testid="vector-connect" title={tr.animPro.vector.connectTooltip} onClick={p.onVectorConnect} className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800">
               {tr.animPro.vector.connect}
             </button>
@@ -1554,5 +1606,109 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
       {/* 指令列: the viewer's own buttons (pencil to choose) */}
       <div className={`ml-auto flex items-center border-l border-neutral-800 pl-1 ${isNarrowMobile ? 'shrink-0' : 'max-w-full flex-wrap'}`}><CommandBar wrap={!isNarrowMobile} /></div>
     </div>
+  );
+};
+
+/** Order 20: Bind an advanced brush (disabling ones that read under-layer pixels) and taper preset to vector paths. */
+const VectorBrushTaperControls: React.FC<{
+  t: Translations;
+  onApplyBrush?: (brush: VectorStrokeBrushMeta | undefined, allInLayer: boolean) => void;
+  onApplyTaper?: (preset: VectorTaperPreset, allInLayer: boolean) => void;
+}> = ({ t, onApplyBrush, onApplyTaper }) => {
+  const lib = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary, getBrushLibrary);
+  const [selectedBrushId, setSelectedBrushId] = useState<string>('');
+  const [taper, setTaper] = useState<VectorTaperPreset>('both');
+  const vt = t.animPro.vector;
+
+  if (!onApplyBrush && !onApplyTaper) return null;
+  const brushes = lib.brushes.slice(0, 80);
+  const chosenBrush = brushes.find((b) => b.id === selectedBrushId);
+  const chosenCompat = chosenBrush ? checkVectorBrushCompatibility(chosenBrush.properties) : null;
+  const disabledReason = (reason?: string) =>
+    reason === 'eraser_mode' ? vt.brushDisabledEraser : vt.brushDisabledUnderColor;
+
+  const triggerBrush = (allInLayer: boolean) => {
+    if (!onApplyBrush) return;
+    if (!selectedBrushId) {
+      onApplyBrush(undefined, allInLayer);
+      return;
+    }
+    if (!chosenBrush || (chosenCompat && !chosenCompat.supported)) return;
+    onApplyBrush({
+      brushId: chosenBrush.id,
+      brushName: chosenBrush.name,
+      seed: Math.floor(Math.random() * 0x7fffffff) || 1,
+      snapshot: buildVectorBrushSnapshot(chosenBrush.properties),
+    }, allInLayer);
+  };
+
+  return (
+    <span className="flex shrink-0 items-center gap-1" data-testid="vector-brush-taper-controls">
+      {onApplyBrush && (
+        <>
+          <select
+            data-testid="vector-brush-select"
+            aria-label={vt.bindBrush}
+            value={selectedBrushId}
+            onChange={(e) => setSelectedBrushId(e.target.value)}
+            className="max-w-[140px] rounded-md border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[11px] text-neutral-200"
+          >
+            <option value="">{vt.plainStroke}</option>
+            {brushes.map((b) => {
+              const compat = checkVectorBrushCompatibility(b.properties);
+              return (
+                <option key={b.id} value={b.id} disabled={!compat.supported} title={!compat.supported ? disabledReason(compat.reason) : b.name}>
+                  {b.name}{!compat.supported ? ` (${disabledReason(compat.reason)})` : ''}
+                </option>
+              );
+            })}
+          </select>
+          <button
+            type="button"
+            data-testid="vector-brush-apply"
+            disabled={Boolean(chosenCompat && !chosenCompat.supported)}
+            onClick={() => triggerBrush(false)}
+            title={vt.applyBrushTooltip}
+            className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
+          >
+            {vt.applyBrush}
+          </button>
+          <button
+            type="button"
+            data-testid="vector-brush-apply-all"
+            disabled={Boolean(chosenCompat && !chosenCompat.supported)}
+            onClick={() => triggerBrush(true)}
+            title={vt.applyBrushAllTooltip}
+            className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800 disabled:opacity-40"
+          >
+            {vt.applyBrushAll}
+          </button>
+        </>
+      )}
+      {onApplyTaper && (
+        <>
+          <select
+            data-testid="vector-taper-select"
+            aria-label={vt.taperPreset}
+            value={taper}
+            onChange={(e) => setTaper(e.target.value as VectorTaperPreset)}
+            className="rounded-md border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[11px] text-neutral-200"
+          >
+            {VECTOR_TAPER_PRESETS.map((preset) => (
+              <option key={preset} value={preset}>{vt.taperPresets[preset]}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            data-testid="vector-taper-apply"
+            onClick={() => onApplyTaper(taper, false)}
+            title={vt.applyTaperTooltip}
+            className="shrink-0 whitespace-nowrap rounded-md border border-neutral-700 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800"
+          >
+            {vt.applyTaper}
+          </button>
+        </>
+      )}
+    </span>
   );
 };

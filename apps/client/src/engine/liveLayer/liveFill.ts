@@ -11,6 +11,9 @@ export type FillParamSpec =
   | { key: string; kind: 'color'; def: string; optional?: boolean };
 
 export const PAPER_KINDS = ['coldPress', 'sketch', 'linen', 'washi', 'kraft', 'halftone'] as const;
+export const GRADIENT_FILL_TYPES = ['linear', 'radial', 'ellipse'] as const;
+export const GRADIENT_REPEAT_MODES = ['clamp', 'repeat', 'reflect'] as const;
+export const PATTERN_FILL_KINDS = ['checker', 'stripes', 'dots', 'grid', 'brick', 'custom'] as const;
 
 export const FILL_PARAM_SPECS: Record<LiveFillGenerator, readonly FillParamSpec[]> = {
   focusLines: [
@@ -52,6 +55,23 @@ export const FILL_PARAM_SPECS: Record<LiveFillGenerator, readonly FillParamSpec[
     { key: 'kind', kind: 'select', options: PAPER_KINDS, def: 'coldPress' },
     { key: 'scale', kind: 'range', min: 0.25, max: 8, step: 0.05, def: 1.5 },
     { key: 'strength', kind: 'range', min: 0, max: 1, step: 0.01, def: 0.6 },
+  ],
+  gradient: [
+    { key: 'type', kind: 'select', options: GRADIENT_FILL_TYPES, def: 'linear' },
+    { key: 'repeat', kind: 'select', options: GRADIENT_REPEAT_MODES, def: 'clamp' },
+    { key: 'x0', kind: 'range', min: -0.5, max: 1.5, step: 0.01, def: 0.15 },
+    { key: 'y0', kind: 'range', min: -0.5, max: 1.5, step: 0.01, def: 0.5 },
+    { key: 'x1', kind: 'range', min: -0.5, max: 1.5, step: 0.01, def: 0.85 },
+    { key: 'y1', kind: 'range', min: -0.5, max: 1.5, step: 0.01, def: 0.5 },
+    { key: 'color2', kind: 'color', def: '#ffffff' },
+  ],
+  pattern: [
+    { key: 'kind', kind: 'select', options: PATTERN_FILL_KINDS, def: 'checker' },
+    { key: 'scale', kind: 'range', min: 0.15, max: 8, step: 0.05, def: 1 },
+    { key: 'angle', kind: 'range', min: 0, max: 360, step: 1, def: 0 },
+    { key: 'offsetX', kind: 'range', min: -1, max: 1, step: 0.01, def: 0 },
+    { key: 'offsetY', kind: 'range', min: -1, max: 1, step: 0.01, def: 0 },
+    { key: 'bgColor', kind: 'color', def: '', optional: true },
   ],
 };
 
@@ -102,6 +122,8 @@ export interface FillContext {
   dpi?: number;
   /** Grey 256×256 tile of a paper kind (0 = dark grain, 255 = paper) */
   paperTile?: (kind: string) => ArrayLike<number> | null;
+  /** Custom RGBA pattern image tile (from layer attachment) */
+  patternTile?: { width: number; height: number; data: Uint8Array | Uint8ClampedArray } | null;
 }
 
 /** Coverage 0..1 at the centre of pixel (x, y), plus an optional colour override */
@@ -115,6 +137,8 @@ export function createFillRenderer(fill: LiveFillParams, ctx: FillContext): Fill
   const spec = FILL_PARAM_SPECS[fill.generator];
   const p = fill.params;
   if (fill.generator === 'noise') return noiseRenderer(fill, ctx);
+  if (fill.generator === 'gradient') return gradientFillRenderer(fill, ctx);
+  if (fill.generator === 'pattern') return patternFillRenderer(fill, ctx);
   const shader: Shader | null =
     fill.generator === 'focusLines' ? focusLinesShader(fill.seed, p, spec, ctx)
       : fill.generator === 'speedLines' ? speedLinesShader(fill.seed, p, spec, ctx)
@@ -409,5 +433,242 @@ export function gradientNoise(seed: number) {
     const a = dot(h00, xf, yf) + (dot(h10, xf - 1, yf) - dot(h00, xf, yf)) * u;
     const b = dot(h01, xf, yf - 1) + (dot(h11, xf - 1, yf - 1) - dot(h01, xf, yf - 1)) * u;
     return a + (b - a) * v;
+  };
+}
+
+/* ───────────────────── 順序 23：漸層與圖樣填充圖層 ───────────────────── */
+
+interface ParsedGradientStop {
+  offset: number;
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function parseFillGradientStops(fill: LiveFillParams): ParsedGradientStop[] {
+  const raw = typeof fill.params.stopsJson === 'string' ? fill.params.stopsJson : '';
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length >= 2) {
+        const stops: ParsedGradientStop[] = parsed
+          .filter((item) => item && typeof item === 'object' && typeof item.color === 'string')
+          .map((item) => {
+            const [r, g, b] = hexRgb(String(item.color));
+            const off = Number(item.offset ?? item.position ?? 0);
+            const alpha = Number(item.opacity ?? item.alpha ?? 1);
+            return {
+              offset: clamp01(Number.isFinite(off) ? off : 0),
+              r, g, b,
+              a: clamp01(Number.isFinite(alpha) ? alpha : 1),
+            };
+          })
+          .sort((u, v) => u.offset - v.offset);
+        if (stops.length >= 2) return stops;
+      }
+    } catch {
+      // Fallback to two-color gradient below
+    }
+  }
+  const c1 = hexRgb(fill.color);
+  const c2hex = typeof fill.params.color2 === 'string' && /^#[0-9a-fA-F]{6}$/.test(fill.params.color2)
+    ? fill.params.color2
+    : '#ffffff';
+  const c2 = hexRgb(c2hex);
+  return [
+    { offset: 0, r: c1[0], g: c1[1], b: c1[2], a: 1 },
+    { offset: 1, r: c2[0], g: c2[1], b: c2[2], a: 1 },
+  ];
+}
+
+function evalGradientStops(stops: readonly ParsedGradientStop[], t: number): [number, number, number, number] {
+  const u = clamp01(t);
+  if (u <= stops[0].offset) return [stops[0].r, stops[0].g, stops[0].b, stops[0].a];
+  const last = stops[stops.length - 1];
+  if (u >= last.offset) return [last.r, last.g, last.b, last.a];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const s0 = stops[i];
+    const s1 = stops[i + 1];
+    if (u >= s0.offset && u <= s1.offset) {
+      const span = Math.max(1e-6, s1.offset - s0.offset);
+      const k = (u - s0.offset) / span;
+      return [
+        s0.r + (s1.r - s0.r) * k,
+        s0.g + (s1.g - s0.g) * k,
+        s0.b + (s1.b - s0.b) * k,
+        s0.a + (s1.a - s0.a) * k,
+      ];
+    }
+  }
+  return [last.r, last.g, last.b, last.a];
+}
+
+function gradientFillRenderer(fill: LiveFillParams, ctx: FillContext): FillRenderer {
+  const spec = FILL_PARAM_SPECS.gradient;
+  const p = fill.params;
+  const type = str(p, spec, 'type');
+  const repeat = str(p, spec, 'repeat');
+  const x0 = num(p, spec, 'x0') * ctx.width;
+  const y0 = num(p, spec, 'y0') * ctx.height;
+  const x1 = num(p, spec, 'x1') * ctx.width;
+  const y1 = num(p, spec, 'y1') * ctx.height;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = Math.max(1e-4, dx * dx + dy * dy);
+  const rad = Math.max(1, Math.hypot(dx, dy));
+  const rx = Math.max(1, Math.abs(dx));
+  const ry = Math.max(1, Math.abs(dy));
+  const stops = parseFillGradientStops(fill);
+
+  const mapRepeat = (t: number): number => {
+    if (repeat === 'repeat') return t - Math.floor(t);
+    if (repeat === 'reflect') {
+      const m = ((t % 2) + 2) % 2;
+      return m <= 1 ? m : 2 - m;
+    }
+    return clamp01(t);
+  };
+
+  return (x, y, w, h) => {
+    const out = new Uint8Array(w * h * 4);
+    let hasInk = false;
+    for (let j = 0; j < h; j++) {
+      const py = y + j + 0.5;
+      for (let i = 0; i < w; i++) {
+        const px = x + i + 0.5;
+        let t = 0;
+        if (type === 'radial') {
+          t = Math.hypot(px - x0, py - y0) / rad;
+        } else if (type === 'ellipse') {
+          t = Math.hypot((px - x0) / rx, (py - y0) / ry);
+        } else {
+          t = ((px - x0) * dx + (py - y0) * dy) / lenSq;
+        }
+        const [r, g, b, a] = evalGradientStops(stops, mapRepeat(t));
+        const aByte = Math.round(clamp01(a) * 255);
+        if (!aByte) continue;
+        hasInk = true;
+        const o = (j * w + i) * 4;
+        // Premultiplied RGBA
+        out[o] = Math.min(aByte, Math.round((r * aByte) / 255));
+        out[o + 1] = Math.min(aByte, Math.round((g * aByte) / 255));
+        out[o + 2] = Math.min(aByte, Math.round((b * aByte) / 255));
+        out[o + 3] = aByte;
+      }
+    }
+    return hasInk ? out : null;
+  };
+}
+
+function patternFillRenderer(fill: LiveFillParams, ctx: FillContext): FillRenderer {
+  const spec = FILL_PARAM_SPECS.pattern;
+  const p = fill.params;
+  const kind = str(p, spec, 'kind');
+  const scale = Math.max(0.15, num(p, spec, 'scale'));
+  const angleRad = (num(p, spec, 'angle') * Math.PI) / 180;
+  const cos = Math.cos(-angleRad);
+  const sin = Math.sin(-angleRad);
+  const ox = num(p, spec, 'offsetX') * ctx.width;
+  const oy = num(p, spec, 'offsetY') * ctx.height;
+  const [fgR, fgG, fgB] = hexRgb(fill.color);
+  const bgHex = str(p, spec, 'bgColor');
+  const hasBg = /^#[0-9a-fA-F]{6}$/.test(bgHex);
+  const [bgR, bgG, bgB] = hasBg ? hexRgb(bgHex) : [0, 0, 0];
+  const cell = Math.max(4, 32 * scale);
+  const custom = kind === 'custom' && ctx.patternTile && ctx.patternTile.width > 0 && ctx.patternTile.height > 0
+    ? ctx.patternTile
+    : null;
+
+  const sampleBuiltIn = (u: number, v: number): number => {
+    const ux = ((u % cell) + cell) % cell / cell;
+    const vy = ((v % cell) + cell) % cell / cell;
+    switch (kind) {
+      case 'stripes':
+        return ux < 0.5 ? 1 : 0;
+      case 'dots': {
+        const d = Math.hypot(ux - 0.5, vy - 0.5);
+        return clamp01((0.28 - d) * cell * 0.6 + 0.5);
+      }
+      case 'grid': {
+        const lw = Math.max(0.05, 1.5 / cell);
+        return (ux < lw || vy < lw) ? 1 : 0;
+      }
+      case 'brick': {
+        const row = Math.floor(v / cell);
+        const shift = (row & 1) ? 0.5 : 0;
+        const bx = (((u / cell) + shift) % 1 + 1) % 1;
+        const lw = Math.max(0.05, 1.5 / cell);
+        return (vy < lw || bx < lw) ? 1 : 0;
+      }
+      case 'checker':
+      default:
+        return ((ux < 0.5) !== (vy < 0.5)) ? 1 : 0;
+    }
+  };
+
+  return (x, y, w, h) => {
+    let out: Uint8Array | null = null;
+    for (let j = 0; j < h; j++) {
+      const py = y + j + 0.5 - oy;
+      for (let i = 0; i < w; i++) {
+        const px = x + i + 0.5 - ox;
+        const u = px * cos - py * sin;
+        const v = px * sin + py * cos;
+        if (custom) {
+          const cw = custom.width;
+          const ch = custom.height;
+          const tx = (((u / scale) % cw) + cw) % cw;
+          const ty = (((v / scale) % ch) + ch) % ch;
+          const x0 = Math.floor(tx) % cw;
+          const y0 = Math.floor(ty) % ch;
+          const x1 = (x0 + 1) % cw;
+          const y1 = (y0 + 1) % ch;
+          const fx = tx - Math.floor(tx);
+          const fy = ty - Math.floor(ty);
+          const d = custom.data;
+          const i00 = (y0 * cw + x0) * 4, i10 = (y0 * cw + x1) * 4;
+          const i01 = (y1 * cw + x0) * 4, i11 = (y1 * cw + x1) * 4;
+          const bilerp = (c: number) =>
+            (d[i00 + c] * (1 - fx) + d[i10 + c] * fx) * (1 - fy) +
+            (d[i01 + c] * (1 - fx) + d[i11 + c] * fx) * fy;
+          const sa = Math.round(clamp01(bilerp(3) / 255) * 255);
+          if (!sa && !hasBg) continue;
+          out ??= new Uint8Array(w * h * 4);
+          const o = (j * w + i) * 4;
+          if (hasBg) {
+            const k = sa / 255;
+            out[o] = Math.round(bilerp(0) * k + bgR * (1 - k));
+            out[o + 1] = Math.round(bilerp(1) * k + bgG * (1 - k));
+            out[o + 2] = Math.round(bilerp(2) * k + bgB * (1 - k));
+            out[o + 3] = 255;
+          } else {
+            out[o] = Math.min(sa, Math.round((bilerp(0) * sa) / 255));
+            out[o + 1] = Math.min(sa, Math.round((bilerp(1) * sa) / 255));
+            out[o + 2] = Math.min(sa, Math.round((bilerp(2) * sa) / 255));
+            out[o + 3] = sa;
+          }
+          continue;
+        }
+        const cov = sampleBuiltIn(u, v);
+        if (cov <= 0 && !hasBg) continue;
+        out ??= new Uint8Array(w * h * 4);
+        const o = (j * w + i) * 4;
+        if (hasBg) {
+          out[o] = Math.round(fgR * cov + bgR * (1 - cov));
+          out[o + 1] = Math.round(fgG * cov + bgG * (1 - cov));
+          out[o + 2] = Math.round(fgB * cov + bgB * (1 - cov));
+          out[o + 3] = 255;
+        } else {
+          const a = Math.round(clamp01(cov) * 255);
+          if (!a) continue;
+          out[o] = Math.min(a, Math.round((fgR * a) / 255));
+          out[o + 1] = Math.min(a, Math.round((fgG * a) / 255));
+          out[o + 2] = Math.min(a, Math.round((fgB * a) / 255));
+          out[o + 3] = a;
+        }
+      }
+    }
+    return out;
   };
 }

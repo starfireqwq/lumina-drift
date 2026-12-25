@@ -82,6 +82,10 @@ export * from './ruler/layer-ruler';
 // Phase 10: Vector Lineart Layer & Reshape Engine
 export * from './vector/vector-types';
 export * from './vector/vector-math';
+export * from './vector/path-boolean';
+export * from './adjustment/cube-lut';
+export * from './adjustment/lut-registry';
+export * from './filters/frequency-separation';
 export * from './animation/keyframes';
 export * from './animation/camera';
 export * from './animation/multiplane';
