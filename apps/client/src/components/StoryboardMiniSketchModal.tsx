@@ -325,7 +325,7 @@ export const StoryboardMiniSketchModal: React.FC<StoryboardMiniSketchModalProps>
 
 export interface StoryboardAnimaticModalProps {
   doc: StoryboardDocument;
-  onStartAudio?: (startFrame: number, fps: number, endFrame: number) => void;
+  onStartAudio?: (startFrame: number, fps: number, endFrame: number, loop?: boolean) => void;
   onStopAudio?: () => void;
   hasAudioTracks?: boolean;
   onClose: () => void;
@@ -369,9 +369,11 @@ export const StoryboardAnimaticModal: React.FC<StoryboardAnimaticModalProps> = (
     let rafId = 0;
     const startWall = performance.now();
     const startFrame = frameRef.current >= timing.totalFrames - 1 ? 0 : frameRef.current;
+    const lastFrame = Math.max(0, timing.totalFrames - 1);
+    let lastCycle = 0;
     if (startFrame !== frameRef.current) setFrame(startFrame);
     if (syncAudio && hasAudioTracks) {
-      onStartAudio?.(startFrame, timing.fps, Math.max(0, timing.totalFrames - 1));
+      onStartAudio?.(startFrame, timing.fps, lastFrame, false);
     }
 
     const tick = (now: number) => {
@@ -379,11 +381,18 @@ export const StoryboardAnimaticModal: React.FC<StoryboardAnimaticModalProps> = (
       const rawNext = startFrame + elapsedFrames;
       if (rawNext >= timing.totalFrames) {
         if (loop) {
+          const cycle = Math.floor(rawNext / timing.totalFrames);
           const wrapped = rawNext % timing.totalFrames;
+          if (cycle !== lastCycle) {
+            lastCycle = cycle;
+            if (syncAudio && hasAudioTracks) {
+              onStartAudio?.(wrapped, timing.fps, lastFrame, false);
+            }
+          }
           setFrame(wrapped);
           rafId = requestAnimationFrame(tick);
         } else {
-          setFrame(Math.max(0, timing.totalFrames - 1));
+          setFrame(lastFrame);
           setPlaying(false);
           onStopAudio?.();
         }

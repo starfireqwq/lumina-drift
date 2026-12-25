@@ -2534,7 +2534,7 @@ export const zhTW: Translations = {
     playbackSpeed: '速度',
     playbackSpeedTitle: '只在這台裝置上的播放速度：影格率、時間與匯出都不變。不是 ×1 時聲音會靜音。',
     dropFrames: '掉格',
-    dropFramesTitle: '開：畫面跟不上時跳過幾格，維持實際時間。關：每一格都會播出，播放可能變慢。',
+    dropFramesTitle: '開：畫面跟不上時跳過幾格，維持實際時間。關：每一格都會播出，播放可能變慢，聲音會靜音。',
     duplicateTrackBlank: '空白複製',
     duplicateTrackBlankTitle: '建立一條和這一軌時間完全相同、但沒有畫的新軌：每一格對應一張空白格（給上色、陰影或特效用）',
     blankTrackName: '{name} 空白',

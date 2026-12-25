@@ -2534,7 +2534,7 @@ export const zhCN: Translations = {
     playbackSpeed: '速度',
     playbackSpeedTitle: '仅在这台设备上的播放速度：帧率、时间与导出都不变。不是 ×1 时声音会静音。',
     dropFrames: '丢帧',
-    dropFramesTitle: '开：画面跟不上时跳过几帧，保持实际时间。关：每一帧都会播出，播放可能变慢。',
+    dropFramesTitle: '开：画面跟不上时跳过几帧，保持实际时间。关：每一帧都会播出，播放可能变慢，声音会静音。',
     duplicateTrackBlank: '空白复制',
     duplicateTrackBlankTitle: '新建一条和这一轨时间完全相同、但没有画的新轨：每一格对应一张空白格（用于上色、阴影或特效）',
     blankTrackName: '{name} 空白',

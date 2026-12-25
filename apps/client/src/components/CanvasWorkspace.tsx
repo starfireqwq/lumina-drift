@@ -1330,6 +1330,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const audioLayers = useMemo(() => layers.filter(isAudioLayer), [layers]);
   const audioLayersRef = useRef<LayerModel[]>(audioLayers);
   audioLayersRef.current = audioLayers;
+  const isAudioLayerActiveInCurrentViewRef = useRef<(layer: LayerModel) => boolean>(() => false);
 
   const canvasMetaRef = useRef(canvas);
   canvasMetaRef.current = canvas;
@@ -3601,6 +3602,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       // Test hooks: the undo history (ops carry their foreign-pixel masks) lets browser checks explain an undo
       (window as any).__debugPixi = {
         app, viewport, layerManager, tileEngine, selectionEngine, vectorEngine, animationEngine: timeline,
+        audioPlayer: audioPlayerRef.current,
         brushRenderer,
         softProof,
         rulerManager: RulerManager.getInstance(),
@@ -7861,15 +7863,55 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
     scheduleIdle(1000);
     let prevPlayFrame = engine.getTime();
+    let wasPlaying = engine.getIsPlaying();
+    let lastPlaybackKey = '';
     let lastPlaybackAt = 0;
     let slowFrames = 0;
     let reducedPreview = false;
+    const isAudioLayerActive = (layer: LayerModel): boolean => {
+      if (!layer.isVisible || !layer.meta?.audio) return false;
+      const all = layersRef.current;
+      const byId = new Map(all.map((l) => [l.id, l]));
+      let parentId = layer.parentId ?? null;
+      const seen = new Set<string>([layer.id]);
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        if (!parent.isVisible) return false;
+        parentId = parent.parentId ?? null;
+      }
+      const activeShot = currentShotIdRef.current;
+      if (activeShot) {
+        const ownerShot = shotOfLayer(all, layer.id);
+        if (ownerShot && ownerShot !== activeShot) return false;
+      }
+      return true;
+    };
+    isAudioLayerActiveInCurrentViewRef.current = isAudioLayerActive;
     const playableAudioItems = () =>
       audioLayersRef.current
-        .filter((l) => l.isVisible && l.meta?.audio)
+        .filter(isAudioLayerActive)
         .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
-    // Playback at another speed than ×1 is silent (the audio would drift from the pictures)
-    const playingAudioItems = () => (engine.getPlaybackSpeed() === 1 ? playableAudioItems() : []);
+    // 非 ×1 變速或不掉格慢播時將音訊靜音，避免音畫脫節
+    const playingAudioItems = () =>
+      engine.getPlaybackSpeed() === 1 && engine.getDropFrames() ? playableAudioItems() : [];
+    const audioLoopConfig = () => {
+      if (engine.isPlayingFilm()) {
+        return { rangeStart: 0, rangeEnd: Math.max(0, engine.getLength() - 1), loop: false };
+      }
+      const r = engine.getRange();
+      return {
+        rangeStart: r?.start ?? 0,
+        rangeEnd: r?.end ?? Math.max(0, engine.getLength() - 1),
+        loop: engine.getLoop(),
+      };
+    };
+    const playbackConfigKey = () => {
+      const cfg = audioLoopConfig();
+      return `${engine.getPlaybackSpeed()}|${engine.getDropFrames() ? 1 : 0}|${engine.getFps()}|${cfg.rangeStart}-${cfg.rangeEnd}|${engine.isPlayingFilm() ? 1 : 0}`;
+    };
+    engine.setExternalClock(() => audioPlayerRef.current?.getPlaybackClock() ?? null);
     // Dragging along the timeline: each frame is decoded in the workers and shown when it is ready, then
     // the frame the pointer reached meanwhile. The layer list follows once the pointer rests.
     let seeking = 0; // the decode being waited for (0: none)
@@ -7933,9 +7975,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             setPlaybackResolutionRef.current(true);
           }
         }
-        // Re-sync local audio on loop wrap or user seek during playback
-        if (t < prevPlayFrame || byUser) {
-          void audioPlayerRef.current?.startPlayback(playingAudioItems(), t, engine.getFps(), engine.getRange()?.end);
+        // 僅在手動跳格，或未由音訊主時鐘接管的循環折返／切鏡時才重啟音訊
+        if (byUser) {
+          const cfg = audioLoopConfig();
+          void audioPlayerRef.current?.startPlayback(playingAudioItems(), t, engine.getFps(), cfg.rangeEnd, cfg);
+        } else if (t < prevPlayFrame && (engine.isPlayingFilm() || !audioPlayerRef.current?.isMasterClockActive())) {
+          const cfg = audioLoopConfig();
+          void audioPlayerRef.current?.startPlayback(playingAudioItems(), t, engine.getFps(), cfg.rangeEnd, cfg);
         }
         prevPlayFrame = t;
       } else {
@@ -7957,13 +8003,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       layerManagerRef.current?.setThumbnailsPaused(playing);
       prevPlayFrame = engine.getTime();
       if (playing) {
-        void audioPlayerRef.current?.startPlayback(
-          playingAudioItems(),
-          engine.getTime(),
-          engine.getFps(),
-          engine.getRange()?.end
-        );
+        const cfg = audioLoopConfig();
+        const nextKey = playbackConfigKey();
+        if (wasPlaying && nextKey === lastPlaybackKey) {
+          // 僅切換循環開關時原地更新排程，不中斷正在播放的聲音
+          audioPlayerRef.current?.updateLoopConfig(cfg.loop, cfg.rangeStart, cfg.rangeEnd);
+        } else {
+          lastPlaybackKey = nextKey;
+          void audioPlayerRef.current?.startPlayback(
+            playingAudioItems(),
+            engine.getTime(),
+            engine.getFps(),
+            cfg.rangeEnd,
+            cfg
+          );
+        }
       } else {
+        lastPlaybackKey = '';
         audioPlayerRef.current?.stopPlayback();
         if (reducedPreview) setPlaybackResolutionRef.current(false);
         lastPlaybackAt = 0;
@@ -7972,6 +8028,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         lastSyncSig = '';
         workspaceRuntimeStore.setAnimFrame(engine.getTime());
       }
+      wasPlaying = playing;
       show();
       // Navigator / mirror view: one redraw for the frame playback stopped on
       if (!playing && navigatorPendingRef.current) notifyNavigatorDirty();
@@ -7979,6 +8036,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (!playing) selectShown();
     });
     return () => {
+      engine.setExternalClock(null);
       unsubFrame();
       unsubPlay();
       seekDisposed = true;
@@ -9524,8 +9582,49 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const canEditShots = !isCanvasViewer && !isGuest;
   const shotName = (n: number) => t.shots.defaultName.replace('{n}', String(n));
   const duplicateShotRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const audioSyncKey = useMemo(
+    () =>
+      audioLayers
+        .map((l) => {
+          const a = l.meta?.audio;
+          if (!a) return '';
+          return `${l.id}:${l.isVisible ? 1 : 0}:${l.parentId ?? ''}:${a.localAssetId}:${a.startFrame}:${a.endFrame ?? ''}:${a.trimStartSec ?? 0}:${a.volume}:${a.muted ? 1 : 0}:${a.speed ?? 1}`;
+        })
+        .join('|'),
+    [audioLayers],
+  );
+  useEffect(() => {
+    const engine = animEngineRef.current;
+    const player = audioPlayerRef.current;
+    if (!engine || !player || !engine.getIsPlaying()) return;
+    if (engine.getPlaybackSpeed() !== 1 || !engine.getDropFrames()) {
+      player.stopPlayback();
+      return;
+    }
+    const items = audioLayersRef.current
+      .filter((l) => isAudioLayerActiveInCurrentViewRef.current(l))
+      .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
+    if (items.length === 0) {
+      player.stopPlayback();
+      return;
+    }
+    if (player.syncTrackGains(items)) return;
+    const cfg = engine.isPlayingFilm()
+      ? { rangeStart: 0, rangeEnd: Math.max(0, engine.getLength() - 1), loop: false }
+      : (() => {
+          const r = engine.getRange();
+          return {
+            rangeStart: r?.start ?? 0,
+            rangeEnd: r?.end ?? Math.max(0, engine.getLength() - 1),
+            loop: engine.getLoop(),
+          };
+        })();
+    void player.startPlayback(items, engine.getTime(), engine.getFps(), cfg.rangeEnd, cfg);
+  }, [audioSyncKey, currentShotId]);
+
   const switchShot = (shotId: string) => {
     if (!canvas) return;
+    currentShotIdRef.current = shotId;
     saveCurrentShot(canvas.id, shotId);
     onSelectLayer?.(topLayerOfShot(shotId));
     if (shotFolders.some((s) => s.id === shotId)) animEngineRef.current?.goTo(0);
@@ -13107,11 +13206,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onCreateShots={canEditShots ? () => void createShotsFromStoryboard() : undefined}
                 onJumpToShot={switchShot}
                 onApplyToTimeline={applyStoryboardToTimeline}
-                onStartAudio={(startFrame, fpsVal, endFrame) => {
+                onStartAudio={(startFrame, fpsVal, endFrame, loop) => {
                   const items = audioLayersRef.current
-                    .filter((l) => l.isVisible && l.meta?.audio)
+                    .filter((l) => isAudioLayerActiveInCurrentViewRef.current(l))
                     .map((l) => ({ layerId: l.id, meta: normalizeAudioTrackMeta(l.meta!.audio) }));
-                  void audioPlayerRef.current?.startPlayback(items, startFrame, fpsVal, endFrame);
+                  void audioPlayerRef.current?.startPlayback(items, startFrame, fpsVal, endFrame, {
+                    rangeStart: 0,
+                    rangeEnd: endFrame,
+                    loop: Boolean(loop),
+                  });
                 }}
                 onStopAudio={() => {
                   audioPlayerRef.current?.stopPlayback();

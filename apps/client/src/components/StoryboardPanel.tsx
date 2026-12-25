@@ -71,7 +71,7 @@ export interface StoryboardPanelProps {
   /** Where a cut without a picture of its own gets one: its shot, or the canvas */
   pictureSource?: StoryboardPictureSource | null;
   onApplyToTimeline?: (doc: StoryboardDocument, options: StoryboardApplyOptions) => Promise<void> | void;
-  onStartAudio?: (startFrame: number, fps: number, endFrame: number) => void;
+  onStartAudio?: (startFrame: number, fps: number, endFrame: number, loop?: boolean) => void;
   onStopAudio?: () => void;
   hasAudioTracks?: boolean;
   onNotify?: (message: string) => void;

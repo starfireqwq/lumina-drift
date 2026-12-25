@@ -2534,7 +2534,7 @@ export const enUS: Translations = {
     playbackSpeed: 'Speed',
     playbackSpeedTitle: 'Playback speed on this device only: the frame rate, timing and exports stay the same. Audio is muted when not ×1.',
     dropFrames: 'Drop frames',
-    dropFramesTitle: 'On: a slow screen skips frames to keep real time. Off: every frame is shown, and playback may run slower.',
+    dropFramesTitle: 'On: a slow screen skips frames to keep real time. Off: every frame is shown; playback may run slower and audio is muted.',
     duplicateTrackBlank: 'Blank copy',
     duplicateTrackBlankTitle: 'New track with the same timing as this one and nothing drawn: one empty cel per cel (for colour, shadow or effect passes)',
     blankTrackName: '{name} blank',

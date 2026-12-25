@@ -2534,7 +2534,7 @@ export const jaJP: Translations = {
     playbackSpeed: '速度',
     playbackSpeedTitle: 'この端末だけの再生速度です。フレームレート・タイミング・書き出しは変わりません。×1 以外では音声をミュートします。',
     dropFrames: 'コマ落ち',
-    dropFramesTitle: 'オン：描画が追いつかないときはコマを飛ばして実時間を保ちます。オフ：すべてのコマを表示し、再生が遅くなることがあります。',
+    dropFramesTitle: 'オン：描画が追いつかないときはコマを飛ばして実時間を保ちます。オフ：すべてのコマを表示し、再生が遅くなることがあり、音声はミュートされます。',
     duplicateTrackBlank: '空で複製',
     duplicateTrackBlankTitle: 'このトラックと同じタイミングで何も描かれていない新しいトラックを作ります：セルごとに空のセル（彩色・影・エフェクト用）',
     blankTrackName: '{name} 空',

@@ -1758,6 +1758,13 @@ const requestFrame = (cb: (now: number) => void): number =>
   typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : (setTimeout(() => cb(nowMs()), 16) as unknown as number);
 const cancelFrame = (id: number) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id));
 
+export interface ExternalPlaybackClockSample {
+  frame: number;
+  ended: boolean;
+}
+
+export type ExternalPlaybackClock = () => ExternalPlaybackClockSample | null;
+
 /**
  * This viewer's player: the frame on screen, playback, playback range and onion skin are their
  * own (as in CSP); the cels and their timing are layers, synced like any layer.
@@ -1773,6 +1780,8 @@ export class AnimationEngine {
   private rafId = 0;
   /** Playback counts frames from here: when it (re)started and the frame it was on */
   private clock = { at: 0, frame: 0, lastTick: 0, shown: 0 };
+  /** 外部硬體時鐘（例如音訊主時鐘）；啟用時在 ×1 且允許掉格模式下接管影格推進 */
+  private externalClock: ExternalPlaybackClock | null = null;
   /** Playback speed ×, and whether a slow screen may skip frames to keep the timing (off: every frame shows, slower) */
   private speed = 1;
   private dropFrames = true;
@@ -1838,12 +1847,20 @@ export class AnimationEngine {
     return this.fps;
   }
 
+  /** 綁定或解除外部播放主時鐘（如 Web Audio 硬體時鐘）。 */
+  public setExternalClock(clock: ExternalPlaybackClock | null) {
+    this.externalClock = clock;
+  }
+
   public setFps(fps: number) {
     const next = Math.max(1, Math.min(60, Math.round(fps) || 12));
     if (next === this.fps) return;
     this.fps = next;
     // Keeps playing: the new speed counts from the frame on screen
-    if (this.playing) this.startClock(nowMs());
+    if (this.playing) {
+      this.startClock(nowMs());
+      this.notifyPlaybackState();
+    }
   }
 
   /** Timeline length in frames (the longest track); keeps the frame on screen where possible */
@@ -1882,8 +1899,20 @@ export class AnimationEngine {
       const a = Math.max(0, Math.min(this.length - 1, Math.round(range.start)));
       const b = Math.max(0, Math.min(this.length - 1, Math.round(range.end)));
       this.range = { start: Math.min(a, b), end: Math.max(a, b) };
+      if (this.playing && this.time > this.range.end) {
+        const span = Math.max(1, this.range.end - this.range.start + 1);
+        this.time = this.loop
+          ? this.range.start + ((((this.time - this.range.start) % span) + span) % span)
+          : this.range.end;
+      } else if (this.playing && this.time < this.range.start) {
+        this.time = this.range.start;
+      }
     }
     this.notifyFrameChange(false);
+    if (this.playing) {
+      this.startClock(nowMs());
+      this.notifyPlaybackState();
+    }
   }
 
   public getOnionSkinConfig(): OnionSkinConfig {
@@ -1990,29 +2019,40 @@ export class AnimationEngine {
    * in the ticks (a background tab) or a move by hand, playback goes on from the frame on screen.
    */
   private tick(now: number) {
-    if (now - this.clock.lastTick > RESYNC_AFTER_MS || this.time !== this.clock.shown) this.startClock(now);
-    this.clock.lastTick = now;
     const film = this.film;
     const start = film ? 0 : this.range?.start ?? 0;
     const end = film ? this.length - 1 : this.range?.end ?? this.length - 1;
     const loop = film ? false : this.loop;
+    const manualSeek = this.time !== this.clock.shown;
+    const extSample = !manualSeek && this.dropFrames && this.speed === 1 && this.externalClock
+      ? this.externalClock()
+      : null;
+
     let next: { frame: number; ended: boolean };
-    // A shot in a film ends once its last frame has had its time, like a play that doesn't loop
-    if (this.dropFrames) {
-      next = playbackFrame(this.clock.frame, (now - this.clock.at) * this.speed, this.fps, start, end, loop);
+    if (extSample) {
+      // 由硬體音訊主時鐘決定影格，不做 RESYNC_AFTER_MS 重置，卡頓後立刻跳回與聲音對齊
+      next = { frame: extSample.frame, ended: extSample.ended };
+      this.clock = { at: now, frame: extSample.frame, lastTick: now, shown: extSample.frame };
     } else {
-      // Every frame shows: one step per due tick; a slow screen plays slower instead of skipping
-      const stepMs = 1000 / (this.fps * this.speed);
-      if (now - this.clock.at < stepMs) return;
-      next = playbackFrame(this.time, 1000 / this.fps, this.fps, start, end, loop);
-      this.clock.at = Math.max(this.clock.at + stepMs, now - stepMs);
+      if (now - this.clock.lastTick > RESYNC_AFTER_MS || manualSeek) this.startClock(now);
+      this.clock.lastTick = now;
+      // A shot in a film ends once its last frame has had its time, like a play that doesn't loop
+      if (this.dropFrames) {
+        next = playbackFrame(this.clock.frame, (now - this.clock.at) * this.speed, this.fps, start, end, loop);
+      } else {
+        // Every frame shows: one step per due tick; a slow screen plays slower instead of skipping
+        const stepMs = 1000 / (this.fps * this.speed);
+        if (now - this.clock.at < stepMs) return;
+        next = playbackFrame(this.time, 1000 / this.fps, this.fps, start, end, loop);
+        this.clock.at = Math.max(this.clock.at + stepMs, now - stepMs);
+      }
     }
     const { frame, ended } = next;
-    if (frame !== this.time) this.goTo(frame);
+    if (frame !== this.time) this.setFrameInternal(frame, false);
     this.clock.shown = this.time;
     if (ended && film) {
       if (film()) {
-        this.goTo(0);
+        this.setFrameInternal(0, false);
         this.startClock(now);
       } else {
         this.pause();
@@ -2054,9 +2094,15 @@ export class AnimationEngine {
     this.goTo(this.time - 1 < 0 ? this.length - 1 : this.time - 1);
   }
 
+  private setFrameInternal(time: number, byUser: boolean) {
+    this.time = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
+    this.notifyFrameChange(byUser);
+  }
+
   /** Also past the end (up to TIMELINE_SLACK frames): a frame to put a cel on. Playback stays inside the length */
   public goTo(time: number) {
     this.time = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
+    if (this.playing) this.startClock(nowMs());
     this.notifyFrameChange(true);
   }
 
