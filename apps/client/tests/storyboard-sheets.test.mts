@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeStoryboardTiming, createStoryboardCut, type LayerModel, type StoryboardDocument } from '@atelier/shared';
+import { buildStoryboardCsv, buildStoryboardPrintableHtml, computeStoryboardTiming, createStoryboardCut, filterStoryboardCuts, normalizeStoryboardDocument, type LayerModel, type StoryboardDocument } from '@atelier/shared';
 import { buildImagePdf } from '../src/engine/imagePdf';
 import { planStoryboardSheets, STORYBOARD_SHEET_ROWS } from '../src/engine/storyboardPdf';
 import { layerToPaintIn } from '../src/engine/shotEntry';
@@ -85,4 +85,47 @@ test('opening a shot picks a layer that can be drawn on, not a folder', () => {
   assert.equal(layerToPaintIn([shot, track('empty', 's1'), layer('bg', 's1', 1)], 's1'), 'bg');
   assert.equal(layerToPaintIn([shot, layer('top', 's1', 6), track('t1', 's1'), cel('c1', 't1', 1, 6)], 's1'), 'top');
   assert.equal(layerToPaintIn([shot], 's1'), null);
+});
+
+test('special tech and music notes round-trip, filter, export, and preserve legacy cuts', () => {
+  const cut = createStoryboardCut({
+    cutNumber: 'C01',
+    sceneNumber: 'S01',
+    actionNotes: 'Push in',
+    dialogue: 'Go!',
+    sfxNotes: 'Door slam',
+    specialTechNotes: 'Multiplane DOF + backlight bloom',
+    musicNotes: 'Piano intro fades in',
+  });
+  assert.equal(cut.specialTechNotes, 'Multiplane DOF + backlight bloom');
+  assert.equal(cut.musicNotes, 'Piano intro fades in');
+
+  // Legacy cut missing both optional fields normalizes safely to empty strings
+  const legacyDoc = normalizeStoryboardDocument({
+    version: 1,
+    fps: 24,
+    cuts: [{ id: 'old1', cutNumber: 'C001', sceneNumber: 'S01', title: '', durationFrames: 24, actionNotes: '', dialogue: '', sfxNotes: 'Wind', cameraHint: 'FIX', updatedAt: 0 }],
+    updatedAt: 0,
+  });
+  assert.ok(legacyDoc);
+  assert.equal(legacyDoc!.cuts[0].specialTechNotes, '');
+  assert.equal(legacyDoc!.cuts[0].musicNotes, '');
+
+  // Keyword filter matches specialTechNotes and musicNotes
+  assert.equal(filterStoryboardCuts([cut, legacyDoc!.cuts[0]], { query: 'multiplane' }).length, 1);
+  assert.equal(filterStoryboardCuts([cut, legacyDoc!.cuts[0]], { query: 'piano' }).length, 1);
+
+  const doc: StoryboardDocument = { version: 1, fps: 24, title: 'Tech & Audio', cuts: [cut], updatedAt: 0 };
+  const csv = buildStoryboardCsv(doc);
+  assert.ok(csv.includes('Special Tech / VFX'));
+  assert.ok(csv.includes('Music (BGM)'));
+  assert.ok(csv.includes('Multiplane DOF + backlight bloom'));
+  assert.ok(csv.includes('Piano intro fades in'));
+
+  const html = buildStoryboardPrintableHtml(doc, { specialTechCol: '特殊技術', audioCol: '音訊', sfxPrefix: 'SE', musicPrefix: 'BGM' });
+  assert.ok(html.includes('特殊技術'));
+  assert.ok(html.includes('音訊'));
+  assert.ok(html.includes('Multiplane DOF + backlight bloom'));
+  assert.ok(html.includes('<strong>SE:</strong> Door slam'));
+  assert.ok(html.includes('<strong>BGM:</strong> Piano intro fades in'));
 });

@@ -240,9 +240,12 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     pictureCol: sb.exportMenu.colPicture,
     actionCol: sb.exportMenu.colAction,
     dialogueCol: sb.exportMenu.colDialogue,
+    specialTechCol: sb.exportMenu.colSpecialTech,
+    audioCol: sb.exportMenu.colAudio,
     timeCol: sb.exportMenu.colTime,
     pageLabel: sb.exportMenu.pageLabel,
     sfxPrefix: sb.exportMenu.sfxPrefix,
+    musicPrefix: sb.exportMenu.musicPrefix,
     noImage: sb.noSketch,
   };
 
@@ -889,21 +892,44 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                         onChange={(e) => handlePatchCut(cut.id, { actionNotes: e.target.value })}
                         className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
                       />
+                      <textarea
+                        rows={2}
+                        data-testid={`storyboard-tech-${cut.cutNumber}`}
+                        value={cut.specialTechNotes ?? ''}
+                        aria-label={sb.specialTechNotes}
+                        placeholder={sb.specialTechPlaceholder}
+                        onChange={(e) => handlePatchCut(cut.id, { specialTechNotes: e.target.value })}
+                        className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                      />
+                      <textarea
+                        rows={2}
+                        value={cut.dialogue}
+                        placeholder={sb.dialoguePlaceholder}
+                        onChange={(e) => handlePatchCut(cut.id, { dialogue: e.target.value })}
+                        className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                      />
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                        <textarea
-                          rows={2}
-                          value={cut.dialogue}
-                          placeholder={sb.dialoguePlaceholder}
-                          onChange={(e) => handlePatchCut(cut.id, { dialogue: e.target.value })}
-                          className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
-                        />
-                        <textarea
-                          rows={2}
-                          value={cut.sfxNotes}
-                          placeholder={sb.sfxPlaceholder}
-                          onChange={(e) => handlePatchCut(cut.id, { sfxNotes: e.target.value })}
-                          className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
-                        />
+                        <div className="space-y-0.5">
+                          <label className="block text-[10px] font-medium text-neutral-400">{sb.sfxNotes}</label>
+                          <textarea
+                            rows={2}
+                            value={cut.sfxNotes}
+                            placeholder={sb.sfxPlaceholder}
+                            onChange={(e) => handlePatchCut(cut.id, { sfxNotes: e.target.value })}
+                            className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label className="block text-[10px] font-medium text-teal-400">{sb.musicNotes}</label>
+                          <textarea
+                            rows={2}
+                            data-testid={`storyboard-music-${cut.cutNumber}`}
+                            value={cut.musicNotes ?? ''}
+                            placeholder={sb.musicPlaceholder}
+                            onChange={(e) => handlePatchCut(cut.id, { musicNotes: e.target.value })}
+                            className="atelier-field w-full resize-none px-2 py-1.5 text-xs"
+                          />
+                        </div>
                       </div>
                     </div>
 
@@ -938,14 +964,16 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
           ) : (
             /* Japanese Vertical Storyboard Table View */
             <div data-testid="storyboard-sheet-table" className="overflow-x-auto rounded-lg border border-neutral-800">
-              <table className="w-full min-w-[780px] border-collapse text-xs">
+              <table className="w-full min-w-[1040px] border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-neutral-800 bg-neutral-900 text-left text-[11px] font-semibold text-neutral-300">
-                    <th className="w-[120px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colCut}</th>
-                    <th className="w-[230px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colPicture}</th>
+                    <th className="w-[110px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colCut}</th>
+                    <th className="w-[210px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colPicture}</th>
                     <th className="border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colAction}</th>
-                    <th className="border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colDialogue}</th>
-                    <th className="w-[140px] px-2.5 py-2">{sb.exportMenu.colTime}</th>
+                    <th className="w-[170px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colDialogue}</th>
+                    <th className="w-[160px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colSpecialTech}</th>
+                    <th className="w-[180px] border-r border-neutral-800 px-2.5 py-2">{sb.exportMenu.colAudio}</th>
+                    <th className="w-[125px] px-2.5 py-2">{sb.exportMenu.colTime}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1100,19 +1128,40 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                           </div>
                         </td>
                         <td className="border-r border-neutral-800 p-2">
+                          <textarea
+                            rows={4}
+                            value={cut.dialogue}
+                            placeholder={sb.dialoguePlaceholder}
+                            onChange={(e) => handlePatchCut(cut.id, { dialogue: e.target.value })}
+                            className="atelier-field w-full resize-none px-2 py-1 text-xs"
+                          />
+                        </td>
+                        <td className="border-r border-neutral-800 p-2">
+                          <textarea
+                            rows={4}
+                            value={cut.specialTechNotes ?? ''}
+                            aria-label={sb.specialTechNotes}
+                            placeholder={sb.specialTechPlaceholder}
+                            onChange={(e) => handlePatchCut(cut.id, { specialTechNotes: e.target.value })}
+                            className="atelier-field w-full resize-none px-2 py-1 text-xs"
+                          />
+                        </td>
+                        <td className="border-r border-neutral-800 p-2">
                           <div className="space-y-1.5">
-                            <textarea
-                              rows={3}
-                              value={cut.dialogue}
-                              placeholder={sb.dialoguePlaceholder}
-                              onChange={(e) => handlePatchCut(cut.id, { dialogue: e.target.value })}
-                              className="atelier-field w-full resize-none px-2 py-1 text-xs"
-                            />
                             <input
                               type="text"
                               value={cut.sfxNotes}
-                              placeholder={sb.sfxPlaceholder}
+                              aria-label={sb.sfxNotes}
+                              placeholder={`${sb.exportMenu.sfxPrefix}: ${sb.sfxPlaceholder}`}
                               onChange={(e) => handlePatchCut(cut.id, { sfxNotes: e.target.value })}
+                              className="atelier-field h-7 w-full px-2 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={cut.musicNotes ?? ''}
+                              aria-label={sb.musicNotes}
+                              placeholder={`${sb.exportMenu.musicPrefix}: ${sb.musicPlaceholder}`}
+                              onChange={(e) => handlePatchCut(cut.id, { musicNotes: e.target.value })}
                               className="atelier-field h-7 w-full px-2 text-xs"
                             />
                           </div>

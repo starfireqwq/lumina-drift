@@ -495,7 +495,7 @@ export const StoryboardAnimaticModal: React.FC<StoryboardAnimaticModalProps> = (
                   <div className="absolute right-3 top-3 rounded-md bg-black/75 px-2 py-1 font-mono text-xs text-neutral-200">
                     {currentEntry?.secondsPlusFrames} ({currentCut.durationFrames}f)
                   </div>
-                  {(currentCut.dialogue.trim() || currentCut.actionNotes.trim()) && (
+                  {(currentCut.dialogue.trim() || currentCut.actionNotes.trim() || currentCut.sfxNotes.trim() || (currentCut.musicNotes ?? '').trim() || (currentCut.specialTechNotes ?? '').trim()) && (
                     <div className="absolute inset-x-3 bottom-3 space-y-1 rounded-md bg-black/75 px-3 py-2 text-xs text-white backdrop-blur-xs">
                       {currentCut.dialogue.trim() && (
                         <div className="font-medium text-amber-200">「{currentCut.dialogue}」</div>
@@ -503,9 +503,19 @@ export const StoryboardAnimaticModal: React.FC<StoryboardAnimaticModalProps> = (
                       {currentCut.actionNotes.trim() && (
                         <div className="text-neutral-300">{currentCut.actionNotes}</div>
                       )}
+                      {(currentCut.specialTechNotes ?? '').trim() && (
+                        <div className="text-[11px] text-violet-300">
+                          {t.storyboard.exportMenu.colSpecialTech}: {currentCut.specialTechNotes}
+                        </div>
+                      )}
                       {currentCut.sfxNotes.trim() && (
                         <div className="text-[11px] text-sky-300">
                           {t.storyboard.exportMenu.sfxPrefix}: {currentCut.sfxNotes}
+                        </div>
+                      )}
+                      {(currentCut.musicNotes ?? '').trim() && (
+                        <div className="text-[11px] text-teal-300">
+                          {t.storyboard.exportMenu.musicPrefix}: {currentCut.musicNotes}
                         </div>
                       )}
                     </div>

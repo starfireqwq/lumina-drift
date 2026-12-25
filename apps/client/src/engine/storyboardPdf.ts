@@ -2,13 +2,13 @@ import { computeStoryboardTiming, formatSecondsPlusFrames, sanitizeStoryboardDat
 import { A4_POINTS, StreamingImagePdfWriter } from './imagePdf';
 import { drawWrappedText, loadImageElement, type StoryboardExportSheetLabels } from './storyboardExport';
 
-/** The usual animation storyboard sheet: A4 upright, five cuts, columns for cut, picture, action, dialogue and time */
+/** The usual animation storyboard sheet: A4 upright, five cuts, columns for cut, picture, action, dialogue, special tech, audio and time */
 export const STORYBOARD_SHEET_ROWS = 5;
 const PAGE_W = 1240;
 const PAGE_H = 1754;
 /** Pixels per layout unit: about 240 dpi on paper */
 const SCALE = 1.6;
-const MARGIN = 56;
+const MARGIN = 44;
 const HEADER_H = 104;
 const HEAD_ROW_H = 38;
 const FOOTER_H = 44;
@@ -69,14 +69,22 @@ async function drawSheet(
   text(`${labels.pageLabel || 'PAGE'}  ${index + 1} / ${total}`, PAGE_W - MARGIN, MARGIN + 30, '600 20px', INK, 'right');
   text(`${fps} fps`, PAGE_W - MARGIN, MARGIN + 58, '400 17px', SOFT, 'right');
 
-  const widths = [0.09, 0.4, 0.235, 0.185].map((part) => Math.round(innerW * part));
+  const widths = [0.07, 0.29, 0.18, 0.13, 0.13, 0.125].map((part) => Math.round(innerW * part));
   widths.push(innerW - widths.reduce((sum, w) => sum + w, 0));
   const xs = widths.map((_, i) => MARGIN + widths.slice(0, i).reduce((sum, w) => sum + w, 0));
   const top = MARGIN + HEADER_H - 20;
   const bottom = PAGE_H - MARGIN - FOOTER_H;
   const rowH = (bottom - top - HEAD_ROW_H) / STORYBOARD_SHEET_ROWS;
 
-  const heads = [labels.cutCol || 'CUT', labels.pictureCol || 'PICTURE', labels.actionCol || 'ACTION', labels.dialogueCol || 'DIALOGUE', labels.timeCol || 'TIME'];
+  const heads = [
+    labels.cutCol || 'CUT',
+    labels.pictureCol || 'PICTURE',
+    labels.actionCol || 'ACTION',
+    labels.dialogueCol || 'DIALOGUE',
+    labels.specialTechCol || 'SPECIAL TECH',
+    labels.audioCol || 'AUDIO',
+    labels.timeCol || 'TIME',
+  ];
   ctx.fillStyle = '#EEEEEE';
   ctx.fillRect(MARGIN, top, innerW, HEAD_ROW_H);
   heads.forEach((head, i) => {
@@ -110,32 +118,53 @@ async function drawSheet(
         ctx.drawImage(img, fx + (frameW - w) / 2, fy + (frameH - h) / 2, w, h);
       }
 
-      const pad = 12;
-      let ty = y + 32;
+      const pad = 10;
+      let ty = y + 30;
       ctx.fillStyle = INK;
       if (cut.title.trim()) {
-        ctx.font = `700 18px ${FONT}`;
-        ty = drawWrappedText(ctx, cut.title, xs[2] + pad, ty, widths[2] - pad * 2, 24, 2) + 4;
+        ctx.font = `700 17px ${FONT}`;
+        ty = drawWrappedText(ctx, cut.title, xs[2] + pad, ty, widths[2] - pad * 2, 22, 2) + 4;
       }
-      ctx.font = `600 16px ${FONT}`;
+      ctx.font = `600 14.5px ${FONT}`;
       ctx.fillStyle = SOFT;
       const camera = [cut.cameraHint, cut.cameraDetail?.trim()].filter(Boolean).join(' · ');
-      ty = drawWrappedText(ctx, camera, xs[2] + pad, ty, widths[2] - pad * 2, 22, 2) + 4;
-      ctx.font = `400 17px ${FONT}`;
+      ty = drawWrappedText(ctx, camera, xs[2] + pad, ty, widths[2] - pad * 2, 20, 2) + 4;
+      ctx.font = `400 15.5px ${FONT}`;
       ctx.fillStyle = INK;
       const room = (from: number, step: number) => Math.max(0, Math.floor((y + rowH - 10 - from) / step) + 1);
-      if (cut.actionNotes.trim()) drawWrappedText(ctx, cut.actionNotes, xs[2] + pad, ty, widths[2] - pad * 2, 24, room(ty, 24));
+      if (cut.actionNotes.trim()) drawWrappedText(ctx, cut.actionNotes, xs[2] + pad, ty, widths[2] - pad * 2, 22, room(ty, 22));
 
-      ty = y + 32;
-      if (cut.dialogue.trim()) ty = drawWrappedText(ctx, cut.dialogue, xs[3] + pad, ty, widths[3] - pad * 2, 24, cut.sfxNotes.trim() ? 7 : room(ty, 24)) + 10;
-      if (cut.sfxNotes.trim()) {
-        ctx.font = `500 16px ${FONT}`;
-        ctx.fillStyle = SOFT;
-        drawWrappedText(ctx, `${labels.sfxPrefix || 'SE'}: ${cut.sfxNotes}`, xs[3] + pad, ty, widths[3] - pad * 2, 22, room(ty, 22));
+      // Col 3: Dialogue
+      ctx.font = `400 15.5px ${FONT}`;
+      ctx.fillStyle = INK;
+      if (cut.dialogue.trim()) drawWrappedText(ctx, cut.dialogue, xs[3] + pad, y + 30, widths[3] - pad * 2, 22, room(y + 30, 22));
+
+      // Col 4: Special Tech / VFX
+      const techText = (cut.specialTechNotes ?? '').trim();
+      if (techText) {
+        ctx.font = `500 15px ${FONT}`;
+        ctx.fillStyle = '#4C1D95';
+        drawWrappedText(ctx, techText, xs[4] + pad, y + 30, widths[4] - pad * 2, 21, room(y + 30, 21));
       }
 
-      text(entry.secondsPlusFrames, xs[4] + widths[4] / 2, y + rowH / 2 + 8, '700 24px', INK, 'center');
-      text(`${entry.endFrame - entry.startFrame} f`, xs[4] + widths[4] / 2, y + rowH / 2 + 34, '400 15px', SOFT, 'center');
+      // Col 5: Audio (SE / BGM)
+      let ay = y + 30;
+      const sfxText = cut.sfxNotes.trim();
+      const musicText = (cut.musicNotes ?? '').trim();
+      if (sfxText) {
+        ctx.font = `500 14.5px ${FONT}`;
+        ctx.fillStyle = INK;
+        ay = drawWrappedText(ctx, `${labels.sfxPrefix || 'SE'}: ${sfxText}`, xs[5] + pad, ay, widths[5] - pad * 2, 20, Math.max(1, room(ay, 20) - (musicText ? 3 : 0))) + 8;
+      }
+      if (musicText) {
+        ctx.font = `500 14.5px ${FONT}`;
+        ctx.fillStyle = '#0F766E';
+        drawWrappedText(ctx, `${labels.musicPrefix || 'BGM'}: ${musicText}`, xs[5] + pad, ay, widths[5] - pad * 2, 20, room(ay, 20));
+      }
+
+      // Col 6: Time
+      text(entry.secondsPlusFrames, xs[6] + widths[6] / 2, y + rowH / 2 + 8, '700 22px', INK, 'center');
+      text(`${entry.endFrame - entry.startFrame} f`, xs[6] + widths[6] / 2, y + rowH / 2 + 32, '400 14px', SOFT, 'center');
     }
     ctx.strokeStyle = entry ? INK : '#999999';
     ctx.lineWidth = 1.5;

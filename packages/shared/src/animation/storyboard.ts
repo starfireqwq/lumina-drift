@@ -40,8 +40,12 @@ export interface StoryboardCut {
   actionNotes: string;
   /** Character dialogue */
   dialogue: string;
-  /** Sound effects / BGM cues */
+  /** Sound effects (SE) cues */
   sfxNotes: string;
+  /** Special technical / VFX / compositing cues */
+  specialTechNotes?: string;
+  /** Music / BGM cues */
+  musicNotes?: string;
   /** Camera movement hint tag */
   cameraHint: StoryboardCameraHint;
   /** Optional extra camera instruction */
@@ -212,6 +216,8 @@ export function createStoryboardCut(
     actionNotes: typeof partial.actionNotes === 'string' ? partial.actionNotes.slice(0, 1000) : '',
     dialogue: typeof partial.dialogue === 'string' ? partial.dialogue.slice(0, 1000) : '',
     sfxNotes: typeof partial.sfxNotes === 'string' ? partial.sfxNotes.slice(0, 500) : '',
+    specialTechNotes: typeof partial.specialTechNotes === 'string' ? partial.specialTechNotes.slice(0, 500) : '',
+    musicNotes: typeof partial.musicNotes === 'string' ? partial.musicNotes.slice(0, 500) : '',
     cameraHint: isValidCameraHint(partial.cameraHint) ? partial.cameraHint : 'FIX',
     cameraDetail:
       typeof partial.cameraDetail === 'string' && partial.cameraDetail.trim()
@@ -409,6 +415,8 @@ export function filterStoryboardCuts(
         cut.actionNotes,
         cut.dialogue,
         cut.sfxNotes,
+        cut.specialTechNotes ?? '',
+        cut.musicNotes ?? '',
         cut.cameraHint,
         cut.cameraDetail ?? '',
       ]
@@ -521,8 +529,10 @@ export interface StoryboardCsvHeaders {
   timecode: string;
   camera: string;
   action: string;
+  specialTech: string;
   dialogue: string;
   sfx: string;
+  music: string;
   colorTag: string;
 }
 
@@ -536,8 +546,10 @@ const DEFAULT_CSV_HEADERS: StoryboardCsvHeaders = {
   timecode: 'Time (s+f)',
   camera: 'Camera',
   action: 'Action / Visual',
+  specialTech: 'Special Tech / VFX',
   dialogue: 'Dialogue',
-  sfx: 'SFX / BGM',
+  sfx: 'SFX (SE)',
+  music: 'Music (BGM)',
   colorTag: 'Color Tag',
 };
 
@@ -561,8 +573,10 @@ export function buildStoryboardCsv(
       headers.timecode,
       headers.camera,
       headers.action,
+      headers.specialTech,
       headers.dialogue,
       headers.sfx,
+      headers.music,
       headers.colorTag,
     ],
   ];
@@ -580,8 +594,10 @@ export function buildStoryboardCsv(
       entry.secondsPlusFrames,
       cameraText,
       c.actionNotes,
+      c.specialTechNotes ?? '',
       c.dialogue,
       c.sfxNotes,
+      c.musicNotes ?? '',
       c.colorTag ?? '',
     ]);
   }
@@ -605,10 +621,13 @@ export interface StoryboardPrintLabels {
   pictureCol?: string;
   actionCol?: string;
   dialogueCol?: string;
+  specialTechCol?: string;
+  audioCol?: string;
   timeCol?: string;
   fpsLabel?: string;
   totalLabel?: string;
   sfxPrefix?: string;
+  musicPrefix?: string;
   noImage?: string;
 }
 
@@ -624,11 +643,14 @@ export function buildStoryboardPrintableHtml(
   const cutCol = labels.cutCol || 'CUT';
   const pictureCol = labels.pictureCol || 'PICTURE';
   const actionCol = labels.actionCol || 'ACTION / CAMERA';
-  const dialogueCol = labels.dialogueCol || 'DIALOGUE / SFX';
+  const dialogueCol = labels.dialogueCol || 'DIALOGUE';
+  const specialTechCol = labels.specialTechCol || 'SPECIAL TECH';
+  const audioCol = labels.audioCol || 'AUDIO (SE/BGM)';
   const timeCol = labels.timeCol || 'TIME';
   const fpsLabel = labels.fpsLabel || 'FPS';
   const totalLabel = labels.totalLabel || 'TOTAL';
-  const sfxPrefix = labels.sfxPrefix || 'SFX/BGM';
+  const sfxPrefix = labels.sfxPrefix || 'SE';
+  const musicPrefix = labels.musicPrefix || 'BGM';
   const noImage = labels.noImage || 'No Sketch';
 
   const rowsHtml = timing.entries
@@ -640,9 +662,17 @@ export function buildStoryboardPrintableHtml(
       const thumbHtml = safeThumb
         ? `<img src="${safeThumb}" alt="${escapeHtml(c.cutNumber)}" />`
         : `<div class="placeholder">${escapeHtml(noImage)}</div>`;
-      const sfxHtml = c.sfxNotes.trim()
-        ? `<div class="sfx"><strong>${escapeHtml(sfxPrefix)}:</strong> ${escapeHtml(c.sfxNotes).replace(/\n/g, '<br/>')}</div>`
-        : '';
+      const techText = (c.specialTechNotes ?? '').trim();
+      const sfxText = c.sfxNotes.trim();
+      const musicText = (c.musicNotes ?? '').trim();
+      const audioParts: string[] = [];
+      if (sfxText) {
+        audioParts.push(`<div class="audio-item"><strong>${escapeHtml(sfxPrefix)}:</strong> ${escapeHtml(sfxText).replace(/\n/g, '<br/>')}</div>`);
+      }
+      if (musicText) {
+        audioParts.push(`<div class="audio-item music"><strong>${escapeHtml(musicPrefix)}:</strong> ${escapeHtml(musicText).replace(/\n/g, '<br/>')}</div>`);
+      }
+      const audioHtml = audioParts.length > 0 ? audioParts.join('') : '—';
       return `
       <tr class="cut-row">
         <td class="col-cut" style="${badgeStyle}">
@@ -657,7 +687,12 @@ export function buildStoryboardPrintableHtml(
         </td>
         <td class="col-dialogue">
           <div class="dialogue">${escapeHtml(c.dialogue || '—').replace(/\n/g, '<br/>')}</div>
-          ${sfxHtml}
+        </td>
+        <td class="col-tech">
+          <div class="notes tech">${escapeHtml(techText || '—').replace(/\n/g, '<br/>')}</div>
+        </td>
+        <td class="col-audio">
+          ${audioHtml}
         </td>
         <td class="col-time">
           <div class="time-main">${escapeHtml(entry.secondsPlusFrames)}</div>
@@ -675,32 +710,36 @@ export function buildStoryboardPrintableHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(title)}</title>
 <style>
-  @page { size: A4 portrait; margin: 12mm; }
+  @page { size: A4 portrait; margin: 10mm; }
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "Noto Sans JP", "Segoe UI", sans-serif; color: #111827; margin: 0; padding: 16px; background: #ffffff; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "Noto Sans JP", "Segoe UI", sans-serif; color: #111827; margin: 0; padding: 14px; background: #ffffff; }
   .header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #111827; padding-bottom: 8px; margin-bottom: 12px; }
   .header h1 { font-size: 18px; margin: 0; }
   .header .meta { font-size: 12px; color: #374151; font-variant-numeric: tabular-nums; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  th, td { border: 1px solid #374151; padding: 6px 8px; vertical-align: top; font-size: 12px; }
-  th { background: #f3f4f6; text-align: left; font-weight: 700; font-size: 11px; letter-spacing: 0.04em; }
+  th, td { border: 1px solid #374151; padding: 5px 6px; vertical-align: top; font-size: 11px; }
+  th { background: #f3f4f6; text-align: left; font-weight: 700; font-size: 10px; letter-spacing: 0.03em; }
   .cut-row { break-inside: avoid; page-break-inside: avoid; }
-  .col-cut { width: 11%; }
-  .col-pic { width: 28%; text-align: center; }
-  .col-pic img { max-width: 100%; max-height: 115px; object-fit: contain; display: block; margin: 0 auto; border: 1px solid #d1d5db; background: #f9fafb; }
-  .col-pic .placeholder { height: 92px; display: flex; align-items: center; justify-content: center; background: #f9fafb; border: 1px dashed #d1d5db; color: #9ca3af; font-size: 11px; }
-  .col-action { width: 27%; }
-  .col-dialogue { width: 23%; }
-  .col-time { width: 11%; text-align: center; font-variant-numeric: tabular-nums; }
-  .cut-num { font-size: 14px; font-weight: 700; }
-  .scene-num { font-size: 11px; color: #4b5563; margin-top: 2px; }
-  .cut-title { font-size: 11px; color: #111827; margin-top: 4px; word-break: break-word; }
-  .cam-badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #e0e7ff; color: #3730a3; margin-bottom: 4px; }
+  .col-cut { width: 8%; }
+  .col-pic { width: 25%; text-align: center; }
+  .col-pic img { max-width: 100%; max-height: 110px; object-fit: contain; display: block; margin: 0 auto; border: 1px solid #d1d5db; background: #f9fafb; }
+  .col-pic .placeholder { height: 84px; display: flex; align-items: center; justify-content: center; background: #f9fafb; border: 1px dashed #d1d5db; color: #9ca3af; font-size: 10px; }
+  .col-action { width: 19%; }
+  .col-dialogue { width: 14%; }
+  .col-tech { width: 13%; }
+  .col-audio { width: 13%; }
+  .col-time { width: 8%; text-align: center; font-variant-numeric: tabular-nums; }
+  .cut-num { font-size: 13px; font-weight: 700; }
+  .scene-num { font-size: 10px; color: #4b5563; margin-top: 2px; }
+  .cut-title { font-size: 10px; color: #111827; margin-top: 4px; word-break: break-word; }
+  .cam-badge { display: inline-block; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #e0e7ff; color: #3730a3; margin-bottom: 4px; }
   .notes, .dialogue { white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
-  .sfx { margin-top: 6px; padding-top: 4px; border-top: 1px dashed #d1d5db; font-size: 11px; color: #374151; }
-  .time-main { font-size: 15px; font-weight: 700; }
-  .time-sub { font-size: 11px; color: #4b5563; margin-top: 2px; }
-  .time-range { font-size: 10px; color: #6b7280; margin-top: 2px; }
+  .tech { color: #4c1d95; }
+  .audio-item { line-height: 1.4; word-break: break-word; font-size: 10.5px; color: #1f2937; }
+  .audio-item.music { margin-top: 5px; padding-top: 4px; border-top: 1px dashed #d1d5db; color: #0f766e; }
+  .time-main { font-size: 13px; font-weight: 700; }
+  .time-sub { font-size: 10px; color: #4b5563; margin-top: 2px; }
+  .time-range { font-size: 9px; color: #6b7280; margin-top: 2px; }
   @media print {
     body { padding: 0; }
   }
@@ -718,6 +757,8 @@ export function buildStoryboardPrintableHtml(
         <th class="col-pic">${escapeHtml(pictureCol)}</th>
         <th class="col-action">${escapeHtml(actionCol)}</th>
         <th class="col-dialogue">${escapeHtml(dialogueCol)}</th>
+        <th class="col-tech">${escapeHtml(specialTechCol)}</th>
+        <th class="col-audio">${escapeHtml(audioCol)}</th>
         <th class="col-time">${escapeHtml(timeCol)}</th>
       </tr>
     </thead>

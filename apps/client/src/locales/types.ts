@@ -5406,10 +5406,14 @@ export interface Translations {
     cameraDetailPlaceholder: string;
     actionNotes: string;
     actionPlaceholder: string;
+    specialTechNotes: string;
+    specialTechPlaceholder: string;
     dialogue: string;
     dialoguePlaceholder: string;
     sfxNotes: string;
     sfxPlaceholder: string;
+    musicNotes: string;
+    musicPlaceholder: string;
     colorTag: string;
     noColor: string;
     captureCanvas: string;
@@ -5471,9 +5475,12 @@ export interface Translations {
       colPicture: string;
       colAction: string;
       colDialogue: string;
+      colSpecialTech: string;
+      colAudio: string;
       colTime: string;
       pageLabel: string;
       sfxPrefix: string;
+      musicPrefix: string;
     };
     cameraHints: {
       FIX: string;

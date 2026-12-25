@@ -36,11 +36,14 @@ export interface StoryboardExportSheetLabels {
   pictureCol?: string;
   actionCol?: string;
   dialogueCol?: string;
+  specialTechCol?: string;
+  audioCol?: string;
   timeCol?: string;
   fpsLabel?: string;
   totalLabel?: string;
   pageLabel?: string;
   sfxPrefix?: string;
+  musicPrefix?: string;
   noImage?: string;
 }
 
@@ -118,6 +121,11 @@ export function loadImageElement(src: string): Promise<HTMLImageElement | null> 
   });
 }
 
+const NO_LINE_START = new Set([
+  '，', '。', '、', '！', '？', '：', '；', '」', '』', '】', '）', '〕', '》', '〉', '…', '—',
+  ',', '.', '!', '?', ':', ';', ')', ']',
+]);
+
 export function drawWrappedText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -137,6 +145,26 @@ export function drawWrappedText(
     for (const ch of Array.from(para)) {
       const test = line + ch;
       if (ctx.measureText(test).width > maxWidth && line.length > 0) {
+        if (NO_LINE_START.has(ch)) {
+          if (ctx.measureText(test).width <= maxWidth + 10) {
+            ctx.fillText(test, x, cursorY);
+            cursorY += lineHeight;
+            lineCount += 1;
+            line = '';
+            if (lineCount >= maxLines) break;
+            continue;
+          }
+          if (line.length > 1) {
+            const chars = Array.from(line);
+            const carry = chars.pop()!;
+            ctx.fillText(chars.join(''), x, cursorY);
+            cursorY += lineHeight;
+            lineCount += 1;
+            line = carry + ch;
+            if (lineCount >= maxLines) break;
+            continue;
+          }
+        }
         ctx.fillText(line, x, cursorY);
         cursorY += lineHeight;
         lineCount += 1;
@@ -146,7 +174,7 @@ export function drawWrappedText(
         line = test;
       }
     }
-    if (lineCount < maxLines) {
+    if (lineCount < maxLines && (line.length > 0 || para.length === 0)) {
       ctx.fillText(line, x, cursorY);
       cursorY += lineHeight;
       lineCount += 1;
@@ -189,12 +217,15 @@ export async function renderStoryboardPngSheets(
   const cutCol = labels.cutCol || 'CUT';
   const pictureCol = labels.pictureCol || 'PICTURE';
   const actionCol = labels.actionCol || 'ACTION / CAMERA';
-  const dialogueCol = labels.dialogueCol || 'DIALOGUE / SFX';
+  const dialogueCol = labels.dialogueCol || 'DIALOGUE';
+  const specialTechCol = labels.specialTechCol || 'SPECIAL TECH';
+  const audioCol = labels.audioCol || 'AUDIO';
   const timeCol = labels.timeCol || 'TIME';
   const fpsLabel = labels.fpsLabel || 'FPS';
   const totalLabel = labels.totalLabel || 'TOTAL';
   const pageLabel = labels.pageLabel || 'PAGE';
-  const sfxPrefix = labels.sfxPrefix || 'SFX/BGM';
+  const sfxPrefix = labels.sfxPrefix || 'SE';
+  const musicPrefix = labels.musicPrefix || 'BGM';
   const noImage = labels.noImage || 'No Sketch';
   const safeBase = (options.baseName || doc.title || 'storyboard')
     .replace(/[\\/:*?"<>|]/g, '_')
@@ -232,12 +263,14 @@ export async function renderStoryboardPngSheets(
       ctx.lineTo(innerX + innerW, headerTop + page.headerHeight - 10);
       ctx.stroke();
 
-      // Column widths (Japanese storyboard sheet proportions)
+      // Column widths (7-column animation storyboard sheet proportions)
       const colWidths = [
-        Math.round(innerW * 0.11), // Cut
-        Math.round(innerW * 0.28), // Picture
-        Math.round(innerW * 0.27), // Action
-        Math.round(innerW * 0.23), // Dialogue
+        Math.round(innerW * 0.08), // Cut
+        Math.round(innerW * 0.26), // Picture
+        Math.round(innerW * 0.19), // Action
+        Math.round(innerW * 0.14), // Dialogue
+        Math.round(innerW * 0.13), // Special Tech
+        Math.round(innerW * 0.12), // Audio (SE/BGM)
       ];
       colWidths.push(innerW - colWidths.reduce((a, b) => a + b, 0)); // Time
       const colXs: number[] = [];
@@ -257,7 +290,7 @@ export async function renderStoryboardPngSheets(
       ctx.lineWidth = 1;
       ctx.strokeRect(innerX, tableTop, innerW, tableHeaderH);
 
-      const colTitles = [cutCol, pictureCol, actionCol, dialogueCol, timeCol];
+      const colTitles = [cutCol, pictureCol, actionCol, dialogueCol, specialTechCol, audioCol, timeCol];
       ctx.fillStyle = '#1E293B';
       ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Noto Sans TC", "Noto Sans JP", sans-serif';
       for (let i = 0; i < colTitles.length; i++) {
@@ -353,42 +386,79 @@ export async function renderStoryboardPngSheets(
         ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
         drawWrappedText(ctx, cut.actionNotes || '—', colXs[2] + 10, rowY + 54, colWidths[2] - 20, 19, 6);
 
-        // Col 3: Dialogue + SFX
+        // Col 3: Dialogue
         ctx.fillStyle = '#0F172A';
         ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
-        const nextY = drawWrappedText(
+        drawWrappedText(
           ctx,
           cut.dialogue || '—',
           colXs[3] + 10,
           rowY + 28,
           colWidths[3] - 20,
           19,
-          5,
+          7,
         );
-        if (cut.sfxNotes.trim()) {
-          ctx.fillStyle = '#475569';
-          ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+
+        // Col 4: Special Tech / VFX
+        const techText = (cut.specialTechNotes ?? '').trim();
+        ctx.fillStyle = techText ? '#4C1D95' : '#94A3B8';
+        ctx.font = '400 12.5px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+        drawWrappedText(
+          ctx,
+          techText || '—',
+          colXs[4] + 10,
+          rowY + 28,
+          colWidths[4] - 20,
+          18,
+          7,
+        );
+
+        // Col 5: Audio (SE / BGM)
+        let audioY = rowY + 28;
+        const sfxText = cut.sfxNotes.trim();
+        const musicText = (cut.musicNotes ?? '').trim();
+        if (sfxText) {
+          ctx.fillStyle = '#1E293B';
+          ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+          audioY = drawWrappedText(
+            ctx,
+            `${sfxPrefix}: ${sfxText}`,
+            colXs[5] + 10,
+            audioY,
+            colWidths[5] - 20,
+            16,
+            4,
+          ) + 6;
+        }
+        if (musicText) {
+          ctx.fillStyle = '#0F766E';
+          ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
           drawWrappedText(
             ctx,
-            `${sfxPrefix}: ${cut.sfxNotes}`,
-            colXs[3] + 10,
-            Math.max(nextY + 8, rowY + page.rowHeight - 52),
-            colWidths[3] - 20,
+            `${musicPrefix}: ${musicText}`,
+            colXs[5] + 10,
+            audioY,
+            colWidths[5] - 20,
             16,
-            3,
+            4,
           );
         }
+        if (!sfxText && !musicText) {
+          ctx.fillStyle = '#94A3B8';
+          ctx.font = '400 12.5px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+          ctx.fillText('—', colXs[5] + 10, rowY + 28);
+        }
 
-        // Col 4: Time
+        // Col 6: Time
         ctx.fillStyle = '#0F172A';
-        ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillText(entry.secondsPlusFrames, colXs[4] + 12, rowY + 34);
+        ctx.font = '700 17px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(entry.secondsPlusFrames, colXs[6] + 10, rowY + 34);
         ctx.fillStyle = '#475569';
         ctx.font = '500 12px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillText(`${cut.durationFrames}f`, colXs[4] + 12, rowY + 56);
+        ctx.fillText(`${cut.durationFrames}f`, colXs[6] + 10, rowY + 56);
         ctx.fillStyle = '#64748B';
         ctx.font = '400 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillText(`F${entry.startFrame + 1}-${entry.endFrame}`, colXs[4] + 12, rowY + 76);
+        ctx.fillText(`F${entry.startFrame + 1}-${entry.endFrame}`, colXs[6] + 10, rowY + 76);
       }
 
       const blob = await canvasToPngBlob(canvas);
