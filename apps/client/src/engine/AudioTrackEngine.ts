@@ -172,6 +172,19 @@ export async function importLocalAudioFile(
   return asset;
 }
 
+/** Stores a directly recorded audio Blob (e.g. 16-bit PCM WAV) into local IndexedDB. */
+export async function importRecordedAudioBlob(
+  blob: Blob,
+  fileName: string,
+  fixedAssetId?: string
+): Promise<StoredAudioAsset> {
+  const safeName = (fileName || 'recording.wav').replace(/[^\w.\-\u4e00-\u9fff]+/g, '_');
+  const file = new File([blob], safeName.endsWith('.wav') ? safeName : `${safeName}.wav`, {
+    type: blob.type || 'audio/wav',
+  });
+  return importLocalAudioFile(file, fixedAssetId);
+}
+
 export async function getStoredAudioAsset(id: string): Promise<StoredAudioAsset | null> {
   if (!id) return null;
   const mem = memoryStore.get(id);

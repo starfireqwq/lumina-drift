@@ -1,21 +1,28 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AUDIO_CUE_MOUTH_SHAPES,
   AudioCueMouthShape,
   AudioTrackMeta,
   LayerModel,
   MAX_AUDIO_START_FRAME,
+  appendAudioTake,
   formatAudioCueBadge,
   normalizeAudioTrackMeta,
   removeAudioCueMarker,
   resolveAudioClipFrameRange,
+  selectAudioTake,
   upsertAudioCueMarker,
 } from '@atelier/shared';
 import {
+  AlertTriangle,
   Headphones,
   Link2,
   MessageSquarePlus,
+  Mic,
   Music,
+  RotateCcw,
+  Scissors,
+  Square,
   Trash2,
   Upload,
   Volume2,
@@ -26,7 +33,17 @@ import { useI18n } from '../context/I18nContext';
 import {
   AudioAssetSummary,
   importLocalAudioFile,
+  importRecordedAudioBlob,
 } from '../engine/AudioTrackEngine';
+import {
+  AudioRecordError,
+  type AudioRecordErrorCode,
+  type AudioRecordLevel,
+  AudioRecorderController,
+  loadSavedRecordLatencyMs,
+  playCountdownBeep,
+  saveRecordLatencyMs,
+} from '../engine/audioRecorder';
 import { ToolWindow } from './workspace/ToolWindow';
 
 export interface AudioTrackWindowProps {
@@ -44,6 +61,10 @@ export interface AudioTrackWindowProps {
   onUpdateAudioTrack: (layerId: string, patch: { name?: string; meta: AudioTrackMeta }) => void;
   onDeleteAudioTrack: (layerId: string) => void;
   onGoToFrame?: (frame: number) => void;
+  onStartPlaybackAtFrame?: (frame: number) => void;
+  onStopPlayback?: () => void;
+  isInVoiceChat?: boolean;
+  onLeaveVoiceChat?: () => void;
 }
 
 export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
@@ -61,6 +82,10 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
   onUpdateAudioTrack,
   onDeleteAudioTrack,
   onGoToFrame,
+  onStartPlaybackAtFrame,
+  onStopPlayback,
+  isInVoiceChat = false,
+  onLeaveVoiceChat,
 }) => {
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +95,205 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
   const addFileRef = useRef<HTMLInputElement>(null);
   const linkFileRef = useRef<HTMLInputElement>(null);
 
+  // Direct recording state (A2.3)
+  const recorderRef = useRef<AudioRecorderController | null>(null);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordStartFrameRef = useRef(0);
+  const retakeLayerIdRef = useRef<string | null>(null);
+  const [recordPhase, setRecordPhase] = useState<'idle' | 'countdown' | 'recording'>('idle');
+  const [countdownLeft, setCountdownLeft] = useState(0);
+  const [countdownPreset, setCountdownPreset] = useState<0 | 3 | 5>(3);
+  const [followPlayback, setFollowPlayback] = useState(true);
+  const [latencyMs, setLatencyMs] = useState<number>(() => loadSavedRecordLatencyMs());
+  const [detectedLatencyMs, setDetectedLatencyMs] = useState<number | null>(null);
+  const [level, setLevel] = useState<AudioRecordLevel>({ rms: 0, peak: 0, clipping: false });
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [voiceConflictTarget, setVoiceConflictTarget] = useState<{ retakeLayerId: string | null } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+      if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+      void recorderRef.current?.cancel();
+    };
+  }, []);
+
   if (!open) return null;
+
+  const formatRecordError = (code: AudioRecordErrorCode): string => {
+    switch (code) {
+      case 'permissionDenied':
+        return t.animation.audioRecErrPermission;
+      case 'deviceNotFound':
+        return t.animation.audioRecErrNotFound;
+      case 'deviceBusy':
+        return t.animation.audioRecErrBusy;
+      case 'insecureContext':
+        return t.animation.audioRecErrInsecure;
+      case 'unsupported':
+        return t.animation.audioRecErrUnsupported;
+      default:
+        return t.animation.audioRecErrUnknown;
+    }
+  };
+
+  const clearRecordTimers = () => {
+    if (countdownTimerRef.current) {
+      clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+  };
+
+  const beginCapture = async (startFrame: number, retakeLayerId: string | null) => {
+    setError(null);
+    recordStartFrameRef.current = startFrame;
+    retakeLayerIdRef.current = retakeLayerId;
+    const ctrl = new AudioRecorderController();
+    recorderRef.current = ctrl;
+    try {
+      const info = await ctrl.start({
+        latencyMs,
+        onLevel: (lv) => setLevel(lv),
+      });
+      setDetectedLatencyMs(info.estimatedLatencyMs);
+      setElapsedSec(0);
+      setRecordPhase('recording');
+      if (followPlayback) onStartPlaybackAtFrame?.(startFrame);
+      const startedAt = Date.now();
+      elapsedTimerRef.current = setInterval(() => {
+        setElapsedSec((Date.now() - startedAt) / 1000);
+      }, 100);
+    } catch (err) {
+      recorderRef.current = null;
+      setRecordPhase('idle');
+      const code = err instanceof AudioRecordError ? err.code : 'unknown';
+      setError(formatRecordError(code));
+    }
+  };
+
+  const startRecordFlow = (retakeLayerId: string | null, bypassVoiceCheck = false) => {
+    if (recordPhase !== 'idle' || busy) return;
+    if (retakeLayerId === null && !canCreate) return;
+    if (isInVoiceChat && !bypassVoiceCheck) {
+      setVoiceConflictTarget({ retakeLayerId });
+      return;
+    }
+    setVoiceConflictTarget(null);
+    setError(null);
+    const targetFrame = Math.max(
+      0,
+      Math.round(
+        retakeLayerId
+          ? (audioLayers.find((l) => l.id === retakeLayerId)?.meta?.audio?.startFrame ?? currentFrame)
+          : currentFrame
+      )
+    );
+    if (countdownPreset <= 0) {
+      void beginCapture(targetFrame, retakeLayerId);
+      return;
+    }
+    setRecordPhase('countdown');
+    setCountdownLeft(countdownPreset);
+    playCountdownBeep(false);
+    let left = countdownPreset;
+    countdownTimerRef.current = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearRecordTimers();
+        setCountdownLeft(0);
+        playCountdownBeep(true);
+        void beginCapture(targetFrame, retakeLayerId);
+      } else {
+        setCountdownLeft(left);
+        playCountdownBeep(false);
+      }
+    }, 1000);
+  };
+
+  const stopRecording = async () => {
+    clearRecordTimers();
+    if (recordPhase === 'countdown') {
+      setRecordPhase('idle');
+      setCountdownLeft(0);
+      return;
+    }
+    const ctrl = recorderRef.current;
+    if (!ctrl) {
+      setRecordPhase('idle');
+      return;
+    }
+    if (followPlayback) onStopPlayback?.();
+    setBusy(true);
+    try {
+      const result = await ctrl.stop();
+      recorderRef.current = null;
+      setRecordPhase('idle');
+      setLevel({ rms: 0, peak: 0, clipping: false });
+      const stamp = new Date();
+      const timeLabel = `${String(stamp.getHours()).padStart(2, '0')}${String(stamp.getMinutes()).padStart(2, '0')}${String(stamp.getSeconds()).padStart(2, '0')}`;
+      const retakeId = retakeLayerIdRef.current;
+      retakeLayerIdRef.current = null;
+      const existingLayer = retakeId ? audioLayers.find((l) => l.id === retakeId) : undefined;
+      const fileName = `rec_${timeLabel}.wav`;
+      const asset = await importRecordedAudioBlob(result.blob, fileName);
+
+      if (existingLayer && existingLayer.meta?.audio && canEditLayer(existingLayer)) {
+        const nextMeta = appendAudioTake(normalizeAudioTrackMeta(existingLayer.meta.audio), {
+          id: `take_${Date.now().toString(36)}`,
+          localAssetId: asset.id,
+          fileName: asset.fileName,
+          durationSec: asset.durationSec,
+          recordedAt: Date.now(),
+          latencyMs: result.appliedLatencyMs,
+        });
+        onUpdateAudioTrack(existingLayer.id, { meta: nextMeta });
+      } else if (canCreate) {
+        const takeId = `take_${Date.now().toString(36)}`;
+        const meta: AudioTrackMeta = normalizeAudioTrackMeta({
+          localAssetId: asset.id,
+          fileName: asset.fileName,
+          durationSec: asset.durationSec,
+          startFrame: recordStartFrameRef.current,
+          volume: 1,
+          muted: false,
+          takes: [
+            {
+              id: takeId,
+              localAssetId: asset.id,
+              fileName: asset.fileName,
+              durationSec: asset.durationSec,
+              recordedAt: Date.now(),
+              latencyMs: result.appliedLatencyMs,
+            },
+          ],
+          activeTakeId: takeId,
+        });
+        onCreateAudioTrack(`${t.animation.audioRecTrackPrefix} ${timeLabel}`, meta);
+      }
+    } catch {
+      setError(t.animation.audioDecodeError);
+      setRecordPhase('idle');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelRecording = () => {
+    clearRecordTimers();
+    if (followPlayback && recordPhase === 'recording') onStopPlayback?.();
+    const ctrl = recorderRef.current;
+    recorderRef.current = null;
+    retakeLayerIdRef.current = null;
+    setRecordPhase('idle');
+    setCountdownLeft(0);
+    setLevel({ rms: 0, peak: 0, clipping: false });
+    if (ctrl) void ctrl.cancel();
+  };
 
   const handleImportNew = async (file: File | undefined) => {
     if (!file || !canCreate) return;
@@ -181,10 +404,170 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
         </div>
 
         {error && (
-          <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] text-red-200">
+          <div
+            data-testid="audio-error-banner"
+            className="rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] leading-snug text-red-200"
+          >
             {error}
           </div>
         )}
+
+        {/* Voice chat conflict warning */}
+        {voiceConflictTarget && (
+          <div
+            data-testid="audio-voice-conflict-banner"
+            className="space-y-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-2 text-[11px] text-amber-100"
+          >
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-300" />
+              <span>{t.animation.audioRecVoiceConflict}</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="audio-voice-continue-btn"
+                onClick={() => startRecordFlow(voiceConflictTarget.retakeLayerId, true)}
+                className="rounded border border-amber-400/60 bg-amber-500/25 px-2 py-0.5 text-[10px] font-medium hover:bg-amber-500/35"
+              >
+                {t.animation.audioRecContinueAnyway}
+              </button>
+              {onLeaveVoiceChat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLeaveVoiceChat();
+                    startRecordFlow(voiceConflictTarget.retakeLayerId, true);
+                  }}
+                  className="rounded border border-rose-400/60 bg-rose-500/20 px-2 py-0.5 text-[10px] font-medium text-rose-100 hover:bg-rose-500/30"
+                >
+                  {t.animation.audioRecLeaveVoiceAndRecord}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setVoiceConflictTarget(null)}
+                className="rounded border border-neutral-600 bg-neutral-800 px-2 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-700"
+              >
+                {t.common.cancel}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* A2.3 Direct Microphone Recording Panel */}
+        <div
+          data-testid="audio-record-panel"
+          className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-950/70 p-2"
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            {recordPhase === 'idle' ? (
+              <button
+                type="button"
+                disabled={!canCreate || busy}
+                data-testid="audio-rec-start-btn"
+                onClick={() => startRecordFlow(null)}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/60 bg-rose-600/25 px-2.5 py-1.5 text-[11px] font-medium text-rose-100 transition hover:bg-rose-600/35 disabled:opacity-40"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                <span>{t.animation.audioRecStart}</span>
+              </button>
+            ) : (
+              <div className="flex flex-1 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="audio-rec-stop-btn"
+                  onClick={() => void stopRecording()}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-400 bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow transition hover:bg-rose-500"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>
+                    {recordPhase === 'countdown'
+                      ? t.animation.audioRecCountdown.replace('{n}', String(countdownLeft))
+                      : `${t.animation.audioRecStop} ${elapsedSec.toFixed(1)}s`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={cancelRecording}
+                  title={t.common.cancel}
+                  className="rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1.5 text-[11px] text-neutral-300 hover:bg-neutral-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <select
+              aria-label={t.animation.audioRecCountdownLabel}
+              value={countdownPreset}
+              disabled={recordPhase !== 'idle'}
+              onChange={(e) => setCountdownPreset(Number(e.target.value) as 0 | 3 | 5)}
+              className="rounded-md border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[10px] text-neutral-200 disabled:opacity-45"
+            >
+              <option value={0}>0s</option>
+              <option value={3}>3s</option>
+              <option value={5}>5s</option>
+            </select>
+          </div>
+
+          {/* Live VU Meter */}
+          <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-900 border border-neutral-800" data-testid="audio-vu-meter">
+            <div
+              className={`h-full transition-[width] duration-75 ${
+                level.clipping ? 'bg-rose-500' : level.rms > 0.7 ? 'bg-amber-400' : 'bg-emerald-400'
+              }`}
+              style={{ width: `${Math.round((recordPhase === 'recording' ? level.rms : 0) * 100)}%` }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-neutral-400">
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="audio-rec-follow-playback"
+                checked={followPlayback}
+                disabled={recordPhase !== 'idle'}
+                onChange={(e) => setFollowPlayback(e.target.checked)}
+                className="accent-emerald-400"
+              />
+              <span>{t.animation.audioRecFollowPlayback}</span>
+            </label>
+            <span className="font-mono text-[10px] text-neutral-300">
+              {latencyMs >= 0 ? `+${latencyMs}` : latencyMs}ms
+              {detectedLatencyMs !== null ? ` (${t.animation.audioRecDetected} ${detectedLatencyMs}ms)` : ''}
+            </span>
+          </div>
+
+          <label className="flex items-center gap-1.5 text-[10px] text-neutral-400">
+            <span className="shrink-0">{t.animation.audioRecLatency}</span>
+            <input
+              type="range"
+              min={-300}
+              max={500}
+              step={5}
+              data-testid="audio-rec-latency-slider"
+              value={latencyMs}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setLatencyMs(v);
+                saveRecordLatencyMs(v);
+              }}
+              className="min-w-0 flex-1 accent-emerald-400"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const next = detectedLatencyMs ?? 0;
+                setLatencyMs(next);
+                saveRecordLatencyMs(next);
+              }}
+              title={t.animation.audioRecResetLatency}
+              className="rounded border border-neutral-700 p-0.5 text-neutral-400 hover:text-white"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+            </button>
+          </label>
+        </div>
 
         {/* Audio tracks list */}
         {audioLayers.length === 0 ? (
@@ -240,6 +623,16 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
                       }}
                       className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-neutral-100 outline-none focus:border-emerald-400/70 focus:bg-neutral-950 disabled:opacity-70"
                     />
+                    <button
+                      type="button"
+                      disabled={!editable || recordPhase !== 'idle' || busy}
+                      data-testid={`audio-retake-btn-${layer.id}`}
+                      title={t.animation.audioRecRetake}
+                      onClick={() => startRecordFlow(layer.id)}
+                      className="shrink-0 rounded-md p-1 text-neutral-400 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-35"
+                    >
+                      <Mic className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       disabled={!editable}
@@ -357,6 +750,62 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
                       />
                     </label>
                   </div>
+
+                  {/* Retained Takes Switcher (A2.3) */}
+                  {(meta.takes?.length ?? 0) > 1 && (
+                    <div className="flex flex-wrap items-center gap-1 text-[10px]" data-testid={`audio-takes-row-${layer.id}`}>
+                      <span className="text-neutral-400 shrink-0">{t.animation.audioRecTakes}:</span>
+                      {(meta.takes ?? []).map((tk, idx) => (
+                        <button
+                          key={tk.id}
+                          type="button"
+                          disabled={!editable}
+                          data-testid={`audio-take-btn-${layer.id}-${idx + 1}`}
+                          onClick={() => onUpdateAudioTrack(layer.id, { meta: selectAudioTake(meta, tk.id) })}
+                          className={`rounded border px-1.5 py-0.5 font-mono transition ${
+                            meta.activeTakeId === tk.id
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                              : 'border-neutral-700 bg-neutral-800/80 text-neutral-300 hover:bg-neutral-700'
+                          }`}
+                        >
+                          T{idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Quick trim head/tail to current frame */}
+                  {editable && (
+                    <div className="flex items-center gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        data-testid={`audio-trim-head-${layer.id}`}
+                        onClick={() => {
+                          const targetF = Math.max(0, Math.round(currentFrame));
+                          if (targetF <= range.startFrame || targetF > range.endFrame) return;
+                          const deltaSec = ((targetF - range.startFrame) / Math.max(1, fps)) * (meta.speed ?? 1);
+                          updateMeta({ startFrame: targetF, trimStartSec: (meta.trimStartSec ?? 0) + deltaSec });
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-neutral-700/80 bg-neutral-800/70 px-1.5 py-0.5 text-neutral-300 hover:bg-neutral-700"
+                      >
+                        <Scissors className="h-2.5 w-2.5" />
+                        <span>{t.animation.audioRecTrimHead}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`audio-trim-tail-${layer.id}`}
+                        onClick={() => {
+                          const targetF = Math.max(range.startFrame, Math.round(currentFrame));
+                          if (targetF >= range.endFrame) return;
+                          updateMeta({ endFrame: targetF });
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-neutral-700/80 bg-neutral-800/70 px-1.5 py-0.5 text-neutral-300 hover:bg-neutral-700"
+                      >
+                        <Scissors className="h-2.5 w-2.5" />
+                        <span>{t.animation.audioRecTrimTail}</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Lip-sync Cue Markers */}
                   <div className="space-y-1.5 border-t border-neutral-800/80 pt-2">

@@ -20,6 +20,15 @@ export interface AudioCueMarker {
   mouthShape?: AudioCueMouthShape;
 }
 
+export interface AudioTakeRecord {
+  id: string;
+  localAssetId: string;
+  fileName: string;
+  durationSec: number;
+  recordedAt: number;
+  latencyMs?: number;
+}
+
 /**
  * Audio track timeline metadata stored on a special group layer (`layerType === 'group'` + `meta.audio`).
  * The actual audio file binary stays local in IndexedDB (never uploaded automatically to the server);
@@ -48,6 +57,10 @@ export interface AudioTrackMeta {
   link?: string;
   /** Optional lip-sync mouth shape / dialogue cue markers (pure lightweight metadata) */
   cueMarkers?: AudioCueMarker[];
+  /** Optional history of recorded takes so re-recording keeps previous attempts */
+  takes?: AudioTakeRecord[];
+  /** Currently active take id (matches an entry in `takes`) */
+  activeTakeId?: string;
 }
 
 export interface AudioLikeLayer {
@@ -83,6 +96,85 @@ export const MAX_AUDIO_DURATION_SEC = 3600;
 export const DEFAULT_WAVEFORM_PEAKS = 160;
 export const MAX_WAVEFORM_PEAKS = 4096;
 export const MAX_AUDIO_CUE_MARKERS = 400;
+export const MAX_AUDIO_TAKES = 8;
+
+export function normalizeAudioTakes(raw: unknown): AudioTakeRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AudioTakeRecord[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < MAX_AUDIO_TAKES; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<AudioTakeRecord>;
+    const localAssetId = typeof obj.localAssetId === 'string' ? obj.localAssetId.trim().slice(0, 128) : '';
+    if (!localAssetId) continue;
+    let id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 64) : `take_${i + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const fileName = typeof obj.fileName === 'string' && obj.fileName.trim() ? obj.fileName.trim().slice(0, 160) : 'take.wav';
+    const rawDur = Number(obj.durationSec);
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(MAX_AUDIO_DURATION_SEC, rawDur) : 0;
+    const recordedAt = Number.isFinite(Number(obj.recordedAt)) ? Number(obj.recordedAt) : 0;
+    const rawLat = Number(obj.latencyMs);
+    out.push({
+      id,
+      localAssetId,
+      fileName,
+      durationSec,
+      recordedAt,
+      ...(Number.isFinite(rawLat) ? { latencyMs: Math.max(-500, Math.min(1000, Math.round(rawLat))) } : {}),
+    });
+  }
+  return out;
+}
+
+/** Converts a positive recording latency in ms into a trimStart offset in seconds. */
+export function computeCalibratedTrimStart(latencyMs: number): number {
+  if (!Number.isFinite(latencyMs) || latencyMs <= 0) return 0;
+  return Math.min(2, Math.round(latencyMs) / 1000);
+}
+
+/** Appends a new recorded take while keeping previous takes (capped at MAX_AUDIO_TAKES) and selects it. */
+export function appendAudioTake(meta: AudioTrackMeta, take: AudioTakeRecord): AudioTrackMeta {
+  const baseTakes = normalizeAudioTakes(meta.takes);
+  if (baseTakes.length === 0 && meta.localAssetId) {
+    baseTakes.push({
+      id: meta.activeTakeId || 'take_orig',
+      localAssetId: meta.localAssetId,
+      fileName: meta.fileName,
+      durationSec: meta.durationSec,
+      recordedAt: 0,
+    });
+  }
+  const merged = [...baseTakes.filter((t) => t.id !== take.id), take].slice(-MAX_AUDIO_TAKES);
+  return normalizeAudioTrackMeta({
+    ...meta,
+    localAssetId: take.localAssetId,
+    fileName: take.fileName,
+    durationSec: take.durationSec,
+    trimStartSec: 0,
+    endFrame: undefined,
+    takes: merged,
+    activeTakeId: take.id,
+  });
+}
+
+/** Switches an audio track to one of its retained takes. */
+export function selectAudioTake(meta: AudioTrackMeta, takeId: string): AudioTrackMeta {
+  const takes = normalizeAudioTakes(meta.takes);
+  const target = takes.find((t) => t.id === takeId);
+  if (!target) return meta;
+  return normalizeAudioTrackMeta({
+    ...meta,
+    localAssetId: target.localAssetId,
+    fileName: target.fileName,
+    durationSec: target.durationSec,
+    trimStartSec: 0,
+    endFrame: undefined,
+    takes,
+    activeTakeId: target.id,
+  });
+}
 
 const VALID_MOUTH_SHAPES = new Set<string>(AUDIO_CUE_MOUTH_SHAPES);
 
@@ -217,6 +309,11 @@ export function normalizeAudioTrackMeta(meta: Partial<AudioTrackMeta> | null | u
     ? Math.max(startFrame, Math.min(MAX_AUDIO_START_FRAME, Math.round(rawEnd)))
     : undefined;
   const cueMarkers = normalizeAudioCueMarkers(meta?.cueMarkers);
+  const takes = normalizeAudioTakes(meta?.takes);
+  const activeTakeId =
+    typeof meta?.activeTakeId === 'string' && takes.some((tk) => tk.id === meta.activeTakeId)
+      ? meta.activeTakeId
+      : undefined;
   const rawSpeed = Number(meta?.speed);
   const speed = Number.isFinite(rawSpeed) && rawSpeed > 0 ? Math.max(0.05, Math.min(20, rawSpeed)) : 1;
   const link = typeof meta?.link === 'string' && /^[\w-]{1,64}$/.test(meta.link) ? meta.link : undefined;
@@ -233,6 +330,8 @@ export function normalizeAudioTrackMeta(meta: Partial<AudioTrackMeta> | null | u
     ...(speed !== 1 ? { speed } : {}),
     ...(link ? { link } : {}),
     ...(cueMarkers.length > 0 ? { cueMarkers } : {}),
+    ...(takes.length > 0 ? { takes } : {}),
+    ...(activeTakeId ? { activeTakeId } : {}),
   };
 }
 
