@@ -2102,7 +2102,6 @@ export class AnimationEngine {
   /** Also past the end (up to TIMELINE_SLACK frames): a frame to put a cel on. Playback stays inside the length */
   public goTo(time: number) {
     this.time = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
-    if (this.playing) this.startClock(nowMs());
     this.notifyFrameChange(true);
   }
 

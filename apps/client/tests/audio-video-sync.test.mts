@@ -98,6 +98,7 @@ test('循環播放 20 次（全時間軸、自訂區間與中段起播）每一�
     };
 
     const engine = new AnimationEngine();
+    engine.setLength(Math.max(80, c.rangeEnd + 1));
     engine.setLoop(true);
     engine.setRange({ start: c.rangeStart, end: c.rangeEnd });
     engine.setPlaybackOptions({ speed: 1, dropFrames: true });
@@ -109,6 +110,7 @@ test('循環播放 20 次（全時間軸、自訂區間與中段起播）每一�
 
     startManualPlayback(engine, Math.max(80, c.rangeEnd + 1), c.fps, 1000);
     engine.goTo(c.anchorFrame);
+    asTicking(engine).startClock(1000);
 
     for (let cycle = 1; cycle <= 20; cycle++) {
       const cycleStartSec = cycleStartCtxTime(anchor, cycle);
