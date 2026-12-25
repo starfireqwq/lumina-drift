@@ -3,7 +3,7 @@ import test from 'node:test';
 import { HostAuthoritySequencer } from '../src/engine/p2p/p2pStarProtocol';
 import { convertLayerType, type LayerModel } from '@atelier/shared';
 import { ScopedUndoManager } from '../src/engine/ScopedUndoManager';
-import { LayerEditHistory, layerPropsChange, reorderedLayout, resolveLayerProps } from '../src/engine/layerEditHistory';
+import { LayerEditHistory, layerPropsChange, ordersWithLaterLayers, reorderedLayout, resolveLayerProps } from '../src/engine/layerEditHistory';
 import { layoutOf } from '../src/engine/snapshotRestore';
 
 const layer = (id: string, patch: Partial<LayerModel> = {}): LayerModel => ({
@@ -161,4 +161,36 @@ test('a direct room turns text into pixels and back', () => {
   assert.equal(back.layerType, 'text');
   assert.deepEqual(back.meta?.text, { content: 'Hi' });
   assert.equal(after({ layerType: 'group' }).layerType, 'text');
+});
+
+test('redo: an order waits only for the layers it names', () => {
+  const made = (id: string) => ({ layerCreated: { model: layer(id) } });
+  const order = (...ids: string[]) => ({ layoutAfter: ids.map((id) => ({ id, parentId: null })) });
+  // 跨格自動上色 on a cel of one layer: folder, line art into it, then the colour layer right under the line art
+  assert.deepEqual(ordersWithLaterLayers([made('folder'), order('line', 'folder'), made('paint')]), [], 'the colour layer stays where it is made');
+  const late = order('a', 'mask', 'b');
+  assert.deepEqual(ordersWithLaterLayers([late, made('mask'), made('other')]), [late]);
+});
+
+test('a new layer not in the list yet has its place, not that of the layer whose number it took', () => {
+  // As in a direct room: the host answers with the number, the list with everyone moved up comes later
+  const { undo, history, set } = setup([layer('a', { sortOrder: 2 }), layer('b', { sortOrder: 3 }), layer('c', { sortOrder: 4 })]);
+  history.beginGesture('pointer');
+  history.recordCreated(layer('folder', { layerType: 'group', sortOrder: 3 }));
+  history.recordCreated(layer('other', { sortOrder: 4 }));
+  set('a', { parentId: 'folder' });
+  const move = undo.latestStep().ops.find((op) => op.layoutAfter)!;
+  assert.deepEqual(move.layoutBefore!.map((l) => l.id), ['a', 'folder', 'other', 'b', 'c']);
+  assert.deepEqual(move.layoutAfter!.map((l) => l.id), ['a', 'folder', 'other', 'b', 'c']);
+});
+
+test('layers made again one after another keep their neighbours', () => {
+  // Undo of a step that made a cel and a layer in it; the redo gives both new ids
+  const { undo } = setup([layer('a')]);
+  const op = (id: string, over: string) => ({ opId: id, userId: 'me', layerId: id, opType: 'LAYER_CREATE', beforeTiles: [], afterTiles: [], timestamp: 1, layerCreated: { model: layer(id), over } });
+  undo.push(op('cel', 'a'));
+  undo.push(op('line', 'cel'));
+  undo.remapLayer('cel', 'cel2');
+  const over = undo.latestStep().ops.find((o) => o.layerId === 'line')!.layerCreated!.over;
+  assert.equal(over, 'cel2');
 });

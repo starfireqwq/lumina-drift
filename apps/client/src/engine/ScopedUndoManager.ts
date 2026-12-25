@@ -587,6 +587,7 @@ export class ScopedUndoManager {
       if (op.layerCreated) {
         const model = op.layerCreated.model;
         if (op.layerCreated.under === oldId) op.layerCreated.under = newId;
+        if (op.layerCreated.over === oldId) op.layerCreated.over = newId;
         if (model.id === oldId) op.layerCreated.model = { ...model, id: newId };
         if (model.parentId === oldId) op.layerCreated.model = { ...op.layerCreated.model, parentId: newId };
         if (model.meta?.cel?.ref === oldId) {

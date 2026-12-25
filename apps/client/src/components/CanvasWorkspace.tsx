@@ -254,7 +254,7 @@ import { BezierMode, SelectionMode, ToolOptionsBar } from './workspace/ToolOptio
 import { LayerPropertiesDock } from './LayerPropertiesDock';
 import { layerGradientEdit, sharedLightAngle, withLightAngle, type GradientEdit } from '../engine/layerStyles';
 import { LayerMetaEdits } from '../utils/layerMetaEdits';
-import { layerPropsChange, resolveLayerProps } from '../engine/layerEditHistory';
+import { layerPropsChange, resolveLayerProps, ordersWithLaterLayers } from '../engine/layerEditHistory';
 import { useLayerEditHistory } from './workspace/useLayerEditHistory';
 import type { HistoryView } from '../engine/layerEditHistory';
 import { setCanvasHistory, type PaintStep } from '../engine/reference3d/canvasHistory';
@@ -6178,7 +6178,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   /** The layer that sat right below this one (it goes back above that one) */
   const findLayerBelow = (model: LayerModel) =>
-    [...layersRef.current].filter((l) => l.sortOrder < model.sortOrder && l.layerType !== 'mask').sort((a, b) => b.sortOrder - a.sortOrder)[0]?.id ?? null;
+    [...layersRef.current].filter((l) => l.sortOrder < model.sortOrder && l.layerType !== 'mask' && !undoneLayerIdsRef.current.has(l.id)).sort((a, b) => b.sortOrder - a.sortOrder)[0]?.id ?? null;
 
   // Personal Scoped Undo. A stroke whose tiles are still compressing is not in the history yet:
   // undo / redo wait for it (otherwise they would undo the stroke before it)
@@ -6456,10 +6456,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         // Whatever the action put on it without an op of its own
         const content = live && !op.afterTiles.length && live.layerType !== 'group' && live.layerType !== 'adjustment'
           ? await snapshotLayerContent(live) : null;
+        const over = live && live.layerType !== 'mask' ? findLayerBelow(live) : null;
         const deleted = await onDeleteLayer?.(op.layerId, { keepContents: true });
         if (deleted === false) scopedUndoRef.current.rollbackGroup([op], true);
         else {
-          if (live) op.layerCreated.model = live;
+          if (live) {
+            op.layerCreated.model = live;
+            // Sort orders are given out anew by then: its neighbour tells where it goes back
+            op.layerCreated.over = over ?? undefined;
+          }
           if (content) {
             op.afterTiles = content.tiles;
             if (content.strokes?.length) op.vectorAddedStrokes = content.strokes;
@@ -6632,7 +6637,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           anchor = plan.anchorId;
         }
         // Made right under a layer: there again, once that one is back in its folder
-        const { under, model } = op.layerCreated;
+        const { under, over, model } = op.layerCreated;
+        if (over && anchor === undefined && layersRef.current.some((l) => l.id === over)) anchor = over;
         const above = under ? layersRef.current.find((l) => l.id === under) : undefined;
         if (above && model.parentId && above.parentId !== model.parentId && canManageLayer(above) && layersRef.current.some((l) => l.id === model.parentId)) {
           await sendLayerProps?.(above.id, { parentId: model.parentId });
@@ -6714,7 +6720,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // The order of the whole step is kept in one op: layers the step makes later have to be there first.
     // A folder that goes in the same step still needs its layers moved out before it does.
     const lastMade = ops.reduce((last, op, i) => (op.layerCreated ? i : last), -1);
-    const orderLater = ops.filter((op, i) => op.layoutAfter && i < lastMade);
+    const orderLater = ordersWithLaterLayers(ops);
     const orderNow = ops.some((op) => op.layerRemoved);
     for (const [index, op] of ops.entries()) {
       try {

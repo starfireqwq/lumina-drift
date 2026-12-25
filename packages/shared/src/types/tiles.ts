@@ -155,7 +155,7 @@ export interface ScopedUndoOp {
   sceneKeepsPaint?: boolean;
   /** The op made this layer (a new text layer): undo deletes it, redo makes it again */
   /** `under`: the layer it was made right below */
-  layerCreated?: { model: any; under?: string };
+  layerCreated?: { model: any; under?: string; /** The layer it lay right on when undo took it away */ over?: string };
   /** The op removed this layer (merged down or deleted): undo brings it back with its pixels, mask and vectors, redo removes it again */
   layerRemoved?: RemovedLayer & {
     /** The layers right below / above the deleted block when it went (undo puts it back between them) */

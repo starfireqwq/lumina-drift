@@ -66,7 +66,7 @@ export function resolveLayerProps(layer: Pick<LayerModel, 'meta'> | undefined, p
 }
 
 /** `ids` bottom to top; layers it does not name stay above the layer they are above now */
-export function reorderedLayout(layout: LayerLayout, ids: readonly string[]): LayerLayout {
+export function reorderedLayout<T extends { id: string }>(layout: readonly T[], ids: readonly string[]): T[] {
   const entries = new Map(layout.map((l) => [l.id, l]));
   const named = ids.filter((id) => entries.has(id));
   const inIds = new Set(named);
@@ -215,7 +215,9 @@ export class LayerEditHistory {
     const layers = this.deps.layers();
     const known = new Set(layers.map((l) => l.id));
     const late = [...this.made.values()].filter(({ gesture, model }) => gesture === this.gesture && !known.has(model.id));
-    return this.deps.layoutOf(late.length ? [...layers, ...late.map(({ model }) => model)] : layers);
+    // Its number is the place it was put in; the layers from there on have moved up without telling yet
+    return this.deps.layoutOf(late.reduce<readonly LayerModel[]>((list, { model }) =>
+      [...list.map((l) => (l.sortOrder >= model.sortOrder ? { ...l, sortOrder: l.sortOrder + 1 } : l)), model], layers));
   }
 
   private now() { return this.deps.now?.() ?? Date.now(); }
@@ -242,6 +244,18 @@ export class LayerEditHistory {
       beforeTiles: [], afterTiles: [], timestamp: this.now(), ...op,
     });
   }
+}
+
+/**
+ * Redo of a step: the orders that name a layer the step makes only after them, to be applied once it is there.
+ * Any other order goes in its place: a layer made later finds its own, and this order would not know about it.
+ */
+export function ordersWithLaterLayers<T extends Pick<ScopedUndoOp, 'layoutAfter' | 'layerCreated'>>(ops: readonly T[]): T[] {
+  return ops.filter((op, i) => {
+    if (!op.layoutAfter) return false;
+    const named = new Set(op.layoutAfter.map((l) => l.id));
+    return ops.some((later, k) => k > i && later.layerCreated && named.has(later.layerCreated.model.id));
+  });
 }
 
 /** `layout` with the layers of `now` it does not know (made later in the same step), each above the layer it is above now */
