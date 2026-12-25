@@ -4,7 +4,7 @@
  */
 import {
   applyAffine, arcMidpoint, arcThroughPoints, buildArrowPoints, buildHeartCorners, buildStarCorners,
-  quickShapeOutline, rectangleCorners, transformQuickShape,
+  heartAxes, quickShapeOutline, rectangleCorners, supportsCornerRoundness, supportsHeartFullness, transformQuickShape,
   type Affine, type Point, type QuickShapeCandidate,
 } from './quickShape';
 
@@ -76,9 +76,16 @@ export function quickShapeNodes(shape: QuickShapeCandidate): QuickShapeNode[] {
         { id: 'inner', point: shape.corners[1], role: 'mid' },
       );
       break;
-    case 'heart':
-      axisPoints(shape.center, shape.rx, shape.ry, shape.rotation).forEach((point, i) => nodes.push({ id: `a${i}`, point, role: 'axis' }));
+    case 'heart': {
+      const axes = heartAxes(shape);
+      [
+        add(shape.center, axes.x),
+        add(shape.center, axes.y),
+        sub(shape.center, axes.x),
+        sub(shape.center, axes.y),
+      ].forEach((point, i) => nodes.push({ id: `a${i}`, point, role: 'axis' }));
       break;
+    }
     case 'rectangle':
     case 'square':
       shape.corners.forEach((point, i) => nodes.push({ id: `n${i}`, point, role: 'corner' }));
@@ -142,11 +149,32 @@ export function dragQuickShapeNode(
     case 'heart': {
       const index = Number(nodeId.slice(1));
       if (!nodeId.startsWith('a') || !(index >= 0 && index < 4)) return shape;
-      const axis = rot(index % 2 === 0 ? { x: 1, y: 0 } : { x: 0, y: 1 }, shape.rotation);
-      const next = Math.max(MIN, Math.abs(dot(sub(point, shape.center), axis)));
-      const rx = index % 2 === 0 ? next : shape.rx;
-      const ry = index % 2 === 0 ? shape.ry : next;
-      return { ...shape, rx, ry, corners: buildHeartCorners(shape.center, rx, ry, shape.rotation) };
+      const axes = heartAxes(shape);
+      const isX = index % 2 === 0;
+      const vec = isX ? axes.x : axes.y;
+      const oldLen = Math.max(1e-6, len(vec));
+      const axisDir = { x: vec.x / oldLen, y: vec.y / oldLen };
+      const nextLen = Math.max(MIN, Math.abs(dot(sub(point, shape.center), axisDir)));
+      const rx = isX ? nextLen : shape.rx;
+      const ry = isX ? shape.ry : nextLen;
+      const hasCustomAxes = Boolean(shape.axisX && shape.axisY);
+      const axisX = hasCustomAxes ? (isX ? mul(axisDir, nextLen) : axes.x) : undefined;
+      const axisY = hasCustomAxes ? (isX ? axes.y : mul(axisDir, nextLen)) : undefined;
+      const corners = buildHeartCorners(shape.center, rx, ry, shape.rotation, 96, {
+        bottomFullness: shape.bottomFullness,
+        cornerRoundness: shape.cornerRoundness,
+        axisX,
+        axisY,
+      });
+      const updated: Extract<QuickShapeCandidate, { kind: 'heart' }> = { ...shape, rx, ry, corners };
+      if (axisX && axisY) {
+        updated.axisX = axisX;
+        updated.axisY = axisY;
+      } else {
+        delete updated.axisX;
+        delete updated.axisY;
+      }
+      return updated;
     }
     case 'arc': {
       const start = nodeId === 'p0' ? point : shape.start;
@@ -259,9 +287,44 @@ export function quickShapeFrame(shape: QuickShapeCandidate, rotation: number): Q
   };
 }
 
-/** The frame's natural rotation for a shape: along a rectangle or ellipse, upright otherwise */
+/** The frame's natural rotation for a shape: along a rectangle, ellipse or heart, upright otherwise */
 export function defaultFrameRotation(shape: QuickShapeCandidate): number {
-  return shape.kind === 'rectangle' || shape.kind === 'square' || shape.kind === 'ellipse' ? shape.rotation : 0;
+  return shape.kind === 'rectangle' || shape.kind === 'square' || shape.kind === 'ellipse' || shape.kind === 'heart'
+    ? shape.rotation
+    : 0;
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+
+export function setQuickShapeCornerRoundness(
+  shape: QuickShapeCandidate, roundness: number,
+): QuickShapeCandidate {
+  if (!supportsCornerRoundness(shape.kind)) return shape;
+  const cornerRoundness = clamp01(roundness);
+  if (shape.kind === 'heart') {
+    const corners = buildHeartCorners(shape.center, shape.rx, shape.ry, shape.rotation, 96, {
+      bottomFullness: shape.bottomFullness,
+      cornerRoundness,
+      axisX: shape.axisX,
+      axisY: shape.axisY,
+    });
+    return { ...shape, cornerRoundness, corners };
+  }
+  return { ...shape, cornerRoundness } as QuickShapeCandidate;
+}
+
+export function setQuickShapeHeartFullness(
+  shape: QuickShapeCandidate, fullness: number,
+): QuickShapeCandidate {
+  if (!supportsHeartFullness(shape.kind) || shape.kind !== 'heart') return shape;
+  const bottomFullness = clamp01(fullness);
+  const corners = buildHeartCorners(shape.center, shape.rx, shape.ry, shape.rotation, 96, {
+    bottomFullness,
+    cornerRoundness: shape.cornerRoundness,
+    axisX: shape.axisX,
+    axisY: shape.axisY,
+  });
+  return { ...shape, bottomFullness, corners };
 }
 
 export type FrameHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate' | 'move';

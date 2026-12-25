@@ -926,6 +926,8 @@ export const zhCN: Translations = {
     quickShapeRotateHint: '拖动旋转；按住 Alt 只转外框，之后缩放会沿新方向伸缩',
     quickShapeRevert: '还原成原本的笔迹 (Esc)',
     quickShapeCommit: '确定形状 (Enter)',
+    quickShapeCornerRoundness: '尖角圆滑',
+    quickShapeHeartFullness: '底部饱满',
     quickShapeKinds: {
       line: '直线',
       arc: '圆弧',

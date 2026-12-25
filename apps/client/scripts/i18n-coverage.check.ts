@@ -200,6 +200,8 @@ for (const lang of REQUIRED_LOCALES) {
   };
   for (const key of quickShapeSettingKeys) checkPhase5Label(`settings.${key}`, t.settings[key]);
   checkPhase5Label('canvas.quickShapeHint', t.canvas.quickShapeHint);
+  checkPhase5Label('canvas.quickShapeCornerRoundness', t.canvas.quickShapeCornerRoundness);
+  checkPhase5Label('canvas.quickShapeHeartFullness', t.canvas.quickShapeHeartFullness);
   for (const kind of quickShapeKinds) checkPhase5Label(`canvas.quickShapeKinds.${kind}`, t.canvas.quickShapeKinds[kind]);
   assert.equal(new Set(quickShapeKinds.map((kind) => t.canvas.quickShapeKinds[kind].trim())).size,
     quickShapeKinds.length, `[${lang}] QuickShape names must be distinct`);

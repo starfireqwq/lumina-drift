@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
-import type { QuickShapeCandidate, QuickShapeKind } from '../engine/quickShape';
+import {
+  supportsCornerRoundness,
+  supportsHeartFullness,
+  type QuickShapeCandidate,
+  type QuickShapeKind,
+} from '../engine/quickShape';
 import type { QuickShapeEditInfo } from '../engine/StrokePipeline';
 import {
-  defaultFrameRotation, dragQuickShapeFrame, dragQuickShapeNode, frameCorners, frameHandlePoint, quickShapeFrame, quickShapeNodes,
+  defaultFrameRotation, dragQuickShapeFrame, dragQuickShapeNode, frameCorners, frameHandlePoint,
+  quickShapeFrame, quickShapeNodes, setQuickShapeCornerRoundness, setQuickShapeHeartFullness,
   type FrameHandle,
 } from '../engine/quickShapeEdit';
 import { useI18n } from '../context/I18nContext';
@@ -107,6 +113,14 @@ export const QuickShapeEditOverlay: React.FC<QuickShapeEditOverlayProps> = ({
         return;
       }
       if (['Shift', 'Alt', 'Control', 'Meta', 'CapsLock', ' '].includes(e.key)) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLInputElement
+        && rootRef.current?.contains(active)
+        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)
+      ) {
+        return;
+      }
       callbacks.current.onCommit();
     };
     const onDown = (e: PointerEvent) => {
@@ -197,10 +211,34 @@ export const QuickShapeEditOverlay: React.FC<QuickShapeEditOverlayProps> = ({
   const onFrameDown = (handle: FrameHandle, e: React.PointerEvent<Element>) =>
     begin({ type: 'frame', handle, start: screenToCanvas(e.clientX, e.clientY), base: shape, baseRotation: frameRotation, pointerId: e.pointerId }, e);
 
+  const highest = Math.min(...corners.map(p => p.y), knob.y);
   const lowest = Math.max(...corners.map(p => p.y), knob.y);
-  const barX = centre.x;
-  const quad = corners.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   const interactive = info.editing;
+  const showRoundness = interactive && supportsCornerRoundness(shape.kind);
+  const showHeartFullness = interactive && supportsHeartFullness(shape.kind);
+  const showAdjustBar = showRoundness || showHeartFullness;
+  const roundnessPct = showRoundness && 'cornerRoundness' in shape
+    ? Math.round((shape.cornerRoundness ?? 0) * 100)
+    : 0;
+  const fullnessPct = showHeartFullness && shape.kind === 'heart'
+    ? Math.round((shape.bottomFullness ?? 0) * 100)
+    : 0;
+  const viewWidth = rootRef.current?.clientWidth ?? 0;
+  const viewHeight = rootRef.current?.clientHeight ?? 0;
+  const estimatedBarHeight = showAdjustBar ? 88 : 44;
+  const belowTop = lowest + 14;
+  const barTop = viewHeight > 0
+    ? (belowTop + estimatedBarHeight <= viewHeight - 8
+      ? Math.max(8, belowTop)
+      : highest - estimatedBarHeight - 14 >= 8
+        ? highest - estimatedBarHeight - 14
+        : Math.max(8, viewHeight - estimatedBarHeight - 8))
+    : Math.max(8, belowTop);
+  const estimatedHalfW = Math.min(viewWidth > 0 ? Math.max(120, (viewWidth - 16) / 2) : 210, 210);
+  const barX = viewWidth > 0
+    ? Math.max(8 + estimatedHalfW, Math.min(viewWidth - 8 - estimatedHalfW, centre.x))
+    : centre.x;
+  const quad = corners.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   const nodeScreen = nodes.map(n => ({ ...n, screen: canvasToScreen(n.point.x, n.point.y) }));
 
   return (
@@ -249,39 +287,88 @@ export const QuickShapeEditOverlay: React.FC<QuickShapeEditOverlayProps> = ({
           ))}
         </svg>
       )}
-      {info.candidates.length > 0 && (
+      {(info.candidates.length > 0 || showAdjustBar) && (
         <div
-          role="toolbar"
-          aria-label={t.canvas.quickShapeCandidates}
-          data-testid="quickshape-candidates"
-          className={`atelier-popover absolute flex -translate-x-1/2 items-center gap-0.5 rounded-full px-1.5 py-1 text-xs text-neutral-100 shadow-lg ${interactive ? 'pointer-events-auto' : 'pointer-events-none opacity-90'}`}
-          style={{ left: barX, top: Math.min(lowest + 14, (rootRef.current?.clientHeight ?? Infinity) - 40) }}
+          className={`absolute flex max-w-[calc(100%-16px)] -translate-x-1/2 flex-col items-center gap-1.5 ${interactive ? 'pointer-events-auto' : 'pointer-events-none opacity-90'}`}
+          style={{ left: barX, top: barTop }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {info.candidates.map((c, i) => (
-            <button
-              key={c.kind}
-              type="button"
-              data-testid={`quickshape-candidate-${c.kind}`}
-              aria-pressed={i === info.index}
-              title={labels[c.kind]}
-              onClick={() => onSelectCandidate(i)}
-              className={`flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${i === info.index ? 'bg-sky-500/25 text-sky-300' : 'hover:bg-white/10'}`}
+          {info.candidates.length > 0 && (
+            <div
+              role="toolbar"
+              aria-label={t.canvas.quickShapeCandidates}
+              data-testid="quickshape-candidates"
+              className="atelier-popover flex max-w-full items-center gap-0.5 rounded-full px-1.5 py-1 text-xs text-neutral-100 shadow-lg"
             >
-              <KindIcon kind={c.kind} />
-              <span className="hidden sm:inline">{labels[c.kind]}</span>
-            </button>
-          ))}
-          {interactive && (
-            <>
-              <span className="mx-0.5 h-4 w-px bg-white/15" aria-hidden />
-              <button type="button" title={t.canvas.quickShapeRevert} aria-label={t.canvas.quickShapeRevert}
-                data-testid="quickshape-revert" onClick={onRevert}
-                className="rounded-full p-1.5 hover:bg-white/10"><Undo2 className="h-3.5 w-3.5" /></button>
-              <button type="button" title={t.canvas.quickShapeCommit} aria-label={t.canvas.quickShapeCommit}
-                data-testid="quickshape-commit" onClick={onCommit}
-                className="rounded-full p-1.5 text-emerald-300 hover:bg-white/10"><Check className="h-3.5 w-3.5" /></button>
-            </>
+              <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {info.candidates.map((c, i) => (
+                  <button
+                    key={c.kind}
+                    type="button"
+                    data-testid={`quickshape-candidate-${c.kind}`}
+                    aria-pressed={i === info.index}
+                    title={labels[c.kind]}
+                    onClick={() => onSelectCandidate(i)}
+                    className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 transition-colors ${i === info.index ? 'bg-sky-500/25 text-sky-300' : 'hover:bg-white/10'}`}
+                  >
+                    <KindIcon kind={c.kind} />
+                    <span className="hidden sm:inline">{labels[c.kind]}</span>
+                  </button>
+                ))}
+              </div>
+              {interactive && (
+                <>
+                  <span className="mx-0.5 h-4 w-px shrink-0 bg-white/15" aria-hidden />
+                  <button type="button" title={t.canvas.quickShapeRevert} aria-label={t.canvas.quickShapeRevert}
+                    data-testid="quickshape-revert" onClick={onRevert}
+                    className="shrink-0 rounded-full p-1.5 hover:bg-white/10"><Undo2 className="h-3.5 w-3.5" /></button>
+                  <button type="button" title={t.canvas.quickShapeCommit} aria-label={t.canvas.quickShapeCommit}
+                    data-testid="quickshape-commit" onClick={onCommit}
+                    className="shrink-0 rounded-full p-1.5 text-emerald-300 hover:bg-white/10"><Check className="h-3.5 w-3.5" /></button>
+                </>
+              )}
+            </div>
+          )}
+          {showAdjustBar && (
+            <div
+              data-testid="quickshape-adjust-bar"
+              className="atelier-popover flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-2xl px-3 py-1.5 text-[11px] text-neutral-100 shadow-lg"
+            >
+              {showRoundness && (
+                <label className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="text-neutral-300">{t.canvas.quickShapeCornerRoundness}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={roundnessPct}
+                    aria-label={t.canvas.quickShapeCornerRoundness}
+                    data-testid="quickshape-corner-roundness"
+                    onChange={(e) => onShapeChange(setQuickShapeCornerRoundness(shape, Number(e.target.value) / 100), info.index)}
+                    className="h-1.5 w-20 cursor-pointer accent-sky-400"
+                  />
+                  <span className="w-8 text-right tabular-nums text-neutral-300">{roundnessPct}%</span>
+                </label>
+              )}
+              {showHeartFullness && (
+                <label className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="text-neutral-300">{t.canvas.quickShapeHeartFullness}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={fullnessPct}
+                    aria-label={t.canvas.quickShapeHeartFullness}
+                    data-testid="quickshape-heart-fullness"
+                    onChange={(e) => onShapeChange(setQuickShapeHeartFullness(shape, Number(e.target.value) / 100), info.index)}
+                    className="h-1.5 w-20 cursor-pointer accent-rose-400"
+                  />
+                  <span className="w-8 text-right tabular-nums text-neutral-300">{fullnessPct}%</span>
+                </label>
+              )}
+            </div>
           )}
         </div>
       )}

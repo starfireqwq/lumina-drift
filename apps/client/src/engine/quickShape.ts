@@ -27,21 +27,53 @@ export type QuickShapeCandidate = { score: number } & (
   | { kind: 'arc'; start: Point; end: Point; center: Point; radius: number; startAngle: number; endAngle: number; anticlockwise: boolean; sweep: number }
   | { kind: 'circle'; center: Point; radius: number; rotation: number }
   | { kind: 'ellipse'; center: Point; rx: number; ry: number; rotation: number }
-  | { kind: 'rectangle' | 'square'; center: Point; width: number; height: number; rotation: number; corners: Quad }
-  | { kind: 'quadrilateral'; corners: Quad }
-  | { kind: 'triangle'; corners: Triangle }
-  | { kind: 'polygon'; corners: Point[] }
+  | { kind: 'rectangle' | 'square'; center: Point; width: number; height: number; rotation: number; corners: Quad; cornerRoundness?: number }
+  | { kind: 'quadrilateral'; corners: Quad; cornerRoundness?: number }
+  | { kind: 'triangle'; corners: Triangle; cornerRoundness?: number }
+  | { kind: 'polygon'; corners: Point[]; cornerRoundness?: number }
   /** Straight segments through every point, left open */
-  | { kind: 'polyline'; points: Point[] }
+  | { kind: 'polyline'; points: Point[]; cornerRoundness?: number }
   /** A smooth spline through every point (the nodes the user drags) */
   | { kind: 'curve'; points: Point[] }
   /** Shaft with directional arrowhead wings */
   | { kind: 'arrow'; start: Point; end: Point; headLength: number; headWidth: number; points: Point[] }
   /** Regular 5-point star (alternating outer/inner corners) */
-  | { kind: 'star'; center: Point; outerRadius: number; innerRadius: number; pointsCount: number; rotation: number; corners: Point[] }
+  | { kind: 'star'; center: Point; outerRadius: number; innerRadius: number; pointsCount: number; rotation: number; corners: Point[]; cornerRoundness?: number }
   /** Parametric symmetrical heart */
-  | { kind: 'heart'; center: Point; rx: number; ry: number; rotation: number; corners: Point[] }
+  | {
+    kind: 'heart';
+    center: Point;
+    rx: number;
+    ry: number;
+    rotation: number;
+    corners: Point[];
+    cornerRoundness?: number;
+    bottomFullness?: number;
+    axisX?: Point;
+    axisY?: Point;
+  }
 );
+
+export const supportsCornerRoundness = (kind: QuickShapeKind): boolean =>
+  kind === 'rectangle' || kind === 'square' || kind === 'quadrilateral'
+  || kind === 'triangle' || kind === 'polygon' || kind === 'polyline'
+  || kind === 'star' || kind === 'heart';
+
+export const supportsHeartFullness = (kind: QuickShapeKind): boolean => kind === 'heart';
+
+export function heartAxes(
+  shape: Pick<Extract<QuickShapeCandidate, { kind: 'heart' }>, 'rx' | 'ry' | 'rotation' | 'axisX' | 'axisY'>,
+): { x: Point; y: Point } {
+  if (shape.axisX && shape.axisY && finitePoint(shape.axisX) && finitePoint(shape.axisY)) {
+    return { x: shape.axisX, y: shape.axisY };
+  }
+  const cos = Math.cos(shape.rotation);
+  const sin = Math.sin(shape.rotation);
+  return {
+    x: { x: shape.rx * cos, y: shape.rx * sin },
+    y: { x: -shape.ry * sin, y: shape.ry * cos },
+  };
+}
 
 const TAU = 2 * Math.PI;
 const FIT_INTERVALS = 96;
@@ -684,32 +716,171 @@ export function buildStarCorners(
   return corners;
 }
 
+export interface HeartBuildOptions {
+  bottomFullness?: number;
+  cornerRoundness?: number;
+  axisX?: Point;
+  axisY?: Point;
+}
+
+type CubicSeg = [Point, Point, Point, Point];
+
+function evalCubic(seg: CubicSeg, t: number): Point {
+  const s = 1 - t;
+  const s2 = s * s;
+  const t2 = t * t;
+  return {
+    x: s2 * s * seg[0].x + 3 * s2 * t * seg[1].x + 3 * s * t2 * seg[2].x + t2 * t * seg[3].x,
+    y: s2 * s * seg[0].y + 3 * s2 * t * seg[1].y + 3 * s * t2 * seg[2].y + t2 * t * seg[3].y,
+  };
+}
+
+function splitCubic(seg: CubicSeg, t: number): [CubicSeg, CubicSeg] {
+  const p01 = lerp(seg[0], seg[1], t);
+  const p12 = lerp(seg[1], seg[2], t);
+  const p23 = lerp(seg[2], seg[3], t);
+  const p012 = lerp(p01, p12, t);
+  const p123 = lerp(p12, p23, t);
+  const p0123 = lerp(p012, p123, t);
+  return [[seg[0], p01, p012, p0123], [p0123, p123, p23, seg[3]]];
+}
+
+function evalCubicTangent(seg: CubicSeg, t: number): Point {
+  const s = 1 - t;
+  return {
+    x: 3 * s * s * (seg[1].x - seg[0].x) + 6 * s * t * (seg[2].x - seg[1].x) + 3 * t * t * (seg[3].x - seg[2].x),
+    y: 3 * s * s * (seg[1].y - seg[0].y) + 6 * s * t * (seg[2].y - seg[1].y) + 3 * t * t * (seg[3].y - seg[2].y),
+  };
+}
+
+function evalQuad(a: Point, b: Point, c: Point, t: number): Point {
+  const s = 1 - t;
+  return {
+    x: s * s * a.x + 2 * s * t * b.x + t * t * c.x,
+    y: s * s * a.y + 2 * s * t * b.y + t * t * c.y,
+  };
+}
+
+/**
+ * Generates a smooth, strictly symmetric heart outline in normalized [-1, 1] x [-1, 1] space
+ * (clockwise from top cleft, bottom tip at exact midpoint of the closed loop).
+ */
+function buildNormalizedHeartCurve(
+  bottomFullness = 0,
+  cornerRoundness = 0,
+  segments = 96,
+): Point[] {
+  const f = clamp(Number.isFinite(bottomFullness) ? bottomFullness : 0, 0, 1);
+  const r = clamp(Number.isFinite(cornerRoundness) ? cornerRoundness : 0, 0, 1);
+
+  const p0: Point = { x: 0, y: -0.52 };
+  const p1: Point = { x: 1.0, y: -0.34 };
+  const p2: Point = { x: 0, y: 1.0 };
+
+  const upperRaw: CubicSeg = [p0, { x: 0.14, y: -1.10 }, { x: 1.0, y: -1.12 }, p1];
+  // Match upper segment's incoming curvature direction & handle length for smoother G1/G2 blend at P1
+  const lowerRaw: CubicSeg = [p1, { x: 1.0, y: 0.36 + 0.32 * f }, { x: 0.28 + 0.64 * f, y: 0.56 + 0.40 * f }, p2];
+
+  // Baseline vertical normalization from the unrounded (r=0) curve so bounding height stays fixed as r changes
+  let minY = p0.y;
+  for (let i = 0; i <= 64; i++) {
+    const py = evalCubic(upperRaw, i / 64).y;
+    if (py < minY) minY = py;
+  }
+  const maxY = p2.y;
+  const cy = (minY + maxY) / 2;
+  const halfH = Math.max(1e-6, (maxY - minY) / 2);
+  const norm = (p: Point): Point => ({ x: p.x, y: (p.y - cy) / halfH });
+  const normSeg = (seg: CubicSeg): CubicSeg => [norm(seg[0]), norm(seg[1]), norm(seg[2]), norm(seg[3])];
+
+  const p0n = norm(p0);
+  const p2n = norm(p2);
+  let upper = normSeg(upperRaw);
+  let lower = normSeg(lowerRaw);
+
+  const halfPts: Point[] = [];
+  const totalSegs = Math.max(8, Math.round(segments));
+  const halfCount = Math.max(4, Math.floor(totalSegs / 2));
+
+  if (r > 1e-4) {
+    const tTop = 0.24 * r;
+    const tBot = 0.30 * r;
+    const [, upperTrimmed] = splitCubic(upper, tTop);
+    const [lowerTrimmed] = splitCubic(lower, 1 - tBot);
+    const q = upperTrimmed[0];
+    const tTopVec = evalCubicTangent(upper, tTop);
+    const mTopY = clamp(q.y - q.x * (tTopVec.y / Math.max(1e-5, Math.abs(tTopVec.x))), p0n.y - 0.35, p0n.y);
+    const mTop: Point = { x: 0, y: mTopY };
+
+    const rPt = lowerTrimmed[3];
+    const tBotVec = evalCubicTangent(lower, 1 - tBot);
+    const rawMBotY = rPt.y + rPt.x * (tBotVec.y / Math.max(1e-5, Math.abs(tBotVec.x)));
+    const mBotY = clamp(rawMBotY, rPt.y, p2n.y);
+    const mBot: Point = { x: 0, y: mBotY };
+
+    upper = upperTrimmed;
+    lower = lowerTrimmed;
+
+    const topSteps = Math.max(2, Math.round(halfCount * 0.16));
+    const upperSteps = Math.max(3, Math.round(halfCount * 0.36));
+    const lowerSteps = Math.max(3, Math.round(halfCount * 0.32));
+    const botSteps = Math.max(2, halfCount - topSteps - upperSteps - lowerSteps);
+
+    const qMirror: Point = { x: -q.x, y: q.y };
+    const rMirror: Point = { x: -rPt.x, y: rPt.y };
+
+    // From top cleft midpoint (t=0.5) to Q (t=1)
+    for (let i = 0; i < topSteps; i++) {
+      const t = 0.5 + 0.5 * (i / topSteps);
+      halfPts.push(evalQuad(qMirror, mTop, q, t));
+    }
+    for (let i = 0; i < upperSteps; i++) {
+      halfPts.push(evalCubic(upper, i / upperSteps));
+    }
+    for (let i = 0; i < lowerSteps; i++) {
+      halfPts.push(evalCubic(lower, i / lowerSteps));
+    }
+    // From R (t=0) to bottom tip midpoint (t=0.5, inclusive)
+    for (let i = 0; i <= botSteps; i++) {
+      const t = 0.5 * (i / botSteps);
+      halfPts.push(evalQuad(rPt, mBot, rMirror, t));
+    }
+  } else {
+    const upperSteps = Math.max(2, Math.round(halfCount * 0.5));
+    const lowerSteps = Math.max(2, halfCount - upperSteps);
+    for (let i = 0; i < upperSteps; i++) {
+      halfPts.push(evalCubic(upper, i / upperSteps));
+    }
+    for (let i = 0; i <= lowerSteps; i++) {
+      halfPts.push(evalCubic(lower, i / lowerSteps));
+    }
+  }
+
+  // Build clockwise closed loop: [0] = top cleft midpoint, [halfPts.length - 1] = bottom tip midpoint
+  const full: Point[] = [];
+  for (let i = 0; i < halfPts.length; i++) {
+    full.push(halfPts[i]);
+  }
+  for (let i = halfPts.length - 2; i >= 1; i--) {
+    full.push({ x: -halfPts[i].x, y: halfPts[i].y });
+  }
+  return full;
+}
+
 export function buildHeartCorners(
   center: Point,
   rx: number,
   ry: number,
   rotation: number,
-  segments = 44,
+  segments = 96,
+  options: HeartBuildOptions = {},
 ): Point[] {
-  const raw: Point[] = [];
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (let i = 0; i < segments; i++) {
-    const t = (i / segments) * TAU;
-    const x = 16 * Math.pow(Math.sin(t), 3);
-    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    raw.push({ x, y });
-  }
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const halfW = Math.max(1e-6, (maxX - minX) / 2);
-  const halfH = Math.max(1e-6, (maxY - minY) / 2);
-  return raw.map((p) => {
-    const scaled = { x: ((p.x - cx) / halfW) * rx, y: ((p.y - cy) / halfH) * ry };
-    const r = rotate(scaled, rotation);
-    return { x: center.x + r.x, y: center.y + r.y };
-  });
+  const axes = heartAxes({ rx, ry, rotation, axisX: options.axisX, axisY: options.axisY });
+  const unit = buildNormalizedHeartCurve(options.bottomFullness ?? 0, options.cornerRoundness ?? 0, segments);
+  return unit.map((p) => ({
+    x: center.x + p.x * axes.x.x + p.y * axes.y.x,
+    y: center.y + p.x * axes.x.y + p.y * axes.y.y,
+  }));
 }
 
 export function buildArrowPoints(
@@ -957,7 +1128,7 @@ function drawnHeart(loop: readonly Point[], trace: readonly Point[]): Extract<Qu
   const center = rotate({ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }, lean);
   const rx = (box.maxX - box.minX) / 2;
   const ry = (box.maxY - box.minY) / 2;
-  const corners = buildHeartCorners(center, rx, ry, lean, 88);
+  const corners = buildHeartCorners(center, rx, ry, lean, 96);
   return { kind: 'heart', center, rx, ry, rotation: lean, corners, score: quality(polygonErrors(trace, corners).combined) };
 }
 
@@ -1224,16 +1395,39 @@ export function transformQuickShape(shape: QuickShapeCandidate, m: Affine): Quic
       };
     }
     case 'heart': {
-      const corners = shape.corners.map(map);
+      const axes = heartAxes(shape);
+      const mapVec = (v: Point): Point => ({ x: m.a * v.x + m.c * v.y, y: m.b * v.x + m.d * v.y });
+      const nx = mapVec(axes.x);
+      const ny = mapVec(axes.y);
       const center = map(shape.center);
-      return {
+      const rx = Math.max(MIN_DIMENSION, Math.hypot(nx.x, nx.y));
+      const ry = Math.max(MIN_DIMENSION, Math.hypot(ny.x, ny.y));
+      const rotation = Math.atan2(nx.y, nx.x);
+      const orthoRightHanded = cross(nx, ny) > 0 && Math.abs(dot(nx, ny)) / Math.max(1e-9, rx * ry) < 1e-4;
+      const axisX = orthoRightHanded ? undefined : nx;
+      const axisY = orthoRightHanded ? undefined : ny;
+      const corners = buildHeartCorners(center, rx, ry, rotation, 96, {
+        bottomFullness: shape.bottomFullness,
+        cornerRoundness: shape.cornerRoundness,
+        axisX,
+        axisY,
+      });
+      const next: Extract<QuickShapeCandidate, { kind: 'heart' }> = {
         ...shape,
         center,
-        rx: shape.rx * scale,
-        ry: shape.ry * scale,
-        rotation: shape.rotation + Math.atan2(m.b, m.a),
+        rx,
+        ry,
+        rotation,
         corners,
       };
+      if (axisX && axisY) {
+        next.axisX = axisX;
+        next.axisY = axisY;
+      } else {
+        delete next.axisX;
+        delete next.axisY;
+      }
+      return next;
     }
     case 'polygon':
       return { ...shape, corners: shape.corners.map(map) };
@@ -1256,7 +1450,7 @@ export function transformQuickShape(shape: QuickShapeCandidate, m: Affine): Quic
       const width = Math.hypot(e0.x, e0.y);
       const height = Math.hypot(e1.x, e1.y);
       if (!width || !height || Math.abs(dot(e0, e1)) / (width * height) > 1e-6) {
-        return { kind: 'quadrilateral', corners, score: shape.score };
+        return { kind: 'quadrilateral', corners, score: shape.score, ...(shape.cornerRoundness !== undefined ? { cornerRoundness: shape.cornerRoundness } : {}) };
       }
       const kind = shape.kind === 'square' && Math.abs(width - height) <= 1e-6 * Math.max(width, height) ? 'square' : 'rectangle';
       return { ...shape, kind, corners, width, height, center: meanPoint(corners), rotation: direction(corners[0], corners[1]) };
@@ -1386,6 +1580,48 @@ export function adjustQuickShapeByPointer(
     const ry = initial.ry * scale;
     return Number.isFinite(rx) && Number.isFinite(ry) ? { ...initial, rx, ry, rotation } : initial;
   }
+  if (initial.kind === 'heart') {
+    const delta = rotation - originalAngle;
+    const axes = heartAxes(initial);
+    const nx = rotate({ x: axes.x.x * scale, y: axes.x.y * scale }, delta);
+    const ny = rotate({ x: axes.y.x * scale, y: axes.y.y * scale }, delta);
+    const rx = Math.max(MIN_DIMENSION, Math.hypot(nx.x, nx.y));
+    const ry = Math.max(MIN_DIMENSION, Math.hypot(ny.x, ny.y));
+    const orthoRightHanded = cross(nx, ny) > 0 && Math.abs(dot(nx, ny)) / Math.max(1e-9, rx * ry) < 1e-4;
+    const axisX = orthoRightHanded ? undefined : nx;
+    const axisY = orthoRightHanded ? undefined : ny;
+    if (!finitePoint(nx) || !finitePoint(ny)) return initial;
+    const next: Extract<QuickShapeCandidate, { kind: 'heart' }> = {
+      ...initial,
+      rx,
+      ry,
+      rotation: Math.atan2(nx.y, nx.x),
+      corners: buildHeartCorners(center, rx, ry, Math.atan2(nx.y, nx.x), 96, {
+        bottomFullness: initial.bottomFullness,
+        cornerRoundness: initial.cornerRoundness,
+        axisX,
+        axisY,
+      }),
+    };
+    if (axisX && axisY) {
+      next.axisX = axisX;
+      next.axisY = axisY;
+    } else {
+      delete next.axisX;
+      delete next.axisY;
+    }
+    return next;
+  }
+  if (initial.kind === 'star') {
+    const outerRadius = initial.outerRadius * scale;
+    const innerRadius = initial.innerRadius * scale;
+    const corners = initial.corners.map(p => {
+      const offset = rotate(subtract(p, center), rotation - originalAngle);
+      return { x: center.x + offset.x * scale, y: center.y + offset.y * scale };
+    });
+    if (!corners.every(finitePoint) || !Number.isFinite(outerRadius) || !Number.isFinite(innerRadius)) return initial;
+    return { ...initial, outerRadius, innerRadius, rotation, corners };
+  }
   const corners = initial.corners.map(p => {
     const offset = rotate(subtract(p, center), rotation - originalAngle);
     return { x: center.x + offset.x * scale, y: center.y + offset.y * scale };
@@ -1400,6 +1636,104 @@ export function adjustQuickShapeByPointer(
 function ellipsePoint(shape: { center: Point; rx: number; ry: number; rotation: number }, angle: number): Point {
   const offset = rotate({ x: shape.rx * Math.cos(angle), y: shape.ry * Math.sin(angle) }, shape.rotation);
   return { x: shape.center.x + offset.x, y: shape.center.y + offset.y };
+}
+
+function sampleStraightPath(vertices: readonly Point[], closed: boolean, spacing: number): Point[] {
+  const countVerts = vertices.length;
+  if (countVerts === 0) return [];
+  if (countVerts === 1) return [vertices[0]];
+  const points: Point[] = [];
+  const segCount = closed ? countVerts : countVerts - 1;
+  for (let i = 0; i < segCount; i++) {
+    const start = vertices[i];
+    const end = vertices[(i + 1) % countVerts];
+    const count = clamp(Math.ceil(distance(start, end) / spacing), 1, MAX_SAMPLES);
+    for (let j = 0; j < count; j++) points.push(lerp(start, end, j / count));
+  }
+  points.push(closed ? points[0] : vertices[countVerts - 1]);
+  return points;
+}
+
+function sampleRoundedPath(vertices: readonly Point[], closed: boolean, roundness: number, spacing: number): Point[] {
+  const r = clamp(Number.isFinite(roundness) ? roundness : 0, 0, 1);
+  const n = vertices.length;
+  if (r <= 1e-4 || n < 3) return sampleStraightPath(vertices, closed, spacing);
+
+  const steps = (length: number) => clamp(Math.ceil(length / spacing), 1, MAX_SAMPLES);
+  const corners: Array<{ a: Point; b: Point; arc: Point[] }> = [];
+
+  for (let i = 0; i < n; i++) {
+    const p = vertices[i];
+    if (!closed && (i === 0 || i === n - 1)) {
+      corners.push({ a: p, b: p, arc: [p] });
+      continue;
+    }
+    const prev = vertices[(i - 1 + n) % n];
+    const next = vertices[(i + 1) % n];
+    const u = subtract(prev, p);
+    const v = subtract(next, p);
+    const l1 = Math.hypot(u.x, u.y);
+    const l2 = Math.hypot(v.x, v.y);
+    const d = r * 0.5 * Math.min(l1, l2);
+    if (l1 < 1e-6 || l2 < 1e-6 || d < 1e-4) {
+      corners.push({ a: p, b: p, arc: [p] });
+      continue;
+    }
+    const uHat = { x: u.x / l1, y: u.y / l1 };
+    const vHat = { x: v.x / l2, y: v.y / l2 };
+    const a = { x: p.x + uHat.x * d, y: p.y + uHat.y * d };
+    const b = { x: p.x + vHat.x * d, y: p.y + vHat.y * d };
+    const theta = Math.acos(clamp(dot(uHat, vHat), -1, 1));
+    let arc: Point[];
+    if (theta > 0.01 && Math.PI - theta > 0.01) {
+      const halfTheta = theta / 2;
+      const radius = d * Math.tan(halfTheta);
+      const distCenter = d / Math.cos(halfTheta);
+      const bis = { x: uHat.x + vHat.x, y: uHat.y + vHat.y };
+      const bisLen = Math.hypot(bis.x, bis.y);
+      if (bisLen > 1e-6 && Number.isFinite(radius) && Number.isFinite(distCenter)) {
+        const cx = p.x + (bis.x / bisLen) * distCenter;
+        const cy = p.y + (bis.y / bisLen) * distCenter;
+        const startAng = Math.atan2(a.y - cy, a.x - cx);
+        const endAng = Math.atan2(b.y - cy, b.x - cx);
+        const sweep = wrapAngle(endAng - startAng);
+        const count = Math.max(2, steps(radius * Math.abs(sweep)));
+        arc = Array.from({ length: count + 1 }, (_, k) => polar({ x: cx, y: cy }, radius, startAng + sweep * (k / count)));
+        arc[0] = a;
+        arc[count] = b;
+      } else {
+        const count = Math.max(2, steps(distance(a, p) + distance(p, b)));
+        arc = Array.from({ length: count + 1 }, (_, k) => evalQuad(a, p, b, k / count));
+      }
+    } else {
+      const count = Math.max(2, steps(distance(a, p) + distance(p, b)));
+      arc = Array.from({ length: count + 1 }, (_, k) => evalQuad(a, p, b, k / count));
+    }
+    corners.push({ a, b, arc });
+  }
+
+  const points: Point[] = [];
+  const pushStraight = (from: Point, to: Point) => {
+    const dist = distance(from, to);
+    if (dist <= 1e-6) return;
+    const count = steps(dist);
+    for (let j = 1; j < count; j++) points.push(lerp(from, to, j / count));
+  };
+
+  for (let i = 0; i < n; i++) {
+    const arc = corners[i].arc;
+    for (let j = 0; j < arc.length; j++) {
+      if (points.length && distance(points[points.length - 1], arc[j]) <= 1e-6) continue;
+      points.push(arc[j]);
+    }
+    if (closed || i < n - 1) {
+      pushStraight(corners[i].b, corners[(i + 1) % n].a);
+    }
+  }
+  if (closed && points.length > 0) {
+    points.push(points[0]);
+  }
+  return points;
 }
 
 export function sampleQuickShapePoints(
@@ -1425,27 +1759,41 @@ export function sampleQuickShapePoints(
     path.push(path[0]);
     const lengths = cumulativeLengths(path);
     points = resample(path, lengths, Math.max(4, steps(lengths[lengths.length - 1])));
+  } else if (shape.kind === 'heart') {
+    const axes = heartAxes(shape);
+    const estLen = Math.PI * (3 * (Math.hypot(axes.x.x, axes.x.y) + Math.hypot(axes.y.x, axes.y.y)));
+    const divisions = clamp(Math.max(256, steps(estLen) * 2), 256, Math.min(MAX_SAMPLES, 4096));
+    const unit = buildNormalizedHeartCurve(shape.bottomFullness ?? 0, shape.cornerRoundness ?? 0, divisions);
+    const path = unit.map((p) => ({
+      x: shape.center.x + p.x * axes.x.x + p.y * axes.y.x,
+      y: shape.center.y + p.x * axes.x.y + p.y * axes.y.y,
+    }));
+    path.push(path[0]);
+    const lengths = cumulativeLengths(path);
+    const total = lengths[lengths.length - 1];
+    const desired = Math.max(8, steps(total));
+    // Resample each symmetric half independently from top cleft (0) to bottom tip (tipIdx)
+    // so both halves keep uniform arc spacing and exact sharp/rounded apex preservation.
+    const tipIdx = Math.floor(unit.length / 2);
+    const rightPath = path.slice(0, tipIdx + 1);
+    const leftPath = path.slice(tipIdx);
+    const rightLens = cumulativeLengths(rightPath);
+    const leftLens = cumulativeLengths(leftPath);
+    const halfIntervals = Math.max(4, Math.ceil(desired / 2));
+    const rightPts = resample(rightPath, rightLens, halfIntervals);
+    const leftPts = resample(leftPath, leftLens, halfIntervals);
+    points = [...rightPts.slice(0, -1), ...leftPts];
+    points[points.length - 1] = points[0];
   } else if (shape.kind === 'curve') {
     const path = curvePolyline(shape.points, 48);
     const lengths = cumulativeLengths(path);
     points = resample(path, lengths, steps(lengths[lengths.length - 1]));
-  } else if (shape.kind === 'polyline' || shape.kind === 'arrow') {
-    points = [];
-    shape.points.forEach((start, i, all) => {
-      const end = all[i + 1];
-      if (!end) return;
-      const count = steps(distance(start, end));
-      for (let j = 0; j < count; j++) points.push(lerp(start, end, j / count));
-    });
-    points.push(shape.points[shape.points.length - 1]);
+  } else if (shape.kind === 'polyline') {
+    points = sampleRoundedPath(shape.points, false, shape.cornerRoundness ?? 0, spacing);
+  } else if (shape.kind === 'arrow') {
+    points = sampleStraightPath(shape.points, false, spacing);
   } else {
-    points = [];
-    shape.corners.forEach((start, i, corners) => {
-      const end = corners[(i + 1) % corners.length];
-      const count = steps(distance(start, end));
-      for (let j = 0; j < count; j++) points.push(lerp(start, end, j / count));
-    });
-    points.push(points[0]);
+    points = sampleRoundedPath(shape.corners, true, shape.cornerRoundness ?? 0, spacing);
   }
   const p = Number.isFinite(pressure) ? clamp(pressure, 0, 1) : 0.7;
   return points.map(({ x, y }) => ({ x, y, pressure: p }));

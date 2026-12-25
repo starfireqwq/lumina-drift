@@ -926,6 +926,8 @@ export const enUS: Translations = {
     quickShapeRotateHint: 'Drag to rotate. Hold Alt to turn only the frame; scaling then stretches along the new direction',
     quickShapeRevert: 'Restore the stroke as drawn (Esc)',
     quickShapeCommit: 'Confirm shape (Enter)',
+    quickShapeCornerRoundness: 'Corner roundness',
+    quickShapeHeartFullness: 'Bottom fullness',
     quickShapeKinds: {
       line: 'Line',
       arc: 'Arc',

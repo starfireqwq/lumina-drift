@@ -905,6 +905,8 @@ export interface Translations {
     quickShapeRotateHint: string;
     quickShapeRevert: string;
     quickShapeCommit: string;
+    quickShapeCornerRoundness: string;
+    quickShapeHeartFullness: string;
     quickShapeKinds: Record<import('../engine/quickShape').QuickShapeKind, string>;
     resizeTitle: string;
     currentSize: string;

@@ -926,6 +926,8 @@ export const jaJP: Translations = {
     quickShapeRotateHint: 'ドラッグで回転。Alt を押すと枠だけ回転し、その後の拡大縮小は新しい向きに沿って伸縮します',
     quickShapeRevert: '描いた線に戻す (Esc)',
     quickShapeCommit: '形を確定 (Enter)',
+    quickShapeCornerRoundness: '角の丸み',
+    quickShapeHeartFullness: '底のふくらみ',
     quickShapeKinds: {
       line: '直線',
       arc: '円弧',
