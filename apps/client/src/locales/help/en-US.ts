@@ -24,6 +24,19 @@ export const enUSHelp: HelpTexts = {
     ],
     keywords: 'performance lag slow fps frame rate memory vram crash free cache diagnostics bug report',
   },
+  webApp: {
+    title: 'On iPhone and iPad',
+    summary: 'Open the fixed web address in a browser to paint on your own, even without a network.',
+    steps: [
+      'Tap the browser’s Share button and choose “Add to Home Screen”. Opened from its icon, the canvas has more room',
+      'The Home Screen app and the browser keep separate artwork: save to a file to move a piece',
+      'After the first visit it works offline. Large files such as models stay once used; to get all of them: Settings → Backup → Software updates',
+      'When “Time for a backup” appears, tap it to save a .lumina file. Set how often on the same page',
+      'When “New version” appears, you decide when to update. It never reloads while you paint',
+      'Keep canvases within 4096 × 4096',
+    ],
+    keywords: 'ipad iphone ios tablet phone web offline home screen backup update browser safari',
+  },
   'canvas-snapshots': {
     title: 'Canvas snapshots',
     summary: 'Keep the whole canvas as it is now, to compare with later or go back to.',

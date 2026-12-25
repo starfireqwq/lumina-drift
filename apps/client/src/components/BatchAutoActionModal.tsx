@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import JSZip from 'jszip';
 import { Layers, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -392,7 +393,7 @@ function BatchAutoActionForm({
           ) : (
             <section className="grid gap-3">
               <input hidden multiple type="file" ref={fileInput} data-testid="batch-action-file-input"
-                accept={BATCH_AUTO_ACTION_SUPPORTED_EXTENSIONS.join(',')}
+                accept={pickable(BATCH_AUTO_ACTION_SUPPORTED_EXTENSIONS.join(','))}
                 onChange={(event) => {
                   if (event.currentTarget.files) addFiles(event.currentTarget.files);
                   event.currentTarget.value = '';

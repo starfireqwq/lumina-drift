@@ -42,6 +42,16 @@
     el.style.cssText = css;
     return el;
   }
+  // The web app keeps its files on the device. When they do not start, fetch them all again; artwork is kept elsewhere
+  function withoutKeptFiles(next) {
+    if (!problem || !navigator.onLine || !navigator.serviceWorker || !navigator.serviceWorker.controller || !window.caches) return next();
+    setTimeout(next, 3000);
+    navigator.serviceWorker.getRegistrations().then(function (all) {
+      return Promise.all(all.map(function (one) { return one.unregister(); }));
+    }).then(function () { return caches.keys(); }).then(function (keys) {
+      return Promise.all(keys.map(function (key) { return key.indexOf('lumina-app-') === 0 ? caches.delete(key) : null; }));
+    }).then(next, next);
+  }
   function show() {
     if (started()) return finish();
     if (!document.body) return;
@@ -60,7 +70,7 @@
     if (problem) box.appendChild(line('p', problem + (version ? '  [Chrome ' + version + ']' : ''), 'margin:0 0 16px;padding:10px;border-radius:10px;background:#0c0d11;color:#fda4af;font:12px/1.5 monospace;word-break:break-word'));
     var reload = line('button', text[5], 'min-height:44px;padding:0 20px;border:0;border-radius:12px;background:#6366f1;color:#fff;font-size:14px;font-weight:700');
     reload.type = 'button';
-    reload.onclick = function () { window.location.reload(); };
+    reload.onclick = function () { withoutKeptFiles(function () { window.location.reload(); }); };
     box.appendChild(reload);
     card.appendChild(box);
     document.body.appendChild(card);

@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
+import { webAppFiles } from './web/plugin';
 
 const clientPkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, './package.json'), 'utf8')) as { version: string };
 const canonicalPublicUrl = (() => {
@@ -19,6 +20,8 @@ export default defineConfig({
   base: './',
   define: {
     __APP_VERSION__: JSON.stringify(clientPkg.version),
+    // Only the build for the fixed web address knows it; pages sent by a painter's own computer do not
+    __WEB_APP_URL__: JSON.stringify(canonicalPublicUrl),
   },
   plugins: [
     react(),
@@ -41,6 +44,7 @@ export default defineConfig({
           .replace(/((?:property="og:image"|name="twitter:image") content=")[^"]*"/g, `$1${shareImg}"`);
       },
     },
+    ...(canonicalPublicUrl ? [webAppFiles(clientPkg.version)] : []),
   ],
   worker: {
     // Keep the plugin runtime self-contained for the desktop file origin and Android's embedded page.

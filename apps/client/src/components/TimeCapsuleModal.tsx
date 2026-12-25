@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CanvasModel,
@@ -391,7 +392,7 @@ export const TimeCapsuleModal: React.FC<TimeCapsuleModalProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".ateliersync-capsule,.json"
+                  accept={pickable('.ateliersync-capsule,.json')}
                   onChange={handleCapsuleFileSelect}
                   className="hidden"
                 />

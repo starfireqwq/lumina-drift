@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, ExternalLink, Sparkles, X } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
+import { isFixedWebApp } from '../utils/webApp';
 import {
   getSkippedUpdateVersion,
   getUpdateDesktopBridge,
@@ -66,7 +67,10 @@ function platformBadgeLabel(platform: UpdatePlatformTarget, labels: {
   }
 }
 
-export const UpdateNoticeBanner: React.FC = () => {
+/** The web app at its fixed address updates itself (WebAppNotes) */
+export const UpdateNoticeBanner: React.FC = () => isFixedWebApp() ? null : <ReleaseBanner />;
+
+const ReleaseBanner: React.FC = () => {
   const { t, language } = useI18n();
   const up = t.updateNotice;
   const [result, setResult] = useState<UpdateCheckResult | null>(null);

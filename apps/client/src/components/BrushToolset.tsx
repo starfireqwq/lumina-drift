@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpDown, Clock, Download, FolderPlus, MoreHorizontal, Plus, Search, Shield, Star, Upload, X } from 'lucide-react';
@@ -640,7 +641,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           title={labels.saveCurrentBrush} onClick={() => beginEdit({ kind: 'save' })}><Plus size={16} /></button>
         <button type="button" className="atelier-icon-btn h-7 w-7" aria-label={labels.importBrushes}
           title={labels.importBrushes} disabled={importing} onClick={() => input.current?.click()}><Upload size={14} /></button>
-        <input ref={input} type="file" hidden accept={BRUSH_FILE_ACCEPT} onChange={(e) => {
+        <input ref={input} type="file" hidden accept={pickable(BRUSH_FILE_ACCEPT)} onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           e.currentTarget.value = '';
           if (file) void importFile(file);

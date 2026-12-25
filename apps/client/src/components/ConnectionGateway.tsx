@@ -6,6 +6,8 @@ import type { CanvasModel } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { GalleryStacksSection } from './GalleryStacksSection';
 import { OfflineSessionStore } from '../services/offlineStore';
+import { CanvasSizeNote, WebAppHomeCards } from './WebAppNotes';
+import { isFixedWebApp } from '../utils/webApp';
 import { parseP2PShareParams } from '../engine/p2p/p2pSignalingClient';
 import { useAuth } from '../context/AuthContext';
 import { PRESETS } from './ResizeCanvasModal';
@@ -79,6 +81,8 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const windowFullscreen = useWindowFullscreen();
   const isMac = desktop?.platform === 'darwin';
   const isAndroid = Boolean((window as any).atelierMobile?.isAndroid);
+  // Neither the Android app nor the fixed web address has a server of its own, so "this server" means nothing there
+  const noOwnServer = isAndroid || isFixedWebApp();
   // Local app or a page opened on this machine; a shared link opened elsewhere stays collaborative.
   const supportsOfflineMode = OfflineSessionStore.canUseOfflineMode();
 
@@ -102,7 +106,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const [primaryDialogOpen, setPrimaryDialogOpen] = useState(false);
   const [connectGuideOpen, setConnectGuideOpen] = useState(false);
   const [p2pGatewayOpen, setP2PGatewayOpen] = useState<boolean>(() =>
-    hasP2PShareInvite || Boolean((window as any).atelierMobile?.isAndroid)
+    hasP2PShareInvite || noOwnServer
   );
   useEffect(() => {
     const refresh = () => setPrimary(getPrimaryAccount());
@@ -147,7 +151,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   }, []);
 
   // Where the server is (advanced)
-  const [where, setWhere] = useState<Where>(() => isAndroid ? 'internet' : !initialServerUrl || (workspaceIsLocal && isDesktop) ? 'here' : 'internet');
+  const [where, setWhere] = useState<Where>(() => noOwnServer ? 'internet' : !initialServerUrl || (workspaceIsLocal && isDesktop) ? 'here' : 'internet');
   const [addresses, setAddresses] = useState<NetworkAddressItem[]>([]);
   const [lanIp, setLanIp] = useState('');
   const [lanPort, setLanPort] = useState('3000');
@@ -204,7 +208,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     const load = async () => {
       // Only the host machine lists its own addresses. On a phone or a shared link this would show
       // someone else's private IPs (VPN / LAN) that usually cannot be reached from here.
-      const hostMachine = Boolean(desktop?.server?.getNetworkAddresses) || (!isAndroid && isLoopbackServer(window.location.origin));
+      const hostMachine = Boolean(desktop?.server?.getNetworkAddresses) || (!noOwnServer && isLoopbackServer(window.location.origin));
       if (!hostMachine) return;
       try {
         const list: NetworkAddressItem[] = desktop?.server?.getNetworkAddresses
@@ -627,6 +631,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
           <p className="text-[11px] text-neutral-400">{RESIZE_MIN}–{RESIZE_MAX} px</p>
         </>
       )}
+      <CanvasSizeNote width={size.w} height={size.h} onUse={(w, h) => { setPreset('custom'); setCustomWidth(String(w)); setCustomHeight(String(h)); }} />
       <p className="text-[11px] text-neutral-400">{hint}</p>
     </div>
   );
@@ -762,6 +767,8 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
             <span>製作者：星火セイカ</span>
           </div>
         </header>
+
+        <WebAppHomeCards />
 
         {/* Continue: one tap back to the canvas last opened, once it is confirmed to still be there */}
         {lastVisit && (
@@ -1042,8 +1049,8 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
                   <span>{t.gateway.serverLocationAria}</span>
                 </span>
                 <div className="flex flex-wrap gap-1">
-                  {/* The Android app has no server of its own, so "this server" would point at the app itself. */}
-                  {!isAndroid && (
+                  {/* Without a server of its own, "this server" would point at the app itself. */}
+                  {!noOwnServer && (
                   <button
                     type="button"
                     onClick={() => chooseWhere('here')}

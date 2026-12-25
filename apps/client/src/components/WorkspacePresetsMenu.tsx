@@ -3,6 +3,7 @@
  * save the current layout, restore the default one and move workspaces in and out as
  * .lumina-workspace.json files (only the panel layout is read from a file).
  */
+import { pickable } from '../utils/webApp';
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, Clapperboard, Download, LayoutDashboard, MessagesSquare, Palette, PanelsTopLeft, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
@@ -115,7 +116,7 @@ export function WorkspacePresetsMenu({ onClose }: { onClose: () => void }) {
     <AtelierModal title={labels.title} subtitle={labels.subtitle} icon={<LayoutDashboard />} onClose={onClose} width="lg"
       footer={(
         <>
-          <input ref={fileRef} type="file" hidden data-testid="workspace-import-input" accept={`${WORKSPACE_FILE_EXTENSION},.json,application/json`}
+          <input ref={fileRef} type="file" hidden data-testid="workspace-import-input" accept={pickable(`${WORKSPACE_FILE_EXTENSION},.json,application/json`)}
             onChange={(event) => { void importFile(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
           <button type="button" data-testid="workspace-import" onClick={() => fileRef.current?.click()} className={modalButton.secondary}>
             <span className="inline-flex items-center gap-1.5"><Upload className="h-3.5 w-3.5" aria-hidden />{labels.import}</span>

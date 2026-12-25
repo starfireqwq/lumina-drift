@@ -16,6 +16,7 @@ import { preloadInitialLocale } from './locales';
 import { ApiService } from './services/api';
 import { OfflineSessionStore } from './services/offlineStore';
 import { watchProblems } from './services/diagnostics';
+import { webAppStore } from './services/webAppStore';
 import { sharedRoomFromLocation, sharedServerFromLocation } from './utils/serverLinks';
 
 watchProblems();
@@ -76,4 +77,4 @@ async function bootstrap() {
   );
 }
 
-void bootstrap();
+void bootstrap().then(() => webAppStore.start());

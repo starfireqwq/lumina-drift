@@ -14,6 +14,12 @@ import { ApiService } from './services/api';
 import { ownTilePatchConfirmation } from './engine/p2p/p2pStarProtocol';
 import { OfflineSessionStore } from './services/offlineStore';
 import { sessionJournal } from './services/sessionJournal';
+import { backupReminder } from './services/backupReminder';
+import { webAppStore } from './services/webAppStore';
+import { isFixedWebApp, pickable } from './utils/webApp';
+import { saferCanvasSize } from './utils/canvasDeviceLimit';
+import { detectConstrainedDevice } from './engine/gpuProfile';
+import { dispatchMemoryPressure } from './services/performanceSettings';
 import { useLayerAttachmentSync } from './hooks/useLayerAttachmentSync';
 import type { RecoveredCanvas } from './components/CrashRecoveryModal';
 import { restoreImportedFonts } from './services/fontLibrary';
@@ -41,7 +47,7 @@ import { P2PRoomStatusBanner } from './components/P2PRoomStatusBanner';
 import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import { AtelierModal } from './components/AtelierModal';
 import { AtelierDialogHost } from './components/AtelierDialogHost';
-import { atelierAlert } from './components/atelierDialogStore';
+import { atelierAlert, atelierConfirm } from './components/atelierDialogStore';
 import type { CanvasCommandPaletteBridge, CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getSharedAutoActionStore, type AutoActionParams } from './engine/ActionRecorder';
 import { currentTranslations, type CommandPaletteCoreCommandId } from './locales';
@@ -1375,6 +1381,7 @@ const AppContent: React.FC = () => {
       await ApiService.deleteCanvas(canvasId);
       openedProjectPathByCanvasIdRef.current.delete(canvasId);
       void canvasPinRefStore.deleteCanvas(canvasId);
+      backupReminder.forget(canvasId);
       savedSelections.deleteCanvas(canvasId).catch((error) => console.warn('[Selections] Not deleted with the canvas:', error));
       canvasSnapshotStore.deleteCanvas(canvasId).catch((error) => console.warn('[Snapshots] Not deleted with the canvas:', error));
       removeCanvasFromStack(canvasId);
@@ -2014,6 +2021,7 @@ const AppContent: React.FC = () => {
     let lastProgressAt = performance.now();
     const canvasId = currentCanvas.id;
     let startRev = dirtyRevRef.current.get(canvasId) ?? 0;
+    let editsInFile = 0;
     const saveBusy = canvasBusyLock.acquire({
       reason: 'export-critical',
       messageKey: 'exportSave',
@@ -2036,6 +2044,7 @@ const AppContent: React.FC = () => {
             await access.flushEdits();
             if (projectAccessRef.current?.canvasId !== access.canvasId) throw new Error(t.navbar.projectLoading);
             startRev = dirtyRevRef.current.get(canvasId) ?? startRev;
+            editsInFile = backupReminder.state(canvasId)?.edits ?? 0;
           },
           onProgress: ({ stage, done, total, percent }) => {
             const now = performance.now();
@@ -2086,6 +2095,7 @@ const AppContent: React.FC = () => {
       if (res.saved) {
         if (res.filePath) openedProjectPathByCanvasIdRef.current.set(canvasId, res.filePath);
         markCanvasClean(canvasId, startRev);
+        if (isFixedWebApp() && (res.format ?? 'lumina').startsWith('lumina')) backupReminder.noteBackup(canvasId, editsInFile);
         if (res.previewDataUrl) {
           handleCanvasThumbnail(canvasId, res.previewDataUrl);
         }
@@ -2289,9 +2299,17 @@ const AppContent: React.FC = () => {
     sessionJournal.markClean();
   }, [flushCanvasWrites]);
 
+  useEffect(() => {
+    webAppStore.storeWork = async () => {
+      await projectAccessRef.current?.flushEdits();
+      await flushAndPrepareClose();
+    };
+  }, [flushAndPrepareClose]);
+
   // Crash recovery: note what is being worked on, and say what came back after a start that follows a crash
   const [crashRecovery, setCrashRecovery] = useState<{ canvases: RecoveredCanvas[]; forget: () => void } | null>(null);
   useEffect(() => OfflineSessionStore.subscribeEdits((id) => sessionJournal.noteEdit(id)), []);
+  useEffect(() => isFixedWebApp() ? OfflineSessionStore.subscribeEdits((id) => backupReminder.noteEdit(id)) : undefined, []);
   useEffect(() => {
     let alive = true;
     void (async () => {
@@ -2359,13 +2377,16 @@ const AppContent: React.FC = () => {
       sessionJournal.markClean();
     };
     const onVisibility = () => {
-      if (document.hidden) flush();
+      if (!document.hidden) return;
+      flush();
+      // A browser on a phone ends the page that holds the most first: give back what can be made again
+      if (isFixedWebApp() && detectConstrainedDevice().isMobileOrTablet) dispatchMemoryPressure({ trimHistory: false, source: 'web-hidden' });
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       flush();
       void projectAccessRef.current?.flushEdits?.().catch(() => {});
       void flushCanvasWritesRef.current().catch(() => {});
-      if ((window as any).atelierDesktop?.isElectron) return;
+      if ((window as any).atelierDesktop?.isElectron || webAppStore.isReloading) return;
       let hasUnsaved = false;
       for (const [id, rev] of dirtyRevRef.current.entries()) {
         if (!isServerAutoSavedCanvas(id) && rev > (savedRevRef.current.get(id) ?? 0)) {
@@ -2403,13 +2424,14 @@ const AppContent: React.FC = () => {
       importingLumina.current = true;
       const file = data instanceof File ? data : undefined;
       const initialName = ((file?.name || filePath)?.split(/[/\\]/).pop() || '專案檔').trim();
-      const openBusy = canvasBusyLock.acquire({
+      const cover = () => canvasBusyLock.acquire({
         reason: 'project-open',
         messageKey: 'projectOpen',
         progress: 5,
         detail: initialName,
         timeoutMs: 45_000,
       });
+      let openBusy = cover();
       try {
         const offline = OfflineSessionStore.isOfflineMode();
         const collaborative = !OfflineSessionStore.canUseOfflineMode() || (!locally && !showGateway && !offline);
@@ -2494,6 +2516,12 @@ const AppContent: React.FC = () => {
           format = res.format;
           unpacked = res.project;
         }
+        const { width: openWidth, height: openHeight } = unpacked.meta.canvas;
+        if (saferCanvasSize(openWidth, openHeight)) {
+          openBusy.release();
+          if (!await atelierConfirm(t.webApp.bigBody, { title: `${t.webApp.bigOpenTitle} ${openWidth} × ${openHeight}`, confirmLabel: t.webApp.bigOpen })) return;
+          openBusy = cover();
+        }
         openBusy.update({
           messageKey: 'projectRestore', progress: 25, detail: unpacked.meta.canvas.title, picture: unpacked.previewDataUrl || undefined,
         });
@@ -2564,6 +2592,8 @@ const AppContent: React.FC = () => {
         await fetchLayers(restored.id, null, () => false, false);
         openBusy.update({ progress: 100, detail: restored.title });
         markCanvasClean(restored.id);
+        // It was just read from its file
+        if (isFixedWebApp() && !collaborative && /\.lumina$/i.test(initialName)) backupReminder.noteBackup(restored.id);
         showProjectToast(
           changedElsewhereNotice
             ? changedElsewhereNotice
@@ -3067,7 +3097,7 @@ const AppContent: React.FC = () => {
         <input
           ref={luminaInputRef}
           type="file"
-          accept=".lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
+          accept={pickable('.lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip')}
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -3138,7 +3168,7 @@ const AppContent: React.FC = () => {
       <input
         ref={luminaInputRef}
         type="file"
-        accept=".lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip"
+        accept={pickable('.lumina,.luminaproj,.psd,.kra,.clip,.svg,.ora,.procreate,.zip')}
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];

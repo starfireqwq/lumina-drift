@@ -3,6 +3,7 @@ import { Eye, EyeOff, KeyRound, Link2, Link2Off, SquarePlus } from 'lucide-react
 import { CANVAS_UNITS, CanvasModel, CanvasUnit, CreateCanvasDto, clampDpi, formatUnitNumber, pixelsToUnit, unitToPixels } from '@atelier/shared';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { PRESETS } from './ResizeCanvasModal';
+import { CanvasSizeNote } from './WebAppNotes';
 import { useI18n } from '../context/I18nContext';
 
 interface CreateCanvasModalProps {
@@ -221,6 +222,11 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
               </p>
             );
           })()}
+          {valid(width) && valid(height) && <CanvasSizeNote width={clampSize(width)} height={clampSize(height)} onUse={(w, h) => {
+            setWidthStr(formatUnitNumber(pixelsToUnit(w, unit, dpi), unit));
+            setHeightStr(formatUnitNumber(pixelsToUnit(h, unit, dpi), unit));
+            setAspect(null);
+          }} />}
         </div>
 
         <div className="flex flex-col gap-2">

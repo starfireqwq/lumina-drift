@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import { ArrowLeftRight, Upload, X } from 'lucide-react';
 import JSZip from 'jszip';
 import { useEffect, useRef, useState } from 'react';
@@ -251,7 +252,7 @@ export function BatchMigrateModal({ open, onClose }: BatchMigrateModalProps) {
           <input
             type="file"
             multiple
-            accept=".clip,.kra,.ora,.procreate"
+            accept={pickable('.clip,.kra,.ora,.procreate')}
             hidden
             ref={inputRef}
             data-testid="batch-migrate-file-input"

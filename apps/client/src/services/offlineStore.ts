@@ -34,6 +34,7 @@ import { detachOfflineTile, detachTileBytes, resizeLayer, shiftVectorStroke, typ
 import { resizeLayersOffThread } from '../engine/resizeTilesClient';
 import { normalizeTileBytes } from '../engine/TileEngine';
 import { sampleTiles } from '../engine/commitWorkers';
+import { isFixedWebApp } from '../utils/webApp';
 import { composeTileSample } from '../engine/tileSample';
 
 export { detachOfflineTile, detachTileBytes, shiftVectorStroke };
@@ -307,12 +308,14 @@ class OfflineSessionStoreImpl {
 
   /**
    * Solo mode belongs to the person running Lumina Drift on this device: the desktop or Android app,
-   * or the web build opened at a loopback address (localhost / 127.x / [::1]). A visitor who opens a
-   * shared link (LAN IP, Cloudflare or any other host) always stays in collaborative mode.
+   * the web build opened at a loopback address (localhost / 127.x / [::1]), or the web app at its fixed
+   * address. A visitor who opens a shared link (LAN IP, Cloudflare or any other host) always stays in
+   * collaborative mode: that page and its traffic come from the painter who shared it.
    */
   public canUseOfflineMode(): boolean {
     if (typeof window === 'undefined') return false;
     if ((window as any).atelierDesktop?.isElectron || (window as any).atelierMobile?.isAndroid) return true;
+    if (isFixedWebApp()) return true;
     return /^https?:$/.test(window.location.protocol) && isLoopbackServer(window.location.origin);
   }
 

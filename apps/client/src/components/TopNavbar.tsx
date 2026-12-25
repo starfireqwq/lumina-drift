@@ -57,6 +57,7 @@ import { ADJUSTMENT_KINDS, CanvasModel, CanvasUnit, clampDpi, formatCanvasDimens
 import { useAuth } from '../context/AuthContext';
 import { useSocket, useSocketTelemetry } from '../context/SocketContext';
 import { memberCardKey, roomMemberCards } from '../utils/roomMembers';
+import { WebAppChip } from './WebAppNotes';
 import { useI18n } from '../context/I18nContext';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
@@ -740,19 +741,21 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       <div className="ml-auto flex min-w-0 items-center gap-1 py-0.5">
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar">
         {/* Who is here: opens the floating members window */}
-        <button type="button" onClick={() => dockActions.toggle('members')} aria-pressed={membersOpen}
-          title={t.navbar.onlineUsers} className="atelier-icon-btn h-8 shrink-0 gap-1.5 px-1.5">
-          <span className="flex -space-x-1.5">
-            {memberCards.slice(0, 3).map((m) => (
-              <span key={memberCardKey(m)} className="flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border-2 border-neutral-900 text-[9px] font-bold"
-                style={{ backgroundColor: m.color || getUserColor(m.userId).hex, color: '#fff' }}>
-                {m.avatarUrl ? <img src={m.avatarUrl} alt="" className="h-full w-full object-cover" /> : (m.displayName || '?')[0]}
-              </span>
-            ))}
-            {memberCards.length === 0 && <Users className="h-4 w-4" />}
-          </span>
-          <span className="text-xs tabular-nums">{memberCards.length}</span>
-        </button>
+        <WebAppChip canvas={currentCanvas} inRoom={p2pRoom.active || !isOffline} compact={effectiveWidth < 1360} onSave={() => onSaveProject?.()}>
+          <button type="button" onClick={() => dockActions.toggle('members')} aria-pressed={membersOpen}
+            title={t.navbar.onlineUsers} className="atelier-icon-btn h-8 shrink-0 gap-1.5 px-1.5">
+            <span className="flex -space-x-1.5">
+              {memberCards.slice(0, 3).map((m) => (
+                <span key={memberCardKey(m)} className="flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border-2 border-neutral-900 text-[9px] font-bold"
+                  style={{ backgroundColor: m.color || getUserColor(m.userId).hex, color: '#fff' }}>
+                  {m.avatarUrl ? <img src={m.avatarUrl} alt="" className="h-full w-full object-cover" /> : (m.displayName || '?')[0]}
+                </span>
+              ))}
+              {memberCards.length === 0 && <Users className="h-4 w-4" />}
+            </span>
+            <span className="text-xs tabular-nums">{memberCards.length}</span>
+          </button>
+        </WebAppChip>
 
         {onToggleTimer && (
           <button

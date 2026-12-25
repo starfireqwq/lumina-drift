@@ -16,6 +16,7 @@ import {
 import { ToolWindow } from './workspace/ToolWindow';
 import { CANVAS_UNITS, CanvasUnit, clampDpi, formatUnitNumber, pixelsToUnit, unitToPixels } from '@atelier/shared';
 import { getUiScale } from '../theme/uiScale';
+import { CanvasSizeNote } from './WebAppNotes';
 import { useI18n } from '../context/I18nContext';
 import type { Translations } from '../locales';
 import {
@@ -383,6 +384,7 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
             {t.canvas.physicalSize}: <span className="font-mono text-neutral-200">{box.width} × {box.height} px</span> ({dpi} DPI)
           </div>
         )}
+        {box.width * box.height > currentWidth * currentHeight && <CanvasSizeNote width={box.width} height={box.height} onUse={handlePreset} />}
 
         {/* 3x3 Anchor Grid */}
         <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800 bg-neutral-900/50 p-2.5">

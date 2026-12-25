@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
@@ -157,7 +158,7 @@ export function FontPicker({ value, onChange, ariaLabel, compact, className, tes
               <button type="button" className={actionClass} disabled={importing} onClick={() => fileInput.current?.click()}>
                 <Upload size={13} aria-hidden="true" />{t.importFont}
               </button>
-              <input ref={fileInput} type="file" accept=".ttf,.otf,.woff,.woff2" multiple hidden
+              <input ref={fileInput} type="file" accept={pickable('.ttf,.otf,.woff,.woff2')} multiple hidden
                 onChange={(event) => {
                   const files = Array.from(event.target.files ?? []);
                   if (files.length) void importFiles(files);

@@ -4,6 +4,7 @@
  * Right grid: searchable thumbnail cards (images, textures, material brushes, gradients, 3D models/poses, panoramas).
  * Supports double-click / button / drag-to-canvas apply and one-click registration of current layer, brush, or 3D pose.
  */
+import { pickable } from '../utils/webApp';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -218,7 +219,7 @@ export function MaterialLibraryPanel({
           ref={fileInputRef}
           type="file"
           multiple
-          accept="image/*,.glb,.gltf,.obj"
+          accept={pickable('image/*,.glb,.gltf,.obj')}
           className="hidden"
           onChange={(e) => { void handleImportFiles(e.target.files); e.target.value = ''; }}
         />

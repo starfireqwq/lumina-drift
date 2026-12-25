@@ -6,7 +6,7 @@ export const LOCALIZED_HELP_IDS = [
   'layer-props',
   'anim-timeline-view', 'anim-hold', 'anim-spacing', 'anim-multi-edit', 'anim-inbetween', 'anim-cel-color',
   'theme', 'swatches', 'popup-palette', 'gamepad', 'pen-buttons',
-  'export', 'autosave', 'resize', 'performance',
+  'export', 'autosave', 'resize', 'performance', 'webApp',
 ] as const;
 
 export type LocalizedHelpId = (typeof LOCALIZED_HELP_IDS)[number];

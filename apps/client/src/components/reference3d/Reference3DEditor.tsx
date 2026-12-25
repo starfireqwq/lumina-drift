@@ -2,6 +2,7 @@
  * 3D 參考 panel body (loaded on demand with the 3D engine): a small 3D view to pose box mannequins,
  * place block props and imported models, and turn the camera that the perspective ruler shares.
  */
+import { pickable } from '../../utils/webApp';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, Box, Camera, Copy, Download, Eraser, Eye, EyeOff, Layers, Lock, Magnet, ImagePlus, LassoSelect, LayoutGrid, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload, WandSparkles } from 'lucide-react';
 import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
@@ -1428,7 +1429,7 @@ export default function Reference3DEditor({
             <button type="button" className="atelier-btn !h-7 !px-2 text-[11px]" disabled={busy} onClick={() => fileRef.current?.click()} title={r3.importHint}>
               <Upload className="mr-1 h-3.5 w-3.5" />{r3.importModel}
             </button>
-            <input ref={fileRef} type="file" accept=".glb,.gltf,.obj" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importModel(f); }} />
+            <input ref={fileRef} type="file" accept={pickable('.glb,.gltf,.obj')} className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importModel(f); }} />
           </div>
         </Section>
 

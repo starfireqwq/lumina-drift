@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import 'pixi.js/unsafe-eval';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal, flushSync } from 'react-dom';
@@ -11380,7 +11381,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!canvas || !canEditShots || canvasBusyLock.isLocked()) return;
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.lumina';
+    input.accept = pickable('.lumina') ?? '';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;

@@ -1,3 +1,4 @@
+import { pickable } from '../../utils/webApp';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Brush, Clock, Plus, Sliders, Star } from 'lucide-react';
@@ -141,7 +142,7 @@ function PickerWindow({ anchor, selectedId, onPick, onOpenSettings, onClose }: B
         <button type="button" data-testid="brush-picker-import" disabled={importing} onClick={() => file.current?.click()}
           title={labels.importBrushes} aria-label={labels.importBrushes}
           className="atelier-icon-btn h-9 w-9 shrink-0 disabled:opacity-40"><Plus className={`h-5 w-5 ${importing ? 'animate-pulse' : ''}`} /></button>
-        <input ref={file} type="file" hidden accept={BRUSH_FILE_ACCEPT} onChange={(e) => {
+        <input ref={file} type="file" hidden accept={pickable(BRUSH_FILE_ACCEPT)} onChange={(e) => {
           const picked = e.target.files?.[0];
           e.target.value = '';
           if (picked) void importFile(picked);

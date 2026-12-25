@@ -1,3 +1,4 @@
+import { pickable } from '../../utils/webApp';
 import React, { useRef, useState } from 'react';
 import { ImagePlus, PencilLine, Plus, Trash2, Upload } from 'lucide-react';
 import { canEditRoomCollab, canManageRoomCollab, type RoomSwatch } from '@atelier/shared';
@@ -172,7 +173,7 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
           <Plus className="h-2 w-2" strokeWidth={3} />
         </span>
       </button>
-      <input ref={paletteInput} type="file" accept=".gpl,.aco,.ase" data-testid="color-palette-import-input" onChange={importPalette} hidden />
+      <input ref={paletteInput} type="file" accept={pickable('.gpl,.aco,.ase')} data-testid="color-palette-import-input" onChange={importPalette} hidden />
       <button type="button" data-testid="color-import-palette" onClick={() => paletteInput.current?.click()}
         title={`${studio.importPalette} (.gpl / .aco / .ase)`} aria-label={studio.importPalette} className={iconBtn}>
         <Upload className="h-3.5 w-3.5" />

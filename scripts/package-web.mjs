@@ -26,7 +26,7 @@ for (const entry of [
   'apps/server/package.json', 'apps/server/tsconfig.json', 'apps/server/src', 'apps/server/dist',
   'apps/client/package.json', 'apps/client/tsconfig.json', 'apps/client/tsconfig.node.json',
   'apps/client/index.html', 'apps/client/postcss.config.js', 'apps/client/tailwind.config.js', 'apps/client/vite.config.ts',
-  'apps/client/electron/tabletProtocol.ts', 'apps/client/src', 'apps/client/public', 'apps/client/dist', 'apps/client/installer/LICENSE.txt',
+  'apps/client/electron/tabletProtocol.ts', 'apps/client/src', 'apps/client/public', 'apps/client/web', 'apps/client/dist', 'apps/client/installer/LICENSE.txt',
   'apps/client/android', 'apps/client/resources/icon.png', 'scripts/package-android.mjs',
 ]) await add(entry);
 

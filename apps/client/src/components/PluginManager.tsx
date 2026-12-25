@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
@@ -476,7 +477,7 @@ export function PluginManager({
           ref={input}
           type="file"
           hidden
-          accept=".lumina-plugin,.json,application/json"
+          accept={pickable('.lumina-plugin,.json,application/json')}
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = '';

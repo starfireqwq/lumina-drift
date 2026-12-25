@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import { useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -574,7 +575,7 @@ export function AutoActionsPanel({ readOnly = false }: { readOnly?: boolean }) {
         </ul>
         {!userActions.length && <p className="px-2 text-neutral-400">{labels.emptyMine}</p>}
         <div className="mt-auto flex min-w-0 flex-wrap gap-1 border-t border-neutral-800 pt-1">
-          <input ref={fileInput} type="file" accept=".lumina-action,application/json" data-testid="auto-actions-import-input" hidden
+          <input ref={fileInput} type="file" accept={pickable('.lumina-action,application/json')} data-testid="auto-actions-import-input" hidden
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = '';

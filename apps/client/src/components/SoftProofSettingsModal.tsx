@@ -1,3 +1,4 @@
+import { pickable } from '../utils/webApp';
 import React, { useRef, useState } from 'react';
 import { Check, Printer, Trash2, Upload } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
@@ -83,7 +84,7 @@ export const SoftProofSettingsModal: React.FC<{ onClose: () => void }> = ({ onCl
               </div>
             );
           })}
-          <input ref={fileRef} type="file" accept=".icc,.icm" className="hidden" data-testid="soft-proof-import-input"
+          <input ref={fileRef} type="file" accept={pickable('.icc,.icm')} className="hidden" data-testid="soft-proof-import-input"
             onChange={(e) => void onImport(e.target.files?.[0])} />
           <button type="button" disabled={importing} onClick={() => fileRef.current?.click()}
             className="atelier-btn atelier-btn--ghost inline-flex items-center justify-center gap-1.5 self-start">

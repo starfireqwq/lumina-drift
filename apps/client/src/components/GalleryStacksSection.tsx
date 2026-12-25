@@ -35,6 +35,7 @@ import {
   subscribeGalleryStacks,
   type GallerySortMode,
 } from '../services/projectStacksStore';
+import { BackupNote } from './WebAppNotes';
 import { useI18n } from '../context/I18nContext';
 
 interface GalleryStacksSectionProps {
@@ -341,6 +342,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                     </span>
                     <span className="mt-1 block truncate text-xs font-semibold text-neutral-100">{canvas.title}</span>
                     <span className="block text-[11px] text-neutral-400">{canvas.width} × {canvas.height}</span>
+                    <BackupNote canvasId={canvas.id} />
                   </button>
                   <button
                     type="button"
@@ -411,6 +413,7 @@ export const GalleryStacksSection: React.FC<GalleryStacksSectionProps> = ({
                   </span>
                   <span className="mt-1 block truncate text-xs font-semibold text-neutral-100" title={canvas.title}>{canvas.title}</span>
                   <span className="block text-[11px] text-neutral-400">{canvas.width} × {canvas.height}</span>
+                  <BackupNote canvasId={canvas.id} />
                 </button>
               );
             })}

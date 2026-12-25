@@ -83,7 +83,7 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
     { id: 'autosave', tab: 'backup', title: s.autosaveTitle, description: s.autosaveEnabledDesc,
       keywords: ['auto-save', 'autosave', 'backup', 'recovery', 'restore', '自動存檔', '自动保存', '備份', '备份', '還原', '恢复', '自動保存', 'バックアップ', s.autosaveDirLabel] },
     { id: 'software-updates', tab: 'backup', title: update.settingsTitle, description: update.autoCheckToggle,
-      keywords: ['software updates', 'update', 'check for updates', '更新', '軟體更新', '软件更新', 'アップデート', update.checkNow] },
+      keywords: ['software updates', 'update', 'check for updates', '更新', '軟體更新', '软件更新', 'アップデート', update.checkNow, 'offline', '離線', '离线', 'オフライン', t.webApp.settingsTitle, t.webApp.pace] },
     { id: 'resource-monitor', tab: 'performance', title: s.perfMonitorTitle, description: s.perfMonitorDesc,
       keywords: ['VRAM', 'GPU', 'storage quota', 'resource monitor', '顯示記憶體', '显存', '資源監控', '资源监控', 'リソースモニター', s.perfVramLabel] },
     { id: 'undo-memory', tab: 'performance', title: s.perfUndoBudgetTitle, description: s.perfUndoBudgetDesc,

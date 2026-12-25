@@ -1,3 +1,4 @@
+import { isFixedWebApp } from '../utils/webApp';
 import type { UserPayload } from '@atelier/shared';
 import { ApiService } from './api';
 import { parseServerLink } from '../utils/serverLinks';
@@ -100,6 +101,8 @@ const savePrimary = (next: PrimaryAccount) => {
 /** Asks the server at `origin` to sign a fresh challenge; returns its key only when the signature holds. */
 export async function verifyServerIdentity(origin: string): Promise<string | null> {
   if (!accountBridgeAvailable() || !origin) return null;
+  // Only files are kept at the fixed web address
+  if (isFixedWebApp() && origin === window.location.origin) return null;
   try {
     const challenge = randomToken(32);
     const res = await fetchWithTimeout(`${origin}/api/server/identity?challenge=${challenge}`, { cache: 'no-store' });

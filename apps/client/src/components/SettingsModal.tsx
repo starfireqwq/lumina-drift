@@ -1,5 +1,7 @@
 import { QUICK_SHAPE_KINDS } from '../engine/quickShape';
 import { ColorDropSettingsSection } from './workspace/ColorDropSettingsSection';
+import { WebAppSettings } from './WebAppNotes';
+import { isFixedWebApp } from '../utils/webApp';
 import { ColorWheelSettingsSection } from './workspace/ColorWheelSettingsSection';
 import { GamepadSettingsSection } from './gamepad/GamepadSettingsSection';
 import { TabletExpressKeysSection } from './tablet/TabletExpressKeysSection';
@@ -2327,8 +2329,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div data-settings-section="software-updates" className="flex flex-col gap-2.5">
                 <span className="text-xs font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
                   <Download className="w-3.5 h-3.5 text-indigo-400" />
-                  {t.updateNotice.settingsTitle}
+                  {isFixedWebApp() ? t.webApp.settingsTitle : t.updateNotice.settingsTitle}
                 </span>
+                {isFixedWebApp() ? <WebAppSettings version={currentAppVersion} /> : (
                 <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-neutral-300">
@@ -2394,6 +2397,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
                 </div>
+                )}
               </div>
             </div>
           )}
