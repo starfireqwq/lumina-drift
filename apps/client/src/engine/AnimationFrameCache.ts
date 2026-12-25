@@ -90,11 +90,14 @@ export interface AnimationFrameCacheStats {
 interface Entry<T> {
   payload: T;
   bytes: number;
+  layerVersions?: Map<string, string>;
 }
 
 /**
  * Byte-bounded LRU of proxy pictures plus the frame → picture-key map the timeline's cache bar is
  * drawn from. `dispose` frees a payload that leaves the cache (evicted, replaced, deleted, cleared).
+ * `onEvict` fires BEFORE `dispose` when an entry is evicted due to budget pressure so callers can
+ * compress and spill pixels to disk before destroying the GPU texture.
  */
 export class AnimationFrameCache<T> {
   private entries = new Map<string, Entry<T>>(); // insertion order = least recently used first
@@ -106,10 +109,28 @@ export class AnimationFrameCache<T> {
   private evictions = 0;
   private listeners = new Set<() => void>();
   private readonly dispose: (payload: T, key: string) => void;
+  private readonly onEvict?: (
+    key: string,
+    payload: T,
+    bytes: number,
+    frames: number[],
+    layerVersions?: ReadonlyMap<string, string>,
+  ) => void;
 
-  constructor(opts: { budgetBytes: number; dispose?: (payload: T, key: string) => void }) {
+  constructor(opts: {
+    budgetBytes: number;
+    dispose?: (payload: T, key: string) => void;
+    onEvict?: (
+      key: string,
+      payload: T,
+      bytes: number,
+      frames: number[],
+      layerVersions?: ReadonlyMap<string, string>,
+    ) => void;
+  }) {
     this.budget = Math.max(0, opts.budgetBytes);
     this.dispose = opts.dispose ?? (() => {});
+    this.onEvict = opts.onEvict;
   }
 
   get budgetBytes(): number {
@@ -145,7 +166,12 @@ export class AnimationFrameCache<T> {
    * Keeps `payload` under `key`, evicting the least recently used pictures past the budget.
    * Returns false (and frees the payload) when one picture alone is over the budget.
    */
-  put(key: string, payload: T, bytes: number): boolean {
+  put(
+    key: string,
+    payload: T,
+    bytes: number,
+    layerVersions?: ReadonlyMap<string, string>,
+  ): boolean {
     const size = Math.max(0, Math.ceil(bytes));
     if (size > this.budget) {
       this.dispose(payload, key);
@@ -157,7 +183,11 @@ export class AnimationFrameCache<T> {
       this.used -= old.bytes;
       if (old.payload !== payload) this.dispose(old.payload, key);
     }
-    this.entries.set(key, { payload, bytes: size });
+    this.entries.set(key, {
+      payload,
+      bytes: size,
+      layerVersions: layerVersions ? new Map(layerVersions) : undefined,
+    });
     this.used += size;
     this.evictOver(this.budget);
     this.emit();
@@ -165,7 +195,7 @@ export class AnimationFrameCache<T> {
   }
 
   /**
-   * Window-aware put for long timelines (e.g. 1,600 frames under a 64 MB budget):
+   * Window-aware put for long timelines (e.g. 6,000 frames under a bounded RAM budget):
    * evicts pictures outside `protectedKeys` (farthest from `anchorFrame` first, then LRU) before
    * touching anything inside the active playhead window.
    */
@@ -175,6 +205,7 @@ export class AnimationFrameCache<T> {
     bytes: number,
     protectedKeys?: ReadonlySet<string>,
     anchorFrame?: number,
+    layerVersions?: ReadonlyMap<string, string>,
   ): boolean {
     const size = Math.max(0, Math.ceil(bytes));
     if (size > this.budget) {
@@ -197,7 +228,11 @@ export class AnimationFrameCache<T> {
         return false;
       }
     }
-    this.entries.set(key, { payload, bytes: size });
+    this.entries.set(key, {
+      payload,
+      bytes: size,
+      layerVersions: layerVersions ? new Map(layerVersions) : undefined,
+    });
     this.used += size;
     if (this.used > this.budget) {
       if (protectedKeys && protectedKeys.size > 0) {
@@ -251,10 +286,7 @@ export class AnimationFrameCache<T> {
       if (this.used <= limitBytes) break;
       const entry = this.entries.get(c.key);
       if (!entry) continue;
-      this.entries.delete(c.key);
-      this.used -= entry.bytes;
-      this.evictions++;
-      this.dispose(entry.payload, c.key);
+      this.evictEntry(c.key, entry);
       evicted++;
     }
     if (evicted > 0) this.emit();
@@ -420,14 +452,82 @@ export class AnimationFrameCache<T> {
     for (const cb of [...this.listeners]) cb();
   }
 
+  private framesForKey(key: string): number[] {
+    const out: number[] = [];
+    for (const [f, k] of this.frameKeys) {
+      if (k === key) out.push(f);
+    }
+    return out;
+  }
+
+  private evictEntry(key: string, entry: Entry<T>): void {
+    const boundFrames = this.onEvict ? this.framesForKey(key) : [];
+    this.entries.delete(key);
+    this.used -= entry.bytes;
+    this.evictions++;
+    if (this.onEvict) {
+      try {
+        this.onEvict(key, entry.payload, entry.bytes, boundFrames, entry.layerVersions);
+      } catch {
+        // ensure disposal still happens even if spill callback throws
+      }
+    }
+    this.dispose(entry.payload, key);
+  }
+
+  /**
+   * Fine-grained invalidation: removes only cached entries whose recorded layerVersions
+   * include `layerId` with a version different from `currentVersion` (or unconditionally
+   * when `currentVersion` is omitted). All unaffected frames remain cached.
+   */
+  invalidateByLayer(layerId: string, currentVersion?: string): number {
+    let dropped = 0;
+    for (const [key, entry] of [...this.entries]) {
+      const lv = entry.layerVersions;
+      if (!lv || !lv.has(layerId)) continue;
+      if (currentVersion === undefined || lv.get(layerId) !== currentVersion) {
+        this.entries.delete(key);
+        this.used -= entry.bytes;
+        this.dispose(entry.payload, key);
+        for (const [f, k] of [...this.frameKeys]) {
+          if (k === key) this.frameKeys.delete(f);
+        }
+        dropped++;
+      }
+    }
+    if (dropped > 0) this.emit();
+    return dropped;
+  }
+
+  invalidateByLayers(changedLayerIds: Iterable<string>): number {
+    const set = new Set(changedLayerIds);
+    if (set.size === 0) return 0;
+    let dropped = 0;
+    for (const [key, entry] of [...this.entries]) {
+      const lv = entry.layerVersions;
+      if (!lv) continue;
+      let hit = false;
+      for (const id of set) {
+        if (lv.has(id)) { hit = true; break; }
+      }
+      if (!hit) continue;
+      this.entries.delete(key);
+      this.used -= entry.bytes;
+      this.dispose(entry.payload, key);
+      for (const [f, k] of [...this.frameKeys]) {
+        if (k === key) this.frameKeys.delete(f);
+      }
+      dropped++;
+    }
+    if (dropped > 0) this.emit();
+    return dropped;
+  }
+
   private evictOver(limit: number): boolean {
     let evicted = false;
     while (this.used > limit && this.entries.size) {
       const [key, entry] = this.entries.entries().next().value as [string, Entry<T>];
-      this.entries.delete(key);
-      this.used -= entry.bytes;
-      this.evictions++;
-      this.dispose(entry.payload, key);
+      this.evictEntry(key, entry);
       evicted = true;
     }
     return evicted;
@@ -487,11 +587,32 @@ export function prerenderOrder(
   return out;
 }
 
+/**
+ * Builds non-overlapping runs for RAM-cached vs disk-cached frames.
+ * Frames present in both lists are classified as `ram` (higher tier wins).
+ */
+export function frameStatusRuns(
+  ramFrames: ReadonlyArray<number>,
+  diskFrames: ReadonlyArray<number>,
+): {
+  ram: Array<{ start: number; end: number }>;
+  disk: Array<{ start: number; end: number }>;
+} {
+  const ramSet = new Set(ramFrames.filter((f) => Number.isFinite(f)));
+  const diskOnly = diskFrames.filter((f) => Number.isFinite(f) && !ramSet.has(f));
+  return {
+    ram: frameRuns([...ramSet]),
+    disk: frameRuns(diskOnly),
+  };
+}
+
 export interface SlidingWindowPlanOptions {
   currentFrame: number;
   start: number;
   end: number;
   loop: boolean;
+  /** Playback direction: 1 = forward (default), -1 = reverse */
+  direction?: 1 | -1;
   aheadFrames?: number;
   behindFrames?: number;
   constrained?: boolean;
@@ -552,21 +673,22 @@ export function computeSlidingWindowPlan(opts: SlidingWindowPlanOptions): Slidin
     return true;
   };
 
-  // Order: current -> ahead (1..ahead) -> behind (1..behind)
+  // Order: current -> ahead (1..ahead along `direction`) -> behind (1..behind opposite `direction`)
+  const step = opts.direction === -1 ? -1 : 1;
   pushWindow(cur);
   // Reserve ~75% of unique capacity for current + ahead frames, remaining ~25% for behind scrub-back
   const aheadUniqueCap = Number.isFinite(maxUnique) ? Math.max(2, Math.floor(maxUnique * 0.75)) : Infinity;
   for (let k = 1; k <= ahead; k++) {
-    const f = wrapOrClamp(cur + k);
+    const f = wrapOrClamp(cur + k * step);
     if (f === null || windowSet.has(f)) continue;
     if (opts.keyOfFrame && Number.isFinite(aheadUniqueCap)) {
       const key = opts.keyOfFrame(f);
       if (!windowUniqueKeys.has(key) && windowUniqueKeys.size >= aheadUniqueCap) break;
     }
-    if (!pushWindow(cur + k)) break;
+    if (!pushWindow(cur + k * step)) break;
   }
   for (let k = 1; k <= behind; k++) {
-    if (!pushWindow(cur - k)) break;
+    if (!pushWindow(cur - k * step)) break;
   }
 
   const limit = opts.limit ?? windowFrames.length;

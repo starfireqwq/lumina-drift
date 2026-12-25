@@ -425,7 +425,20 @@ import {
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
 } from '../engine/AnimationEngine';
-import { AnimationFrameCache, computeSlidingWindowPlan, prerenderOrder, proxyFrameSize, ramProxyBudgetBytes } from '../engine/AnimationFrameCache';
+import {
+  AnimationFrameCache,
+  computeSlidingWindowPlan,
+  prerenderOrder,
+  proxyFrameSize,
+  ramProxyBudgetBytes,
+} from '../engine/AnimationFrameCache';
+import {
+  AnimationDiskFrameCache,
+  loadDiskCacheLimitMb,
+  pickIdleNextShotFrame,
+  saveDiskCacheLimitMb,
+  shouldPrewarmNextShot,
+} from '../engine/AnimationDiskFrameCache';
 import { RemoteStrokeCoalescer } from '../engine/RemoteStrokeCoalescer';
 import {
   buildKeyframeFromEval,
@@ -1121,6 +1134,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const brushPropsRef = useRef<BrushProperties | null>(null);
   const layersRef = useRef(layers);
   layersRef.current = layers;
+  const syncChangedLayerVersionsRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    syncChangedLayerVersionsRef.current();
+  }, [layers]);
   const [selectedLayerIds, setSelectedLayerIds] = useState<Set<string>>(new Set());
   const selectedLayerIdsRef = useRef(selectedLayerIds);
   selectedLayerIdsRef.current = selectedLayerIds;
@@ -7631,12 +7648,46 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       return s;
     };
-    // RAM Proxy (播放預快取): each finished frame kept as one small picture (LRU under 64 MB on
-    // phones / 256 MB on desktops), so a frame already seen plays back as a single texture. Keys
-    // carry every shown layer's pixel version: an edit (yours or a teammate's) never shows stale.
+    // RAM Proxy + LZ4 Disk Overflow Cache (A4.2): keeps RAM strictly bounded (64 MB constrained /
+    // 256 MB desktop), spills evicted proxy frames to disk (OPFS / IndexedDB), prefetches along
+    // playback direction, invalidates only affected frames by layer version, and prewarms next shot.
     const constrainedDevice = detectConstrainedDevice().isConstrained;
+    const initialDiskLimitMb = loadDiskCacheLimitMb(constrainedDevice);
+    engine.setDiskCacheLimitMb(initialDiskLimitMb);
+    const MIB_BYTES = 1024 * 1024;
+    let currentAnchorFrame = engine.getTime();
+    let activeRestoreCount = 0;
+    const pendingRestores = new Set<string>();
+    const pendingSpills = new Set<string>();
+    let lastPrewarmedShotId: string | null = null;
+    const nextShotFrameCacheKeys = new Map<string, Map<number, string>>();
+
+    const diskCache = new AnimationDiskFrameCache({
+      budgetBytes: initialDiskLimitMb * MIB_BYTES,
+      onDegraded: () => {
+        publishCacheState();
+      },
+    });
+
     const proxyCache = new AnimationFrameCache<RenderTexture>({
       budgetBytes: ramProxyBudgetBytes({ isConstrained: constrainedDevice }),
+      onEvict: (key, rt, _bytes, frames, layerVersions) => {
+        if (!diskCache.isEnabled || diskCache.has(key) || pendingSpills.has(key)) return;
+        const lm = layerManagerRef.current;
+        if (!lm || rt.destroyed) return;
+        const extracted = lm.extractPlaybackProxyPixels(rt);
+        if (!extracted) return;
+        pendingSpills.add(key);
+        void diskCache
+          .spill(key, extracted.width, extracted.height, extracted.rgba, {
+            frames,
+            layerVersions,
+            anchorFrame: currentAnchorFrame,
+          })
+          .finally(() => {
+            pendingSpills.delete(key);
+          });
+      },
       dispose: (rt) => {
         layerManagerRef.current?.releasePlaybackProxyTexture(rt);
         if (!rt.destroyed) rt.destroy(true);
@@ -7650,7 +7701,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
     window.addEventListener(LUMINA_MEMORY_PRESSURE_EVENT, dropProxyPictures);
     const debugHandle = (window as unknown as { __debugPixi?: Record<string, unknown> }).__debugPixi;
-    if (debugHandle) debugHandle.ramProxy = proxyCache;
+    if (debugHandle) {
+      debugHandle.ramProxy = proxyCache;
+      debugHandle.diskProxyCache = diskCache;
+    }
     const proxyOn = () => engine.getRamProxyEnabled() && !liveKeyframePreviewRef.current &&
       !layerManagerRef.current?.isWrapAroundEnabled();
     let proxyDims = '';
@@ -7664,7 +7718,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       });
       const dims = `${size.width}x${size.height}`;
       if (dims !== proxyDims) {
-        if (proxyDims) proxyCache.clear(); // zoomed: pictures of the new size from now on
+        if (proxyDims) {
+          proxyCache.clear(); // zoomed: pictures of the new size from now on
+          void diskCache.clear();
+          nextShotFrameCacheKeys.clear();
+        }
         proxyDims = dims;
       }
       return size;
@@ -7681,6 +7739,49 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
     let proxySourceFor: LayerModel[] | null = null;
     let proxySourceById = new Map<string, LayerModel>();
+    const lastSeenLayerVersions = new Map<string, string>();
+    const syncChangedLayerVersions = () => {
+      const lm = layerManagerRef.current;
+      if (!lm) return;
+      const list = layersRef.current;
+      let anyInvalidated = false;
+      const seenIds = new Set<string>();
+      for (const l of list) {
+        seenIds.add(l.id);
+        const nextVer = `${lm.getLayerVersion(l.id)}.${serialOf(l)}`;
+        const prevVer = lastSeenLayerVersions.get(l.id);
+        if (prevVer !== undefined && prevVer !== nextVer) {
+          if (proxyCache.invalidateByLayer(l.id, nextVer) > 0) anyInvalidated = true;
+          void diskCache.invalidateByLayer(l.id, nextVer);
+          nextShotFrameCacheKeys.clear();
+        }
+        lastSeenLayerVersions.set(l.id, nextVer);
+      }
+      for (const oldId of [...lastSeenLayerVersions.keys()]) {
+        if (!seenIds.has(oldId)) {
+          lastSeenLayerVersions.delete(oldId);
+          if (proxyCache.invalidateByLayer(oldId) > 0) anyInvalidated = true;
+          void diskCache.invalidateByLayer(oldId);
+          nextShotFrameCacheKeys.clear();
+        }
+      }
+      if (anyInvalidated) publishCacheState();
+    };
+    syncChangedLayerVersionsRef.current = syncChangedLayerVersions;
+    syncChangedLayerVersions();
+    const layerVersionsFor = (displayed: ReturnType<typeof displayLayersFor>): Map<string, string> => {
+      const lm = layerManagerRef.current!;
+      if (proxySourceFor !== layersRef.current) {
+        proxySourceFor = layersRef.current;
+        proxySourceById = new Map(proxySourceFor.map((l) => [l.id, l]));
+      }
+      const map = new Map<string, string>();
+      for (const l of displayed) {
+        if (!l.isVisible) continue;
+        map.set(l.id, `${lm.getLayerVersion(l.id)}.${serialOf(proxySourceById.get(l.id) ?? l)}`);
+      }
+      return map;
+    };
     const proxyKeyFor = (displayed: ReturnType<typeof displayLayersFor>, size: { width: number; height: number }) => {
       const lm = layerManagerRef.current!;
       if (proxySourceFor !== layersRef.current) {
@@ -7700,8 +7801,48 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         start,
         end,
         loop: engine.getLoop(),
+        direction: engine.getPlaybackDirection(),
         constrained: constrainedDevice,
       });
+    };
+    const restoreFromDiskAsync = (
+      frame: number,
+      key: string,
+      size: { width: number; height: number; bytes: number },
+      protectedKeys?: ReadonlySet<string>,
+      anchorFrame?: number,
+    ) => {
+      if (activeRestoreCount >= 2 || pendingRestores.has(key) || proxyCache.has(key)) return;
+      if (!diskCache.has(key)) return;
+      pendingRestores.add(key);
+      activeRestoreCount++;
+      void diskCache
+        .restore(key)
+        .then((decoded) => {
+          if (!decoded || proxyDisposed || !proxyOn()) return;
+          const lm = layerManagerRef.current;
+          if (!lm) return;
+          const rt = lm.createPlaybackProxyFromPixels(decoded.width, decoded.height, decoded.rgba);
+          if (!rt) return;
+          const stored = protectedKeys
+            ? proxyCache.putWithWindow(key, rt, size.bytes, protectedKeys, anchorFrame, decoded.layerVersions)
+            : proxyCache.put(key, rt, size.bytes, decoded.layerVersions);
+          if (stored) {
+            proxyCache.bindFrame(frame, key);
+            if (decoded.frames.length) proxyCache.bindFrames(decoded.frames, key);
+          }
+        })
+        .finally(() => {
+          pendingRestores.delete(key);
+          activeRestoreCount = Math.max(0, activeRestoreCount - 1);
+        });
+    };
+    const findNextPlayableShot = () => {
+      const playable = shotFoldersOf(layersRef.current).filter((s) => !s.meta?.shot?.disabled);
+      if (playable.length < 2) return null;
+      const idx = playable.findIndex((s) => s.id === currentShotIdRef.current);
+      if (idx < 0 || idx + 1 >= playable.length) return null;
+      return playable[idx + 1];
     };
     const captureProxy = (
       frame: number,
@@ -7709,6 +7850,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       size: { width: number; height: number; bytes: number },
       protectedKeys?: ReadonlySet<string>,
       anchorFrame?: number,
+      layerVersions?: ReadonlyMap<string, string>,
     ) => {
       const lm = layerManagerRef.current;
       if (!lm) return false;
@@ -7720,8 +7862,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const rt = lm.renderPlaybackProxy(size.width, size.height);
       if (!rt) return false;
       const stored = protectedKeys
-        ? proxyCache.putWithWindow(key, rt, size.bytes, protectedKeys, anchorFrame)
-        : (proxyCache.usedBytes + size.bytes <= proxyCache.budgetBytes && proxyCache.put(key, rt, size.bytes));
+        ? proxyCache.putWithWindow(key, rt, size.bytes, protectedKeys, anchorFrame, layerVersions)
+        : (proxyCache.usedBytes + size.bytes <= proxyCache.budgetBytes && proxyCache.put(key, rt, size.bytes, layerVersions));
       if (!stored) {
         if (!rt.destroyed && !protectedKeys) {
           lm.releasePlaybackProxyTexture(rt);
@@ -7733,21 +7875,57 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return true;
     };
     let publishTimer: ReturnType<typeof setTimeout> | null = null;
-    const unsubProxyCache = proxyCache.subscribe(() => {
+    const publishCacheState = () => {
       if (publishTimer !== null) return;
       publishTimer = setTimeout(() => {
         publishTimer = null;
-        engine.setCachedFrames(engine.getRamProxyEnabled() ? proxyCache.cachedFrames() : []);
-      }, 120);
-    });
+        const on = engine.getRamProxyEnabled();
+        const ramFrames = on ? proxyCache.cachedFrames() : [];
+        const diskFrames = on ? diskCache.cachedFrames() : [];
+        const ramStats = proxyCache.stats();
+        const diskStats = diskCache.getStats();
+        engine.setPlaybackCacheSummary({
+          ramFrames: ramFrames.length,
+          ramBytes: ramStats.bytes,
+          ramBudgetBytes: ramStats.budgetBytes,
+          diskFrames: diskFrames.length,
+          diskBytes: diskStats.usedBytes,
+          diskBudgetBytes: diskStats.budgetBytes,
+          diskDegraded: diskStats.degraded,
+          diskDegradedReason: diskStats.degradedReason,
+        });
+        engine.setCachedFrames(ramFrames);
+        engine.setDiskCachedFrames(diskFrames);
+      }, 140);
+    };
+    const unsubProxyCache = proxyCache.subscribe(publishCacheState);
+    const unsubDiskCache = diskCache.subscribe(publishCacheState);
     const unsubProxySwitch = engine.onCacheChange(() => {
-      if (engine.getRamProxyEnabled() || !proxyCache.size) return;
+      if (engine.getRamProxyEnabled() || (!proxyCache.size && !diskCache.getStats().entries)) return;
       layerManagerRef.current?.setPlaybackProxy(null);
       proxyCache.clear();
+    });
+    const unsubDiskLimit = engine.onDiskCacheLimitChange((mb) => {
+      saveDiskCacheLimitMb(mb);
+      diskCache.setBudgetBytes(mb * MIB_BYTES);
+      publishCacheState();
+    });
+    const unsubCacheClear = engine.onCacheClearRequest(() => {
+      layerManagerRef.current?.setPlaybackProxy(null);
+      proxyCache.clear();
+      nextShotFrameCacheKeys.clear();
+      lastSeenLayerVersions.clear();
+      lastPrewarmedShotId = null;
+      void diskCache.clear().finally(publishCacheState);
+    });
+    const unsubDiskRetry = engine.onDiskRetryRequest(() => {
+      diskCache.resetDegraded();
+      publishCacheState();
     });
     const show = () => {
       const lm = layerManagerRef.current;
       if (!lm) return;
+      syncChangedLayerVersions();
       const playing = engine.getIsPlaying();
       videoStage()?.setAhead(playing ? 4 : 0);
       const displayed = solo && playing && !liveKeyframePreviewRef.current
@@ -7755,21 +7933,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       let proxied = false;
       if (playing && proxyOn()) {
         const t = engine.getTime();
+        currentAnchorFrame = t;
         const size = proxySize();
         const key = proxyKeyFor(displayed, size);
         const hit = proxyCache.get(key);
+        const win = getPlayheadWindow(t);
+        const protectedKeys = proxyCache.keysForFrames(win.windowFrames);
+        protectedKeys.add(key);
         if (hit) {
           proxyCache.bindFrame(t, key);
           lm.setPlaybackProxy(hit);
           proxied = true;
-          // A video goes on decoding where the kept pictures end
-          const last = engine.getRange()?.end ?? engine.getLength() - 1;
-          for (let k = 1; k <= 12 && t + k <= last; k++) {
-            if (proxyCache.isFrameCached(t + k)) continue;
-            videoStage()?.warm(playbackDisplay(t + k));
+          // Warm upcoming disk-cached frames along playback direction into RAM ahead of playhead
+          const dir = engine.getPlaybackDirection();
+          const range = engine.getRange();
+          const start = range?.start ?? 0;
+          const last = range?.end ?? engine.getLength() - 1;
+          for (let k = 1; k <= 12; k++) {
+            const nf = t + k * dir;
+            if (nf < start || nf > last) break;
+            if (proxyCache.isFrameCached(nf)) continue;
+            const dk = diskCache.frameKey(nf);
+            if (dk) {
+              restoreFromDiskAsync(nf, dk, size, protectedKeys, t);
+              continue;
+            }
+            videoStage()?.warm(playbackDisplay(nf));
             break;
           }
         } else {
+          // If this frame is cached on disk, trigger async restore for upcoming scrub/loop
+          if (diskCache.has(key)) {
+            restoreFromDiskAsync(t, key, size, protectedKeys, t);
+          }
           lm.setPlaybackProxy(null);
           const sig = buildDisplaySig(displayed);
           if (sig !== lastSyncSig) {
@@ -7777,11 +7973,41 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             lm.syncLayers(displayed);
           }
           proxyCache.revalidateFrames([t], () => key); // its old picture (before an edit) is freed
-          const win = getPlayheadWindow(t);
-          const protectedKeys = proxyCache.keysForFrames(win.windowFrames);
-          protectedKeys.add(key);
-          if (videoStage()?.isExact() ?? true) captureProxy(t, key, size, protectedKeys, t);
+          if (videoStage()?.isExact() ?? true) {
+            captureProxy(t, key, size, protectedKeys, t, layerVersionsFor(displayed));
+          }
           proxied = true;
+        }
+        // Continuous film playback: prewarm the next shot right before switching
+        const nextShot = findNextPlayableShot();
+        if (
+          shouldPrewarmNextShot({
+            isPlayingFilm: engine.isPlayingFilm(),
+            currentFrame: t,
+            shotEndFrame: engine.getRange()?.end ?? engine.getLength() - 1,
+            fps: engine.getFps(),
+            hasNextShot: Boolean(nextShot),
+            alreadyPrewarmedShotId: lastPrewarmedShotId,
+            nextShotId: nextShot?.id ?? null,
+          }) &&
+          nextShot
+        ) {
+          lastPrewarmedShotId = nextShot.id;
+          const nextIds = new Set<string>();
+          for (let f = 0; f < Math.min(8, engine.getLength()); f++) {
+            for (const l of displayLayersFor(layersRef.current, { shot: nextShot.id, time: f, personal: false })) {
+              if (l.isVisible) nextIds.add(l.id);
+            }
+          }
+          if (nextIds.size) lm.prefetch([...nextIds]);
+          const preMap = nextShotFrameCacheKeys.get(nextShot.id);
+          if (preMap) {
+            for (const [f, pk] of preMap) {
+              if (f < 8 && diskCache.has(pk) && !proxyCache.has(pk)) {
+                restoreFromDiskAsync(f, pk, size);
+              }
+            }
+          }
         }
       }
       if (!proxied) {
@@ -7881,6 +8107,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return idleWait('short-idle', 120);
       }
       shortIdleSlices = 0;
+      syncChangedLayerVersions();
       const size = proxySize();
       proxyCache.trimFrames(engine.getLength());
       const known = proxyCache.knownFrames();
@@ -7897,11 +8124,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const end = range?.end ?? engine.getLength() - 1;
       if (end <= start) return idleWait('single-frame', 1500);
       const anchor = engine.getTime();
+      currentAnchorFrame = anchor;
       const winPlan = computeSlidingWindowPlan({
         currentFrame: anchor,
         start,
         end,
         loop: engine.getLoop(),
+        direction: engine.getPlaybackDirection(),
         constrained: constrainedDevice,
         maxUniquePictures: Math.max(2, Math.floor(proxyCache.budgetBytes / Math.max(1, size.bytes))),
         isCached: (f) => proxyCache.isFrameCached(f),
@@ -7910,8 +8139,47 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const inSlidingWindow = winPlan.prefetchOrder.length > 0;
       const next = inSlidingWindow
         ? winPlan.prefetchOrder[0]
-        : prerenderOrder(anchor, start, end, true, 1, (f) => proxyCache.isFrameCached(f))[0];
-      if (next === undefined) return idleWait('all-cached', 1000);
+        : prerenderOrder(anchor, start, end, true, 1, (f) => proxyCache.isFrameCached(f) || diskCache.isFrameCached(f))[0];
+      if (next === undefined) {
+        // Idle prewarm: prepare opening frames of the next shot when current shot is cached
+        const nextShot = findNextPlayableShot();
+        if (nextShot && diskCache.isEnabled) {
+          let preMap = nextShotFrameCacheKeys.get(nextShot.id);
+          if (!preMap) {
+            preMap = new Map();
+            nextShotFrameCacheKeys.set(nextShot.id, preMap);
+          }
+          const preFrame = pickIdleNextShotFrame({
+            nextShotFrameCount: Math.max(1, engine.getLength()),
+            constrained: constrainedDevice,
+            isCached: (f) => {
+              const k = preMap!.get(f);
+              return Boolean(k && (proxyCache.has(k) || diskCache.has(k)));
+            },
+          });
+          if (preFrame !== null) {
+            const shotDisp = displayLayersFor(layersRef.current, { shot: nextShot.id, time: preFrame, personal: false });
+            const shotKey = proxyKeyFor(shotDisp, size);
+            preMap.set(preFrame, shotKey);
+            if (!proxyCache.has(shotKey) && !diskCache.has(shotKey)) {
+              lm.syncLayers(shotDisp);
+              const shotRt = lm.renderPlaybackProxy(size.width, size.height);
+              show();
+              if (shotRt) {
+                const pixels = lm.extractPlaybackProxyPixels(shotRt);
+                shotRt.destroy(true);
+                if (pixels) {
+                  void diskCache.spill(shotKey, pixels.width, pixels.height, pixels.rgba, {
+                    layerVersions: layerVersionsFor(shotDisp),
+                  });
+                }
+                return idleWait('next-shot-prewarm', 180);
+              }
+            }
+          }
+        }
+        return idleWait('all-cached', 1000);
+      }
       const displayed = playbackDisplay(next);
       const key = proxyKeyFor(displayed, size);
       if (proxyCache.has(key)) {
@@ -7920,7 +8188,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       const protectedKeys = proxyCache.keysForFrames(winPlan.windowFrames);
       if (inSlidingWindow) protectedKeys.add(key);
-      if (!inSlidingWindow && proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return idleWait('full', 2000);
+      // If already on disk, promote back into RAM instead of re-rendering
+      if (diskCache.has(key)) {
+        restoreFromDiskAsync(next, key, size, inSlidingWindow ? protectedKeys : undefined, anchor);
+        return idleWait('disk-restore', 40);
+      }
+      if (!inSlidingWindow && proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes && !diskCache.isEnabled) {
+        return idleWait('full', 2000);
+      }
       // Decoded first, away from the screen
       const decoding = videoWaits < 3 ? videoStage()?.prepareToShow(displayed) : null;
       if (decoding) {
@@ -7936,7 +8211,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         show();
         return idleWait('video-late', 2000);
       }
-      const ok = captureProxy(next, key, size, inSlidingWindow ? protectedKeys : undefined, anchor);
+      const ok = captureProxy(next, key, size, inSlidingWindow ? protectedKeys : undefined, anchor, layerVersionsFor(displayed));
       show(); // the frame being edited again, before the next paint
       if (!ok) return idleWait('full', 2000);
       idleWait('rendered', performance.now() - t0 > 40 ? 250 : 30);
@@ -8138,13 +8413,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       window.removeEventListener('keydown', onKeyInput, true);
       window.removeEventListener('scroll', onKeyInput, true);
       unsubProxyCache();
+      unsubDiskCache();
       unsubProxySwitch();
+      unsubDiskLimit();
+      unsubCacheClear();
+      unsubDiskRetry();
+      syncChangedLayerVersionsRef.current = () => {};
       window.removeEventListener(LUMINA_MEMORY_PRESSURE_EVENT, dropProxyPictures);
       playbackCacheBytesRef.current = () => 0;
       layerManagerRef.current?.setPlaybackProxy(null);
       proxyCache.clear();
+      void diskCache.clear();
       engine.setCachedFrames([]);
+      engine.setDiskCachedFrames([]);
       if (debugHandle?.ramProxy === proxyCache) delete debugHandle.ramProxy;
+      if (debugHandle?.diskProxyCache === diskCache) delete debugHandle.diskProxyCache;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animationEngine, isEngineReady]);

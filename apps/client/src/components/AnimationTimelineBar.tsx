@@ -43,7 +43,8 @@ import {
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AtelierSwitch } from './AtelierSwitch';
-import { frameRuns } from '../engine/AnimationFrameCache';
+import { frameStatusRuns } from '../engine/AnimationFrameCache';
+import { DISK_CACHE_OPTIONS_MB_DESKTOP } from '../engine/AnimationDiskFrameCache';
 import { AnimationExportModal, type CompositeExportRequest } from './AnimationExportModal';
 import { AudioWaveformCanvas } from './AudioWaveformCanvas';
 import { KeyframeCurveEditor } from './KeyframeCurveEditor';
@@ -540,10 +541,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [jumpDraft, setJumpDraft] = useState<string | null>(null);
   const [flipSpan, setFlipSpan] = useState(() => engine.getFlipSpan());
   const [flipping, setFlipping] = useState(false);
-  // RAM Proxy: the personal switch and the frames whose picture is cached (green bar on the ruler)
+  // RAM Proxy + Disk Cache (A4.2): personal switch, disk cap & 3-state ruler runs
   const [ramProxy, setRamProxy] = useState(() => engine.getRamProxyEnabled());
   const [cachedFrames, setCachedFrames] = useState<readonly number[]>(() => engine.getCachedFrames());
-  const cacheRuns = useMemo(() => frameRuns(cachedFrames), [cachedFrames]);
+  const [diskCachedFrames, setDiskCachedFrames] = useState<readonly number[]>(() => engine.getDiskCachedFrames());
+  const [diskLimitMb, setDiskLimitMb] = useState<number>(() => engine.getDiskCacheLimitMb());
+  const [cacheSummary, setCacheSummary] = useState(() => engine.getPlaybackCacheSummary());
+  const cacheStatusRuns = useMemo(
+    () => frameStatusRuns(cachedFrames, diskCachedFrames),
+    [cachedFrames, diskCachedFrames],
+  );
   // 手翻書 button drag (高速翻頁): declared with the other hooks, before the early return below
   const flipDragRef = useRef<{ pointerId: number; x: number; frames: number[]; origin: number; scrubbing: boolean } | null>(null);
   const [lightKind, setLightKind] = useState<LightTableScope['kind']>('cel');
@@ -619,14 +626,27 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     });
     setRamProxy(engine.getRamProxyEnabled());
     setCachedFrames(engine.getCachedFrames());
+    setDiskCachedFrames(engine.getDiskCachedFrames());
+    setDiskLimitMb(engine.getDiskCacheLimitMb());
+    setCacheSummary(engine.getPlaybackCacheSummary());
     const unsubCache = engine.onCacheChange((frames) => {
       setCachedFrames(frames);
       setRamProxy(engine.getRamProxyEnabled());
+      setCacheSummary(engine.getPlaybackCacheSummary());
+    });
+    const unsubDiskCache = engine.onDiskCacheChange((frames) => {
+      setDiskCachedFrames(frames);
+      setCacheSummary(engine.getPlaybackCacheSummary());
+    });
+    const unsubDiskLimit = engine.onDiskCacheLimitChange((mb) => {
+      setDiskLimitMb(mb);
     });
     return () => {
       unsubFrame();
       unsubPlay();
       unsubCache();
+      unsubDiskCache();
+      unsubDiskLimit();
     };
   }, [engine, isOpen]);
 
@@ -1803,9 +1823,63 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <AtelierSwitch checked={ramProxy} label={t.animation.ramProxy} title={t.animation.ramProxyTooltip} showLabel testId="anim-ram-proxy-switch"
                     onChange={(next) => { engine.setRamProxyEnabled(next); setRamProxy(next); }} />
                   {ramProxy && (
-                    <span className="shrink-0 font-mono text-[10px] text-emerald-300" data-anim-ram-proxy-count>
-                      {t.animation.ramProxyCached.replace('{count}', String(cachedFrames.length))}
-                    </span>
+                    <>
+                      <span className="shrink-0 flex items-center gap-1 text-[10px] text-neutral-300" data-anim-ram-proxy-count>
+                        <span className="inline-block h-2 w-2 rounded-sm bg-emerald-400" />
+                        <span>{t.animation.diskCacheLegendRam}</span>
+                        <span className="inline-block h-2 w-2 rounded-sm bg-sky-400" />
+                        <span>{t.animation.diskCacheLegendDisk}</span>
+                        <span className="inline-block h-2 w-2 rounded-sm border border-neutral-600" />
+                        <span>{t.animation.diskCacheLegendEmpty}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-emerald-300">
+                        {t.animation.diskCacheStats
+                          .replace('{ram}', String(cachedFrames.length))
+                          .replace('{ramMb}', (cacheSummary.ramBytes / (1024 * 1024)).toFixed(1))
+                          .replace('{disk}', String(diskCachedFrames.length))
+                          .replace('{diskMb}', (cacheSummary.diskBytes / (1024 * 1024)).toFixed(1))}
+                      </span>
+                      <select
+                        aria-label={t.animation.diskCacheLimit}
+                        data-testid="anim-disk-cache-limit"
+                        value={diskLimitMb}
+                        onChange={(e) => {
+                          const mb = Number(e.target.value);
+                          engine.setDiskCacheLimitMb(mb);
+                          setDiskLimitMb(mb);
+                        }}
+                        className="atelier-field h-6 px-1 text-[10px]"
+                      >
+                        {DISK_CACHE_OPTIONS_MB_DESKTOP.map((mb) => (
+                          <option key={mb} value={mb}>
+                            {mb === 0 ? t.animation.diskCacheOff : mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        data-testid="anim-cache-clear"
+                        onClick={() => engine.requestClearPlaybackCache()}
+                        className={chip(false)}
+                      >
+                        {t.animation.diskCacheClear}
+                      </button>
+                      {cacheSummary.diskDegraded && (
+                        <span
+                          data-testid="anim-disk-cache-degraded"
+                          className="flex shrink-0 items-center gap-1 rounded border border-amber-500/40 bg-amber-950/50 px-1.5 py-0.5 text-[10px] text-amber-200"
+                        >
+                          <span>{t.animation.diskCacheDegraded}</span>
+                          <button
+                            type="button"
+                            onClick={() => engine.requestRetryDiskCache()}
+                            className="underline hover:text-white"
+                          >
+                            {t.animation.diskCacheRetry}
+                          </button>
+                        </span>
+                      )}
+                    </>
                   )}
                 </span>
                 <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.done}</button>
@@ -2564,12 +2638,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   }}
                   className="relative cursor-pointer" style={{ width: shownLength * CELL }}>
                   {range && <div className="absolute inset-y-0 bg-amber-500/20" style={{ left: range.start * CELL, width: (range.end - range.start + 1) * CELL }} />}
-                  {/* RAM Proxy: frames that play back from the cache (virtualized to visible frame range) */}
-                  {ramProxy && cacheRuns
+                  {/* 3-state playback cache bar (A4.2): green = RAM, blue = disk, empty = uncached */}
+                  {ramProxy && cacheStatusRuns.ram
                     .filter((r) => r.end >= visFrameStart && r.start <= visFrameEnd)
                     .map((r) => (
-                      <div key={r.start} aria-hidden data-anim-cache-run={`${r.start}-${r.end}`}
+                      <div key={`r-${r.start}`} aria-hidden data-anim-cache-run={`${r.start}-${r.end}`}
                         className="atelier-ram-cache-run pointer-events-none absolute top-0 z-[1] h-[3px] rounded-b-sm bg-emerald-400/90"
+                        style={{ left: r.start * CELL, width: (r.end - r.start + 1) * CELL }} />
+                    ))}
+                  {ramProxy && cacheStatusRuns.disk
+                    .filter((r) => r.end >= visFrameStart && r.start <= visFrameEnd)
+                    .map((r) => (
+                      <div key={`d-${r.start}`} aria-hidden data-anim-disk-cache-run={`${r.start}-${r.end}`}
+                        className="atelier-disk-cache-run pointer-events-none absolute top-0 z-[1] h-[3px] rounded-b-sm bg-sky-400/85"
                         style={{ left: r.start * CELL, width: (r.end - r.start + 1) * CELL }} />
                     ))}
                   {visFrames.map((f) => {

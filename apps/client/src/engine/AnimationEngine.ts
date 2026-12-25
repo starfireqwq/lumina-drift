@@ -2065,10 +2065,27 @@ export class AnimationEngine {
   private flipOrigin: number | null = null;
   private flipSpan = 2;
   private flipTimer: ReturnType<typeof setInterval> | null = null;
-  /** RAM Proxy: personal switch and the frames cached now */
+  /** RAM Proxy & Disk Cache (A4.2): personal switches, direction & cached frames */
   private ramProxy = loadRamProxyEnabled();
+  private playDirection: 1 | -1 = 1;
   private cachedFrames: readonly number[] = [];
+  private diskCachedFrames: readonly number[] = [];
+  private cacheSummary = {
+    ramFrames: 0,
+    ramBytes: 0,
+    ramBudgetBytes: 0,
+    diskFrames: 0,
+    diskBytes: 0,
+    diskBudgetBytes: 0,
+    diskDegraded: false,
+    diskDegradedReason: null as string | null,
+  };
+  private diskCacheLimitMb = 1024;
   private onCacheChangeListeners: Array<(frames: readonly number[]) => void> = [];
+  private onDiskCacheChangeListeners: Array<(frames: readonly number[]) => void> = [];
+  private onDiskCacheLimitListeners: Array<(mb: number) => void> = [];
+  private onCacheClearListeners: Array<() => void> = [];
+  private onDiskRetryListeners: Array<() => void> = [];
 
   private onionSkinConfig: OnionSkinConfig = {
     enabled: true,
@@ -2371,14 +2388,23 @@ export class AnimationEngine {
   }
 
   private setFrameInternal(time: number, byUser: boolean) {
-    this.time = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
+    const next = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
+    if (next !== this.time) this.playDirection = next > this.time ? 1 : -1;
+    this.time = next;
     this.notifyFrameChange(byUser);
   }
 
   /** Also past the end (up to TIMELINE_SLACK frames): a frame to put a cel on. Playback stays inside the length */
   public goTo(time: number) {
-    this.time = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
+    const next = Math.max(0, Math.min(Math.round(time) || 0, this.length - 1 + TIMELINE_SLACK));
+    if (next !== this.time) this.playDirection = next > this.time ? 1 : -1;
+    this.time = next;
     this.notifyFrameChange(true);
+  }
+
+  public getPlaybackDirection(): 1 | -1 {
+    if (this.speed < 0) return -1;
+    return this.playDirection;
   }
 
   /** Personal flipbook span N (1..MAX_FLIP_SPAN frames on each side of the current frame) */
@@ -2511,6 +2537,76 @@ export class AnimationEngine {
     };
   }
 
+  public getDiskCachedFrames(): readonly number[] {
+    return this.diskCachedFrames;
+  }
+
+  public setDiskCachedFrames(frames: readonly number[]) {
+    const prev = this.diskCachedFrames;
+    if (prev.length === frames.length && prev.every((f, i) => f === frames[i])) return;
+    this.diskCachedFrames = frames.slice();
+    for (const cb of [...this.onDiskCacheChangeListeners]) cb(this.diskCachedFrames);
+  }
+
+  public onDiskCacheChange(cb: (frames: readonly number[]) => void) {
+    this.onDiskCacheChangeListeners.push(cb);
+    return () => {
+      this.onDiskCacheChangeListeners = this.onDiskCacheChangeListeners.filter((l) => l !== cb);
+    };
+  }
+
+  public getDiskCacheLimitMb(): number {
+    return this.diskCacheLimitMb;
+  }
+
+  public setDiskCacheLimitMb(mb: number) {
+    const next = Math.max(0, Math.round(Number(mb) || 0));
+    if (next === this.diskCacheLimitMb) return;
+    this.diskCacheLimitMb = next;
+    for (const cb of [...this.onDiskCacheLimitListeners]) cb(next);
+  }
+
+  public onDiskCacheLimitChange(cb: (mb: number) => void) {
+    this.onDiskCacheLimitListeners.push(cb);
+    return () => {
+      this.onDiskCacheLimitListeners = this.onDiskCacheLimitListeners.filter((l) => l !== cb);
+    };
+  }
+
+  public getPlaybackCacheSummary() {
+    return { ...this.cacheSummary };
+  }
+
+  public setPlaybackCacheSummary(summary: typeof this.cacheSummary) {
+    this.cacheSummary = { ...summary };
+  }
+
+  public requestClearPlaybackCache() {
+    this.cachedFrames = [];
+    this.diskCachedFrames = [];
+    for (const cb of [...this.onCacheClearListeners]) cb();
+    for (const cb of [...this.onCacheChangeListeners]) cb(this.cachedFrames);
+    for (const cb of [...this.onDiskCacheChangeListeners]) cb(this.diskCachedFrames);
+  }
+
+  public onCacheClearRequest(cb: () => void) {
+    this.onCacheClearListeners.push(cb);
+    return () => {
+      this.onCacheClearListeners = this.onCacheClearListeners.filter((l) => l !== cb);
+    };
+  }
+
+  public requestRetryDiskCache() {
+    for (const cb of [...this.onDiskRetryListeners]) cb();
+  }
+
+  public onDiskRetryRequest(cb: () => void) {
+    this.onDiskRetryListeners.push(cb);
+    return () => {
+      this.onDiskRetryListeners = this.onDiskRetryListeners.filter((l) => l !== cb);
+    };
+  }
+
   public onFrameChange(cb: (time: number, byUser: boolean) => void) {
     this.onFrameChangeListeners.push(cb);
     return () => {
@@ -2539,5 +2635,9 @@ export class AnimationEngine {
     this.onFrameChangeListeners = [];
     this.onPlaybackStateChangeListeners = [];
     this.onCacheChangeListeners = [];
+    this.onDiskCacheChangeListeners = [];
+    this.onDiskCacheLimitListeners = [];
+    this.onCacheClearListeners = [];
+    this.onDiskRetryListeners = [];
   }
 }

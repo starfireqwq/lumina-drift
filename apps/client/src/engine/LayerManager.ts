@@ -5697,6 +5697,54 @@ export class LayerManager {
     });
   }
 
+  /** Extracts compact RGBA bytes from a playback proxy RenderTexture before disposal (for disk spill). */
+  public extractPlaybackProxyPixels(
+    rt: RenderTexture,
+  ): { width: number; height: number; rgba: Uint8Array } | null {
+    if (this.destroyed || this.isContextLost() || rt.destroyed) return null;
+    try {
+      const res = this.renderer.extract.pixels({ target: rt });
+      const w = Math.max(1, Math.round(rt.width));
+      const h = Math.max(1, Math.round(rt.height));
+      const raw = res.pixels instanceof Uint8Array
+        ? res.pixels
+        : new Uint8Array(res.pixels.buffer, res.pixels.byteOffset, res.pixels.byteLength);
+      if (raw.byteLength !== w * h * 4) return null;
+      return { width: w, height: h, rgba: raw.slice() };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Restores a compressed RGBA frame from disk back into a GPU RenderTexture. */
+  public createPlaybackProxyFromPixels(
+    width: number,
+    height: number,
+    rgba: Uint8Array,
+  ): RenderTexture | null {
+    if (this.destroyed || this.isContextLost()) return null;
+    const w = Math.max(1, Math.min(this.maxTextureSize, Math.round(width)));
+    const h = Math.max(1, Math.min(this.maxTextureSize, Math.round(height)));
+    if (rgba.byteLength !== w * h * 4) return null;
+    try {
+      const tex = Texture.from({
+        resource: rgba.slice(),
+        width: w,
+        height: h,
+        format: 'rgba8unorm',
+        alphaMode: 'premultiplied-alpha',
+      });
+      const rt = RenderTexture.create({ width: w, height: h, resolution: 1 });
+      const sprite = new Sprite(tex);
+      this.renderer.render({ container: sprite, target: rt, clear: true });
+      sprite.destroy();
+      tex.destroy(true);
+      return rt;
+    } catch {
+      return null;
+    }
+  }
+
   public setPlaybackProxy(texture: Texture | null) {
     if (this.destroyed) return;
     this.animCel.setPlaybackProxy({
