@@ -280,28 +280,46 @@ export function usePages(deps: PagesDeps) {
   const exportPages = async (request: PageExportRequest): Promise<boolean> => {
     const lm = d.current.layerManagerRef.current;
     if (!lm || !canvas) return false;
-    const [{ exportPagesZip }, { ExportEngine }] = await Promise.all([import('../../engine/pageExport'), import('../../engine/ExportEngine')]);
+    const [{ exportPagesPdf, exportPagesZip }, { ExportEngine }] = await Promise.all([import('../../engine/pageExport'), import('../../engine/ExportEngine')]);
     const list = pageFoldersOf(d.current.layersRef.current).map((p) => p.id);
     const stem = sanitizeFileNameSegment(canvas.title || 'lumina') || 'lumina';
+    const renderPage = async (n: number) => {
+      const id = list[n - 1];
+      // Its pixels are decoded away from the screen first
+      for (let i = 0; i < 100; i += 1) {
+        const cold = layersInShot(d.current.layersRef.current, id).filter((l) => l.isVisible && lm.isColdLayer(l.id)).map((l) => l.id);
+        if (!cold.length) break;
+        lm.prefetch(cold);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      const now = d.current;
+      await now.showExactly(now.displayLayersFor(hideReferenceOnly3D(now.layersRef.current), { personal: false, time: 0, shot: id }));
+      try {
+        return lm.renderCompositeCanvas({ transparent: request.format !== 'pdf' && request.transparent });
+      } finally {
+        lm.syncLayers(now.displayLayersRef.current);
+      }
+    };
+    if (request.format === 'pdf') {
+      const pdfBlob = await exportPagesPdf({
+        pages: request.pages,
+        title: canvas.title || 'Lumina Drift',
+        dpi: request.dpi ?? (canvas.dpi || 300),
+        bleedMm: request.bleedMm ?? 0,
+        cropMarks: Boolean(request.cropMarks),
+        includePageNumbers: Boolean(request.includePageNumbers),
+        layout: request.pdfLayout ?? 'single',
+        binding,
+        render: renderPage,
+        onProgress: (done) => request.onProgress(done),
+        signal: request.signal,
+      });
+      const saved = await ExportEngine.saveExportBlob(pdfBlob, `${stem}.pdf`, { extension: 'pdf', filterName: 'PDF', title: tr.exportTitle });
+      return saved.saved;
+    }
     const blob = await exportPagesZip({
       pages: request.pages, count: list.length, stem, format: request.format, dpi: canvas.dpi || 300, signal: request.signal, onProgress: request.onProgress,
-      render: async (n) => {
-        const id = list[n - 1];
-        // Its pixels are decoded away from the screen first
-        for (let i = 0; i < 100; i += 1) {
-          const cold = layersInShot(d.current.layersRef.current, id).filter((l) => l.isVisible && lm.isColdLayer(l.id)).map((l) => l.id);
-          if (!cold.length) break;
-          lm.prefetch(cold);
-          await new Promise((resolve) => setTimeout(resolve, 30));
-        }
-        const now = d.current;
-        await now.showExactly(now.displayLayersFor(hideReferenceOnly3D(now.layersRef.current), { personal: false, time: 0, shot: id }));
-        try {
-          return lm.renderCompositeCanvas({ transparent: request.transparent });
-        } finally {
-          lm.syncLayers(now.displayLayersRef.current);
-        }
-      },
+      render: renderPage,
     });
     const saved = await ExportEngine.saveExportBlob(blob, `${stem}.zip`, { extension: 'zip', filterName: 'ZIP', title: tr.exportTitle });
     return saved.saved;

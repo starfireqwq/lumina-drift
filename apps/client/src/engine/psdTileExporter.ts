@@ -19,6 +19,7 @@ import { projectIoWorkerClient } from './projectIoWorkerClient';
 import { documentLightAngle } from './layerStyles';
 import { mapPsdEffects, psdBakedEffects } from './psdLayerEffects';
 import { luminaToPsdAdjustment, psdIsolatedGroupIds } from './psdAdjustmentMapping';
+import { mapLuminaTextToPsd } from './psdTextMapping';
 import { compositeCroppedLayers, psdPreviewDataUrl } from './psdTileComposite';
 
 export function mapToPsdBlendMode(mode: BlendMode): PsdBlendMode {
@@ -257,6 +258,10 @@ export async function exportPhotoshopPsdFromTiles({
           if (crop) {
             if (!skipComposite && hierarchy.visible(model)) pixels.set(model.id, crop);
             Object.assign(layer, imageFields(bakeForPsd(crop, model.meta?.effects, width, height)));
+          }
+          // Order 24: keep editable PSD text alongside the raster fallback pixels above
+          if (model.layerType === 'text' && model.meta?.text) {
+            layer.text = mapLuminaTextToPsd(model.meta.text);
           }
           await reportLayer();
         }

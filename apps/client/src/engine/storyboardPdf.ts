@@ -1,5 +1,5 @@
 import { computeStoryboardTiming, formatSecondsPlusFrames, sanitizeStoryboardDataUrl, type StoryboardCutTiming, type StoryboardDocument } from '@atelier/shared';
-import { buildImagePdf, type ImagePdfPage } from './imagePdf';
+import { A4_POINTS, StreamingImagePdfWriter } from './imagePdf';
 import { drawWrappedText, loadImageElement, type StoryboardExportSheetLabels } from './storyboardExport';
 
 /** The usual animation storyboard sheet: A4 upright, five cuts, columns for cut, picture, action, dialogue and time */
@@ -151,15 +151,21 @@ async function drawSheet(
   text(`${formatSecondsPlusFrames(page.frames, fps)}  /  ${formatSecondsPlusFrames(page.framesSoFar, fps)}`, PAGE_W - MARGIN, PAGE_H - MARGIN - 8, '600 20px', INK, 'right');
 }
 
-/** The storyboard as a PDF on standard sheets */
+/** The storyboard as a streaming PDF on standard A4 sheets (shares StreamingImagePdfWriter with multi-page export) */
 export async function renderStoryboardPdf(
   doc: StoryboardDocument,
-  options: { labels?: StoryboardExportSheetLabels; aspect?: number } = {},
+  options: {
+    labels?: StoryboardExportSheetLabels;
+    aspect?: number;
+    includePageNumbers?: boolean;
+    onProgress?: (done: number, total: number) => void;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Blob> {
   const labels = options.labels ?? {};
   const aspect = Math.max(0.3, Math.min(4, options.aspect && Number.isFinite(options.aspect) ? options.aspect : 16 / 9));
   const plans = planStoryboardSheets(doc);
-  const pages: ImagePdfPage[] = [];
+  const writer = new StreamingImagePdfWriter({ title: labels.documentTitle || doc.title || '' });
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(PAGE_W * SCALE);
   canvas.height = Math.round(PAGE_H * SCALE);
@@ -169,13 +175,23 @@ export async function renderStoryboardPdf(
     ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
     ctx.imageSmoothingQuality = 'high';
     for (let i = 0; i < plans.length; i++) {
+      options.signal?.throwIfAborted();
       await drawSheet(ctx, plans[i], i, plans.length, doc, labels, aspect);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
       if (!blob) throw new Error('Failed to encode a storyboard sheet');
-      pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height });
+      writer.addPage({
+        jpeg: new Uint8Array(await blob.arrayBuffer()),
+        pixelWidth: canvas.width,
+        pixelHeight: canvas.height,
+        trimWidthPt: A4_POINTS.width,
+        trimHeightPt: A4_POINTS.height,
+        pageNumberText: options.includePageNumbers ? `${i + 1} / ${plans.length}` : undefined,
+      });
+      options.onProgress?.(i + 1, plans.length);
     }
   } finally {
     canvas.width = canvas.height = 0;
   }
-  return new Blob([buildImagePdf(pages, { title: labels.documentTitle || doc.title || '' })], { type: 'application/pdf' });
+  options.signal?.throwIfAborted();
+  return writer.finishBlob();
 }

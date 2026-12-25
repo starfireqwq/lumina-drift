@@ -53,6 +53,7 @@ import { LayerHierarchy } from '../engine/layerHierarchy';
 import { psdBakedEffects } from '../engine/psdLayerEffects';
 import { folderContent, needsFilterMaskBake, planFolderFilterMasks, readyFilterMaskItems } from '../engine/filterMaskBake';
 import type { SvgExportMode, SvgExportScope } from '../engine/svgVectorCodec';
+import { collectPsdTextUnsupportedFeatures } from '../engine/psdTextMapping';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { useI18n } from '../context/I18nContext';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -366,7 +367,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const inMerged = new Set(filterPlan?.merged.flatMap((folder) => folderContent(folder, layers).map(({ id }) => id)));
   const styledLayers = (filterPlan?.layers ?? []).filter((layer) => layer.layerType !== 'group' && !inMerged.has(layer.id)
     && (selectedFormat === 'psd' ? psdBakedEffects(layer.meta?.effects) !== null : hasActiveLayerEffects(layer.meta?.effects)));
+  const psdTextUnsupported = selectedFormat === 'psd' ? collectPsdTextUnsupportedFeatures(layers) : [];
   const fileNotes = [
+    ...(psdTextUnsupported.length ? [t.export.psdTextUnsupportedWarning.replace('{names}', psdTextUnsupported.map((i) => `${i.layerName} (${i.features.join('/')})`).join(', '))] : []),
     ...(filteredLayers.length ? [t.toolsM6.fileFiltersBaked.replace('{names}', () => namesOf(filteredLayers))] : []),
     ...(styledLayers.length ? [t.toolsM6.fileStylesBaked.replace('{names}', () => namesOf(styledLayers))] : []),
     ...(filterPlan?.merged.length ? [t.toolsM6.fileFoldersMerged.replace('{names}', () => namesOf(filterPlan.merged))] : []),
@@ -376,11 +379,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const svgLayers = showSvgScope && fastAccess?.ready && fastAccess.canvasId === canvas.id
     ? fastAccess.readExportLayers() : layers;
   const svgHierarchy = showSvgScope && svgScope === 'all_visible' ? new LayerHierarchy(svgLayers) : null;
-  const hasSvgLayers = !showSvgScope || svgLayers.some((layer) => layer.layerType === 'vector' && (
+  const exportedSvgVectorLayers = showSvgScope ? svgLayers.filter((layer) => layer.layerType === 'vector' && (
     svgHierarchy
       ? layer.isVisible && [...svgHierarchy.ancestors(layer)].every((parent) => parent.isVisible)
       : layer.id === activeLayerId
-  ));
+  )) : [];
+  const hasSvgLayers = !showSvgScope || exportedSvgVectorLayers.length > 0;
+  const svgBrushedCount = showSvgScope && fastAccess?.ready && fastAccess.canvasId === canvas.id
+    ? exportedSvgVectorLayers.reduce((sum, layer) => {
+      const list = fastAccess.readVectorStrokes?.(layer.id);
+      return sum + (list ? list.filter((s) => Boolean(s.brush)).length : 0);
+    }, 0)
+    : 0;
 
   const canBakePaper = FLAT_IMAGE_FORMATS.has(selectedFormat) && isPaperTextureVisible(paperTexture);
   const rgbProfiles = softProof.profiles.length ? getSoftProofStore().listRgbEmbedProfiles() : [];
@@ -1309,6 +1319,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
                 {t.export.svgNoVectorWarning}
               </p>
+            )}
+            {svgBrushedCount > 0 && (
+              <div role="status" data-testid="svg-brush-warning" className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-xs text-amber-200">
+                <p className="flex items-start gap-2">
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{t.export.svgBrushFallbackWarning.replace('{count}', String(svgBrushedCount))}</span>
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="svg-switch-png"
+                    onClick={() => setSelectedFormat('transparent_png')}
+                    className="rounded-md bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/35"
+                  >
+                    {t.export.svgSwitchToPng}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}
