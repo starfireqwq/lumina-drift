@@ -600,6 +600,7 @@ const ADJUSTMENT_ALIASES: Record<AdjustmentKind, readonly string[]> = {
   color_balance: ['色彩平衡', 'Color Balance', 'カラーバランス'],
   gradient_map: ['漸層對應', '渐变映射', 'Gradient Map', 'グラデーションマップ'],
   brightness_contrast: ['亮度／對比', '亮度／对比度', 'Brightness / Contrast', '明るさ・コントラスト'],
+  lut: ['3D 調色檔', '3D 调色档', '3D LUT', '.cube', 'LUT'],
 };
 
 const PANEL_ALIASES: Record<PanelId, readonly string[]> = {

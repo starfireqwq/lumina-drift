@@ -10,7 +10,13 @@ import {
   type RenderSurface,
   type Sprite,
 } from 'pixi.js';
-import { ADJUSTMENT_GLSL, compiledAdjustmentUniforms, type CompiledAdjustment } from '@atelier/shared';
+import {
+  ADJUSTMENT_GLSL,
+  buildCubeLutAtlas,
+  compiledAdjustmentUniforms,
+  getLutData,
+  type CompiledAdjustment,
+} from '@atelier/shared';
 
 /**
  * Live adjustment layer (調整圖層): the last filter of the layer's display, which is an opaque
@@ -55,9 +61,11 @@ out vec4 finalColor;
 uniform sampler2D uTexture;
 uniform sampler2D uBackTexture;
 uniform sampler2D uLutTexture;
+uniform sampler2D uLut3DTexture;
 uniform sampler2D uScopeTexture;
 uniform vec4 uScopeClamp;
 uniform vec4 uHsl;
+uniform vec4 uLut3DParams;
 uniform vec3 uCbShadows;
 uniform vec3 uCbMidtones;
 uniform vec3 uCbHighlights;
@@ -72,7 +80,9 @@ vec3 lumAdjFull(vec3 c)
 {
     int program = int(uProgram + 0.5);
     int mode = int(uBlend + 0.5);
-    vec3 adjusted = lumAdjApply(c, uLutTexture, program, uHsl, uCbShadows, uCbMidtones, uCbHighlights, uCbPreserve);
+    vec3 adjusted = program == 4
+        ? lumAdjSampleLut3D(c, uLut3DTexture, uLut3DParams)
+        : lumAdjApply(c, uLutTexture, program, uHsl, uCbShadows, uCbMidtones, uCbHighlights, uCbPreserve);
     return lumAdjBlend(adjusted, c, mode);
 }
 
@@ -119,6 +129,8 @@ export class AdjustmentFilter extends Filter {
   /** Clip / group scope: the sprite showing the scope composite (canvas space), else null */
   public scopeSprite: Sprite | null = null;
   private readonly lut: Texture;
+  private lut3d: Texture | null = null;
+  private lut3dHash = '';
   private readonly scopeMatrix: TextureMatrix;
   private readonly uniformGroup: UniformGroup;
 
@@ -129,6 +141,7 @@ export class AdjustmentFilter extends Filter {
       uScopeMatrix: { value: new Matrix(), type: 'mat3x3<f32>' },
       uScopeClamp: { value: scopeMatrix.uClampFrame, type: 'vec4<f32>' },
       uHsl: { value: new Float32Array(4), type: 'vec4<f32>' },
+      uLut3DParams: { value: new Float32Array(4), type: 'vec4<f32>' },
       uCbShadows: { value: new Float32Array(3), type: 'vec3<f32>' },
       uCbMidtones: { value: new Float32Array(3), type: 'vec3<f32>' },
       uCbHighlights: { value: new Float32Array(3), type: 'vec3<f32>' },
@@ -146,6 +159,7 @@ export class AdjustmentFilter extends Filter {
         adjustmentUniforms: uniformGroup,
         uBackTexture: Texture.EMPTY,
         uLutTexture: lut.source,
+        uLut3DTexture: Texture.EMPTY.source,
         uScopeTexture: Texture.EMPTY.source,
       },
     });
@@ -168,6 +182,37 @@ export class AdjustmentFilter extends Filter {
     uniforms.uProgram = u.program;
     uniforms.uBlend = u.blendId;
     uniforms.uScoped = scoped ? 1 : 0;
+    const lut3dParams = uniforms.uLut3DParams as Float32Array;
+    if (compiled.program === 4 && compiled.lut3d?.hash) {
+      const data = getLutData(compiled.lut3d.hash);
+      if (data) {
+        if (this.lut3dHash !== compiled.lut3d.hash || !this.lut3d) {
+          const atlas = buildCubeLutAtlas(data);
+          this.lut3d?.destroy(true);
+          this.lut3d = new Texture({
+            source: new BufferImageSource({
+              resource: atlas.data,
+              width: atlas.width,
+              height: atlas.height,
+              format: 'rgba8unorm',
+              alphaMode: 'no-premultiply-alpha',
+              scaleMode: 'linear',
+            }),
+          });
+          this.lut3dHash = compiled.lut3d.hash;
+          this.resources.uLut3DTexture = this.lut3d.source;
+        }
+        const cols = Math.ceil(Math.sqrt(data.size));
+        const rows = Math.ceil(data.size / cols);
+        lut3dParams.set([data.size, cols, rows, compiled.lut3d.strength]);
+      } else {
+        lut3dParams.set([0, 0, 0, 0]);
+        this.resources.uLut3DTexture = Texture.EMPTY.source;
+      }
+    } else {
+      lut3dParams.set([0, 0, 0, 0]);
+      this.resources.uLut3DTexture = Texture.EMPTY.source;
+    }
     this.uniformGroup.update();
     const source = this.lut.source as BufferImageSource;
     const lut = compiled.lut.length === 256 * 4 ? compiled.lut : new Uint8Array(256 * 4);
@@ -201,5 +246,7 @@ export class AdjustmentFilter extends Filter {
     // The filter (and its bind group) goes first, then the LUT it was bound to
     super.destroy(destroyPrograms);
     this.lut.destroy(true);
+    this.lut3d?.destroy(true);
+    this.lut3d = null;
   }
 }

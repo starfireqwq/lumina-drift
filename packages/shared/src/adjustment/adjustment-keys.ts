@@ -144,6 +144,11 @@ export function lerpAdjustment(a: LayerAdjustment, b: LayerAdjustment, t: number
       out = { kind: a.kind, params: { stops: lerpStops(a.params.stops, q.stops, t), reverse: a.params.reverse } };
       break;
     }
+    case 'lut': {
+      const q = (b as typeof a).params;
+      out = { kind: a.kind, params: { ...a.params, strength: lerp(a.params.strength, q.strength, t) } };
+      break;
+    }
   }
   return normalizeAdjustment(out) ?? a;
 }

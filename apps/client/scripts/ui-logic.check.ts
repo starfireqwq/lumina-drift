@@ -6302,7 +6302,7 @@ console.log('ui-logic checks passed');
     }
   };
 
-  const programs = { hsl: 2, levels: 0, curves: 0, color_balance: 1, gradient_map: 3, brightness_contrast: 0 };
+  const programs = { hsl: 2, levels: 0, curves: 0, color_balance: 1, gradient_map: 3, brightness_contrast: 0, lut: 4 };
   assert.deepStrictEqual(ADJUSTMENT_KINDS, Object.keys(programs));
   for (const kind of ADJUSTMENT_KINDS) {
     const defaults = createDefaultAdjustment(kind);

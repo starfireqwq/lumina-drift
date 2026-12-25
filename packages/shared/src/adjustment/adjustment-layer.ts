@@ -1,8 +1,11 @@
 import { blendComponent } from '../filters/blend-modes';
 import { buildCurveLUT, buildGradientLUT } from '../filters/pixel-filters';
+import { isAttachmentHash } from '../canvas/layer-attachments';
+import { evalCubeLut3D, type CubeLutSize } from './cube-lut';
+import { getLutData } from './lut-registry';
 
 export const ADJUSTMENT_KINDS = [
-  'hsl', 'levels', 'curves', 'color_balance', 'gradient_map', 'brightness_contrast',
+  'hsl', 'levels', 'curves', 'color_balance', 'gradient_map', 'brightness_contrast', 'lut',
 ] as const;
 
 export type AdjustmentKind = typeof ADJUSTMENT_KINDS[number];
@@ -50,6 +53,14 @@ export interface ColorBalanceAdjustmentParams {
 export interface GradientMapStop { offset: number; color: string }
 export interface GradientMapAdjustmentParams { stops: GradientMapStop[]; reverse: boolean }
 export interface BrightnessContrastAdjustmentParams { brightness: number; contrast: number }
+export interface LutAdjustmentParams {
+  /** SHA-256 attachment hash of the binary-packed 3D LUT */
+  hash: string;
+  size: CubeLutSize;
+  title?: string;
+  /** Blend strength 0..100 */
+  strength: number;
+}
 
 export type LayerAdjustment =
   | { kind: 'hsl'; params: HslAdjustmentParams }
@@ -57,7 +68,8 @@ export type LayerAdjustment =
   | { kind: 'curves'; params: CurvesAdjustmentParams }
   | { kind: 'color_balance'; params: ColorBalanceAdjustmentParams }
   | { kind: 'gradient_map'; params: GradientMapAdjustmentParams }
-  | { kind: 'brightness_contrast'; params: BrightnessContrastAdjustmentParams };
+  | { kind: 'brightness_contrast'; params: BrightnessContrastAdjustmentParams }
+  | { kind: 'lut'; params: LutAdjustmentParams };
 
 const defaultLevels = (): LevelsChannelParams => ({
   inBlack: 0, inWhite: 255, gamma: 1, outBlack: 0, outWhite: 255,
@@ -80,6 +92,8 @@ export function createDefaultAdjustment(kind: AdjustmentKind): LayerAdjustment {
       return { kind, params: { stops: defaultStops(), reverse: false } };
     case 'brightness_contrast':
       return { kind, params: { brightness: 0, contrast: 0 } };
+    case 'lut':
+      return { kind, params: { hash: '', size: 33, title: '', strength: 100 } };
   }
 }
 
@@ -231,6 +245,13 @@ export function normalizeAdjustment(raw: unknown): LayerAdjustment | null {
         brightness: numberInRange(params?.brightness, 0, -150, 150, 1),
         contrast: numberInRange(params?.contrast, 0, -50, 100, 1),
       } };
+    case 'lut': {
+      const rawHash = typeof params?.hash === 'string' && isAttachmentHash(params.hash) ? params.hash : '';
+      const rawSize = params?.size;
+      const size: CubeLutSize = rawSize === 17 || rawSize === 33 || rawSize === 65 ? rawSize : 33;
+      const title = typeof params?.title === 'string' ? params.title.slice(0, 120) : '';
+      return { kind, params: { hash: rawHash, size, title, strength: numberInRange(params?.strength, 100, 0, 100, 1) } };
+    }
     default:
       return null;
   }
@@ -240,10 +261,11 @@ type Rgb = [number, number, number];
 
 export interface CompiledAdjustment {
   kind: AdjustmentKind;
-  program: 0 | 1 | 2 | 3;
+  program: 0 | 1 | 2 | 3 | 4;
   lut: Uint8Array;
   hsl: [number, number, number, number];
   cb: { shadows: Rgb; midtones: Rgb; highlights: Rgb; preserve: 0 | 1 };
+  lut3d?: { hash: string; size: CubeLutSize; strength: number };
   identity: boolean;
 }
 
@@ -344,9 +366,16 @@ export function compileAdjustment(adj: LayerAdjustment): CompiledAdjustment {
       });
       break;
     }
+    case 'lut': {
+      compiled.program = 4;
+      const strength = clamp01(params.strength / 100);
+      compiled.lut3d = { hash: params.hash, size: params.size, strength };
+      compiled.identity = !params.hash || strength <= 0;
+      break;
+    }
   }
   if (compiled.program === 0) compiled.identity = isIdentityLut(compiled.lut);
-  if (compiled.program === 1 || compiled.program === 2) compiled.lut = channelLut((v) => v);
+  if (compiled.program === 1 || compiled.program === 2 || compiled.program === 4) compiled.lut = channelLut((v) => v);
   return compiled;
 }
 
@@ -420,6 +449,19 @@ function applyAdjustment(compiled: CompiledAdjustment, rgb: Rgb): Rgb {
     case 3: {
       const offset = Math.floor(perceptualLuma([r * 255, g * 255, b * 255]) + 0.5) * 4;
       return [lut[offset] / 255, lut[offset + 1] / 255, lut[offset + 2] / 255];
+    }
+    case 4: {
+      const info = compiled.lut3d;
+      if (!info || info.strength <= 0) return rgb;
+      const data = getLutData(info.hash);
+      if (!data) return rgb;
+      const mapped = evalCubeLut3D(data, r, g, b);
+      const s = info.strength;
+      return [
+        clamp01(r + (mapped[0] - r) * s),
+        clamp01(g + (mapped[1] - g) * s),
+        clamp01(b + (mapped[2] - b) * s),
+      ];
     }
   }
 }

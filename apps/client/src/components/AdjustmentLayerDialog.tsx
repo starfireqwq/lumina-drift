@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Palette, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
-  buildCurveLUT, compileAdjustment, createDefaultAdjustment, evaluateAdjustmentKeys, GRADIENT_PRESETS, normalizeAdjustment,
-  type AdjustmentCurvePoint, type GradientMapStop, type GradientPresetName, type LayerAdjustment, type LayerModel,
+  buildCurveLUT, compileAdjustment, createDefaultAdjustment, evaluateAdjustmentKeys, exportAdjustmentsToCube, GRADIENT_PRESETS, normalizeAdjustment,
+  type AdjustmentCurvePoint, type CubeLutSize, type GradientMapStop, type GradientPresetName, type LayerAdjustment, type LayerModel,
 } from '@atelier/shared';
+import { importCubeLutFile } from '../engine/lutAttachments';
 import {
   buildGradientStopsFromActivePalette,
   deleteCustomGradientPreset,
@@ -81,6 +82,9 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
   const [channel, setChannel] = useState<Channel>('master');
   const [tone, setTone] = useState<Tone>('midtones');
   const [histogram, setHistogram] = useState<Uint32Array | null>(null);
+  const [lutError, setLutError] = useState<string>('');
+  const [lutExportSize, setLutExportSize] = useState<CubeLutSize>(33);
+  const lutFileRef = useRef<HTMLInputElement | null>(null);
   const frame = useRef<number | null>(null);
   const kind = draft.kind;
 
@@ -236,7 +240,55 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
       </>;
       break;
     }
+    case 'lut': {
+      const { params } = draft;
+      const handleLutImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        setLutError('');
+        try {
+          const text = await file.text();
+          const res = await importCubeLutFile(text, file.name.replace(/\.cube$/i, ''));
+          if (!res.ok) {
+            setLutError(labels.lutParseError.replace('{line}', String(res.line)).replace('{detail}', res.detail));
+            return;
+          }
+          update({ kind: 'lut', params: { ...res.params, strength: params.strength } });
+        } catch (err) {
+          setLutError(err instanceof Error ? err.message : String(err));
+        }
+      };
+      controls = <>
+        <input ref={lutFileRef} type="file" accept=".cube,text/plain" className="hidden" onChange={(e) => { void handleLutImport(e); }} />
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950/60 px-2.5 py-2 text-xs">
+          <div className="min-w-0">
+            <div className="truncate font-medium text-neutral-100">{params.title || labels.lutNone}</div>
+            {params.hash && <div className="text-[11px] text-neutral-400">{labels.lutSizeLabel.replace('{n}', String(params.size))}</div>}
+          </div>
+          <button type="button" data-testid="lut-import-btn" className="atelier-btn shrink-0" onClick={() => lutFileRef.current?.click()}>
+            {labels.lutImport}
+          </button>
+        </div>
+        {lutError && <p role="alert" data-testid="lut-error" className="rounded border border-rose-500/40 bg-rose-950/40 px-2 py-1 text-[11px] text-rose-200">{lutError}</p>}
+        {slider('lutStrength', params.strength, 0, 100, (strength) => update({ kind: 'lut', params: { ...params, strength } }))}
+      </>;
+      break;
+    }
   }
+
+  const handleExportCube = () => {
+    const content = exportAdjustmentsToCube([draftRef.current], lutExportSize, layer.name || 'Lumina LUT');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(layer.name || 'adjustment').replace(/[\\/:*?"<>|]/g, '_')}.cube`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <ToolWindow id="adjustment-layer" icon={<SlidersHorizontal />} dockPanel="filters" embedded={embedded}
@@ -246,6 +298,23 @@ export function AdjustmentLayerDialog({ layer, open, readOnly = false, embedded,
       footer={<>
         <button type="button" data-testid="adjustment-reset" className={`mr-auto ${actionClass}`} disabled={readOnly}
           onClick={() => update(createDefaultAdjustment(kind))}>{t.common.reset}</button>
+        {kind !== 'lut' && (
+          <div className="flex items-center gap-1">
+            <select
+              aria-label={labels.lutExportSize}
+              value={lutExportSize}
+              onChange={(e) => setLutExportSize(Number(e.target.value) as CubeLutSize)}
+              className="rounded border border-neutral-700 bg-neutral-900 px-1 py-1 text-[10px] text-neutral-200"
+            >
+              <option value={17}>17</option>
+              <option value={33}>33</option>
+              <option value={65}>65</option>
+            </select>
+            <button type="button" data-testid="adjustment-export-cube" className={actionClass} onClick={handleExportCube}>
+              {labels.lutExport}
+            </button>
+          </div>
+        )}
         <button type="button" data-testid="adjustment-cancel" className={actionClass} onClick={onCancel}>{t.common.cancel}</button>
         <button type="button" data-testid="adjustment-ok" className="atelier-btn atelier-btn--primary disabled:opacity-40"
           disabled={readOnly} onClick={() => onCommit(draftRef.current)}>{t.common.confirm}</button>

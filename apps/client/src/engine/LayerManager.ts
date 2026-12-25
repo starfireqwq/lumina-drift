@@ -38,7 +38,8 @@ import {
   type TileCoord,
   type TileData,
 } from '@atelier/shared';
-import { compileAdjustment, normalizeAdjustment, type LayerAdjustment } from '@atelier/shared';
+import { compileAdjustment, hasLutData, normalizeAdjustment, type LayerAdjustment } from '@atelier/shared';
+import { loadLayerLut } from './lutAttachments';
 import { DEFAULT_LAYER_SUB_COLOR, resolveEffectiveLayerColor, type LayerColorMeta } from '@atelier/shared';
 import { computeLayerEffectsPadding, filterMasksReach, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { AdjustmentFilter } from './adjustmentFilter';
@@ -1029,7 +1030,15 @@ export class LayerManager {
         view.scope = scope;
         view.dependencyIds = active && (scope.kind === 'clip' || scope.kind === 'group') ? adjustmentDependencies(scope.memberIds) : [];
         if (active) {
-          const key = `${JSON.stringify(adjustment)}|${model.blendMode}|${scope.kind}`;
+          if (adjustment?.kind === 'lut' && adjustment.params.hash && !hasLutData(adjustment.params.hash)) {
+            void loadLayerLut(adjustment.params.hash, adjustment.params.title ?? '').then((ok) => {
+              if (ok) {
+                view.paramsKey = '';
+                this.onStageChange?.();
+              }
+            });
+          }
+          const key = `${JSON.stringify(adjustment)}|${hasLutData(adjustment?.kind === 'lut' ? adjustment.params.hash : undefined) ? 1 : 0}|${model.blendMode}|${scope.kind}`;
           if (key !== view.paramsKey) {
             view.filter.setAdjustment(compiled!, model.blendMode, scope.kind !== 'root');
             view.paramsKey = key;

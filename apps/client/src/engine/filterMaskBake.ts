@@ -16,6 +16,7 @@ import { premultipliedToStraight, straightToPremultiplied } from '../utils/premu
 import { layerAttachments } from '../services/layerAttachments';
 import { loadFilterMaskImage } from './filterMaskImages';
 import { readyLayerPatterns } from './layerPatternImages';
+import { readyLayerLuts } from './lutAttachments';
 import { resolveLayerClipBases } from './layerHierarchy';
 import type { LayerCanvasItem } from './layerComposite';
 import type { CroppedLayerPixels } from './LayerManager';
@@ -90,6 +91,7 @@ function rememberImage(key: string, image: FilterMaskImage) {
 /** Reads the painted masks and pattern images these layers use; call it before merging or exporting them */
 export async function readyFilterMaskImages(layers: readonly LayerModel[], ms = IMAGE_WAIT_MS): Promise<void> {
   const patterns = readyLayerPatterns(layers, ms);
+  const luts = readyLayerLuts(layers, ms);
   await Promise.all(layers.flatMap(activeMasks).map(async (mask) => {
     const key = imageKey(mask);
     if (!key || images.has(key)) return;
@@ -97,6 +99,7 @@ export async function readyFilterMaskImages(layers: readonly LayerModel[], ms = 
     if (image) rememberImage(key, image);
   }));
   await patterns;
+  await luts;
 }
 
 function imagesFor(masks: readonly LayerFilterMask[]): Map<string, FilterMaskImage> {

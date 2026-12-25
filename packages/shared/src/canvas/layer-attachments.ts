@@ -15,11 +15,20 @@ export const isAttachmentHash = (value: unknown): value is string => typeof valu
 /** The attachments a layer refers to */
 export function layerAttachmentHashes(layer: Pick<LayerModel, 'meta'>): string[] {
   const masks = layer.meta?.filterMasks;
-  const live = layer.meta?.live as { kind?: unknown; params?: { parts?: unknown; preview?: unknown } } | undefined;
+  const live = layer.meta?.live as { kind?: unknown; params?: { parts?: unknown; preview?: unknown; params?: Record<string, unknown> } } | undefined;
   const file = live?.kind === 'file' ? [live.params?.parts, live.params?.preview] : [];
-  return [...(Array.isArray(masks) ? masks.map((mask) => mask?.image?.hash) : []), layer.meta?.effects?.patternOverlay?.image?.hash,
-    ...file.flatMap((parts) => (Array.isArray(parts) ? parts : []))]
-    .filter(isAttachmentHash);
+  const patternFillHash = live?.kind === 'fill' && typeof live.params?.params?.patternHash === 'string'
+    ? live.params.params.patternHash
+    : undefined;
+  const adj = layer.meta?.adjustment as { kind?: unknown; params?: { hash?: unknown } } | undefined;
+  const lutHash = adj?.kind === 'lut' ? adj.params?.hash : undefined;
+  return [
+    ...(Array.isArray(masks) ? masks.map((mask) => mask?.image?.hash) : []),
+    layer.meta?.effects?.patternOverlay?.image?.hash,
+    patternFillHash,
+    lutHash,
+    ...file.flatMap((parts) => (Array.isArray(parts) ? parts : [])),
+  ].filter(isAttachmentHash);
 }
 
 /** Every attachment a set of layers refers to, once each */

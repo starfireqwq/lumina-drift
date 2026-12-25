@@ -235,7 +235,7 @@ test('builds all five command sources together and dispatches their identifiers'
   const byId = new Map(items.map((entry) => [entry.id, entry]));
   for (const core of deps.coreCommands) assert.equal(byId.get(core.id)?.category, core.category);
   assert.ok(byId.has('filter:gaussian'));
-  const adjustments = ['hsl', 'levels', 'curves', 'color_balance', 'gradient_map', 'brightness_contrast'];
+  const adjustments = ['hsl', 'levels', 'curves', 'color_balance', 'gradient_map', 'brightness_contrast', 'lut'];
   assert.deepEqual(ids(items.filter(({ category }) => category === 'adjustment')).sort(),
     adjustments.map((kind) => 'adjustment:' + kind).sort());
   for (const id of BUILTIN_WORKSPACE_IDS) assert.equal(byId.get('workspace:' + id)?.active, false);

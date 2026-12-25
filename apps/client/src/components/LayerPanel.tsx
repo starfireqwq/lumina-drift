@@ -2816,6 +2816,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 <MenuItem testId="layer-menu-channel-ops" label={t.toolsM6.channelOpsMenuItem}
                   disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
                   onClick={close(() => dispatchOpenChannelOps())} />
+                <MenuItem testId="layer-menu-freq-sep" label={t.studio.freqSep.title}
+                  disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}
+                  onClick={close(() => window.dispatchEvent(new CustomEvent('lumina:open-freq-sep', { detail: { layerId: layer.id } })))} />
               </>
             )}
             {layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (

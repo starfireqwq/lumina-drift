@@ -106,6 +106,12 @@ export function luminaToPsdAdjustment(adj: LayerAdjustment): { adjustment: Adjus
         },
         lossy: false,
       };
+    case 'lut':
+      // Custom 3D .cube LUTs cannot be embedded natively without an external color-lookup ICC blob; flag as lossy.
+      return {
+        adjustment: { type: 'brightness/contrast', brightness: 0, contrast: 0, meanValue: 127, useLegacy: false, labColorOnly: false },
+        lossy: true,
+      };
   }
 }
 
