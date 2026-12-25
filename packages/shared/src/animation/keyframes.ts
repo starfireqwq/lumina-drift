@@ -56,6 +56,10 @@ export interface TransformKeyframe {
   pivotY: number;
   /** Optional keyframe opacity multiplier (0..1, omitted defaults to 1 for legacy files) */
   opacity?: number;
+  /** Optional multiplane depth Z offset (0 = legacy / neutral plane) */
+  z?: number;
+  /** Optional camera focus distance keyframe for depth-of-field blur */
+  focusDistance?: number;
   easing: KeyframeEasing;
   bezier?: [number, number, number, number];
 }
@@ -69,6 +73,10 @@ export interface EvaluatedTransform {
   pivotX: number;
   pivotY: number;
   opacity: number;
+  /** Evaluated multiplane depth Z (0 when unset) */
+  z: number;
+  /** Evaluated camera focus distance (undefined when no keyframe specifies it) */
+  focusDistance?: number;
   active: boolean;
 }
 
@@ -210,6 +218,36 @@ export function sampleEasingCurveAndSpeed(
 const clampKeyframeOpacity = (v: number | undefined): number =>
   v === undefined || !Number.isFinite(v) ? 1 : Math.max(0, Math.min(1, v));
 
+const normalizeKeyframeZ = (v: number | undefined): number =>
+  v === undefined || !Number.isFinite(v) ? 0 : Math.max(-1000, Math.min(4000, v));
+
+const resolveKeyframeFocus = (
+  kfs: ReadonlyArray<TransformKeyframe>,
+  frame: number,
+  k0: TransformKeyframe,
+  k1: TransformKeyframe,
+  e: number
+): number | undefined => {
+  const hasAny = kfs.some((k) => typeof k.focusDistance === 'number' && Number.isFinite(k.focusDistance));
+  if (!hasAny) return undefined;
+  const pickNearest = (targetFrame: number): number => {
+    let best = 0;
+    let bestDist = Infinity;
+    for (const k of kfs) {
+      if (typeof k.focusDistance !== 'number' || !Number.isFinite(k.focusDistance)) continue;
+      const d = Math.abs(k.frame - targetFrame);
+      if (d < bestDist) {
+        bestDist = d;
+        best = k.focusDistance;
+      }
+    }
+    return best;
+  };
+  const v0 = typeof k0.focusDistance === 'number' && Number.isFinite(k0.focusDistance) ? k0.focusDistance : pickNearest(frame);
+  const v1 = typeof k1.focusDistance === 'number' && Number.isFinite(k1.focusDistance) ? k1.focusDistance : v0;
+  return v0 + (v1 - v0) * e;
+};
+
 export function evaluateTransformKeyframes(
   keyframes: ReadonlyArray<TransformKeyframe> | undefined | null,
   frame: number,
@@ -217,7 +255,7 @@ export function evaluateTransformKeyframes(
   defaultPivotY = 0
 ): EvaluatedTransform {
   if (!keyframes || keyframes.length === 0) {
-    return { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, pivotX: defaultPivotX, pivotY: defaultPivotY, opacity: 1, active: false };
+    return { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, pivotX: defaultPivotX, pivotY: defaultPivotY, opacity: 1, z: 0, active: false };
   }
   let sorted = keyframes;
   for (let i = 1; i < keyframes.length; i++) {
@@ -228,6 +266,7 @@ export function evaluateTransformKeyframes(
   }
   const first = sorted[0];
   if (frame <= first.frame || sorted.length === 1) {
+    const focusDistance = resolveKeyframeFocus(sorted, frame, first, first, 0);
     return {
       x: first.x,
       y: first.y,
@@ -237,11 +276,14 @@ export function evaluateTransformKeyframes(
       pivotX: first.pivotX,
       pivotY: first.pivotY,
       opacity: clampKeyframeOpacity(first.opacity),
+      z: normalizeKeyframeZ(first.z),
+      ...(focusDistance !== undefined ? { focusDistance } : {}),
       active: true,
     };
   }
   const last = sorted[sorted.length - 1];
   if (frame >= last.frame) {
+    const focusDistance = resolveKeyframeFocus(sorted, frame, last, last, 1);
     return {
       x: last.x,
       y: last.y,
@@ -251,6 +293,8 @@ export function evaluateTransformKeyframes(
       pivotX: last.pivotX,
       pivotY: last.pivotY,
       opacity: clampKeyframeOpacity(last.opacity),
+      z: normalizeKeyframeZ(last.z),
+      ...(focusDistance !== undefined ? { focusDistance } : {}),
       active: true,
     };
   }
@@ -267,6 +311,7 @@ export function evaluateTransformKeyframes(
   const rawT = (frame - k0.frame) / span;
   const e = evaluateEasing(rawT, k0.easing, k0.bezier);
   const lerp = (a: number, b: number) => a + (b - a) * e;
+  const focusDistance = resolveKeyframeFocus(sorted, frame, k0, k1, e);
   return {
     x: lerp(k0.x, k1.x),
     y: lerp(k0.y, k1.y),
@@ -276,6 +321,8 @@ export function evaluateTransformKeyframes(
     pivotX: lerp(k0.pivotX, k1.pivotX),
     pivotY: lerp(k0.pivotY, k1.pivotY),
     opacity: clampKeyframeOpacity(lerp(clampKeyframeOpacity(k0.opacity), clampKeyframeOpacity(k1.opacity))),
+    z: lerp(normalizeKeyframeZ(k0.z), normalizeKeyframeZ(k1.z)),
+    ...(focusDistance !== undefined ? { focusDistance } : {}),
     active: true,
   };
 }

@@ -4,14 +4,23 @@ import {
   LayerMeta,
   evaluateAdjustmentKeys,
   Affine2D,
+  CameraFrameMeta,
+  CameraPerspectiveConfig,
   CelMark,
   CelSpacing,
+  DEFAULT_MULTIPLANE_FOCAL_LENGTH,
   IDENTITY_AFFINE,
   TimelineLabel,
   TransformKeyframe,
+  composeMultiplaneTransform,
+  computeDepthBlurRadius,
+  computeMultiplaneTransform,
+  evaluateCameraFrame,
   evaluateTransformKeyframes,
+  findCameraLayer,
   multiplyAffine,
   normalizeCelSpacing,
+  resolveLayerDepthZ,
   transformToAffineMatrix,
 } from '@atelier/shared';
 import { timelineFps, videoAt, videoOf } from './video/videoLayer';
@@ -208,6 +217,10 @@ type AnimLayer = {
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
     cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; end?: number; spacing?: CelSpacing };
     keyframes?: TransformKeyframe[];
+    depth?: { z?: number };
+    camera?: CameraFrameMeta;
+    audio?: unknown;
+    subtitle?: unknown;
     adjustment?: LayerAdjustment;
     adjustmentKeys?: AdjustmentKey[];
   } | null;
@@ -1366,6 +1379,10 @@ export interface AnimationView {
   original?: string | null;
   /** Out-of-Pegs (離位描繪): cel id → where it shows while it is onion skin (never on its own frame) */
   pegs?: ReadonlyMap<string, Affine2D> | null;
+  /** Optional P1 shared 3D camera lens when multiplane camera opts into `followShared3DCamera` */
+  shared3DLens?: CameraPerspectiveConfig | null;
+  /** True while rendering final export frames (forces full-resolution DOF blur) */
+  exporting?: boolean;
 }
 
 /** The layer, or a group around it, has keyframes: on screen it may sit somewhere else than where it is drawn */
@@ -1389,7 +1406,7 @@ export function animationDisplay<T extends AnimLayer>(
   view: AnimationView | null,
   canvasWidth = 0,
   canvasHeight = 0
-): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number }> {
+): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDepthZ?: number; renderDepthLowRes?: boolean }> {
   if (view && layers.some(videoOf)) {
     const fps = view.fps ?? timelineFps(layers, view.activeFolderId);
     layers = layers.map((l) => videoAt(l, view.time, fps));
@@ -1397,12 +1414,22 @@ export function animationDisplay<T extends AnimLayer>(
   const folders = layers.filter(isAnimationFolder);
   let hasKeyframes = false;
   let hasAdjustmentKeys = false;
+  let hasDepthLayers = false;
   for (let i = 0; i < layers.length; i++) {
-    if (layers[i].meta?.keyframes?.length) hasKeyframes = true;
-    if (layers[i].meta?.adjustmentKeys?.length) hasAdjustmentKeys = true;
-    if (hasKeyframes && hasAdjustmentKeys) break;
+    const l = layers[i];
+    if (l.meta?.keyframes?.length) {
+      hasKeyframes = true;
+      if (l.meta.keyframes.some((k) => typeof k.z === 'number' && k.z !== 0)) hasDepthLayers = true;
+    }
+    if (l.meta?.adjustmentKeys?.length) hasAdjustmentKeys = true;
+    if (l.meta?.depth?.z) hasDepthLayers = true;
   }
-  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys) return layers;
+  const activeCameraLayer = findCameraLayer(layers, { visibleOnly: true });
+  const multiplaneMeta = activeCameraLayer?.meta?.camera?.multiplane;
+  const multiplaneActive = Boolean(
+    multiplaneMeta?.enabled || hasDepthLayers || multiplaneMeta?.dof?.enabled
+  );
+  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys && !multiplaneActive) return layers;
   const time = view?.time ?? 0;
   // Keyed adjustment layers: their parameters at this frame (the string tells frames apart)
   const adjustedAt = (l: T): T & { renderAdjustmentKey?: string } => {
@@ -1561,16 +1588,59 @@ export function animationDisplay<T extends AnimLayer>(
     for (const id of view.only) add(id);
   }
 
+  // Evaluate multiplane depth parallax & DOF focus blur when any layer has depth or camera enables multiplane
+  const multiplaneMatrices = multiplaneActive ? new Map<string, Affine2D>() : null;
+  const multiplaneBlurs = multiplaneActive ? new Map<string, number>() : null;
+  const multiplaneDepths = multiplaneActive ? new Map<string, number>() : null;
+  const multiplaneLowRes = Boolean(multiplaneMeta?.mobileLowResPreview && !view?.exporting);
+  if (multiplaneActive) {
+    const evaluatedCam = activeCameraLayer?.meta?.camera
+      ? evaluateCameraFrame(
+          activeCameraLayer.meta.camera,
+          activeCameraLayer.meta.keyframes,
+          time,
+          canvasWidth,
+          canvasHeight
+        )
+      : null;
+    const focalLen = multiplaneMeta?.focalLength ?? DEFAULT_MULTIPLANE_FOCAL_LENGTH;
+    const shared3DLens = multiplaneMeta?.followShared3DCamera ? (view?.shared3DLens ?? null) : null;
+    const dofFocusOverride = evaluatedCam?.transform.focusDistance;
+    for (const l of layers) {
+      if (l.layerType === 'adjustment' || l.meta?.camera || l.meta?.audio || l.meta?.subtitle) continue;
+      if (l.id === view?.original) continue;
+      const worldZ = resolveLayerDepthZ(l, byId, time);
+      if (worldZ !== 0) multiplaneDepths!.set(l.id, worldZ);
+      if (l.layerType !== 'group') {
+        const mpMat = computeMultiplaneTransform(worldZ, evaluatedCam, canvasWidth, canvasHeight, focalLen, shared3DLens);
+        if (!mpMat.isIdentity) multiplaneMatrices!.set(l.id, mpMat);
+        const blurR = computeDepthBlurRadius(worldZ, multiplaneMeta?.dof, dofFocusOverride);
+        if (blurR > 0) multiplaneBlurs!.set(l.id, blurR);
+      }
+    }
+  }
+
   const opacity = view?.onion?.opacity ?? 0.35;
   const shown = layers.map((l) => {
-    const baseM = worldTransforms?.get(l.id);
+    const baseM = worldTransforms?.get(l.id) ?? IDENTITY_AFFINE;
+    const mpM = multiplaneMatrices?.get(l.id);
+    const withMp = mpM ? composeMultiplaneTransform(baseM, mpM) : baseM;
     const ltM = lightTransformOf.get(l.id);
-    const m = ltM ? multiplyAffine(ltM, baseM ?? IDENTITY_AFFINE) : baseM;
+    const m = ltM ? multiplyAffine(ltM, withMp) : withMp;
     const kfOpacity = localOpacities?.get(l.id);
     const baseOpacity = kfOpacity === undefined ? l.opacity : Math.max(0, Math.min(1, l.opacity * kfOpacity));
+    const depthBlur = multiplaneBlurs?.get(l.id);
+    const depthZ = multiplaneDepths?.get(l.id);
     const withTransform = m && !m.isIdentity ? { renderTransform: m } : null;
     const withOpacity = kfOpacity === undefined ? null : { opacity: baseOpacity, renderOpacityApplied: true as const };
-    const withKf = withTransform || withOpacity ? { ...withTransform, ...withOpacity } : null;
+    const withDepth =
+      depthBlur !== undefined || depthZ !== undefined
+        ? {
+            ...(depthBlur !== undefined ? { renderDepthBlur: depthBlur, renderDepthLowRes: multiplaneLowRes } : {}),
+            ...(depthZ !== undefined ? { renderDepthZ: depthZ } : {}),
+          }
+        : null;
+    const withKf = withTransform || withOpacity || withDepth ? { ...withTransform, ...withOpacity, ...withDepth } : null;
     if (allowed && !allowed.has(l.id) && l.layerType !== 'group') {
       return withKf ? { ...l, isVisible: false, ...withKf } : { ...l, isVisible: false };
     }
@@ -1608,7 +1678,7 @@ export function animationDisplay<T extends AnimLayer>(
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
 export function frameSignature(
-  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number }>,
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number }>,
   /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
   extra?: (layer: AnimLayer) => string
 ): string {
@@ -1631,6 +1701,7 @@ export function frameSignature(
     if (m && !m.isIdentity) s += `@${m.a.toFixed(4)},${m.b.toFixed(4)},${m.c.toFixed(4)},${m.d.toFixed(4)},${m.tx.toFixed(2)},${m.ty.toFixed(2)}`;
     if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;
     if (l.renderVideoTime !== undefined) s += `>${l.renderVideoTime}`;
+    if (l.renderDepthBlur !== undefined && l.renderDepthBlur > 0) s += `*b${l.renderDepthBlur.toFixed(2)}`;
     if (extra) s += `#${extra(l)}`;
     s += '|';
   }
@@ -1654,8 +1725,8 @@ export function exportSegments<T extends AnimLayer>(
 ): Array<{ time: number; hold: number }> {
   const segments: Array<{ time: number; hold: number }> = [];
   let keyAt: (t: number) => string;
-  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || videoOf(l))) {
-    keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only, fps }, canvasWidth, canvasHeight));
+  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.camera?.multiplane?.enabled || l.meta?.camera?.multiplane?.dof?.enabled || videoOf(l))) {
+    keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only, fps, exporting: true }, canvasWidth, canvasHeight));
   } else {
     // Nothing moves by keyframes: the picture changes only where a track's drawing does, so the
     // drawings on screen are the key (a long timeline plans in a few ms, also on a phone)

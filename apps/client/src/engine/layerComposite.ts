@@ -7,6 +7,7 @@ import {
   transformToAffineMatrix,
   evaluateTransformKeyframes,
   applyAdjustmentStep,
+  applyGaussianBlur,
   applyLayerColorToImageData,
   applyLayerEffectsToRgba,
   compileAdjustment,
@@ -23,6 +24,7 @@ import {
 } from '@atelier/shared';
 import { LayerHierarchy } from './layerHierarchy';
 import { applyFolderFilterMasks, itemsWithFilterMasks } from './filterMaskBake';
+import { premultipliedToStraight, straightToPremultiplied } from '../utils/premultiply';
 
 /**
  * Layer pictures on 2D canvases, merged the way LayerManager draws them (groups, layer and group
@@ -259,6 +261,27 @@ export class LayerTree {
       } else {
         ctx.clearRect(0, 0, out.width, out.height);
       }
+      result = out;
+    }
+    const db = (item.layer as LayerModel & { renderDepthBlur?: number }).renderDepthBlur;
+    if (
+      item.layer.layerType !== 'group' &&
+      item.layer.layerType !== 'adjustment' &&
+      typeof db === 'number' &&
+      db >= 0.35 &&
+      result.width > 0 &&
+      result.height > 0
+    ) {
+      const out = document.createElement('canvas');
+      out.width = result.width;
+      out.height = result.height;
+      const ctx = out.getContext('2d')!;
+      ctx.drawImage(result, 0, 0);
+      const img = ctx.getImageData(0, 0, out.width, out.height);
+      const premul = straightToPremultiplied(img.data);
+      const blurred = applyGaussianBlur({ pixels: premul, width: out.width, height: out.height }, Math.round(db));
+      img.data.set(premultipliedToStraight(blurred));
+      ctx.putImageData(img, 0, 0);
       result = out;
     }
     if (!opts?.skipEffects && hasActiveLayerEffects(item.layer.meta?.effects)) {

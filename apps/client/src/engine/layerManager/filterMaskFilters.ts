@@ -502,3 +502,108 @@ export function createLiveFilterMaskStack(
     .filter(isActiveFilterMask)
     .map((mask) => new LiveLayerFilterMaskFilter(mask, canvasWidth, canvasHeight, refContainer, onMaskTextureReady));
 }
+
+const DEPTH_BLUR_PASSTHROUGH_FRAG = `
+in vec2 vTextureCoord;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+void main(void) {
+  finalColor = texture(uTexture, vTextureCoord);
+}
+`;
+
+/**
+ * Separable Gaussian blur filter used by A2.2 Multiplane Depth-of-Field.
+ * Shares the exact same `blurFrag` kernel (`sigma = max(0.5, radius / 2.5)`) as `applyGaussianBlur`,
+ * guaranteeing preview and export match within <= 2 per channel.
+ */
+export class DepthBlurFilter extends Filter {
+  private readonly placement: CanvasPlacement;
+  private readonly horizPass: CanvasPassFilter;
+  private readonly vertPass: CanvasPassFilter;
+  private refContainer: Container | null;
+  private radiusValue: number;
+  private previewResolutionScale = 1;
+
+  constructor(
+    radius: number,
+    canvasWidth: number,
+    canvasHeight: number,
+    refContainer: Container | null = null,
+  ) {
+    const safeR = Math.max(0.35, Math.min(32, Number.isFinite(radius) ? radius : 1));
+    super({
+      glProgram: GlProgram.from({
+        vertex: canvasFilterVert,
+        fragment: DEPTH_BLUR_PASSTHROUGH_FRAG,
+        name: 'lumina-depth-blur-out',
+      }),
+      resolution: 'inherit',
+      resources: {},
+    });
+    this.refContainer = refContainer;
+    this.radiusValue = safeR;
+    this.placement = new CanvasPlacement(() => this.refContainer);
+    this.horizPass = new CanvasPassFilter(
+      'lumina-depth-blur-h',
+      blurFrag,
+      new UniformGroup({
+        ...canvasUniforms(canvasWidth, canvasHeight),
+        uDirection: { value: new Float32Array([1, 0]), type: 'vec2<f32>' },
+        uRadius: { value: safeR, type: 'f32' },
+      }),
+    );
+    this.vertPass = new CanvasPassFilter(
+      'lumina-depth-blur-v',
+      blurFrag,
+      new UniformGroup({
+        ...canvasUniforms(canvasWidth, canvasHeight),
+        uDirection: { value: new Float32Array([0, 1]), type: 'vec2<f32>' },
+        uRadius: { value: safeR, type: 'f32' },
+      }),
+    );
+    followZoomPadding(this, () => Math.ceil(this.radiusValue) + 2, () => this.refContainer);
+  }
+
+  public get radius(): number {
+    return this.radiusValue;
+  }
+
+  public setParams(radius: number, canvasWidth: number, canvasHeight: number, refContainer?: Container | null): void {
+    const safeR = Math.max(0.35, Math.min(32, Number.isFinite(radius) ? radius : 1));
+    this.radiusValue = safeR;
+    if (refContainer !== undefined) this.refContainer = refContainer;
+    for (const pass of [this.horizPass, this.vertPass]) {
+      const u = pass.group.uniforms as { uRadius: number; uCanvasResolution: Float32Array };
+      u.uRadius = safeR;
+      u.uCanvasResolution[0] = canvasWidth;
+      u.uCanvasResolution[1] = canvasHeight;
+      pass.group.update();
+    }
+  }
+
+  public setPreviewScale(scale: number): void {
+    const clamped = Math.max(0.25, Math.min(1, Number.isFinite(scale) ? scale : 1));
+    if (Math.abs(clamped - this.previewResolutionScale) < 1e-3) return;
+    this.previewResolutionScale = clamped;
+    this.resolution = clamped >= 0.999 ? 'inherit' : clamped;
+  }
+
+  public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
+    const dummy = this.horizPass.group;
+    this.placement.place(filterManager, input, dummy, new Set([this.horizPass.group, this.vertPass.group]));
+    const mid = TexturePool.getSameSizeTexture(input);
+    try {
+      filterManager.applyFilter(this.horizPass, input, mid, true);
+      filterManager.applyFilter(this.vertPass, mid, output, clearMode);
+    } finally {
+      TexturePool.returnTexture(mid);
+    }
+  }
+
+  public override destroy(): void {
+    this.horizPass.destroy();
+    this.vertPass.destroy();
+    super.destroy();
+  }
+}

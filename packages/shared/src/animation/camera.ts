@@ -14,6 +14,30 @@ import {
  * 2D Camera framing box metadata stored on a special group layer (`layerType === 'group'` + `meta.camera`).
  * Keyframes live on the same layer's `meta.keyframes`, so multiplayer sync, undo, and layer ACL work natively.
  */
+export interface CameraMultiplaneDofMeta {
+  enabled: boolean;
+  /** Default focus depth when no camera focusDistance keyframe exists */
+  focusDistance: number;
+  /** Depth band around focusDistance that stays completely sharp (in Z units) */
+  focusRange?: number;
+  /** Blur radius per 100 Z units out of focus */
+  blurStrength: number;
+  /** Hard clamp on Gaussian blur radius in canvas px (default 24, max 32) */
+  maxBlurRadius?: number;
+}
+
+export interface CameraMultiplaneMeta {
+  enabled?: boolean;
+  /** Virtual focal distance (default 1000). Smaller = stronger parallax. */
+  focalLength?: number;
+  /** When enabled, parallax reads P1's shared 3D camera lens */
+  followShared3DCamera?: boolean;
+  /** Optional depth-of-field blur settings */
+  dof?: CameraMultiplaneDofMeta;
+  /** Optional mobile preview half-resolution toggle */
+  mobileLowResPreview?: boolean;
+}
+
 export interface CameraFrameMeta {
   /** Base output width in canvas pixels */
   width: number;
@@ -21,6 +45,8 @@ export interface CameraFrameMeta {
   height: number;
   /** Show action-safe (90%) and title-safe (80%) inner guides */
   showSafeArea?: boolean;
+  /** Optional multiplane parallax & DOF settings (omitted in legacy files) */
+  multiplane?: CameraMultiplaneMeta;
 }
 
 export interface CameraLikeLayer {
@@ -113,10 +139,38 @@ export function normalizeCameraMeta(
   const height = Number.isFinite(rawH) && rawH > 0
     ? Math.max(MIN_CAMERA_DIM, Math.min(MAX_CAMERA_DIM, Math.round(rawH)))
     : Math.min(MAX_CAMERA_DIM, defaultH);
+  const rawMp = meta?.multiplane;
+  let multiplane: CameraMultiplaneMeta | undefined;
+  if (rawMp && typeof rawMp === 'object') {
+    const fl = Number(rawMp.focalLength);
+    const focalLength = Number.isFinite(fl) ? Math.max(200, Math.min(8000, Math.round(fl))) : undefined;
+    let dof: CameraMultiplaneDofMeta | undefined;
+    if (rawMp.dof && typeof rawMp.dof === 'object') {
+      const fd = Number(rawMp.dof.focusDistance);
+      const fr = Number(rawMp.dof.focusRange);
+      const bs = Number(rawMp.dof.blurStrength);
+      const mb = Number(rawMp.dof.maxBlurRadius);
+      dof = {
+        enabled: Boolean(rawMp.dof.enabled),
+        focusDistance: Number.isFinite(fd) ? Math.max(-1000, Math.min(4000, Math.round(fd))) : 0,
+        ...(Number.isFinite(fr) ? { focusRange: Math.max(0, Math.min(2000, Math.round(fr))) } : {}),
+        blurStrength: Number.isFinite(bs) ? Math.max(0, Math.min(20, Math.round(bs * 100) / 100)) : 2,
+        ...(Number.isFinite(mb) ? { maxBlurRadius: Math.max(1, Math.min(32, Math.round(mb))) } : {}),
+      };
+    }
+    multiplane = {
+      ...(rawMp.enabled !== undefined ? { enabled: Boolean(rawMp.enabled) } : {}),
+      ...(focalLength !== undefined ? { focalLength } : {}),
+      ...(rawMp.followShared3DCamera !== undefined ? { followShared3DCamera: Boolean(rawMp.followShared3DCamera) } : {}),
+      ...(dof ? { dof } : {}),
+      ...(rawMp.mobileLowResPreview !== undefined ? { mobileLowResPreview: Boolean(rawMp.mobileLowResPreview) } : {}),
+    };
+  }
   return {
     width,
     height,
     showSafeArea: meta?.showSafeArea !== false,
+    ...(multiplane ? { multiplane } : {}),
   };
 }
 

@@ -4,26 +4,39 @@ import {
   CAMERA_MIN_SCALE,
   CameraFrameMeta,
   CameraMotionPresetId,
+  DEFAULT_MULTIPLANE_FOCAL_LENGTH,
   KeyframeEasing,
   LayerModel,
   MAX_CAMERA_DIM,
+  MAX_DEPTH_Z,
   MIN_CAMERA_DIM,
+  MIN_DEPTH_Z,
   TransformKeyframe,
   buildCameraMotionPresetKeyframes,
+  clampDepthZ,
+  computeMultiplaneEdgeExposure,
+  computeMultiplaneTransform,
   evaluateCameraFrame,
+  evaluateTransformKeyframes,
+  resolveLayerDepthZ,
+  resolveOwnLayerDepthZ,
+  transformToAffineMatrix,
 } from '@atelier/shared';
 import {
+  AlertTriangle,
   Camera,
   ChevronLeft,
   ChevronRight,
   Diamond,
   Eye,
   EyeOff,
+  Layers,
   Plus,
   RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { MultiplaneSideView, type MultiplaneLayerEntry } from './MultiplaneSideView';
 import { useI18n } from '../context/I18nContext';
 import {
   adjacentKeyframeFrame,
@@ -48,6 +61,8 @@ export interface CameraToolWindowProps {
   onUpdateCameraKeyframes: (keyframes: TransformKeyframe[]) => void;
   onDeleteCamera: () => void;
   onGoToFrame: (frame: number) => void;
+  layers?: LayerModel[];
+  onUpdateLayerDepth?: (layerId: string, nextZ: number, options: { keepVisualSize: boolean; asKeyframe: boolean }) => void;
 }
 
 const degToRad = (deg: number) => (deg * Math.PI) / 180;
@@ -68,11 +83,15 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
   onUpdateCameraKeyframes,
   onDeleteCamera,
   onGoToFrame,
+  layers = [],
+  onUpdateLayerDepth,
 }) => {
   const { t } = useI18n();
   const [presetDuration, setPresetDuration] = useState(24);
   const [shakeAmplitude, setShakeAmplitude] = useState(18);
   const [curveOpen, setCurveOpen] = useState(true);
+  const [multiplaneOpen, setMultiplaneOpen] = useState(false);
+  const [keepVisualSize, setKeepVisualSize] = useState(true);
   if (!open) return null;
 
   const meta = cameraLayer?.meta?.camera ?? null;
@@ -91,6 +110,7 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
       y: number;
       scale: number;
       rotationDeg: number;
+      focusDistance: number;
       easing: KeyframeEasing;
       bezier: [number, number, number, number];
     }>
@@ -103,6 +123,7 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
         : evaluated.scaleX;
     const nextEasing: KeyframeEasing = patch.easing ?? prev?.easing ?? 'easeInOut';
     const nextBezier = patch.bezier ?? prev?.bezier;
+    const nextFocus = patch.focusDistance !== undefined ? clampDepthZ(patch.focusDistance) : prev?.focusDistance;
     const kf: TransformKeyframe = {
       frame: Math.round(currentFrame),
       x: patch.x !== undefined ? patch.x : evaluated.transform.x,
@@ -113,6 +134,7 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
       pivotX: canvasWidth / 2,
       pivotY: canvasHeight / 2,
       opacity: 1,
+      ...(nextFocus !== undefined ? { focusDistance: nextFocus } : {}),
       easing: nextEasing,
       ...(nextBezier ? { bezier: nextBezier } : {}),
     };
@@ -526,6 +548,298 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
+
+            {/* A2.2 Multiplane Depth & DOF */}
+            {(() => {
+              const mp = meta.multiplane ?? {};
+              const mpEnabled = Boolean(mp.enabled);
+              const focalLength = mp.focalLength ?? DEFAULT_MULTIPLANE_FOCAL_LENGTH;
+              const dof = mp.dof ?? { enabled: false, focusDistance: 0, focusRange: 100, blurStrength: 2, maxBlurRadius: 24 };
+              const effFocus = evaluated.transform.focusDistance ?? dof.focusDistance;
+              const layerById = new Map(layers.map((l) => [l.id, l]));
+              const eligible = layers.filter(
+                (l) =>
+                  !l.meta?.camera &&
+                  !l.meta?.audio &&
+                  !l.meta?.subtitle &&
+                  !l.meta?.shot &&
+                  !l.meta?.page &&
+                  l.layerType !== 'mask' &&
+                  l.layerType !== 'adjustment'
+              );
+              const exposureItems: Array<{
+                id: string;
+                name: string;
+                padLeft: number;
+                padRight: number;
+                padTop: number;
+                padBottom: number;
+              }> = [];
+              const sideEntries: MultiplaneLayerEntry[] = eligible.map((l) => {
+                const worldZ = resolveLayerDepthZ(l, layerById, currentFrame);
+                const ownZ = resolveOwnLayerDepthZ(l, currentFrame);
+                const hasZKey = Boolean(l.meta?.keyframes?.some((k) => typeof k.z === 'number'));
+                let exposed = false;
+                if (mpEnabled && l.isVisible && l.layerType !== 'group' && (worldZ !== 0 || evaluated.transform.active)) {
+                  const mpMat = computeMultiplaneTransform(worldZ, evaluated, canvasWidth, canvasHeight, focalLength);
+                  const baseEv = evaluateTransformKeyframes(l.meta?.keyframes, currentFrame, canvasWidth / 2, canvasHeight / 2);
+                  const baseMat = transformToAffineMatrix(baseEv);
+                  const combined = mpMat.isIdentity ? baseMat : {
+                    a: mpMat.a * baseMat.a + mpMat.c * baseMat.b,
+                    b: mpMat.b * baseMat.a + mpMat.d * baseMat.b,
+                    c: mpMat.a * baseMat.c + mpMat.c * baseMat.d,
+                    d: mpMat.b * baseMat.c + mpMat.d * baseMat.d,
+                    tx: mpMat.a * baseMat.tx + mpMat.c * baseMat.ty + mpMat.tx,
+                    ty: mpMat.b * baseMat.tx + mpMat.d * baseMat.ty + mpMat.ty,
+                    isIdentity: false,
+                  };
+                  const exp = computeMultiplaneEdgeExposure({ x: 0, y: 0, width: canvasWidth, height: canvasHeight }, combined, evaluated);
+                  if (exp.exposed) {
+                    exposed = true;
+                    exposureItems.push({ id: l.id, name: l.name, ...exp });
+                  }
+                }
+                return { id: l.id, name: l.name, z: ownZ, hasZKey, isGroup: l.layerType === 'group', exposed };
+              });
+              const updateMp = (patch: Partial<NonNullable<CameraFrameMeta['multiplane']>>) => {
+                if (!canEdit) return;
+                onUpdateCameraMeta({ ...meta, multiplane: { ...mp, ...patch } });
+              };
+              return (
+                <div className="space-y-1.5 rounded-lg border border-neutral-800 bg-neutral-900/50 p-2" data-testid="camera-multiplane-section">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="camera-multiplane-toggle"
+                      onClick={() => setMultiplaneOpen((v) => !v)}
+                      className="flex items-center gap-1 text-[11px] font-medium text-neutral-200 hover:text-white"
+                    >
+                      <Layers className="h-3 w-3 text-emerald-400" />
+                      <span>{t.animation.multiplaneTitle}</span>
+                    </button>
+                    <label className="flex items-center gap-1 text-[10px] text-neutral-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        data-testid="camera-multiplane-enable"
+                        checked={mpEnabled}
+                        onChange={(e) => updateMp({ enabled: e.target.checked })}
+                        className="accent-emerald-400"
+                      />
+                      <span>{t.animation.multiplaneEnabled}</span>
+                    </label>
+                  </div>
+                  {(multiplaneOpen || mpEnabled) && (
+                    <div className="space-y-2 pt-1">
+                      <MultiplaneSideView
+                        layers={sideEntries}
+                        focalLength={focalLength}
+                        dofEnabled={Boolean(dof.enabled)}
+                        focusDistance={effFocus}
+                        focusRange={dof.focusRange ?? 100}
+                        canEdit={canEdit && Boolean(onUpdateLayerDepth)}
+                        onCommitLayerZ={(layerId, nextZ) => {
+                          if (!mpEnabled) updateMp({ enabled: true });
+                          onUpdateLayerDepth?.(layerId, nextZ, { keepVisualSize, asKeyframe: false });
+                        }}
+                        onCommitFocusDistance={(nextFocus) => {
+                          updateMp({ dof: { ...dof, enabled: true, focusDistance: clampDepthZ(nextFocus) } });
+                        }}
+                        labels={{
+                          camera: t.animation.multiplaneCameraLabel,
+                          focus: t.animation.multiplaneFocusLabel,
+                          neutral: 'Z=0',
+                        }}
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-neutral-300">
+                        <label className="flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            data-testid="multiplane-keep-size"
+                            checked={keepVisualSize}
+                            onChange={(e) => setKeepVisualSize(e.target.checked)}
+                            className="accent-emerald-400"
+                          />
+                          <span>{t.animation.multiplaneKeepSize}</span>
+                        </label>
+                        <label className="flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={!canEdit}
+                            data-testid="multiplane-follow-3d"
+                            checked={Boolean(mp.followShared3DCamera)}
+                            onChange={(e) => updateMp({ followShared3DCamera: e.target.checked })}
+                            className="accent-sky-400"
+                          />
+                          <span>{t.animation.multiplaneFollow3D}</span>
+                        </label>
+                      </div>
+
+                      <label className="flex items-center gap-1.5 text-[10px] text-neutral-400">
+                        <span className="w-16 shrink-0 truncate">{t.animation.multiplaneFocal}</span>
+                        <input
+                          type="range"
+                          min={300}
+                          max={3000}
+                          step={50}
+                          disabled={!canEdit}
+                          value={focalLength}
+                          onChange={(e) => updateMp({ focalLength: Number(e.target.value) })}
+                          className="min-w-0 flex-1 accent-sky-400"
+                        />
+                        <span className="w-10 text-right font-mono text-neutral-200">{focalLength}</span>
+                      </label>
+
+                      {/* DOF blur controls */}
+                      <div className="space-y-1 rounded-md border border-neutral-800/80 bg-neutral-950/60 p-1.5">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <label className="flex items-center gap-1 text-neutral-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={!canEdit}
+                              data-testid="multiplane-dof-enable"
+                              checked={Boolean(dof.enabled)}
+                              onChange={(e) => updateMp({ enabled: true, dof: { ...dof, enabled: e.target.checked } })}
+                              className="accent-emerald-400"
+                            />
+                            <span>{t.animation.multiplaneDof}</span>
+                          </label>
+                          <label className="flex items-center gap-1 text-neutral-400 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={!canEdit}
+                              checked={Boolean(mp.mobileLowResPreview)}
+                              onChange={(e) => updateMp({ mobileLowResPreview: e.target.checked })}
+                              className="accent-emerald-400"
+                            />
+                            <span>{t.animation.multiplaneLowRes}</span>
+                          </label>
+                        </div>
+                        {dof.enabled && (
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1 text-[10px] text-neutral-400">
+                              <span className="w-14 shrink-0 truncate">{t.animation.multiplaneFocusLabel}</span>
+                              <input
+                                type="range"
+                                min={MIN_DEPTH_Z}
+                                max={MAX_DEPTH_Z}
+                                step={10}
+                                disabled={!canEdit}
+                                data-testid="multiplane-focus-slider"
+                                value={Math.round(effFocus)}
+                                onChange={(e) => updateMp({ dof: { ...dof, focusDistance: Number(e.target.value) } })}
+                                className="min-w-0 flex-1 accent-emerald-400"
+                              />
+                              <span className="w-9 text-right font-mono text-neutral-200">{Math.round(effFocus)}</span>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                data-testid="multiplane-focus-key-btn"
+                                title={t.animation.multiplaneFocusKey}
+                                onClick={() => commitTransform({ focusDistance: effFocus })}
+                                className={`rounded border p-0.5 transition ${
+                                  typeof currentKf?.focusDistance === 'number'
+                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                    : 'border-neutral-700 text-neutral-400 hover:text-white'
+                                }`}
+                              >
+                                <Diamond className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                            <label className="flex items-center gap-1.5 text-[10px] text-neutral-400">
+                              <span className="w-14 shrink-0 truncate">{t.animation.multiplaneBlurStrength}</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={10}
+                                step={0.2}
+                                disabled={!canEdit}
+                                value={dof.blurStrength}
+                                onChange={(e) => updateMp({ dof: { ...dof, blurStrength: Number(e.target.value) } })}
+                                className="min-w-0 flex-1 accent-emerald-400"
+                              />
+                              <span className="w-9 text-right font-mono text-neutral-200">{dof.blurStrength.toFixed(1)}</span>
+                            </label>
+                            <label className="flex items-center gap-1.5 text-[10px] text-neutral-400">
+                              <span className="w-14 shrink-0 truncate">{t.animation.multiplaneFocusRange}</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={800}
+                                step={20}
+                                disabled={!canEdit}
+                                value={dof.focusRange ?? 100}
+                                onChange={(e) => updateMp({ dof: { ...dof, focusRange: Number(e.target.value) } })}
+                                className="min-w-0 flex-1 accent-emerald-400"
+                              />
+                              <span className="w-9 text-right font-mono text-neutral-200">{dof.focusRange ?? 100}</span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Layer depth list */}
+                      {onUpdateLayerDepth && eligible.length > 0 && (
+                        <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                          {sideEntries.map((entry) => (
+                            <div key={entry.id} className="flex items-center gap-1 text-[10px]">
+                              <span className={`w-16 truncate ${entry.exposed ? 'text-amber-300' : 'text-neutral-300'}`} title={entry.name}>
+                                {entry.name}
+                              </span>
+                              <input
+                                type="range"
+                                min={MIN_DEPTH_Z}
+                                max={MAX_DEPTH_Z}
+                                step={10}
+                                disabled={!canEdit}
+                                data-testid={`multiplane-layer-slider-${entry.id}`}
+                                value={Math.round(entry.z)}
+                                onChange={(e) => {
+                                  if (!mpEnabled) updateMp({ enabled: true });
+                                  onUpdateLayerDepth(entry.id, Number(e.target.value), { keepVisualSize, asKeyframe: false });
+                                }}
+                                className="min-w-0 flex-1 accent-indigo-400"
+                              />
+                              <span className="w-9 text-right font-mono text-neutral-200">{Math.round(entry.z)}</span>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title={t.animation.multiplaneDepthKey}
+                                onClick={() => onUpdateLayerDepth(entry.id, entry.z, { keepVisualSize: false, asKeyframe: true })}
+                                className={`rounded border p-0.5 ${
+                                  entry.hasZKey ? 'border-purple-400 bg-purple-500/20 text-purple-200' : 'border-neutral-700 text-neutral-400 hover:text-white'
+                                }`}
+                              >
+                                <Diamond className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Edge exposure warning */}
+                      {exposureItems.length > 0 && (
+                        <div
+                          data-testid="multiplane-edge-warning"
+                          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10px] leading-snug text-amber-200 space-y-0.5"
+                        >
+                          <div className="flex items-center gap-1 font-medium">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>{t.animation.multiplaneEdgeWarning}</span>
+                          </div>
+                          {exposureItems.slice(0, 3).map((item) => (
+                            <div key={item.id} className="truncate text-amber-100/85">
+                              {item.name}: L+{item.padLeft} R+{item.padRight} T+{item.padTop} B+{item.padBottom} px
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="flex items-center justify-between gap-1.5 pt-0.5">
               <button

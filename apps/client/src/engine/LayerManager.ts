@@ -21,6 +21,7 @@ import { eyedropperSampleLayers, type EyedropperSampleOverrides } from './color/
 import { ADVANCED_BLEND_FILTERS, createGroupBlendFilter, createScreentoneFilter, isFilterBlendMode, mapPixiBlendMode, ScreentoneFilter } from './layerManager/blendFilters';
 import {
   createLiveFilterMaskStack,
+  DepthBlurFilter,
   filterMasksCacheKey,
   hasActiveFilterMasks,
   type LiveLayerFilterMaskFilter,
@@ -324,6 +325,7 @@ class LayerItem implements PixiLayerItem {
   screentoneFilter?: ScreentoneFilter | null;
   filterMaskFilters?: LiveLayerFilterMaskFilter[];
   filterMaskKey?: string;
+  depthBlurFilter?: DepthBlurFilter | null;
   layerColorFilter?: LayerColorFilter | null;
   layerColorKey?: string;
   layerEffectsFilter?: LayerEffectsFilter | null;
@@ -1111,13 +1113,30 @@ export class LayerManager {
         item.filterMaskKey = undefined;
       }
 
-      // Filter masks act on the layer's own pixels (what baking them writes), then screentone, colour, masks and clip, layer effects, onion skin and blend.
+      // Multiplane Depth-of-Field Gaussian blur (shares exact blurFrag kernel with CPU export)
+      const depthBlurMeta = model as LayerModel & { renderDepthBlur?: number; renderDepthLowRes?: boolean };
+      const depthBlurR = typeof depthBlurMeta.renderDepthBlur === 'number' && depthBlurMeta.renderDepthBlur >= 0.35
+        ? Math.min(32, depthBlurMeta.renderDepthBlur)
+        : 0;
+      if (depthBlurR > 0) {
+        if (!item.depthBlurFilter) {
+          item.depthBlurFilter = new DepthBlurFilter(depthBlurR, this.canvasWidth, this.canvasHeight, item.display);
+        } else {
+          item.depthBlurFilter.setParams(depthBlurR, this.canvasWidth, this.canvasHeight, item.display);
+        }
+        item.depthBlurFilter.setPreviewScale(depthBlurMeta.renderDepthLowRes ? 0.5 : 1);
+      } else if (item.depthBlurFilter) {
+        item.depthBlurFilter.destroy();
+        item.depthBlurFilter = null;
+      }
+
+      // Filter masks act on the layer's own pixels (what baking them writes), then screentone, colour, masks and clip, layer effects, depth blur, onion skin and blend.
       const fmList = item.filterMaskFilters ?? [];
       const normalTargetId = this.normalPreviewState
         ? (this.normalPreviewState.layerId ?? this.normalPreviewActiveLayerId)
         : null;
       const useNormalPreview = Boolean(this.normalPreviewFilter && normalTargetId && model.id === normalTargetId);
-      const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || fmList.length || clip.length || masks.length || item.layerEffectsFilter || useNormalPreview || item.onionFilter);
+      const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || fmList.length || clip.length || masks.length || item.layerEffectsFilter || item.depthBlurFilter || useNormalPreview || item.onionFilter);
       const activeFilters: Filter[] = hasAnyFilter
         ? [
             ...fmList,
@@ -1126,6 +1145,7 @@ export class LayerManager {
             ...maskFiltersOf(masks, maskFilter),
             ...clip,
             ...(item.layerEffectsFilter ? [item.layerEffectsFilter] : []),
+            ...(item.depthBlurFilter ? [item.depthBlurFilter] : []),
             ...(item.effectsOpacity ? [item.effectsOpacity] : []),
             ...(useNormalPreview && this.normalPreviewFilter ? [this.normalPreviewFilter] : []),
             ...(item.onionFilter ? [item.onionFilter] : []),
@@ -7343,6 +7363,16 @@ export class LayerManager {
     for (const item of this.layersMap.values()) {
       if (item.shown || item.model.layerType === 'mask') totalCold += item.coldTiles.size;
     }
+    const savedDepthScales: Array<{ filter: DepthBlurFilter; lowRes: boolean }> = [];
+    for (const item of this.layersMap.values()) {
+      if (item.depthBlurFilter && (item.model as LayerModel & { renderDepthLowRes?: boolean }).renderDepthLowRes) {
+        savedDepthScales.push({ filter: item.depthBlurFilter, lowRes: true });
+        item.depthBlurFilter.setPreviewScale(1);
+      }
+    }
+    const restoreDepthScales = () => {
+      for (const s of savedDepthScales) s.filter.setPreviewScale(s.lowRes ? 0.5 : 1);
+    };
     const out = document.createElement('canvas');
     out.width = w;
     out.height = h;
@@ -7357,6 +7387,7 @@ export class LayerManager {
         }
       } finally {
         target.destroy(true);
+        restoreDepthScales();
       }
       return out;
     }
@@ -7377,6 +7408,7 @@ export class LayerManager {
       return out;
     } finally {
       if (overlay) overlay.visible = overlayVisible;
+      restoreDepthScales();
     }
   }
 
@@ -7398,6 +7430,8 @@ export class LayerManager {
     item.filterMaskFilters?.forEach((f) => f.destroy());
     item.filterMaskFilters = undefined;
     item.filterMaskKey = undefined;
+    item.depthBlurFilter?.destroy();
+    item.depthBlurFilter = null;
     item.layerColorFilter?.destroy();
     item.layerEffectsFilter?.destroy();
     item.effectsOpacity?.destroy();
