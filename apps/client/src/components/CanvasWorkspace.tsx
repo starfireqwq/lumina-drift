@@ -6293,14 +6293,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const deleteLayerInHistory = async (layerId: string, merge?: RemovedLayer): Promise<boolean> => {
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !onDeleteLayer) return false;
-    const isOwner = user?.id === target.ownerId;
+    // A direct room has its own ids and no accounts to sign in to
+    const isOwner = madeByMe(target);
     /** Layers inside a deleted group that were not this painter's to delete stay, moved up out of it */
     const tellLifted = (result: unknown) => {
       const lifted = (result as DeletedLayers | undefined)?.lifted?.length ?? 0;
       if (lifted) warn(`圖層組裡有 ${lifted} 個別人的（或鎖定的）圖層沒有刪除，已移到圖層組外面。`, 4000);
     };
     const isLocalCanvas = isOffline && !isP2PRoomActive;
-    if (isGuest || (!isLocalCanvas && !isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
+    if ((isGuest && !isP2PRoomActive) || (!isLocalCanvas && !isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
       if (merge) return false;
       const result = await onDeleteLayer(layerId);
       tellLifted(result);
@@ -6445,7 +6446,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         ?? group.map((op) => findRemovedLayerModel(op.layerRemoved, layerId)).find(Boolean);
       if (candidate?.opType === 'ADJUSTMENT') return Boolean(target?.layerType === 'adjustment' && canManageLayer(target));
       if (candidate?.opType === 'LAYER_PROPS') return Boolean(target && canManageLayer(target));
-      return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) ||
+      return Boolean(target && ((isP2PRoomActive ? madeByMe(target) : target.ownerId === effectiveUserId) || (candidate?.layerCreated && isAdmin) ||
         (isOffline && !isP2PRoomActive && candidate?.opType === 'LAYER_DELETE') || canEditPixels(target)));
     }, requiredGroupId, expectedStepId);
 
@@ -6617,7 +6618,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const target = layersRef.current.find((l) => l.id === layerId) ?? candidate?.layerRemoved?.model ?? candidate?.layerCreated?.model;
       if (candidate?.opType === 'ADJUSTMENT') return Boolean(target?.layerType === 'adjustment' && canManageLayer(target));
       if (candidate?.opType === 'LAYER_PROPS') return Boolean(target && canManageLayer(target));
-      return Boolean(target && (target.ownerId === effectiveUserId || (candidate?.layerCreated && isAdmin) ||
+      return Boolean(target && ((isP2PRoomActive ? madeByMe(target) : target.ownerId === effectiveUserId) || (candidate?.layerCreated && isAdmin) ||
         (isOffline && !isP2PRoomActive && candidate?.opType === 'LAYER_DELETE') || canEditPixels(target)));
     }, expectedStepId);
 
