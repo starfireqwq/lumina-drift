@@ -677,6 +677,12 @@ export const zhTW: Translations = {
     renderFailed: '無法繪製操控變形結果。',
   },
   transformPlus: {
+    resample: '邊緣處理',
+    resampleHint: '邊緣處理：清晰（一般）、銳利（線條）、柔和、硬邊（像素畫）',
+    resampleCubic: '清晰',
+    resampleSharp: '銳利',
+    resampleLinear: '柔和',
+    resampleNearest: '硬邊',
     aspect: '等比',
     aspectTitle: '等比例縮放（W、H 一起變）',
     center: '中心',

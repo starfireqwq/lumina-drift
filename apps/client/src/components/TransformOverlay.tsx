@@ -1,3 +1,4 @@
+import { ResampleSelect } from './workspace/ResampleSelect';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RotateCw,
@@ -463,6 +464,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         <BarSelect label={t.puppetWarp.mode} value="transform"
           options={getDistortModeOptions(t)}
           onChange={(m) => { if (m !== 'transform') onChangeMode(m); }} />
+        <ResampleSelect tool="transform" />
         <BarToggle on={maintainAspect} onClick={() => setMaintainAspect(!maintainAspect)} keyHint="Shift"
           icon={maintainAspect ? <Lock /> : <Unlock />} label={tp.aspect} title={tp.aspectTitle} />
         <BarToggle on={centerScale} onClick={() => setCenterScale(!centerScale)} keyHint="Alt"

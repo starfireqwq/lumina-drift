@@ -656,6 +656,12 @@ export interface Translations {
     renderFailed: string;
   };
   transformPlus: {
+    resample: string;
+    resampleHint: string;
+    resampleCubic: string;
+    resampleSharp: string;
+    resampleLinear: string;
+    resampleNearest: string;
     aspect: string;
     aspectTitle: string;
     center: string;

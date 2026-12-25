@@ -677,6 +677,12 @@ export const enUS: Translations = {
     renderFailed: 'Could not render the Puppet Warp result.',
   },
   transformPlus: {
+    resample: 'Edges',
+    resampleHint: 'Edges: Clear (general), Sharp (line art), Soft, Hard (pixel art)',
+    resampleCubic: 'Clear',
+    resampleSharp: 'Sharp',
+    resampleLinear: 'Soft',
+    resampleNearest: 'Hard',
     aspect: 'Ratio',
     aspectTitle: 'Keep aspect ratio (W and H change together)',
     center: 'Center',

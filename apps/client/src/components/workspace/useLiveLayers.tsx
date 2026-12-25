@@ -26,6 +26,7 @@ import type { Translations } from '../../locales';
 import { canvasToTiles, LiveLayerHost } from '../../engine/liveLayer/LiveLayerHost';
 import { contentBounds, parseTileKey, tileKeyOf } from '../../engine/liveLayer/liveClone';
 import { appendStep, integerTranslation, translation } from '../../engine/liveLayer/liveTransform';
+import { resampleChoice } from '../../engine/resample';
 import { defaultFillParams } from '../../engine/liveLayer/liveFill';
 import {
   canFollowFiles, fileContentHash, forgetLinkHandle, LINKABLE_TYPES, pickLinkedImage, readLinkedFile, saveLinkHandle,
@@ -569,6 +570,7 @@ export function useLiveLayers(deps: Deps) {
       return 'rejected';
     }
     let next: LiveLayerMeta | null = null;
+    const resample = resampleChoice(step.kind === 'warp' ? 'warp' : 'transform');
     // A drag by whole pixels stays a plain move
     const snapped: LiveTransformStep = step.kind === 'affine' && Math.abs(step.matrix[0] - 1) < 1e-6 && Math.abs(step.matrix[3] - 1) < 1e-6 &&
       Math.abs(step.matrix[1]) < 1e-6 && Math.abs(step.matrix[2]) < 1e-6
@@ -582,7 +584,7 @@ export function useLiveLayers(deps: Deps) {
         return 'rejected';
       } else {
         const steps = appendStep([{ kind: 'affine', matrix: translation(live.params.offset.x, live.params.offset.y) }], snapped);
-        next = steps ? { kind: 'transform', params: { sourceId: live.params.sourceId, steps }, bake: live.bake } : null;
+        next = steps ? { kind: 'transform', params: { sourceId: live.params.sourceId, steps, resample }, bake: live.bake } : null;
       }
     } else if (live.kind === 'transform') {
       const steps = appendStep(live.params.steps, snapped);
@@ -590,7 +592,7 @@ export function useLiveLayers(deps: Deps) {
         d.warn(s.tooManySteps, 3500);
         return 'rejected';
       }
-      next = { ...live, params: { ...live.params, steps } };
+      next = { ...live, params: { ...live.params, steps, resample } };
     } else if (live.kind === 'file' && snapped.kind === 'affine') {
       const [a, b, c, dd, e, f] = snapped.matrix;
       if (Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6 || Math.abs(a - dd) > 1e-4 || a <= 0) {

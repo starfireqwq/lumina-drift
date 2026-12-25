@@ -1,3 +1,6 @@
+import { resampleChoice, resampleTriangles } from '../engine/resample';
+import { warpVertices } from '../engine/liveLayer/liveTransform';
+import { ResampleSelect } from './workspace/ResampleSelect';
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { isCurvedProjection, perspectivePlaneAxes, perspectivePlaneDepth, perspectivePlaneFitCenter, perspectivePlaneQuad, type PerspectivePlane } from '@atelier/shared';
 import { isCameraRuler, RulerManager } from '../engine/RulerManager';
@@ -416,20 +419,24 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
     const w = Math.max(1, maxX - minX);
     const h = Math.max(1, maxY - minY);
 
+    const recipe = {
+      mode: mode === 'perspective' ? 'perspective' as const : 'mesh' as const,
+      bounds: { x: initialBounds.minX, y: initialBounds.minY, width: initialBounds.width, height: initialBounds.height },
+      grid: gridSize,
+      points: nodes.flatMap((n) => [n.x, n.y]),
+      uv: nodes.flatMap((n) => [n.u, n.v]),
+    };
     const warpSource = (source: HTMLCanvasElement) => {
+      const sampled = resampleTriangles(source, warpVertices({ kind: 'warp', ...recipe }, { x: minX, y: minY },
+        (u, v) => ({ x: u * source.width, y: v * source.height })), w, h, resampleChoice('warp'));
+      if (sampled) return sampled;
       const outputCanvas = document.createElement('canvas');
       outputCanvas.width = w;
       outputCanvas.height = h;
       renderMesh(outputCanvas, (x, y) => ({ x: x - minX, y: y - minY }), source);
       return outputCanvas;
     };
-    onApply(warpSource(sourceCanvas), { minX, minY, width: w, height: h }, warpSource, {
-      mode: mode === 'perspective' ? 'perspective' : 'mesh',
-      bounds: { x: initialBounds.minX, y: initialBounds.minY, width: initialBounds.width, height: initialBounds.height },
-      grid: gridSize,
-      points: nodes.flatMap((n) => [n.x, n.y]),
-      uv: nodes.flatMap((n) => [n.u, n.v]),
-    });
+    onApply(warpSource(sourceCanvas), { minX, minY, width: w, height: h }, warpSource, recipe);
   };
 
   const startDrag = (index: number, event: React.PointerEvent<SVGGElement>) => {
@@ -791,6 +798,7 @@ export const MeshWarpOverlay: React.FC<MeshWarpOverlayProps> = ({
       <CanvasActionBar onApply={handleApply} onCancel={onCancel}>
         <BarSelect label={t.puppetWarp.mode} value={mode}
           options={getDistortModeOptions(t)} onChange={onChangeMode} />
+        <ResampleSelect tool="warp" />
         {mode === 'mesh' && (
           <Segmented label="網格密度" value={String(gridSize)} onChange={(v) => setGridSize(Number(v))}
             options={[3, 4, 5].map((n) => ({ id: String(n), label: `${n}×${n}` }))} />

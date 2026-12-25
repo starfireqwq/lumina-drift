@@ -677,6 +677,12 @@ export const zhCN: Translations = {
     renderFailed: '无法绘制操控变形结果。',
   },
   transformPlus: {
+    resample: '边缘处理',
+    resampleHint: '边缘处理：清晰（一般）、锐利（线条）、柔和、硬边（像素画）',
+    resampleCubic: '清晰',
+    resampleSharp: '锐利',
+    resampleLinear: '柔和',
+    resampleNearest: '硬边',
     aspect: '等比',
     aspectTitle: '等比例缩放（W、H 一起变）',
     center: '中心',

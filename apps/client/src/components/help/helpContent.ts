@@ -524,7 +524,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
   },
   {
     id: 'transform', category: 'select', title: '自由變形',
-    summary: '有選區時變形選區，否則變形整個圖層有內容的範圍。拖曳框線縮放；拖上方圓點或框外一圈即可旋轉，動作列的「框外旋轉」可關閉。',
+    summary: '有選區時變形選區，否則變形整個圖層有內容的範圍。拖曳框線縮放；拖上方圓點或框外一圈即可旋轉，動作列的「框外旋轉」可關閉。動作列的選單決定邊緣：清晰適合多數畫面，銳利適合線條，柔和最平順，硬邊給像素畫用。同一個圖層連續變形會從最初的像素重算，不會越變越糊；在圖層上畫過之後才重新起算。',
     keys: [
       { action: 'tool_transform', label: '自由變形' },
       { fixed: 'Shift', label: '等比' },
@@ -534,7 +534,7 @@ export const HELP_TOPICS: Array<HelpTopic | LocalizedTopic> = [
       { fixed: 'Esc', label: '取消' },
     ],
     art: 'transform',
-    keywords: ['變形', '移動', '縮放', '旋轉', '移動工具', 'transform', 'move', 'scale', 'rotate', '自由變形'],
+    keywords: ['變形', '移動', '縮放', '旋轉', '移動工具', '清晰', '銳利', '像素畫', '鋸齒', '模糊', 'transform', 'move', 'scale', 'rotate', '自由變形'],
   },
   {
     id: 'warp', category: 'select', title: '網格變形與歪斜',

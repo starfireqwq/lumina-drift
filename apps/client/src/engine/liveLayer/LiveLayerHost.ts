@@ -381,7 +381,7 @@ export class LiveLayerHost {
           unpremultiplyInto(px!, img.data);
           ctx.putImageData(img, r.x - bounds.x, r.y - bounds.y);
         }
-        const placed = renderTransformSteps({ canvas, x: bounds.x, y: bounds.y }, live.params.steps, { x: 0, y: 0, w: grid.width, h: grid.height });
+        const placed = renderTransformSteps({ canvas, x: bounds.x, y: bounds.y }, live.params.steps, { x: 0, y: 0, w: grid.width, h: grid.height }, live.params.resample);
         canvas.width = canvas.height = 0;
         if (placed) {
           canvasToTiles(placed.canvas, placed.x, placed.y, grid, result);

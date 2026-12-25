@@ -3,7 +3,8 @@
  * 「（原圖）」 layer. Consecutive affine steps are merged, so scaling down and back up ten times
  * still samples the original once (and an identity is an exact copy).
  */
-import { LIVE_TRANSFORM_MAX_STEPS, type LiveAffine, type LiveTransformStep } from '@atelier/shared';
+import { LIVE_TRANSFORM_MAX_STEPS, type LiveAffine, type LiveTransformStep, type ResampleKind } from '@atelier/shared';
+import { resampleToCanvas, resampleTriangles } from '../resample';
 
 export const IDENTITY_AFFINE: LiveAffine = [1, 0, 0, 1, 0, 0];
 
@@ -190,24 +191,64 @@ function makeCanvas(w: number, h: number) {
   return c;
 }
 
-function drawAffine(input: PlacedImage, m: LiveAffine, clip: Rect): PlacedImage | null {
+function drawAffine(input: PlacedImage, m: LiveAffine, clip: Rect, kind?: ResampleKind): PlacedImage | null {
   const r = clipRect(stepBounds({ kind: 'affine', matrix: m }, { x: input.x, y: input.y, w: input.canvas.width, h: input.canvas.height }), clip);
   if (!r || r.w > MAX_SIDE || r.h > MAX_SIDE || r.w * r.h > MAX_PIXELS) return null;
+  const sampled = kind && resampleToCanvas(input.canvas, multiplyAffine(m, translation(input.x, input.y)), r, kind);
+  if (sampled) return { canvas: sampled, x: r.x, y: r.y };
   const out = makeCanvas(r.w, r.h);
   const ctx = out.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingEnabled = kind !== 'nearest';
   ctx.imageSmoothingQuality = 'high';
   ctx.setTransform(m[0], m[1], m[2], m[3], m[4] - r.x, m[5] - r.y);
   ctx.drawImage(input.canvas, input.x, input.y);
   return { canvas: out, x: r.x, y: r.y };
 }
 
-function drawWarp(input: PlacedImage, step: WarpStep, clip: Rect): PlacedImage | null {
+/**
+ * The grid as triangles for resampleTriangles: x, y from `origin` on the canvas, then source pixels.
+ * `toSource` turns a (u, v) of the step's bounds into pixels of the picture that is drawn.
+ */
+export function warpVertices(step: WarpStep, origin: { x: number; y: number }, toSource: (u: number, v: number) => { x: number; y: number }): Float32Array {
+  const cells = step.grid - 1;
+  // Small enough that straight pieces are not seen, on a grid of any density
+  const sub = Math.max(step.mode === 'mesh' ? 8 : 16, Math.ceil(64 / cells));
+  const out = new Float32Array(cells * cells * sub * sub * 6 * 4);
+  let i = 0;
+  const put = (p: ReturnType<typeof warpCellPoint>) => {
+    const s = toSource(p.u, p.v);
+    out[i++] = p.x - origin.x;
+    out[i++] = p.y - origin.y;
+    out[i++] = s.x;
+    out[i++] = s.y;
+  };
+  for (let row = 0; row < cells; row++) {
+    for (let col = 0; col < cells; col++) {
+      for (let y = 0; y < sub; y++) {
+        for (let x = 0; x < sub; x++) {
+          const p00 = warpCellPoint(step, row, col, x / sub, y / sub);
+          const p10 = warpCellPoint(step, row, col, (x + 1) / sub, y / sub);
+          const p01 = warpCellPoint(step, row, col, x / sub, (y + 1) / sub);
+          const p11 = warpCellPoint(step, row, col, (x + 1) / sub, (y + 1) / sub);
+          put(p00); put(p10); put(p11);
+          put(p00); put(p11); put(p01);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function drawWarp(input: PlacedImage, step: WarpStep, clip: Rect, kind?: ResampleKind): PlacedImage | null {
   const r = clipRect(stepBounds(step, { x: 0, y: 0, w: 0, h: 0 }), clip);
   if (!r || r.w > MAX_SIDE || r.h > MAX_SIDE || r.w * r.h > MAX_PIXELS) return null;
+  const sampled = kind && resampleTriangles(input.canvas, warpVertices(step, r, (u, v) => ({
+    x: step.bounds.x + u * step.bounds.width - input.x, y: step.bounds.y + v * step.bounds.height - input.y,
+  })), r.w, r.h, kind);
+  if (sampled) return { canvas: sampled, x: r.x, y: r.y };
   const out = makeCanvas(r.w, r.h);
   const ctx = out.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingEnabled = kind !== 'nearest';
   const sub = step.mode === 'mesh' ? 4 : 12;
   const g = step.grid;
   // uv → pixel of the input canvas
@@ -265,13 +306,13 @@ function drawWarp(input: PlacedImage, step: WarpStep, clip: Rect): PlacedImage |
  * Draws `input` through the steps. Steps in between may reach a little past the canvas (so a later
  * step can bring it back); the result is clipped to `canvas`.
  */
-export function renderTransformSteps(input: PlacedImage, steps: readonly LiveTransformStep[], canvas: Rect): PlacedImage | null {
+export function renderTransformSteps(input: PlacedImage, steps: readonly LiveTransformStep[], canvas: Rect, kind?: ResampleKind): PlacedImage | null {
   const margin = { x: canvas.x - canvas.w / 4, y: canvas.y - canvas.h / 4, w: canvas.w * 1.5, h: canvas.h * 1.5 };
   let current: PlacedImage | null = input;
   steps.forEach((step, i) => {
     if (!current) return;
     const clip = i === steps.length - 1 ? canvas : margin;
-    const next: PlacedImage | null = step.kind === 'affine' ? drawAffine(current, step.matrix, clip) : drawWarp(current, step, clip);
+    const next: PlacedImage | null = step.kind === 'affine' ? drawAffine(current, step.matrix, clip, kind) : drawWarp(current, step, clip, kind);
     if (current !== input) current.canvas.width = current.canvas.height = 0;
     current = next;
   });

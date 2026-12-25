@@ -56,9 +56,15 @@ export type LiveTransformStep =
     uv: number[];
   };
 
+/** How pixels are weighed when they are scaled, rotated or warped */
+export const RESAMPLE_KINDS = ['cubic', 'sharp', 'linear', 'nearest'] as const;
+export type ResampleKind = typeof RESAMPLE_KINDS[number];
+
 export interface LiveTransformParams {
   sourceId: string;
   steps: LiveTransformStep[];
+  /** Absent in layers made before 1.8.8: they keep the plain smoothing they were drawn with */
+  resample?: ResampleKind;
 }
 
 export interface LiveFillParams {
@@ -239,7 +245,8 @@ export function normalizeLiveLayerMeta(raw: unknown): LiveLayerMeta | null {
       if (!sourceId || !Array.isArray(params.steps)) return null;
       const steps = params.steps.slice(0, LIVE_TRANSFORM_MAX_STEPS).map(normalizeStep);
       if (steps.some((s) => !s)) return null;
-      return { ...base, kind: 'transform', params: { sourceId, steps: steps as LiveTransformStep[] } };
+      const resample = RESAMPLE_KINDS.find((kind) => kind === params.resample);
+      return { ...base, kind: 'transform', params: { sourceId, steps: steps as LiveTransformStep[], ...(resample && { resample }) } };
     }
     case 'fill': {
       const p = normalizeFill(params);

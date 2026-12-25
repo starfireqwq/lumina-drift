@@ -677,6 +677,12 @@ export const jaJP: Translations = {
     renderFailed: 'パペットワープの結果を描画できませんでした。',
   },
   transformPlus: {
+    resample: 'エッジ',
+    resampleHint: 'エッジ：くっきり（標準）、シャープ（線画）、ソフト、ハード（ドット絵）',
+    resampleCubic: 'くっきり',
+    resampleSharp: 'シャープ',
+    resampleLinear: 'ソフト',
+    resampleNearest: 'ハード',
     aspect: '比率',
     aspectTitle: '縦横比を固定（W と H が連動）',
     center: '中心',
