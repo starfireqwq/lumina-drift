@@ -23,6 +23,13 @@ import {
 import { useI18n } from '../context/I18nContext';
 import { ShortcutManager } from '../engine/ShortcutManager';
 import { useEffectiveWidth } from '../hooks/useEffectiveWidth';
+import {
+  setColorViewMode,
+  useColorViewState,
+  VALUE_STEPS_MAX,
+  VALUE_STEPS_MIN,
+  type CanvasColorViewMode,
+} from '../engine/color/grayscaleView';
 
 interface ViewportToolbarProps {
   viewportState: ViewportState;
@@ -69,6 +76,51 @@ const btn = 'atelier-icon-btn h-7 shrink-0 gap-1 px-1.5 text-[11px]';
 const Sep = () => <div aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-neutral-700/70" />;
 
 /** Status bar under the canvas: size, zoom, rotation, mirror and canvas utilities. */
+const ColorViewControl: React.FC<{
+  btn: string;
+  showLabel: boolean;
+  grayscaleHint?: string;
+  onToggleGrayscale: () => void;
+}> = ({ btn, showLabel, grayscaleHint, onToggleGrayscale }) => {
+  const { t } = useI18n();
+  const state = useColorViewState();
+  const active = state.mode !== 'normal';
+  const selectValue = state.mode === 'value_steps' ? `value_steps:${state.valueSteps}` : state.mode;
+  return (
+    <span className="flex shrink-0 items-center gap-0.5">
+      <button type="button" data-testid="viewport-grayscale-toggle" onClick={onToggleGrayscale}
+        aria-pressed={state.mode === 'grayscale'} aria-label={t.canvas.grayscaleView}
+        title={grayscaleHint ? `${t.canvas.grayscaleView} (${grayscaleHint})` : t.canvas.grayscaleView}
+        className={`${btn} ${active ? 'border-indigo-400/70 bg-indigo-950/70 text-indigo-100' : ''}`}>
+        <Contrast className="h-3.5 w-3.5" />{showLabel && <span>{t.canvas.grayscaleViewButton}</span>}
+      </button>
+      <select
+        data-testid="viewport-color-view-select"
+        aria-label={t.canvas.colorViewMenuTitle}
+        value={selectValue}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (val.startsWith('value_steps:')) {
+            setColorViewMode('value_steps', Number(val.split(':')[1]));
+          } else {
+            setColorViewMode(val as CanvasColorViewMode);
+          }
+        }}
+        className="h-6 max-w-[68px] rounded border border-neutral-700 bg-neutral-900/90 px-1 text-[10px] text-neutral-200"
+      >
+        <option value="normal">{t.canvas.colorViewNormal}</option>
+        <option value="grayscale">{t.canvas.grayscaleViewButton}</option>
+        <option value="protanopia">{t.canvas.colorViewProtanopia}</option>
+        <option value="deuteranopia">{t.canvas.colorViewDeuteranopia}</option>
+        <option value="tritanopia">{t.canvas.colorViewTritanopia}</option>
+        {Array.from({ length: VALUE_STEPS_MAX - VALUE_STEPS_MIN + 1 }, (_, idx) => VALUE_STEPS_MIN + idx).map((n) => (
+          <option key={n} value={`value_steps:${n}`}>{t.canvas.colorViewValueSteps.replace('{n}', String(n))}</option>
+        ))}
+      </select>
+    </span>
+  );
+};
+
 export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
   viewportState,
   displayScale = 1,
@@ -144,12 +196,12 @@ export const ViewportToolbar: React.FC<ViewportToolbarProps> = ({
           <FlipHorizontal className="h-3.5 w-3.5" />{showFlipLabel && <span>{t.canvas.flipViewButton}</span>}
         </button>
         {onToggleGrayscaleView && (
-          <button type="button" data-testid="viewport-grayscale-toggle" onClick={onToggleGrayscaleView}
-            aria-pressed={Boolean(grayscaleView)} aria-label={t.canvas.grayscaleView}
-            title={grayscaleHint ? `${t.canvas.grayscaleView} (${grayscaleHint})` : t.canvas.grayscaleView}
-            className={`${btn} ${grayscaleView ? 'border-neutral-300/70 bg-neutral-700/80 text-white' : ''}`}>
-            <Contrast className="h-3.5 w-3.5" />{showFlipLabel && <span>{t.canvas.grayscaleViewButton}</span>}
-          </button>
+          <ColorViewControl
+            btn={btn}
+            showLabel={showFlipLabel}
+            grayscaleHint={grayscaleHint}
+            onToggleGrayscale={onToggleGrayscaleView}
+          />
         )}
         {onToggleWrapAround && (
           <button type="button" data-testid="viewport-wrap-around-toggle" onClick={onToggleWrapAround}

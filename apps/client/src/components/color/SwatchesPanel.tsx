@@ -8,7 +8,7 @@ import { useSocket } from '../../context/SocketContext';
 import { colorHistoryStore, TEMP_SET_NAME, useColorHistoryState, type SwatchChange } from '../../services/colorHistoryStore';
 import { OfflineSessionStore } from '../../services/offlineStore';
 import { isValidAseHeader, normalizeHexColor, parseAcoPalette, parseAsePalette, parseGplPalette, serializeAcoPalette, serializeGplPalette } from '../../utils/colorPaletteIO';
-import { paletteFromPixels } from '../../utils/paletteFromImage';
+import { extractCategorizedPalette, paletteFromPixels, type ExtractedPaletteRoles } from '../../utils/paletteFromImage';
 import { useSlotColor, type ColorPanelProps } from './activeColorSlot';
 import { GrayLockNote } from './GrayLockControls';
 import { ColorSlotChips, Swatch, SWATCH_GRID_STYLE, useGrayWheelStyle } from './SwatchGrid';
@@ -45,7 +45,8 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
   const activeSetName = setDisplayName(activeSet);
   // Inline naming of a palette set: right after "New Palette", or from the rename button
   const [renamingSet, setRenamingSet] = useState<{ id: string; draft: string } | null>(null);
-  const [paletteStatus, setPaletteStatus] = useState<'imported' | 'importError' | 'exportError' | null>(null);
+  const [paletteStatus, setPaletteStatus] = useState<'imported' | 'importError' | 'exportError' | 'noRef' | null>(null);
+  const [extractedRoles, setExtractedRoles] = useState<{ source: string; roles: ExtractedPaletteRoles } | null>(null);
   const paletteInput = useRef<HTMLInputElement>(null);
   const paletteImageInput = useRef<HTMLInputElement>(null);
 
@@ -131,13 +132,42 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
       if (!ctx) throw new Error();
       ctx.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
-      const colors = paletteFromPixels(ctx.getImageData(0, 0, w, h).data, 16);
+      const rgba = ctx.getImageData(0, 0, w, h).data;
+      const roles = extractCategorizedPalette(rgba, 12);
+      const colors = paletteFromPixels(rgba, 16);
       if (!colors.length) throw new Error();
-      change(studio.paletteFromImage, () => colorHistoryStore.importPaletteSet(file.name.replace(/\.[^.]+$/, '').trim() || studio.paletteSetUntitled, colors));
+      const sourceName = file.name.replace(/\.[^.]+$/, '').trim() || studio.paletteSetUntitled;
+      setExtractedRoles({ source: sourceName, roles });
+      change(studio.paletteFromImage, () => colorHistoryStore.importPaletteSet(sourceName, colors));
       setPaletteStatus('imported');
     } catch {
       setPaletteStatus('importError');
     }
+  };
+
+  const extractFromSource = async (source: 'canvas' | 'reference') => {
+    setPaletteStatus(null);
+    const evName = source === 'canvas' ? 'lumina:sample-canvas-pixels' : 'lumina:sample-reference-pixels';
+    const data = await new Promise<Uint8ClampedArray | null>((resolve) => {
+      let settled = false;
+      const done = (px: Uint8ClampedArray | null) => {
+        if (!settled) { settled = true; resolve(px); }
+      };
+      window.dispatchEvent(new CustomEvent(evName, { detail: { resolve: done } }));
+      setTimeout(() => done(null), 500);
+    });
+    if (!data || data.length < 4) {
+      setPaletteStatus(source === 'reference' ? 'noRef' : 'importError');
+      return;
+    }
+    const roles = extractCategorizedPalette(data, 12);
+    if (!roles.all.length) {
+      setPaletteStatus(source === 'reference' ? 'noRef' : 'importError');
+      return;
+    }
+    const name = source === 'canvas' ? studio.extractCanvasSource : studio.extractRefSource;
+    setExtractedRoles({ source: name, roles });
+    setPaletteStatus('imported');
   };
 
   const exportPalette = (format: 'gpl' | 'aco') => {
@@ -163,7 +193,7 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
 
   const iconBtn = 'atelier-icon-btn h-7 w-7 shrink-0 disabled:opacity-40';
   const toolbar = (
-    <div className={`flex shrink-0 items-center gap-1 ${inline ? '' : 'border-t border-neutral-800 px-2 py-1'}`}>
+    <div className={`flex shrink-0 flex-wrap items-center gap-1 ${inline ? '' : 'border-t border-neutral-800 px-2 py-1'}`}>
       {!inline && <ColorSlotChips brushProps={brushProps} onUpdateBrushProps={onUpdateBrushProps} />}
       <button type="button" data-testid="color-add-current-to-set" onClick={addCurrent}
         disabled={!current || activeSet.colors.some((swatch) => swatch.hex === current)}
@@ -183,6 +213,12 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
         title={studio.paletteFromImageTitle} aria-label={studio.paletteFromImage} className={iconBtn}>
         <ImagePlus className="h-3.5 w-3.5" />
       </button>
+      <button type="button" data-testid="color-palette-from-canvas" onClick={() => { void extractFromSource('canvas'); }}
+        title={studio.extractCanvasSource} aria-label={studio.extractCanvasSource}
+        className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1.5 text-[10px]">{studio.extractCanvasShort}</button>
+      <button type="button" data-testid="color-palette-from-ref" onClick={() => { void extractFromSource('reference'); }}
+        title={studio.extractRefSource} aria-label={studio.extractRefSource}
+        className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1.5 text-[10px]">{studio.extractRefShort}</button>
       <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-neutral-700" />
       <button type="button" data-testid="color-export-gpl" onClick={() => exportPalette('gpl')}
         title={studio.exportGpl} aria-label={studio.exportGpl} className="atelier-icon-btn h-7 px-1.5 text-[11px]">GPL</button>
@@ -234,8 +270,42 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
 
       {paletteStatus && (
         <p role={paletteStatus === 'imported' ? 'status' : 'alert'} className={`shrink-0 text-[11px] ${inline ? '' : 'px-2 pt-1'} ${paletteStatus === 'imported' ? 'text-neutral-300' : 'text-red-300'}`}>
-          {{ imported: studio.importPaletteSuccess, importError: studio.importPaletteError, exportError: studio.exportPaletteError }[paletteStatus]}
+          {{
+            imported: studio.importPaletteSuccess,
+            importError: studio.importPaletteError,
+            exportError: studio.exportPaletteError,
+            noRef: studio.extractNoRefWarning,
+          }[paletteStatus]}
         </p>
+      )}
+      {extractedRoles && (
+        <div data-testid="extracted-palette-roles" className={`space-y-1 rounded-md border border-neutral-800 bg-neutral-950/70 p-1.5 text-[10px] ${inline ? '' : 'mx-2 mt-1'}`}>
+          <div className="flex items-center justify-between gap-1">
+            <span className="truncate font-medium text-neutral-300">{extractedRoles.source}</span>
+            <button type="button" data-testid="extracted-roles-add-all"
+              onClick={() => {
+                change(studio.paletteFromImage, () => colorHistoryStore.importPaletteSet(extractedRoles.source, extractedRoles.roles.all.map((hex) => ({ hex }))));
+              }}
+              className="rounded bg-indigo-600/80 px-1.5 py-0.5 text-[10px] text-white hover:bg-indigo-500">
+              {studio.harmonyAddSet}
+            </button>
+          </div>
+          {([
+            ['dominant', studio.roleDominant],
+            ['accent', studio.roleAccent],
+            ['dark', studio.roleDark],
+          ] as const).map(([key, label]) => extractedRoles.roles[key].length > 0 && (
+            <div key={key} className="flex items-center gap-1">
+              <span className="w-10 shrink-0 text-neutral-500">{label}</span>
+              <div className="flex flex-1 flex-wrap gap-1">
+                {extractedRoles.roles[key].map((hex) => (
+                  <button key={hex} type="button" title={hex} aria-label={hex} onClick={() => pickSwatch(hex)}
+                    style={{ backgroundColor: hex }} className="h-4 w-4 rounded-sm border border-neutral-600 hover:scale-110" />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       <div className={`flex flex-col gap-2 ${inline ? '' : 'min-h-0 flex-1 overflow-y-auto p-2'}`}>

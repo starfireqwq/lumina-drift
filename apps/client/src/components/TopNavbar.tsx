@@ -69,7 +69,13 @@ import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { RulerManager } from '../engine/RulerManager';
-import { toggleGrayscaleView, useGrayscaleView } from '../engine/color/grayscaleView';
+import {
+  setColorViewMode,
+  toggleGrayscaleView,
+  useColorViewState,
+  VALUE_STEPS_MAX,
+  VALUE_STEPS_MIN,
+} from '../engine/color/grayscaleView';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
 const ThemePicker = React.lazy(() => import('./ThemePicker').then((m) => ({ default: m.ThemePicker })));
 const SoftProofSettingsModal = React.lazy(() => import('./SoftProofSettingsModal').then((m) => ({ default: m.SoftProofSettingsModal })));
@@ -363,7 +369,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
   const softProof = useSoftProof();
-  const grayscaleView = useGrayscaleView();
+  const colorView = useColorViewState();
+  const grayscaleView = colorView.mode === 'grayscale';
   const performanceBarOn = useSyncExternalStore(subscribePerformanceSettings, getPerformanceSettings, getPerformanceSettings).showPerformanceStatusBar;
   const canvasGridOn = useSyncExternalStore(subscribeRulers, readCanvasGridOn);
   const [proofSettingsOpen, setProofSettingsOpen] = useState(false);
@@ -376,6 +383,18 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     { kind: 'item', label: t.canvas.grayscaleViewButton, icon: <Contrast />, checked: grayscaleView, title: t.canvas.grayscaleView,
       hint: ShortcutManager.getInstance().getDisplayLabel(ShortcutManager.getInstance().getComboForAction('action_view_grayscale')) || undefined,
       testId: 'view-menu-grayscale', onSelect: () => toggleGrayscaleView() },
+    { kind: 'item', label: t.canvas.colorViewProtanopia, icon: <Contrast />, checked: colorView.mode === 'protanopia',
+      testId: 'view-menu-protanopia', onSelect: () => setColorViewMode(colorView.mode === 'protanopia' ? 'normal' : 'protanopia') },
+    { kind: 'item', label: t.canvas.colorViewDeuteranopia, icon: <Contrast />, checked: colorView.mode === 'deuteranopia',
+      testId: 'view-menu-deuteranopia', onSelect: () => setColorViewMode(colorView.mode === 'deuteranopia' ? 'normal' : 'deuteranopia') },
+    { kind: 'item', label: t.canvas.colorViewTritanopia, icon: <Contrast />, checked: colorView.mode === 'tritanopia',
+      testId: 'view-menu-tritanopia', onSelect: () => setColorViewMode(colorView.mode === 'tritanopia' ? 'normal' : 'tritanopia') },
+    { kind: 'item', label: t.canvas.colorViewValueSteps.replace('{n}', String(colorView.valueSteps)), icon: <Contrast />, checked: colorView.mode === 'value_steps',
+      testId: 'view-menu-value-steps', onSelect: () => {
+        if (colorView.mode !== 'value_steps') setColorViewMode('value_steps', colorView.valueSteps);
+        else if (colorView.valueSteps < VALUE_STEPS_MAX) setColorViewMode('value_steps', colorView.valueSteps + 1);
+        else setColorViewMode('normal', VALUE_STEPS_MIN);
+      } },
     { kind: 'item', label: t.rulers.gridTitle, icon: <Hash />, checked: canvasGridOn,
       hint: ShortcutManager.getInstance().getDisplayLabel(ShortcutManager.getInstance().getComboForAction('action_view_grid')) || undefined,
       testId: 'view-menu-grid', onSelect: () => RulerManager.getInstance().toggleCanvasGrid() },

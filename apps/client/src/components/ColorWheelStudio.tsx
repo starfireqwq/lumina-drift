@@ -16,6 +16,7 @@ function gamutGaps(ranges: Array<[number, number]>): Array<[number, number]> {
   return gaps;
 }
 import { Pipette, Palette } from 'lucide-react';
+import { HARMONY_KINDS, type HarmonyKind } from '../engine/color/constantGray';
 import { ColorMixingPad } from './ColorMixingPad';
 import { DigitalMixingStrip } from './DigitalMixingStrip';
 import { ToolWindow } from './workspace/ToolWindow';
@@ -23,7 +24,7 @@ import { startColorDrop } from './workspace/ColorDropController';
 import { BrushProperties } from '../engine/BrushRenderer';
 import { useUiScale } from '../theme/uiScale';
 import { useI18n } from '../context/I18nContext';
-import { recordUsedColor, useColorHistoryState } from '../services/colorHistoryStore';
+import { recordUsedColor, useColorHistoryState, colorHistoryStore } from '../services/colorHistoryStore';
 import { pickedColor } from './color/grayLock';
 import { DEFAULT_COLORS, setColorSlot as setActiveSlot, slotColor, slotPatch, swappedColors, useColorSlot } from './color/activeColorSlot';
 import { normalizeHexColor } from '../utils/colorPaletteIO';
@@ -75,6 +76,44 @@ const CHECKER_BG_STYLE: React.CSSProperties = {
 };
 
 const WHEEL_MODE_STORAGE_KEY = 'atelier_color_wheel_mode';
+const WHEEL_HARMONY_STORAGE_KEY = 'atelier_color_wheel_harmony';
+
+const HARMONY_WHEEL_OFFSETS: Record<HarmonyKind, readonly number[]> = {
+  complementary: [0, 180],
+  splitComplementary: [0, 150, 210],
+  triad: [0, 120, 240],
+  analogous: [-30, 0, 30],
+  tetrad: [0, 90, 180, 270],
+};
+
+function computeWheelHarmonyAnchors(
+  hsv: [number, number, number],
+  harmony: 'none' | HarmonyKind,
+  hueOffset: number,
+  center: number,
+  innerR: number,
+  outerR: number,
+): Array<{ hue: number; hex: string; x: number; y: number; isPrimary: boolean }> {
+  if (harmony === 'none') return [];
+  const midR = (innerR + outerR) / 2;
+  const ringThick = outerR - innerR;
+  const stagger = Math.max(3, Math.min(5, ringThick * 0.28));
+  return HARMONY_WHEEL_OFFSETS[harmony].map((offset, idx) => {
+    const hue = ((hsv[0] + offset) % 360 + 360) % 360;
+    const isPrimary = offset === 0;
+    // Stagger secondary anchors radially so ±30° analogous dots never collide on compact mobile wheels
+    const r = isPrimary ? midR : midR + (idx % 2 === 0 ? -stagger : stagger);
+    const rad = (hueToScreenAngle(hue, hueOffset) * Math.PI) / 180;
+    const [red, green, blue] = hsvToRgb(hue, Math.max(0.25, hsv[1]), Math.max(0.25, hsv[2]));
+    return {
+      hue,
+      hex: rgbToHex(red, green, blue).toUpperCase(),
+      x: center + Math.cos(rad) * r,
+      y: center + Math.sin(rad) * r,
+      isPrimary,
+    };
+  });
+}
 
 export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   isOpen,
@@ -117,6 +156,13 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
   const lastEmittedRef = useRef<{ hex: string; slot: 'fg' | 'bg' } | null>(null);
 
   const [hexInput, setHexInput] = useState(currentColor);
+  const [harmonyMode, setHarmonyMode] = useState<'none' | HarmonyKind>(() => {
+    try {
+      const saved = localStorage.getItem(WHEEL_HARMONY_STORAGE_KEY);
+      if (saved && (HARMONY_KINDS as readonly string[]).includes(saved)) return saved as HarmonyKind;
+    } catch {}
+    return 'none';
+  });
   const [tab, setTab] = useState<'wheel' | 'mixing'>('wheel');
   const { history } = useColorHistoryState();
   const showWheel = single || tab === 'wheel';
@@ -260,6 +306,38 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
     ctx.strokeStyle = '#000000';
     ctx.stroke();
 
+    // Order 22: Harmony anchor markers directly on the main hue ring
+    const anchors = computeWheelHarmonyAnchors(hsv, harmonyMode, hueOffset, CENTER, INNER_R, OUTER_R);
+    if (anchors.length > 0) {
+      ctx.save();
+      ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 1;
+      for (const a of anchors) {
+        if (a.isPrimary) continue;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy);
+        ctx.lineTo(a.x, a.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      const secR = embedded ? 4.5 : 5.5;
+      for (const a of anchors) {
+        if (a.isPrimary) continue;
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, secR, 0, Math.PI * 2);
+        ctx.fillStyle = a.hex;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#000000';
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // 2. Draw inner SV square or HLS triangle
     if (wheelMode === 'hls-triangle') {
       // The triangle's colour corner points at the hue on the (turned) ring
@@ -399,7 +477,7 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
       ctx.strokeStyle = '#000000';
       ctx.stroke();
     }
-  }, [hsv, wheelMode, isOpen, showWheel, uiScale, WHEEL_SIZE, gamut, hueOffset]);
+  }, [hsv, wheelMode, isOpen, showWheel, uiScale, WHEEL_SIZE, gamut, hueOffset, harmonyMode, embedded]);
 
   // Pointer interactions on Canvas with accurate CSS-to-Canvas coordinate projection
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -432,6 +510,14 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
         updateSVFromCoords(x, y);
         return;
       }
+    }
+
+    // Order 22: Check if user tapped a secondary harmony anchor dot to switch foreground color directly
+    const anchors = computeWheelHarmonyAnchors(hsvRef.current, harmonyMode, hueOffsetRef.current, CENTER, INNER_R, OUTER_R);
+    const hitAnchor = anchors.find((a) => !a.isPrimary && Math.hypot(a.x - x, a.y - y) <= (embedded ? 8 : 9));
+    if (hitAnchor) {
+      applyColor(hitAnchor.hex);
+      return;
     }
 
     // Check if clicked on Hue ring
@@ -672,6 +758,61 @@ export const ColorWheelStudio: React.FC<ColorWheelStudioProps> = React.memo(({
           </div>
         )}
 
+        {showWheel && !single && (
+          <div data-testid="wheel-harmony-controls" className="flex flex-col gap-1 rounded-lg border border-neutral-800/80 bg-neutral-900/60 p-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] text-neutral-400">{t.studio.harmonyWheelLabel}</span>
+              <select
+                data-testid="wheel-harmony-select"
+                aria-label={t.studio.harmonyWheelLabel}
+                value={harmonyMode}
+                onChange={(e) => {
+                  const next = e.target.value as 'none' | HarmonyKind;
+                  setHarmonyMode(next);
+                  try { localStorage.setItem(WHEEL_HARMONY_STORAGE_KEY, next); } catch {}
+                }}
+                className="rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-[10px] text-neutral-200"
+              >
+                <option value="none">{t.studio.harmonyNone}</option>
+                {HARMONY_KINDS.map((k) => (
+                  <option key={k} value={k}>{t.valuePicker.harmonies[k]}</option>
+                ))}
+              </select>
+            </div>
+            {harmonyMode !== 'none' && (() => {
+              const anchors = computeWheelHarmonyAnchors(hsv, harmonyMode, hueOffset, CENTER, INNER_R, OUTER_R);
+              return (
+                <div className="flex items-center gap-1">
+                  <div className="flex flex-1 gap-1">
+                    {anchors.map((a, idx) => (
+                      <button
+                        key={`${a.hue}-${idx}`}
+                        type="button"
+                        data-testid={`wheel-harmony-swatch-${idx}`}
+                        onClick={() => applyColor(a.hex)}
+                        title={a.hex}
+                        aria-label={a.hex}
+                        style={{ backgroundColor: a.hex }}
+                        className={`h-5 flex-1 rounded border transition hover:scale-105 ${a.isPrimary ? 'border-white ring-1 ring-indigo-400' : 'border-neutral-600'}`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="wheel-harmony-add-set"
+                    onClick={() => {
+                      const colors = anchors.map((a) => ({ hex: a.hex }));
+                      colorHistoryStore.importPaletteSet(`${t.valuePicker.harmonies[harmonyMode]} ${anchors[0]?.hex ?? ''}`.trim(), colors);
+                    }}
+                    className="shrink-0 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-700"
+                  >
+                    {t.studio.harmonyAddSet}
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        )}
         {showWheel && !single && <GamutMaskControls hsv={hsv} />}
         {!single && <DigitalMixingStrip currentColor={currentColor} onPickColor={applyColor} />}
 
