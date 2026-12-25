@@ -238,7 +238,7 @@ export function sceneLength(layers: readonly Layer[], all: readonly Layer[]): nu
   return Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(set > 0 ? set : auto)));
 }
 
-const isSpecial = (l: Layer) => Boolean(l.meta?.camera || l.meta?.audio);
+const isSpecial = (l: Layer) => Boolean(l.meta?.camera || l.meta?.audio || l.meta?.subtitle);
 
 function layersByParent<T extends Pick<LayerModel, 'parentId' | 'sortOrder'>>(layers: readonly T[]): Map<string | null, T[]> {
   const children = new Map<string | null, T[]>();

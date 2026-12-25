@@ -18,11 +18,16 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  formatSrt,
+  formatVtt,
   isAudioLayer,
+  isSubtitleLayer,
   normalizeAudioTrackMeta,
+  normalizeSubtitleMeta,
   planExportAudioMix,
   type LayerModel,
 } from '@atelier/shared';
+import { drawSubtitlesOnCanvas } from '../engine/subtitleRenderer';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { encodeApng, type ApngFrame } from '../engine/apngEncoder';
 import { buildSpriteAtlas, planSpriteSheet } from '../engine/spriteSheet';
@@ -118,6 +123,8 @@ export interface AnimationExportModalProps {
   /** Phase 6.1: Audio layers & local asset summaries for MP4/WebM audio mixing */
   audioLayers?: LayerModel[];
   audioAssetSummaries?: Record<string, AudioAssetSummary>;
+  /** A2.4: Subtitle layers for burn-in or sidecar SRT/VTT export */
+  subtitleLayers?: LayerModel[];
 }
 
 export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
@@ -140,6 +147,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   onExportComposite,
   audioLayers = [],
   audioAssetSummaries = {},
+  subtitleLayers = [],
 }) => {
   const { t, language } = useI18n();
   const folderBridge = getDesktopExportFolder();
@@ -182,6 +190,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [seqTransparent, setSeqTransparent] = useState(true);
   /** GIF: keep the see-through background instead of white */
   const [gifTransparent, setGifTransparent] = useState(false);
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [subtitleSidecar, setSubtitleSidecar] = useState<'none' | 'srt' | 'vtt'>('none');
   const [seqFrameMode, setSeqFrameMode] = useState<SequenceFrameMode>('every-frame');
   const [sizeMode, setSizeMode] = useState<'original' | 'scale'>('original');
   const [scalePercent, setScalePercent] = useState(100);
@@ -475,6 +485,9 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
           }
           try {
             const total = plan.segments.length;
+            const visibleSubs = subtitleLayers
+              .filter((l) => isSubtitleLayer(l) && l.isVisible !== false)
+              .map((l) => normalizeSubtitleMeta(l.meta?.subtitle));
             const next = async (i: number) => {
               exportBusy.update({
                 progress: Math.round(((i + 1) / Math.max(1, total)) * 100),
@@ -484,7 +497,26 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total))
               );
               await new Promise((r) => setTimeout(r, 0));
-              return { canvas: await plan.render(plan.segments[i].time), hold: plan.segments[i].hold };
+              const frameCanvas = await plan.render(plan.segments[i].time);
+              if (burnSubtitles && visibleSubs.length > 0) {
+                const ctx = frameCanvas.getContext('2d');
+                if (ctx) {
+                  for (const sub of visibleSubs) {
+                    drawSubtitlesOnCanvas(ctx, sub.cues, plan.segments[i].time, sub.style, frameCanvas.width, frameCanvas.height);
+                  }
+                }
+              }
+              return { canvas: frameCanvas, hold: plan.segments[i].hold };
+            };
+            const emitSubtitleSidecar = () => {
+              if (subtitleSidecar === 'none' || visibleSubs.length === 0) return;
+              const mergedCues = visibleSubs.flatMap((s) => s.cues);
+              if (mergedCues.length === 0) return;
+              const text = subtitleSidecar === 'srt'
+                ? formatSrt(mergedCues, fps, -resolvedRange.start)
+                : formatVtt(mergedCues, fps, -resolvedRange.start);
+              const mime = subtitleSidecar === 'srt' ? 'application/x-subrip;charset=utf-8' : 'text/vtt;charset=utf-8';
+              deliver(new Blob(['\uFEFF' + text], { type: mime }), `subtitles_${Date.now()}.${subtitleSidecar}`);
             };
             let blob: Blob;
             const effectiveCrop = applyingCamera ? null : cameraCropRect;
@@ -539,6 +571,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               );
               const ext = getVideoExtensionFromBlob(blob, videoContainer);
               deliver(blob, `animation_${Date.now()}.${ext}`);
+              emitSubtitleSidecar();
               if (
                 includeAudio &&
                 audioMix &&
@@ -559,6 +592,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             }
             const ext = mode === 'gif' ? 'gif' : getVideoExtensionFromBlob(blob, videoContainer);
             deliver(blob, `animation_${Date.now()}.${ext}`);
+            emitSubtitleSidecar();
             finish();
           } finally {
             plan.done();
@@ -979,6 +1013,37 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 <span>{t.animation.exportTransparentBg}</span>
               </label>
               <p className="text-[11px] leading-snug text-neutral-500">{t.animation.exportGifTransparentHint}</p>
+            </div>
+          )}
+
+          {/* Subtitle export options (A2.4) */}
+          {(mode === 'mp4' || mode === 'gif') && subtitleLayers.some((l) => isSubtitleLayer(l) && l.isVisible !== false) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-2 text-xs">
+              <label className="flex items-center gap-2 text-sky-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="anim-export-burn-subtitles"
+                  checked={burnSubtitles}
+                  disabled={busy}
+                  onChange={(e) => setBurnSubtitles(e.target.checked)}
+                  className="accent-sky-400"
+                />
+                <span>{t.animation.subtitleBurnIn}</span>
+              </label>
+              <label className="flex items-center gap-1.5 text-[11px] text-neutral-300">
+                <span>{t.animation.subtitleSidecarLabel}</span>
+                <select
+                  data-testid="anim-export-subtitle-sidecar"
+                  value={subtitleSidecar}
+                  disabled={busy}
+                  onChange={(e) => setSubtitleSidecar(e.target.value as 'none' | 'srt' | 'vtt')}
+                  className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[11px] text-neutral-100"
+                >
+                  <option value="none">{t.animation.subtitleSidecarNone}</option>
+                  <option value="srt">.SRT</option>
+                  <option value="vtt">.VTT</option>
+                </select>
+              </label>
             </div>
           )}
 

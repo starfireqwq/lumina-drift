@@ -27,6 +27,8 @@ import {
   type StoryboardCameraHint,
   type StoryboardCut,
   type StoryboardDocument,
+  applySubtitlesToStoryboard,
+  buildSubtitlesFromStoryboard,
   clampStoryboardDuration,
   clampStoryboardFps,
   computeStoryboardTiming,
@@ -34,9 +36,12 @@ import {
   duplicateStoryboardCut,
   filterStoryboardCuts,
   formatSecondsPlusFrames,
+  formatSrt,
+  formatVtt,
   insertStoryboardCut,
   listStoryboardScenes,
   parseSecondsPlusFrames,
+  parseSubtitleContent,
   renumberStoryboardCuts,
   reorderStoryboardCuts,
   updateStoryboardCut,
@@ -579,6 +584,53 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                   >
                     {sb.exportMenu.csvSheet}
                   </button>
+                  <div className="my-1 border-t border-neutral-800" />
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-srt"
+                    onClick={() => {
+                      const cues = buildSubtitlesFromStoryboard(doc);
+                      const blob = new Blob(['\uFEFF' + formatSrt(cues, doc.fps)], { type: 'application/x-subrip;charset=utf-8' });
+                      triggerBlobDownload(blob, `${sanitizeFileNameSegment(canvasTitle || doc.title || 'storyboard')}.srt`);
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sky-200 hover:bg-neutral-800"
+                  >
+                    {t.animation.subtitleExportSrt}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="storyboard-export-vtt"
+                    onClick={() => {
+                      const cues = buildSubtitlesFromStoryboard(doc);
+                      const blob = new Blob(['\uFEFF' + formatVtt(cues, doc.fps)], { type: 'text/vtt;charset=utf-8' });
+                      triggerBlobDownload(blob, `${sanitizeFileNameSegment(canvasTitle || doc.title || 'storyboard')}.vtt`);
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sky-200 hover:bg-neutral-800"
+                  >
+                    {t.animation.subtitleExportVtt}
+                  </button>
+                  <label className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-emerald-200 hover:bg-neutral-800">
+                    <span>{t.animation.subtitleImport}</span>
+                    <input
+                      type="file"
+                      accept=".srt,.vtt,text/plain,text/vtt"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        const text = await file.text();
+                        const cues = parseSubtitleContent(text, doc.fps, file.name);
+                        if (cues.length > 0) {
+                          onChange(applySubtitlesToStoryboard(doc, cues));
+                          onNotify?.(t.animation.subtitleSyncedStoryboard);
+                        }
+                        setExportMenuOpen(false);
+                      }}
+                    />
+                  </label>
                 </div>
               )}
             </div>

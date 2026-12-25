@@ -298,6 +298,9 @@ interface AnimationTimelineBarProps {
   audioAssetSummaries?: Record<string, AudioAssetSummary>;
   audioWindowOpen?: boolean;
   onToggleAudioWindow?: () => void;
+  subtitleLayers?: LayerModel[];
+  subtitleWindowOpen?: boolean;
+  onToggleSubtitleWindow?: () => void;
   audioScrubEnabled?: boolean;
   onToggleAudioScrub?: () => void;
   onToggleAudioMute?: (layerId: string) => void;
@@ -345,6 +348,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   cameraLayer = null, cameraWindowOpen = false, onToggleCameraWindow, cameraPreviewActive = false, onToggleCameraPreview,
   lightWindowOpen = false, onToggleLightWindow, onOpenOnionWindow, playbackWindowOpen = false, onTogglePlaybackWindow,
   audioLayers = [], audioAssetSummaries = {}, audioWindowOpen = false, onToggleAudioWindow, audioScrubEnabled = false, onToggleAudioScrub, onToggleAudioMute, onUpdateAudioTrack,
+  subtitleLayers = [], subtitleWindowOpen = false, onToggleSubtitleWindow,
   storyboardOpen = false, storyboardCutCount = 0, onToggleStoryboard,
   xsheetOpen = false, onToggleXSheet,
 }) => {
@@ -1567,6 +1571,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               >
                 <Music className="h-3.5 w-3.5" />{t.animation.audioTrack}
                 {audioLayers.length > 0 && <span className="font-mono text-[10px]">{audioLayers.length}</span>}
+              </button>
+            )}
+            {onToggleSubtitleWindow && (
+              <button
+                type="button"
+                data-testid="timeline-subtitle-btn"
+                onClick={onToggleSubtitleWindow}
+                aria-pressed={subtitleWindowOpen}
+                title={t.animation.subtitleTrack}
+                className={chip(subtitleWindowOpen || subtitleLayers.length > 0)}
+              >
+                <span className="text-[11px] font-bold leading-none">CC</span>{t.animation.subtitleTrack}
+                {subtitleLayers.length > 0 && <span className="font-mono text-[10px]">{subtitleLayers.length}</span>}
               </button>
             )}
             <button type="button" data-testid="timeline-range-btn" onClick={() => setPanel(panel === 'range' ? null : 'range')} aria-pressed={panel === 'range'}
@@ -3630,6 +3647,11 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     <Music className="h-3.5 w-3.5" />{t.animation.audioTrack}
                   </button>
                 )}
+                {onToggleSubtitleWindow && (
+                  <button type="button" data-testid="phone-drawer-subtitle-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleSubtitleWindow(); }} className={chip(subtitleWindowOpen || subtitleLayers.length > 0)}>
+                    <span className="text-[10px] font-bold leading-none">CC</span>{t.animation.subtitleTrack}
+                  </button>
+                )}
                 {onToggleAudioScrub && (
                   <button type="button" data-testid="phone-drawer-audio-scrub-btn" onClick={() => onToggleAudioScrub()} aria-pressed={audioScrubEnabled} className={chip(audioScrubEnabled)}>
                     <Headphones className="h-3.5 w-3.5" />{t.animation.audioScrub}
@@ -3677,6 +3699,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         confirmExport={confirmExport}
         onExportComposite={onExportComposite}
         audioLayers={audioLayers}
+        subtitleLayers={subtitleLayers}
         audioAssetSummaries={audioAssetSummaries}
       />
     </div>

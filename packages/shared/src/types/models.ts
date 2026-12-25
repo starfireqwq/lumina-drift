@@ -125,6 +125,7 @@ import type { CameraFrameMeta } from '../animation/camera';
 import type { ShotMeta } from '../animation/shots';
 import type { PageMeta } from '../canvas/pages';
 import type { AudioTrackMeta } from '../animation/audio';
+import type { SubtitleTrackMeta } from '../animation/subtitles';
 import type { StoryboardDocument } from '../animation/storyboard';
 import type { CanvasUnit } from '../canvas/canvas-units';
 import type { LayerColorMeta } from '../canvas/layer-color';
@@ -192,6 +193,8 @@ export interface LayerMeta {
   celPrint?: string;
   /** Non-destructive keyframe transform track (supports interpolation & joint pivot) */
   keyframes?: TransformKeyframe[];
+  /** Optional multiplane depth Z offset on a layer or group (0 = legacy / neutral plane) */
+  depth?: { z?: number };
   /** On a group: 2D camera framing box whose motion is driven by `keyframes` */
   camera?: CameraFrameMeta;
   /** On a top-level group: this folder is a shot of a multi-shot project (animation/shots.ts) */
@@ -200,6 +203,8 @@ export interface LayerMeta {
   page?: PageMeta;
   /** On a group: timeline audio track metadata (binary audio stays local in IndexedDB) */
   audio?: AudioTrackMeta;
+  /** On a group: timeline subtitle & dialogue track metadata */
+  subtitle?: SubtitleTrackMeta;
   /** On a mask layer: white hides and black shows */
   maskInverted?: boolean;
   /** Non-destructive color adjustment applied at this layer's position. */

@@ -469,16 +469,22 @@ import {
   ColorCurvesOptions,
   computeCameraCanvasToOutputMatrix,
   computeCameraPreviewViewport,
+  computeDepthCompensationScale,
+  clampDepthZ,
   evaluateCameraFrame,
+  resolveOwnLayerDepthZ,
   type FilterValues,
   findCameraLayer,
   GradientPresetName,
   GradientStop,
   isAudioLayer,
+  isSubtitleLayer,
   type LayerTileSnapshot,
   LayerType,
   normalizeAudioTrackMeta,
   normalizeCameraMeta,
+  normalizeSubtitleMeta,
+  type SubtitleTrackMeta,
   RemovedLayer,
   VectorEraserMode,
   VectorStroke,
@@ -586,6 +592,8 @@ const PlaybackPanelWindow = lazy(() => import('./PlaybackPanelWindow').then((m) 
 const OnionSkinPanel = lazy(() => import('./OnionSkinPanel').then((m) => ({ default: m.OnionSkinPanel })));
 const LightTableOverlay = lazy(() => import('./LightTableOverlay').then((m) => ({ default: m.LightTableOverlay })));
 const AudioTrackWindow = lazy(() => import('./AudioTrackWindow').then((m) => ({ default: m.AudioTrackWindow })));
+const SubtitleTrackWindow = lazy(() => import('./SubtitleTrackWindow').then((m) => ({ default: m.SubtitleTrackWindow })));
+const SubtitlePreviewOverlay = lazy(() => import('./SubtitlePreviewOverlay').then((m) => ({ default: m.SubtitlePreviewOverlay })));
 const LayerFilterDialog = lazy(() => import('./LayerFilterDialog').then((m) => ({ default: m.LayerFilterDialog })));
 const AdjustmentLayerDialog = lazy(() => import('./AdjustmentLayerDialog').then((m) => ({ default: m.AdjustmentLayerDialog })));
 const LayerAlignWindow = lazy(() => import('./LayerAlignWindow'));
@@ -808,9 +816,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     subscribeOwnOpSeq,
     canvasResizedEvent,
     stickers,
-    addSticker,
     updateSticker,
     removeSticker,
+    voiceState,
+    leaveVoice,
     toggleVoiceMute,
     followingUserId,
     roomGrid,
@@ -1280,6 +1289,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animProTextRef = useRef(t.animPro);
   animProTextRef.current = t.animPro;
   const [audioWindowOpen, setAudioWindowOpen] = useState(false);
+  const [subtitleWindowOpen, setSubtitleWindowOpen] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [xsheetOpen, setXsheetOpen] = useState(false);
   const spacingOpen = useSpacingChart().open !== null;
@@ -1337,6 +1347,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   cameraLayerRef.current = cameraLayer;
   const audioLayers = useMemo(() => layers.filter(isAudioLayer), [layers]);
   const audioLayersRef = useRef<LayerModel[]>(audioLayers);
+  const subtitleLayers = useMemo(() => layers.filter(isSubtitleLayer), [layers]);
   audioLayersRef.current = audioLayers;
   const isAudioLayerActiveInCurrentViewRef = useRef<(layer: LayerModel) => boolean>(() => false);
 
@@ -1472,6 +1483,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         // Drawing on a keyframed layer: shown where it is drawn (never in playback or in files)
         original: !exporting && !engine?.getIsPlaying() ? originalEditRef.current : null,
         fps: timelineFps(ls, animFolderIdRef.current),
+        shared3DLens: scene3dStore.sharedLens((_lid, sc) => sc.linkRuler),
+        exporting,
       },
       canvas?.width ?? 0,
       canvas?.height ?? 0
@@ -8990,9 +9003,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const updateCameraMeta = (meta: CameraFrameMeta) => {
     if (!canvas || !cameraLayer || !canManageLayer(cameraLayer)) return;
     const norm = normalizeCameraMeta(meta, canvas.width, canvas.height);
-    onUpdateLayerProps?.(cameraLayer.id, {
-      meta: { ...(cameraLayer.meta ?? {}), camera: norm },
+    const metaBefore: LayerMeta | null = cameraLayer.meta ?? null;
+    const metaAfter: LayerMeta = { ...(cameraLayer.meta ?? {}), camera: norm };
+    scopedUndoRef.current.push({
+      opId: `op_cam_meta_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId: cameraLayer.id,
+      opType: 'TRANSFORM',
+      beforeTiles: [],
+      afterTiles: [],
+      metaBefore,
+      metaAfter,
+      timestamp: Date.now(),
+      desc: t.animation.camera,
     });
+    updateUndoRedoState();
+    sendLayerProps?.(cameraLayer.id, { meta: metaAfter });
   };
   const deleteCameraLayer = async () => {
     if (!cameraLayer || !canManageLayer(cameraLayer)) return;
@@ -9011,10 +9037,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !canManageLayer(target)) return;
     if (videoObjectsRef.current?.changeSound(target, patch.meta)) return;
-    onUpdateLayerProps?.(layerId, {
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      meta: { ...(target.meta ?? {}), audio: normalizeAudioTrackMeta(patch.meta) },
+    const norm = normalizeAudioTrackMeta(patch.meta);
+    const metaBefore: LayerMeta | null = target.meta ?? null;
+    const metaAfter: LayerMeta = { ...(target.meta ?? {}), audio: norm };
+    scopedUndoRef.current.push({
+      opId: `op_audio_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId,
+      opType: 'TRANSFORM',
+      beforeTiles: [],
+      afterTiles: [],
+      metaBefore,
+      metaAfter,
+      timestamp: Date.now(),
+      desc: t.animation.audioTrack,
     });
+    updateUndoRedoState();
+    if (patch.name !== undefined) {
+      onUpdateLayerProps?.(layerId, { name: patch.name, meta: metaAfter });
+    } else {
+      sendLayerProps?.(layerId, { meta: metaAfter });
+    }
   };
   const toggleAudioTrackMute = (layerId: string) => {
     const target = layersRef.current.find((l) => l.id === layerId);
@@ -9025,6 +9068,44 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
   };
   const deleteAudioTrack = async (layerId: string) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || !canManageLayer(target)) return;
+    await deleteLayerWithUndo(layerId);
+  };
+  const createSubtitleTrack = async (name: string, meta: SubtitleTrackMeta) => {
+    if (isGuest || isCanvasViewer) return;
+    const norm = normalizeSubtitleMeta(meta);
+    await createLayerWithUndo(name || t.animation.subtitleTrack, 'normal', 'group', null, null, {
+      meta: { subtitle: norm },
+      select: false,
+    });
+  };
+  const updateSubtitleTrack = (layerId: string, patch: { name?: string; meta: SubtitleTrackMeta }) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || !canManageLayer(target)) return;
+    const norm = normalizeSubtitleMeta(patch.meta);
+    const metaBefore: LayerMeta | null = target.meta ?? null;
+    const metaAfter: LayerMeta = { ...(target.meta ?? {}), subtitle: norm };
+    scopedUndoRef.current.push({
+      opId: `op_sub_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId,
+      opType: 'TRANSFORM',
+      beforeTiles: [],
+      afterTiles: [],
+      metaBefore,
+      metaAfter,
+      timestamp: Date.now(),
+      desc: t.animation.subtitleTrack,
+    });
+    updateUndoRedoState();
+    if (patch.name !== undefined) {
+      onUpdateLayerProps?.(layerId, { name: patch.name, meta: metaAfter });
+    } else {
+      sendLayerProps?.(layerId, { meta: metaAfter });
+    }
+  };
+  const deleteSubtitleTrack = async (layerId: string) => {
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !canManageLayer(target)) return;
     await deleteLayerWithUndo(layerId);
@@ -9285,6 +9366,62 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       requestRenderRef.current();
     }
     return await sample;
+  };
+
+  const updateLayerDepthWithUndo = (
+    layerId: string,
+    nextZRaw: number,
+    options: { keepVisualSize: boolean; asKeyframe: boolean }
+  ) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || !canManageLayer(target) || !canvas) return;
+    const nextZ = clampDepthZ(nextZRaw);
+    const frame = workspaceRuntimeStore.getAnimFrame();
+    const oldZ = resolveOwnLayerDepthZ(target, frame);
+    const metaBefore: LayerMeta | null = target.meta ?? null;
+    const focalLength = cameraLayerRef.current?.meta?.camera?.multiplane?.focalLength ?? 1000;
+    const scaleMult = options.keepVisualSize ? computeDepthCompensationScale(oldZ, nextZ, focalLength, 1) : 1;
+    let nextKeyframes = target.meta?.keyframes ? [...target.meta.keyframes] : undefined;
+    if (options.asKeyframe || (nextKeyframes && nextKeyframes.some((k) => typeof k.z === 'number')) || (options.keepVisualSize && Math.abs(scaleMult - 1) > 1e-4)) {
+      const kfs = nextKeyframes ?? [];
+      const ev = evaluateTransformKeyframes(kfs, frame, canvas.width / 2, canvas.height / 2);
+      const existing = kfs.find((k) => Math.round(k.frame) === Math.round(frame));
+      const updatedKf: TransformKeyframe = {
+        frame: Math.round(frame),
+        x: ev.x,
+        y: ev.y,
+        scaleX: Math.round(ev.scaleX * scaleMult * 10000) / 10000,
+        scaleY: Math.round(ev.scaleY * scaleMult * 10000) / 10000,
+        rotation: ev.rotation,
+        pivotX: ev.pivotX,
+        pivotY: ev.pivotY,
+        opacity: ev.opacity,
+        z: nextZ,
+        easing: existing?.easing ?? 'easeInOut',
+        ...(existing?.bezier ? { bezier: existing.bezier } : {}),
+        ...(existing?.focusDistance !== undefined ? { focusDistance: existing.focusDistance } : {}),
+      };
+      nextKeyframes = upsertTransformKeyframe(kfs, updatedKf);
+    }
+    const metaAfter: LayerMeta = {
+      ...(target.meta ?? {}),
+      depth: { ...(target.meta?.depth ?? {}), z: nextZ },
+      ...(nextKeyframes ? { keyframes: nextKeyframes } : {}),
+    };
+    scopedUndoRef.current.push({
+      opId: `op_depth_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId,
+      opType: 'TRANSFORM',
+      beforeTiles: [],
+      afterTiles: [],
+      metaBefore,
+      metaAfter,
+      timestamp: Date.now(),
+      desc: t.animation.multiplaneTitle,
+    });
+    updateUndoRedoState();
+    sendLayerProps?.(layerId, { meta: metaAfter });
   };
 
   const updateLayerKeyframes = (layerId: string, keyframes: TransformKeyframe[]) => {
@@ -12698,22 +12835,40 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 </ConditionalViewportConsumer>
               )}
 
-              {!canvasFullscreen && (
+              {!canvasFullscreen && stickers.length > 0 && (
                 <ConditionalViewportConsumer active={stickers.length > 0} subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
                   {(viewportState) => (
                     <CanvasStickersOverlay
                       stickers={stickers}
-                      currentUserId={user?.id}
                       readOnly={isGuest || isCanvasViewer}
-                      avoidBottomDock={isTouchCanvasMode && !isTouchTablet && !toolsInTopRow}
                       zoom={viewportState.zoom}
                       pan={{ x: viewportState.panX, y: viewportState.panY }}
-                      onAddSticker={addSticker}
                       onUpdateSticker={updateSticker}
                       onRemoveSticker={removeSticker}
                     />
                   )}
                 </ConditionalViewportConsumer>
+              )}
+
+              {!canvasFullscreen && subtitleLayers.some((l) => l.isVisible !== false) && (
+                <WorkspaceAnimRuntimeConsumer>
+                  {({ animFrame }) => (
+                    <ConditionalViewportConsumer active={true} subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                      {() => (
+                        <Suspense fallback={null}>
+                          <SubtitlePreviewOverlay
+                            subtitleLayers={subtitleLayers}
+                            currentFrame={animFrame}
+                            canvasWidth={canvas.width}
+                            canvasHeight={canvas.height}
+                            canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                            showSafeBoxGuide={subtitleWindowOpen}
+                          />
+                        </Suspense>
+                      )}
+                    </ConditionalViewportConsumer>
+                  )}
+                </WorkspaceAnimRuntimeConsumer>
               )}
 
               <Reference3DOverlay
@@ -13267,6 +13422,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 audioLayers={audioLayers}
                 audioAssetSummaries={audioAssetSummaries}
                 audioWindowOpen={audioWindowOpen}
+                subtitleLayers={subtitleLayers}
+                subtitleWindowOpen={subtitleWindowOpen}
+                onToggleSubtitleWindow={() => setSubtitleWindowOpen((v) => !v)}
                 onToggleAudioWindow={() => setAudioWindowOpen((v) => !v)}
                 audioScrubEnabled={audioScrubEnabled}
                 onToggleAudioScrub={() => setAudioScrubEnabled((v) => !v)}
@@ -13327,7 +13485,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {inbetweenOpen ? <InbetweenWindow ops={inbetween} /> : <SpacingChartWindow tracks={animTracks} ops={celSpacing} onDraw={inbetween.open} />}
             </Suspense>
           )}
-          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || xsheetOpen || playbackWindowOpen) && (
+          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || subtitleWindowOpen || xsheetOpen || playbackWindowOpen) && (
             <WorkspaceAnimRuntimeConsumer>
               {({ animFrame }) => (
                 <>
@@ -13371,6 +13529,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         }}
                         onDeleteCamera={() => void deleteCameraLayer()}
                         onGoToFrame={(f) => animationEngine?.goTo(f)}
+                        layers={layers}
+                        onUpdateLayerDepth={updateLayerDepthWithUndo}
                       />
                     </Suspense>
                   )}
@@ -13426,6 +13586,35 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onCreateAudioTrack={(name, meta) => void createAudioTrack(name, meta)}
                         onUpdateAudioTrack={updateAudioTrack}
                         onDeleteAudioTrack={(id) => void deleteAudioTrack(id)}
+                        onGoToFrame={(f) => animationEngine?.goTo(f)}
+                        onStartPlaybackAtFrame={(f) => {
+                          if (!animationEngine) return;
+                          animationEngine.goTo(f);
+                          if (!animationEngine.getIsPlaying()) animationEngine.play();
+                        }}
+                        onStopPlayback={() => {
+                          if (animationEngine?.getIsPlaying()) animationEngine.pause();
+                        }}
+                        isInVoiceChat={Boolean(voiceState?.isInVoice)}
+                        onLeaveVoiceChat={() => leaveVoice?.()}
+                      />
+                    </Suspense>
+                  )}
+                  {subtitleWindowOpen && (
+                    <Suspense fallback={null}>
+                      <SubtitleTrackWindow
+                        open={subtitleWindowOpen}
+                        onClose={() => setSubtitleWindowOpen(false)}
+                        subtitleLayers={subtitleLayers}
+                        fps={animationEngine?.getFps() ?? 24}
+                        currentFrame={animFrame}
+                        canCreate={!isGuest && !isCanvasViewer && Boolean(onCreateLayer)}
+                        canEditLayer={canManageLayer}
+                        storyboardDoc={storyboardDoc}
+                        onUpdateStoryboard={updateStoryboardDoc}
+                        onCreateSubtitleTrack={(name, meta) => void createSubtitleTrack(name, meta)}
+                        onUpdateSubtitleTrack={updateSubtitleTrack}
+                        onDeleteSubtitleTrack={(id) => void deleteSubtitleTrack(id)}
                         onGoToFrame={(f) => animationEngine?.goTo(f)}
                       />
                     </Suspense>
