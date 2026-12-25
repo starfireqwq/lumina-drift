@@ -3755,6 +3755,12 @@ const AppContent: React.FC = () => {
             isOpen={isChatOpen}
             onClose={() => setIsChatOpen(false)}
             onOpenPoll={() => setIsRoomPollOpen(true)}
+            canAddCanvasSticker={Boolean(
+              currentCanvas &&
+              !OfflineSessionStore.isOfflineCanvas(currentCanvas.id) &&
+              !isGuest &&
+              !isCanvasViewerForUser({ user, isGuest, members, canvasOwnerId: currentCanvas.ownerId ?? null })
+            )}
             onImportAttachment={
               !currentCanvas || (!OfflineSessionStore.isOfflineCanvas(currentCanvas.id) &&
                 isCanvasViewerForUser({ user, isGuest, members, canvasOwnerId: currentCanvas.ownerId ?? null }))

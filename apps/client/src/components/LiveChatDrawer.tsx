@@ -8,12 +8,9 @@ import {
   MicOff,
   PhoneCall,
   PhoneOff,
-  Sparkles,
   Smile,
-  Volume2,
-  ShieldAlert,
+  Sticker,
   UserX,
-  Users,
 } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
@@ -22,25 +19,27 @@ import { useI18n } from '../context/I18nContext';
 import { OverlayPresence } from './OverlayPresence';
 import { VoiceDevices, VoiceMemberStatus } from './VoiceChatBar';
 import { ChatLayerAttachmentCard } from './ChatLayerAttachmentCard';
+import {
+  PRESET_REACTION_STICKERS,
+  createReactionStickerInput,
+} from '../utils/reactionStickers';
 
 interface LiveChatDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenPoll?: () => void;
+  canAddCanvasSticker?: boolean;
   /** Adds a shared layer picture to the open canvas (left out when the viewer cannot edit) */
   onImportAttachment?: (file: File) => void;
 }
 
-const QUICK_CHIPS = [
-  '太神了！🎨',
-  '我來鋪底色～',
-  '線稿搞定 ✨',
-  '摸魚喝茶 🐟',
-  '大家加油！💪',
-  '幫忙看一下這塊光影 💡',
-];
-
-export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose, onOpenPoll, onImportAttachment }) => {
+export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({
+  isOpen,
+  onClose,
+  onOpenPoll,
+  canAddCanvasSticker = false,
+  onImportAttachment,
+}) => {
   const { t } = useI18n();
   const titleId = useId();
   const { user } = useAuth();
@@ -48,6 +47,7 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
   const {
     chatMessages,
     sendChatMessage,
+    addSticker,
     voiceState,
     joinVoice,
     leaveVoice,
@@ -60,7 +60,26 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
 
   const [inputVal, setInputVal] = useState('');
   const [showVoiceMembers, setShowVoiceMembers] = useState(false);
+  const [showReactionStickers, setShowReactionStickers] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const quickChips = [
+    t.collab.quickChipAwesome,
+    t.collab.quickChipBaseColor,
+    t.collab.quickChipLineartDone,
+    t.collab.quickChipSlacking,
+    t.collab.quickChipKeepGoing,
+    t.collab.quickChipCheckLight,
+  ];
+
+  const stickerLabels: Record<typeof PRESET_REACTION_STICKERS[number]['id'], { title: string; text: string }> = {
+    slacking: { title: t.collab.stickerSlackingTitle, text: t.collab.stickerSlackingText },
+    amazingCollab: { title: t.collab.stickerAmazingTitle, text: t.collab.stickerAmazingText },
+    greatSketch: { title: t.collab.stickerSketchTitle, text: t.collab.stickerSketchText },
+    helpMe: { title: t.collab.stickerHelpTitle, text: t.collab.stickerHelpText },
+    speedRun: { title: t.collab.stickerSpeedTitle, text: t.collab.stickerSpeedText },
+    hurryUp: { title: t.collab.stickerHurryTitle, text: t.collab.stickerHurryText },
+  };
 
   // Auto scroll to latest message
   useEffect(() => {
@@ -87,6 +106,22 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
 
   const handleQuickChip = (chip: string) => {
     sendChatMessage(chip);
+  };
+
+  const handleSendReactionSticker = (preset: typeof PRESET_REACTION_STICKERS[number]) => {
+    const label = stickerLabels[preset.id];
+    const ownerId = user?.id || (p2pRoom.active ? p2pStarSession.getLocalUserId() : '') || 'me';
+    const ownerName = user?.displayName || t.collab.selfShort;
+    addSticker(
+      createReactionStickerInput({
+        title: label.title,
+        text: label.text,
+        bgColor: preset.bgColor,
+        ownerId,
+        ownerName,
+      })
+    );
+    setShowReactionStickers(false);
   };
 
   return (
@@ -151,10 +186,10 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
               onClick={() => voiceState.isInVoice && setShowVoiceMembers(!showVoiceMembers)}
               className="text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1 transition"
             >
-              <span>{voiceState.isInVoice ? '語音房間已連接' : '語音未開啟'}</span>
+              <span>{voiceState.isInVoice ? t.collab.voiceConnected : t.collab.voiceDisconnected}</span>
               {voiceState.isInVoice && (
                 <span className="text-[10px] bg-neutral-800 px-1.5 py-0.2 rounded-full text-indigo-300 font-mono">
-                  {voiceState.activePeers.length + 1}人 ▾
+                  {t.collab.voiceCount.replace('{n}', String(voiceState.activePeers.length + 1))} ▾
                 </span>
               )}
             </button>
@@ -172,7 +207,7 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                       ? 'bg-rose-600/20 text-rose-300 border border-rose-500/30'
                       : 'bg-emerald-600 text-white'
                   }`}
-                  title={voiceState.isMuted ? '取消靜音' : '靜音麥克風'}
+                  title={voiceState.isMuted ? t.collab.unmute : t.collab.mute}
                 >
                   {voiceState.isMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 </button>
@@ -182,7 +217,7 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                   className="px-2.5 py-1 rounded-lg bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30 text-[11px] font-semibold transition flex items-center gap-1"
                 >
                   <PhoneOff className="w-3 h-3" />
-                  <span>離開</span>
+                  <span>{t.collab.voiceLeaveShort}</span>
                 </button>
               </>
             ) : (
@@ -192,7 +227,7 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                 className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition flex items-center gap-1.5 shadow"
               >
                 <PhoneCall className="w-3 h-3" />
-                <span>加入語音</span>
+                <span>{t.collab.voiceJoinShort}</span>
               </button>
             )}
           </div>
@@ -202,8 +237,8 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
         {voiceState.isInVoice && (showVoiceMembers || isAdmin) && (
           <div className="bg-neutral-900 border-b border-neutral-800 p-2.5 space-y-1.5 animate-in slide-in-from-top-2 duration-150">
             <div className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider flex items-center justify-between px-1">
-              <span>語音通話成員</span>
-              {isAdmin && <span className="text-amber-400 font-normal">管理員具強制權限</span>}
+              <span>{t.collab.voiceMembersTitle}</span>
+              {isAdmin && <span className="text-amber-400 font-normal">{t.collab.voiceAdminHint}</span>}
             </div>
 
             {/* My state row */}
@@ -219,13 +254,13 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                   {user?.avatarUrl ? (
                     <img src={user.avatarUrl} alt="avatar" className="w-full h-full object-cover" />
                   ) : (
-                    <span className="text-[9px] font-bold text-indigo-300">
-                      {(user?.displayName || '我')[0]}
+                      <span className="text-[9px] font-bold text-indigo-300">
+                      {(user?.displayName || t.collab.selfShort)[0]}
                     </span>
                   )}
                 </div>
                 <span className="font-medium text-white truncate text-xs">
-                  {user?.displayName || '我'} (您)
+                  {user?.displayName || t.collab.selfShort} ({t.collab.selfParen})
                 </span>
               </div>
               <div className="flex items-center gap-1 text-[11px]">
@@ -249,11 +284,11 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                     }}
                   >
                     <span className="text-[9px] font-bold" style={{ color: getUserColor(peer.userId).hex }}>
-                      {(peer.displayName || '友')[0]}
+                      {(peer.displayName || t.collab.painter)[0]}
                     </span>
                   </div>
                   <span className="font-medium text-neutral-200 truncate text-xs">
-                    {peer.displayName || '畫友'}
+                    {peer.displayName || t.collab.painter}
                   </span>
                 </div>
 
@@ -269,19 +304,19 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
                         type="button"
                         onClick={() => peer.socketIds.forEach(socketId => adminForceMuteVoice?.(socketId, peer.userId))}
                         className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 text-[10px] font-bold border border-amber-500/40 transition flex items-center gap-0.5"
-                        title="管理員強制閉麥"
+                        title={t.collab.voiceForceMuteTitle}
                       >
                         <MicOff className="w-2.5 h-2.5" />
-                        <span>閉麥</span>
+                        <span>{t.collab.voiceForceMuteShort}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => peer.socketIds.forEach(socketId => adminKickVoice?.(socketId, peer.userId))}
                         className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-bold border border-rose-500/40 transition flex items-center gap-0.5"
-                        title="管理員踢出語音"
+                        title={t.collab.voiceKickTitle}
                       >
                         <UserX className="w-2.5 h-2.5" />
-                        <span>踢出</span>
+                        <span>{t.collab.voiceKickShort}</span>
                       </button>
                     </div>
                   )}
@@ -296,9 +331,9 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
           {chatMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center text-neutral-500 gap-2">
               <Smile className="w-8 h-8 opacity-40 text-indigo-400" />
-              <p className="text-xs font-medium">還沒有聊天訊息～</p>
+              <p className="text-xs font-medium">{t.collab.chatEmptyTitle}</p>
               <p className="text-[11px] text-neutral-600">
-                點擊下方快捷短語或輸入文字，與畫友即時交流吧！
+                {t.collab.chatEmptyHint}
               </p>
             </div>
           ) : (
@@ -396,9 +431,49 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Reaction Stickers Drawer (shared canvas badges) */}
+        {canAddCanvasSticker && showReactionStickers && (
+          <div
+            data-testid="chat-reaction-stickers-panel"
+            className="px-3 py-2.5 border-t border-neutral-800 bg-neutral-900/95 space-y-2"
+          >
+            <div className="flex items-center justify-between text-[11px] text-neutral-300">
+              <span className="font-semibold flex items-center gap-1.5">
+                <Sticker className="w-3.5 h-3.5 text-indigo-400" />
+                {t.collab.reactionStickersTitle}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowReactionStickers(false)}
+                aria-label={t.common.close}
+                className="text-neutral-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {PRESET_REACTION_STICKERS.map((pst) => {
+                const label = stickerLabels[pst.id];
+                return (
+                  <button
+                    key={pst.id}
+                    type="button"
+                    data-testid={`chat-reaction-sticker-${pst.id}`}
+                    onClick={() => handleSendReactionSticker(pst)}
+                    style={{ backgroundColor: pst.bgColor + '33', borderColor: pst.bgColor + '88' }}
+                    className="p-1.5 rounded-lg border text-[11px] font-medium text-white hover:brightness-125 transition truncate"
+                  >
+                    {label.text}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Quick Chips Drawer */}
         <div className="px-3 py-2 border-t border-neutral-800/80 bg-neutral-950/40 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {QUICK_CHIPS.map((chip, idx) => (
+          {quickChips.map((chip, idx) => (
             <button
               key={idx}
               type="button"
@@ -415,6 +490,23 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({ isOpen, onClose,
           onSubmit={handleSend}
           className="p-3 border-t border-neutral-800 bg-neutral-950 flex items-center gap-2"
         >
+          {canAddCanvasSticker && (
+            <button
+              type="button"
+              data-testid="chat-reaction-stickers-toggle"
+              aria-expanded={showReactionStickers}
+              onClick={() => setShowReactionStickers((prev) => !prev)}
+              title={t.collab.reactionStickersTitle}
+              aria-label={t.collab.reactionStickersTitle}
+              className={`p-2 rounded-xl border transition shrink-0 ${
+                showReactionStickers
+                  ? 'border-indigo-500/70 bg-indigo-500/20 text-indigo-200'
+                  : 'border-neutral-700/80 bg-neutral-900 text-neutral-300 hover:bg-neutral-800 hover:text-white'
+              }`}
+            >
+              <Sticker className="w-4 h-4" />
+            </button>
+          )}
           <input
             type="text"
             value={inputVal}
