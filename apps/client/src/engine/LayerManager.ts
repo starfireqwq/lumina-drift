@@ -7,6 +7,8 @@ import {
   Graphics,
   MaskFilter,
   Matrix,
+  Mesh,
+  MeshGeometry,
   Particle,
   ParticleContainer,
   Rectangle,
@@ -40,6 +42,10 @@ import {
 } from '@atelier/shared';
 import { compileAdjustment, hasLutData, normalizeAdjustment, type LayerAdjustment } from '@atelier/shared';
 import { loadLayerLut } from './lutAttachments';
+import { loadDeformMesh } from './deformMeshAttachments';
+import { loadRigSkin } from './rigSkinAttachments';
+import { MotionBlurFilter } from './layerManager/motionBlurFilter';
+import type { RenderDeformPayload, RenderGhostCopy, RenderMotionBlurPayload } from './deformRender';
 import { DEFAULT_LAYER_SUB_COLOR, resolveEffectiveLayerColor, type LayerColorMeta } from '@atelier/shared';
 import { computeLayerEffectsPadding, filterMasksReach, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { AdjustmentFilter } from './adjustmentFilter';
@@ -327,10 +333,18 @@ class LayerItem implements PixiLayerItem {
   filterMaskFilters?: LiveLayerFilterMaskFilter[];
   filterMaskKey?: string;
   depthBlurFilter?: DepthBlurFilter | null;
+  motionBlurFilter?: MotionBlurFilter | null;
+  ghostContainer?: Container | null;
   layerColorFilter?: LayerColorFilter | null;
   layerColorKey?: string;
   layerEffectsFilter?: LayerEffectsFilter | null;
   layerEffectsKey?: string;
+  deformMesh: Mesh | null = null;
+  deformMeshGeom: MeshGeometry | null = null;
+  deformMeshHash?: string;
+  deformMeshKey?: string;
+  deformVertexCount = 0;
+  deformIndexCount = 0;
   /** Layer opacity for a layer with effects: they are drawn around its full-strength pixels, then all of it fades */
   effectsOpacity?: AlphaFilter | null;
   onionFilter?: Filter | null;
@@ -425,6 +439,7 @@ export class LayerManager {
   private pins = new Map<string, { ids: readonly string[]; whole: boolean }>();
   /** Masks, clipping bases and screentone layers: sampled by filters as one whole texture */
   private structuralPins = new Set<string>();
+  private deformPending = new Set<string>();
   private job: Job | null = null;
   private jobTimer: ReturnType<typeof setTimeout> | null = null;
   private tickTimer: ReturnType<typeof setInterval>;
@@ -883,6 +898,14 @@ export class LayerManager {
         item.hasAnimatedTransform = false;
       }
       this.showPicture(item, model.meta?.live ? this.pictureFor?.(model) ?? null : null);
+      const rd = model.layerType === 'adjustment' || model.layerType === 'group' || model.layerType === 'mask'
+        ? undefined
+        : (model as LayerModel & { renderDeform?: RenderDeformPayload }).renderDeform;
+      this.syncDeformMesh(item, effectiveVisible ? rd : undefined);
+      const rgh = model.layerType === 'adjustment' || model.layerType === 'group' || model.layerType === 'mask'
+        ? undefined
+        : (model as LayerModel & { renderGhosts?: RenderGhostCopy[] }).renderGhosts;
+      this.syncGhostCopies(item, effectiveVisible ? rgh : undefined, parent, effectiveAlpha);
     }
 
     for (const [id, entry] of this.isolatedGroups) {
@@ -949,7 +972,7 @@ export class LayerManager {
           this.structuralPins.add(model.id);
           if (item) item.lastShown = now;
         }
-      } else if (item?.shown && model.screentoneEnabled && !item.adjust) {
+      } else if (item?.shown && (model.screentoneEnabled || (model as LayerModel & { renderDeform?: RenderDeformPayload; renderGhosts?: RenderGhostCopy[] }).renderDeform || (model as LayerModel & { renderGhosts?: RenderGhostCopy[] }).renderGhosts?.length) && !item.adjust) {
         this.structuralPins.add(model.id);
       }
       const base = hierarchy.clipBase(model);
@@ -1139,13 +1162,26 @@ export class LayerManager {
         item.depthBlurFilter = null;
       }
 
-      // Filter masks act on the layer's own pixels (what baking them writes), then screentone, colour, masks and clip, layer effects, depth blur, onion skin and blend.
+      // A3.3 GPU Motion Blur (only attached when velocity > 0; zero cost on still frames)
+      const mbPayload = (model as LayerModel & { renderMotionBlur?: RenderMotionBlurPayload }).renderMotionBlur;
+      if (mbPayload && (Math.hypot(mbPayload.vx, mbPayload.vy) >= 0.05 || Math.abs(mbPayload.angularDelta) >= 0.0005)) {
+        if (!item.motionBlurFilter) {
+          item.motionBlurFilter = new MotionBlurFilter(mbPayload, this.canvasWidth, this.canvasHeight, item.display);
+        } else {
+          item.motionBlurFilter.setParams(mbPayload, this.canvasWidth, this.canvasHeight, item.display);
+        }
+      } else if (item.motionBlurFilter) {
+        item.motionBlurFilter.destroy();
+        item.motionBlurFilter = null;
+      }
+
+      // Filter masks act on the layer's own pixels (what baking them writes), then screentone, colour, masks and clip, layer effects, depth blur, motion blur, onion skin and blend.
       const fmList = item.filterMaskFilters ?? [];
       const normalTargetId = this.normalPreviewState
         ? (this.normalPreviewState.layerId ?? this.normalPreviewActiveLayerId)
         : null;
       const useNormalPreview = Boolean(this.normalPreviewFilter && normalTargetId && model.id === normalTargetId);
-      const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || fmList.length || clip.length || masks.length || item.layerEffectsFilter || item.depthBlurFilter || useNormalPreview || item.onionFilter);
+      const hasAnyFilter = Boolean(item.screentoneFilter || item.layerColorFilter || fmList.length || clip.length || masks.length || item.layerEffectsFilter || item.depthBlurFilter || item.motionBlurFilter || useNormalPreview || item.onionFilter);
       const activeFilters: Filter[] = hasAnyFilter
         ? [
             ...fmList,
@@ -1155,6 +1191,7 @@ export class LayerManager {
             ...clip,
             ...(item.layerEffectsFilter ? [item.layerEffectsFilter] : []),
             ...(item.depthBlurFilter ? [item.depthBlurFilter] : []),
+            ...(item.motionBlurFilter ? [item.motionBlurFilter] : []),
             ...(item.effectsOpacity ? [item.effectsOpacity] : []),
             ...(useNormalPreview && this.normalPreviewFilter ? [this.normalPreviewFilter] : []),
             ...(item.onionFilter ? [item.onionFilter] : []),
@@ -3532,6 +3569,13 @@ export class LayerManager {
     else if (item.gpu) {
       let i = 0;
       for (const t of item.gpu.values()) d.addChildAt(t.sprite, i++);
+    }
+    if (item.deformMesh) {
+      item.sprite.visible = false;
+      item.deformMesh.texture = item.rt ?? Texture.EMPTY;
+      if (item.deformMesh.parent !== d) d.addChild(item.deformMesh);
+    } else {
+      item.sprite.visible = true;
     }
     if (item.shown || item === this.preview) this.onStageChange?.();
   }
@@ -7441,6 +7485,9 @@ export class LayerManager {
     item.filterMaskKey = undefined;
     item.depthBlurFilter?.destroy();
     item.depthBlurFilter = null;
+    item.motionBlurFilter?.destroy();
+    item.motionBlurFilter = null;
+    this.dropGhostCopies(item);
     item.layerColorFilter?.destroy();
     item.layerEffectsFilter?.destroy();
     item.effectsOpacity?.destroy();
@@ -7470,7 +7517,151 @@ export class LayerManager {
     }
     this.pendingAfterSlots.delete(item.model.id);
     item.cpu = null;
+    this.dropDeformMesh(item);
     item.display.destroy({ children: true });
+  }
+
+  private dropDeformMesh(item: LayerItem) {
+    if (item.deformMesh) {
+      item.deformMesh.parent?.removeChild(item.deformMesh);
+      item.deformMesh.destroy();
+      item.deformMesh = null;
+    }
+    if (item.deformMeshGeom) {
+      item.deformMeshGeom.destroy(true);
+      item.deformMeshGeom = null;
+    }
+    item.deformMeshHash = undefined;
+    item.deformMeshKey = undefined;
+    item.deformVertexCount = 0;
+    item.deformIndexCount = 0;
+    item.sprite.visible = true;
+  }
+
+  private syncDeformMesh(item: LayerItem, rd: RenderDeformPayload | undefined) {
+    if (!rd) {
+      if (item.deformMesh || item.deformMeshGeom) this.dropDeformMesh(item);
+      return;
+    }
+    if (!rd.positions || !rd.uvs || !rd.indices) {
+      if (!this.deformPending.has(rd.hash)) {
+        this.deformPending.add(rd.hash);
+        const loader = rd.kind === 'skin' ? loadRigSkin(rd.hash) : loadDeformMesh(rd.hash);
+        void loader.finally(() => {
+          this.deformPending.delete(rd.hash);
+          if (!this.destroyed) this.onStageChange?.();
+        });
+      }
+      return;
+    }
+    if (this.isContextLost() || !this.allowFullCanvasTextures) return;
+    const rt = item.renderTexture;
+    const vCount = rd.positions.length / 2;
+    const iCount = rd.indices.length;
+    if (vCount < 3 || iCount < 3) {
+      this.dropDeformMesh(item);
+      return;
+    }
+    if (
+      !item.deformMesh ||
+      !item.deformMeshGeom ||
+      item.deformMeshHash !== rd.hash ||
+      item.deformVertexCount !== vCount ||
+      item.deformIndexCount !== iCount
+    ) {
+      this.dropDeformMesh(item);
+      const geom = new MeshGeometry({
+        positions: new Float32Array(rd.positions),
+        uvs: new Float32Array(rd.uvs),
+        indices: new Uint32Array(rd.indices),
+      });
+      const mesh = new Mesh({ geometry: geom, texture: rt });
+      mesh.label = 'lumina-deform-mesh';
+      mesh.state.culling = false;
+      item.deformMeshGeom = geom;
+      item.deformMesh = mesh;
+      item.deformMeshHash = rd.hash;
+      item.deformVertexCount = vCount;
+      item.deformIndexCount = iCount;
+      item.deformMeshKey = rd.key;
+      item.pixels.addChild(mesh);
+    } else if (item.deformMeshKey !== rd.key) {
+      const posBuf = item.deformMeshGeom.getBuffer('aPosition');
+      if (posBuf && posBuf.data.length === rd.positions.length) {
+        (posBuf.data as Float32Array).set(rd.positions);
+        posBuf.update();
+      } else {
+        item.deformMeshGeom.positions = new Float32Array(rd.positions);
+      }
+      item.deformMeshKey = rd.key;
+    }
+    if (item.deformMesh.texture !== rt) item.deformMesh.texture = rt;
+    item.deformMesh.visible = true;
+    item.sprite.visible = false;
+    item.stackRevision++;
+  }
+
+  private dropGhostCopies(item: LayerItem) {
+    if (!item.ghostContainer) return;
+    item.ghostContainer.parent?.removeChild(item.ghostContainer);
+    for (const child of item.ghostContainer.children) {
+      if (child instanceof Mesh) {
+        child.geometry.destroy(true);
+      }
+    }
+    item.ghostContainer.destroy({ children: true });
+    item.ghostContainer = null;
+  }
+
+  private syncGhostCopies(
+    item: LayerItem,
+    ghosts: ReadonlyArray<RenderGhostCopy> | undefined,
+    parent: Container,
+    layerAlpha: number
+  ) {
+    if (!ghosts || ghosts.length === 0 || this.isContextLost() || !this.allowFullCanvasTextures) {
+      this.dropGhostCopies(item);
+      return;
+    }
+    const tex = item.rt ?? (item.model.layerType !== 'group' ? item.renderTexture : null);
+    if (!tex) {
+      this.dropGhostCopies(item);
+      return;
+    }
+    // Rebuild lightweight references (zero texture copy; shares `item.rt`)
+    this.dropGhostCopies(item);
+    const holder = new Container();
+    holder.label = 'lumina-ghost-copies';
+    holder.zIndex = item.display.zIndex - 0.001;
+    // Draw oldest ghosts first so newer ones appear on top
+    for (let i = ghosts.length - 1; i >= 0; i--) {
+      const g = ghosts[i];
+      if (g.deformPositions && g.deformUvs && g.deformIndices) {
+        const geom = new MeshGeometry({
+          positions: new Float32Array(g.deformPositions),
+          uvs: new Float32Array(g.deformUvs),
+          indices: new Uint32Array(g.deformIndices),
+        });
+        const mesh = new Mesh({ geometry: geom, texture: tex });
+        mesh.state.culling = false;
+        mesh.alpha = Math.max(0, Math.min(1, g.opacity * layerAlpha));
+        if (g.tintColor !== undefined) mesh.tint = g.tintColor;
+        if (g.transform && !g.transform.isIdentity) {
+          mesh.setFromMatrix(new Matrix(g.transform.a, g.transform.b, g.transform.c, g.transform.d, g.transform.tx, g.transform.ty));
+        }
+        holder.addChild(mesh);
+      } else {
+        const sp = new Sprite(tex);
+        sp.alpha = Math.max(0, Math.min(1, g.opacity * layerAlpha));
+        if (g.tintColor !== undefined) sp.tint = g.tintColor;
+        if (g.transform && !g.transform.isIdentity) {
+          sp.setFromMatrix(new Matrix(g.transform.a, g.transform.b, g.transform.c, g.transform.d, g.transform.tx, g.transform.ty));
+        }
+        holder.addChild(sp);
+      }
+    }
+    parent.addChild(holder);
+    item.ghostContainer = holder;
   }
 
   public isContextLost(): boolean {

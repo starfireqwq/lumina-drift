@@ -468,12 +468,20 @@ import {
   BlendMode,
   type CameraFrameMeta,
   ColorCurvesOptions,
+  computeBoundsSignatureFromAlpha,
   computeCameraCanvasToOutputMatrix,
   computeCameraPreviewViewport,
   computeDepthCompensationScale,
   clampDepthZ,
+  createHumanoidRigTemplate,
+  createQuadrupedRigTemplate,
+  type DeformAnimMeta,
+  type DeformAnimMode,
+  detectDeformShapeChange,
   evaluateCameraFrame,
+  type MotionBlurMeta,
   resolveOwnLayerDepthZ,
+  type SkeletonRigMeta,
   type FilterValues,
   findCameraLayer,
   GradientPresetName,
@@ -596,6 +604,17 @@ const LightTableOverlay = lazy(() => import('./LightTableOverlay').then((m) => (
 const AudioTrackWindow = lazy(() => import('./AudioTrackWindow').then((m) => ({ default: m.AudioTrackWindow })));
 const SubtitleTrackWindow = lazy(() => import('./SubtitleTrackWindow').then((m) => ({ default: m.SubtitleTrackWindow })));
 const SubtitlePreviewOverlay = lazy(() => import('./SubtitlePreviewOverlay').then((m) => ({ default: m.SubtitlePreviewOverlay })));
+const DeformAnimationWindow = lazy(() => import('./DeformAnimationWindow').then((m) => ({ default: m.DeformAnimationWindow })));
+const DeformKeyframeOverlay = lazy(() => import('./DeformKeyframeOverlay').then((m) => ({ default: m.DeformKeyframeOverlay })));
+const SkeletonRigWindow = lazy(() => import('./SkeletonRigWindow').then((m) => ({ default: m.SkeletonRigWindow })));
+const SkeletonRigOverlay = lazy(() => import('./SkeletonRigOverlay').then((m) => ({ default: m.SkeletonRigOverlay })));
+const MotionBlurWindow = lazy(() => import('./MotionBlurWindow').then((m) => ({ default: m.MotionBlurWindow })));
+import { buildAndStoreDeformAttachment, getCachedDeformMesh, rebuildPuppetWeightsAndStore } from '../engine/deformMeshAttachments';
+import { bakeDeformFrames, rgbaToCanvas } from '../engine/deformBake';
+import { buildAndStoreRigSkin, getCachedRigSkin, recomputeAndStoreRigSkinWeights } from '../engine/rigSkinAttachments';
+import { bakeRigFrames } from '../engine/rigBake';
+import { accumulateSubframes, resolveFrameMotionBlurAccumulation } from '../engine/motionBlurExport';
+import type { RigToolMode, RigWeightBrushState } from './SkeletonRigWindow';
 const LayerFilterDialog = lazy(() => import('./LayerFilterDialog').then((m) => ({ default: m.LayerFilterDialog })));
 const AdjustmentLayerDialog = lazy(() => import('./AdjustmentLayerDialog').then((m) => ({ default: m.AdjustmentLayerDialog })));
 const LayerAlignWindow = lazy(() => import('./LayerAlignWindow'));
@@ -1295,6 +1314,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [subtitleWindowOpen, setSubtitleWindowOpen] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [xsheetOpen, setXsheetOpen] = useState(false);
+  const [deformWindowOpen, setDeformWindowOpen] = useState(false);
+  const [rigWindowOpen, setRigWindowOpen] = useState(false);
+  const [motionBlurWindowOpen, setMotionBlurWindowOpen] = useState(false);
+  const [rigMode, setRigMode] = useState<RigToolMode>('pose');
+  const [rigSelectedBoneId, setRigSelectedBoneId] = useState<string | null>(null);
+  const [rigWeightBrush, setRigWeightBrush] = useState<RigWeightBrushState>({ mode: 'add', radius: 48, strength: 0.7, targetLayerId: null });
+  const [deformShapeChangedIds, setDeformShapeChangedIds] = useState<Set<string>>(() => new Set());
+  const [deformBakeProgress, setDeformBakeProgress] = useState<{ current: number; total: number } | null>(null);
+  const [rigBakeProgress, setRigBakeProgress] = useState<{ current: number; total: number } | null>(null);
   const spacingOpen = useSpacingChart().open !== null;
   const celColorOpen = useCelColorStore().folderId !== null;
   const celColorRef = useRef<CelColorOps | null>(null);
@@ -1457,7 +1485,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The keyframed layer being drawn on (set below once the tool and the timeline are known)
   const originalEditRef = useRef<string | null>(null);
   const liveKeyframePreviewRef = useRef<{ layerId: string; frame: number; evaluated: EvaluatedTransform } | null>(null);
-  const displayLayersFor = (ls: LayerModel[], opts: { personal?: boolean; time?: number; only?: Set<string> | null; shot?: string | null } = {}) => {
+  const displayLayersFor = (ls: LayerModel[], opts: { personal?: boolean; time?: number; only?: Set<string> | null; shot?: string | null; subframeAccumulating?: boolean; disableMotionBlur?: boolean } = {}) => {
     const vis = localVisibilityRef.current;
     let local = opts.personal === false ? ls : ls.map((l) => (l.id in vis ? { ...l, isVisible: vis[l.id] } : l));
     local = hideOtherShots(local, opts.shot ?? currentShotIdRef.current);
@@ -1488,6 +1516,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         fps: timelineFps(ls, animFolderIdRef.current),
         shared3DLens: scene3dStore.sharedLens((_lid, sc) => sc.linkRuler),
         exporting,
+        subframeAccumulating: Boolean(opts.subframeAccumulating),
+        disableMotionBlur: Boolean(opts.disableMotionBlur),
       },
       canvas?.width ?? 0,
       canvas?.height ?? 0
@@ -8790,7 +8820,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const { scope, useRange, range: explicitRange, transparent, useCamera } = req;
     const lm = layerManagerRef.current;
     const engine = animationEngine;
-    if (!lm || !engine || !canvas || !(animFolder || layersRef.current.some(videoOf))) return null;
+    if (
+      !lm ||
+      !engine ||
+      !canvas ||
+      !(
+        animFolder ||
+        layersRef.current.some(videoOf) ||
+        layersRef.current.some(
+          (l) =>
+            l.meta?.keyframes?.length ||
+            l.meta?.deformAnim?.enabled ||
+            l.meta?.rig?.enabled ||
+            l.meta?.motionBlur?.enabled ||
+            l.meta?.motionBlur?.ghosting?.enabled
+        )
+      )
+    ) {
+      return null;
+    }
     const range = explicitRange ?? (useRange ? engine.getRange() : null);
     const maxFrame = Math.max(0, animTimelineLength - 1);
     const start = Math.max(0, Math.min(maxFrame, range?.start ?? 0));
@@ -8808,34 +8856,53 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       bgColor,
       segments,
       render: async (time) => {
-        // Personal eyes and onion skin never go into a file
-        await showExactly(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only }));
-        const fullCanvas = lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
-        if (!camMeta || !activeCam) return fullCanvas;
-        const evCam = evaluateCameraFrame(
-          camMeta,
-          activeCam.meta?.keyframes,
+        const renderOne = async (sampleTime: number): Promise<HTMLCanvasElement> => {
+          // Personal eyes and onion skin never go into a file
+          await showExactly(displayLayersFor(hideReferenceOnly3D(layersRef.current), {
+            personal: false,
+            time: sampleTime,
+            only,
+            subframeAccumulating: true,
+            disableMotionBlur: req.disableMotionBlur,
+          }));
+          const fullCanvas = lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
+          if (!camMeta || !activeCam) return fullCanvas;
+          const evCam = evaluateCameraFrame(
+            camMeta,
+            activeCam.meta?.keyframes,
+            sampleTime,
+            canvas.width,
+            canvas.height
+          );
+          const camMatrix = computeCameraCanvasToOutputMatrix(
+            evCam,
+            canvas.width,
+            canvas.height,
+            camMeta.width,
+            camMeta.height
+          );
+          const framed = renderCameraFrameCanvas(
+            fullCanvas,
+            camMatrix,
+            camMeta.width,
+            camMeta.height,
+            transparent ? null : bgColor
+          );
+          fullCanvas.width = 0;
+          fullCanvas.height = 0;
+          return framed;
+        };
+        const mbPlan = resolveFrameMotionBlurAccumulation(
+          hideReferenceOnly3D(layersRef.current),
           time,
           canvas.width,
-          canvas.height
-        );
-        const camMatrix = computeCameraCanvasToOutputMatrix(
-          evCam,
-          canvas.width,
           canvas.height,
-          camMeta.width,
-          camMeta.height
+          { disableMotionBlur: req.disableMotionBlur, overrideSamples: req.motionBlurSamples }
         );
-        const framed = renderCameraFrameCanvas(
-          fullCanvas,
-          camMatrix,
-          camMeta.width,
-          camMeta.height,
-          transparent ? null : bgColor
-        );
-        fullCanvas.width = 0;
-        fullCanvas.height = 0;
-        return framed;
+        if (mbPlan) {
+          return accumulateSubframes(time, mbPlan.offsets, renderOne);
+        }
+        return renderOne(time);
       },
       done: () => {
         lm.syncLayers(displayLayersFor(layersRef.current));
@@ -9425,6 +9492,325 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     updateUndoRedoState();
     sendLayerProps?.(layerId, { meta: metaAfter });
+  };
+
+  // A3.1-A3.3 helper: read a full canvas RGBA buffer for mesh/skin building & shape-change checks
+  const readLayerFullRgba = async (layerId: string): Promise<Uint8ClampedArray | null> => {
+    const lm = layerManagerRef.current;
+    if (!lm || !canvas) return null;
+    const cropped = await lm.readLayerCroppedPixelsAsync(layerId);
+    const full = new Uint8ClampedArray(canvas.width * canvas.height * 4);
+    if (!cropped) return full;
+    const { data, width: cw, height: ch, left: ox, top: oy } = cropped;
+    for (let y = 0; y < ch; y++) {
+      const dy = oy + y;
+      if (dy < 0 || dy >= canvas.height) continue;
+      for (let x = 0; x < cw; x++) {
+        const dx = ox + x;
+        if (dx < 0 || dx >= canvas.width) continue;
+        const si = (y * cw + x) * 4;
+        const di = (dy * canvas.width + dx) * 4;
+        full[di] = data[si];
+        full[di + 1] = data[si + 1];
+        full[di + 2] = data[si + 2];
+        full[di + 3] = data[si + 3];
+      }
+    }
+    return full;
+  };
+
+  const commitLayerMetaUndo = (layerId: string, patch: Partial<LayerMeta>, desc: string, groupId?: string) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || !canManageLayer(target)) return;
+    const metaBefore: LayerMeta | null = target.meta ?? null;
+    const metaAfter: LayerMeta = { ...(target.meta ?? {}), ...patch };
+    scopedUndoRef.current.push({
+      opId: `op_a3_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId,
+      opType: 'TRANSFORM',
+      beforeTiles: [],
+      afterTiles: [],
+      metaBefore,
+      metaAfter,
+      timestamp: Date.now(),
+      desc,
+      ...(groupId ? { groupId } : {}),
+    });
+    updateUndoRedoState();
+    sendLayerProps?.(layerId, { meta: metaAfter });
+  };
+
+  const handleEnableOrRebuildDeform = async (
+    layerId: string,
+    mode: DeformAnimMode,
+    opts: { gridCols?: number; gridRows?: number; preservePins?: boolean }
+  ) => {
+    if (!canvas) return;
+    const target = layersRef.current.find((l) => l.id === layerId);
+    if (!target || !canManageLayer(target)) return;
+    const rgba = await readLayerFullRgba(layerId);
+    if (!rgba) return;
+    const prev = target.meta?.deformAnim;
+    const preservePins = Boolean(opts.preservePins && prev && prev.mode === mode && mode === 'puppet');
+    const built = await buildAndStoreDeformAttachment({
+      rgba,
+      width: canvas.width,
+      height: canvas.height,
+      mode,
+      gridCols: opts.gridCols ?? prev?.gridCols ?? 4,
+      gridRows: opts.gridRows ?? prev?.gridRows ?? 4,
+      pins: preservePins ? prev?.pins : undefined,
+    });
+    const nextMeta: DeformAnimMeta = {
+      enabled: true,
+      mode,
+      meshHash: built.meshHash,
+      gridCols: mode === 'mesh' ? (opts.gridCols ?? prev?.gridCols ?? 4) : undefined,
+      gridRows: mode === 'mesh' ? (opts.gridRows ?? prev?.gridRows ?? 4) : undefined,
+      bounds: built.bounds,
+      contentSig: built.contentSig,
+      pins: mode === 'puppet' ? built.pins : undefined,
+      keyframes: preservePins && prev ? prev.keyframes : [],
+    };
+    commitLayerMetaUndo(layerId, { deformAnim: nextMeta }, t.deformAnim.title);
+    setDeformShapeChangedIds((prevSet) => {
+      if (!prevSet.has(layerId)) return prevSet;
+      const next = new Set(prevSet);
+      next.delete(layerId);
+      return next;
+    });
+  };
+
+  const handleAddDeformPin = async (layerId: string, x: number, y: number) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    const meta = target?.meta?.deformAnim;
+    if (!target || !meta || meta.mode !== 'puppet' || !canManageLayer(target)) return;
+    const mesh = getCachedDeformMesh(meta.meshHash);
+    if (!mesh) return;
+    const nextPins = [...(meta.pins ?? []), { id: `pin-${Date.now().toString(36)}`, restX: x, restY: y, weight: 1 }];
+    const { meshHash } = await rebuildPuppetWeightsAndStore(mesh, nextPins, meta.bounds);
+    commitLayerMetaUndo(layerId, { deformAnim: { ...meta, meshHash, pins: nextPins } }, t.deformAnim.title);
+  };
+
+  const handleDeleteDeformPin = async (layerId: string, pinId: string) => {
+    const target = layersRef.current.find((l) => l.id === layerId);
+    const meta = target?.meta?.deformAnim;
+    if (!target || !meta || meta.mode !== 'puppet' || !canManageLayer(target)) return;
+    const mesh = getCachedDeformMesh(meta.meshHash);
+    const nextPins = (meta.pins ?? []).filter((p) => p.id !== pinId);
+    if (!mesh || nextPins.length === 0) return;
+    const { meshHash } = await rebuildPuppetWeightsAndStore(mesh, nextPins, meta.bounds);
+    commitLayerMetaUndo(layerId, { deformAnim: { ...meta, meshHash, pins: nextPins } }, t.deformAnim.title);
+  };
+
+  const handleBakeDeformToCels = async (layerId: string, startFrame: number, endFrame: number) => {
+    if (!canvas || !onCreateLayer || !layerManagerRef.current) return;
+    const target = layersRef.current.find((l) => l.id === layerId);
+    const meta = target?.meta?.deformAnim;
+    if (!target || !meta?.enabled || !canManageLayer(target)) return;
+    const rgba = await readLayerFullRgba(layerId);
+    if (!rgba) return;
+    setDeformBakeProgress({ current: 0, total: Math.max(1, endFrame - startFrame + 1) });
+    try {
+      const frames = await bakeDeformFrames({
+        sourceRgba: rgba,
+        width: canvas.width,
+        height: canvas.height,
+        meta,
+        startFrame,
+        endFrame,
+        onProgress: (current, total) => setDeformBakeProgress({ current, total }),
+      });
+      const groupId = `bake_deform_${Date.now()}`;
+      const fps = animEngineRef.current?.getFps() ?? 24;
+      scopedUndoRef.current.beginGroup(groupId);
+      try {
+        const folder = await createLayerWithUndo(
+          `${target.name} ${t.deformAnim.bakedFolderSuffix}`,
+          'normal',
+          'group',
+          target.parentId ?? null,
+          null,
+          { meta: { animation: { fps, holdLast: false } }, select: false }
+        );
+        if (!folder) return;
+        for (const f of frames) {
+          if (f.reusedFromFrame !== undefined) continue;
+          const cel = await createLayerWithUndo(
+            `${f.frame + 1}`,
+            'normal',
+            'raster',
+            folder.id,
+            null,
+            { meta: { cel: { hold: 1 } }, select: false }
+          );
+          if (cel) {
+            const c = rgbaToCanvas(f.rgba, f.width, f.height);
+            layerManagerRef.current.stampCanvasOnLayer(cel.id, c, 0, 0);
+            c.width = 0;
+            c.height = 0;
+          }
+        }
+        commitLayerMetaUndo(layerId, { deformAnim: { ...meta, enabled: false } }, t.deformAnim.bakeToCels, groupId);
+        recordLayerProps(layerId, { isVisible: false });
+        sendLayerProps?.(layerId, { isVisible: false });
+        setIsAnimationTimelineOpen(true);
+      } finally {
+        scopedUndoRef.current.endGroup();
+      }
+    } finally {
+      setDeformBakeProgress(null);
+    }
+  };
+
+  // Detect drastic silhouette changes on deformed layers after layer edits
+  useEffect(() => {
+    const deformedLayers = layers.filter((l) => l.meta?.deformAnim?.enabled && l.meta.deformAnim.contentSig);
+    if (deformedLayers.length === 0 || !canvas) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const nextChanged = new Set<string>();
+        for (const l of deformedLayers) {
+          const rgba = await readLayerFullRgba(l.id);
+          if (!rgba) continue;
+          const sig = computeBoundsSignatureFromAlpha(rgba, canvas.width, canvas.height);
+          if (detectDeformShapeChange(l.meta!.deformAnim!.contentSig, sig).changed) {
+            nextChanged.add(l.id);
+          }
+        }
+        setDeformShapeChangedIds(nextChanged);
+      })();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layers.length, activeLayer?.id, historyCanUndo, activeLayer?.updatedAt]);
+
+  // A3.2 Skeleton Rig handlers
+  const activeRigGroupLayer = useMemo(() => {
+    if (activeLayer?.meta?.rig?.enabled) return activeLayer;
+    if (activeLayer?.parentId) {
+      const parent = layers.find((l) => l.id === activeLayer.parentId);
+      if (parent?.meta?.rig?.enabled) return parent;
+    }
+    return layers.find((l) => l.meta?.rig?.enabled) ?? (activeLayer?.layerType === 'group' ? activeLayer : null);
+  }, [activeLayer, layers]);
+
+  const handleCreateRigGroup = async (template: 'humanoid' | 'quadruped' | 'empty') => {
+    if (!onCreateLayer || !canvas) return;
+    const bounds = { minX: canvas.width * 0.25, minY: canvas.height * 0.1, width: canvas.width * 0.5, height: canvas.height * 0.8 };
+    const tpl = template === 'humanoid' ? createHumanoidRigTemplate(bounds) : template === 'quadruped' ? createQuadrupedRigTemplate(bounds) : { bones: [], ikChains: [] };
+    const rig: SkeletonRigMeta = {
+      enabled: true,
+      template: template === 'empty' ? 'custom' : template,
+      bones: tpl.bones,
+      ikChains: tpl.ikChains,
+      bindings: [],
+      keyframes: [],
+      showBones: true,
+    };
+    const created = await createLayerWithUndo(t.skeletonRig.title, 'normal', 'group', null, null, { meta: { rig }, select: true });
+    if (created) {
+      onSelectLayer?.(created.id);
+      if (tpl.bones.length) setRigSelectedBoneId(tpl.bones[0].id);
+    }
+  };
+
+  const handleBindLayerRigid = (rigGroupId: string, layerId: string, boneId: string) => {
+    const grp = layersRef.current.find((l) => l.id === rigGroupId);
+    const rig = grp?.meta?.rig;
+    if (!grp || !rig) return;
+    const rest = (rig.bindings ?? []).filter((b) => b.layerId !== layerId);
+    commitLayerMetaUndo(rigGroupId, { rig: { ...rig, bindings: [...rest, { layerId, mode: 'rigid', boneId }] } }, t.skeletonRig.bindRigid);
+  };
+
+  const handleBindLayerSkinned = async (rigGroupId: string, layerId: string) => {
+    if (!canvas) return;
+    const grp = layersRef.current.find((l) => l.id === rigGroupId);
+    const rig = grp?.meta?.rig;
+    if (!grp || !rig || rig.bones.length === 0) return;
+    const rgba = await readLayerFullRgba(layerId);
+    if (!rgba) return;
+    const { skinHash } = await buildAndStoreRigSkin({ rgba, width: canvas.width, height: canvas.height, bones: rig.bones });
+    const rest = (rig.bindings ?? []).filter((b) => b.layerId !== layerId);
+    commitLayerMetaUndo(rigGroupId, { rig: { ...rig, bindings: [...rest, { layerId, mode: 'skinned', skinHash }] } }, t.skeletonRig.bindSkinned);
+  };
+
+  const handleRecomputeRigWeights = async (rigGroupId: string, layerId: string) => {
+    const grp = layersRef.current.find((l) => l.id === rigGroupId);
+    const rig = grp?.meta?.rig;
+    const bd = rig?.bindings.find((b) => b.layerId === layerId && b.mode === 'skinned');
+    if (!grp || !rig || !bd?.skinHash) return;
+    const cached = getCachedRigSkin(bd.skinHash);
+    if (!cached) return;
+    const { skinHash } = await recomputeAndStoreRigSkinWeights(cached, rig.bones);
+    commitLayerMetaUndo(
+      rigGroupId,
+      { rig: { ...rig, bindings: rig.bindings.map((b) => (b.layerId === layerId ? { ...b, skinHash } : b)) } },
+      t.skeletonRig.recomputeWeights
+    );
+  };
+
+  const handleBakeRigToCels = async (rigGroupId: string, startFrame: number, endFrame: number) => {
+    if (!canvas || !onCreateLayer || !layerManagerRef.current) return;
+    const grp = layersRef.current.find((l) => l.id === rigGroupId);
+    const rig = grp?.meta?.rig;
+    if (!grp || !rig?.enabled || !canManageLayer(grp)) return;
+    const lm = layerManagerRef.current;
+    const onlyIds = new Set<string>([rigGroupId]);
+    setRigBakeProgress({ current: 0, total: Math.max(1, endFrame - startFrame + 1) });
+    try {
+      const frames = await bakeRigFrames({
+        startFrame,
+        endFrame,
+        renderFrame: async (frame) => {
+          await showExactly(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time: frame, only: onlyIds }));
+          return lm.renderCompositeCanvas({ transparent: true });
+        },
+        onProgress: (current, total) => setRigBakeProgress({ current, total }),
+      });
+      const fps = animEngineRef.current?.getFps() ?? 24;
+      const groupId = `bake_rig_${Date.now()}`;
+      scopedUndoRef.current.beginGroup(groupId);
+      try {
+        const folder = await createLayerWithUndo(
+          `${grp.name} ${t.skeletonRig.bakedFolderSuffix}`,
+          'normal',
+          'group',
+          grp.parentId ?? null,
+          null,
+          { meta: { animation: { fps, holdLast: false } }, select: false }
+        );
+        if (!folder) return;
+        for (const f of frames) {
+          const cel = await createLayerWithUndo(
+            `${f.frame + 1}`,
+            'normal',
+            'raster',
+            folder.id,
+            null,
+            { meta: { cel: { hold: 1 } }, select: false }
+          );
+          if (cel) lm.stampCanvasOnLayer(cel.id, f.canvas, 0, 0);
+          f.canvas.width = 0;
+          f.canvas.height = 0;
+        }
+        recordLayerProps(rigGroupId, { isVisible: false });
+        sendLayerProps?.(rigGroupId, { isVisible: false });
+        setIsAnimationTimelineOpen(true);
+      } finally {
+        scopedUndoRef.current.endGroup();
+      }
+    } finally {
+      lm.syncLayers(displayLayersFor(layersRef.current));
+      requestRenderRef.current();
+      setRigBakeProgress(null);
+    }
+  };
+
+  // A3.3 Motion Blur handler
+  const handleUpdateMotionBlur = (layerId: string, next: MotionBlurMeta | null) => {
+    commitLayerMetaUndo(layerId, { motionBlur: next }, t.motionBlur.title);
   };
 
   const updateLayerKeyframes = (layerId: string, keyframes: TransformKeyframe[]) => {
@@ -12946,6 +13332,51 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 </WorkspaceAnimRuntimeConsumer>
               )}
 
+              {!canvasFullscreen && isAnimationTimelineOpen && (deformWindowOpen || rigWindowOpen) && (
+                <WorkspaceAnimRuntimeConsumer>
+                  {({ animFrame }) => (
+                    <ConditionalViewportConsumer active={true} subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                      {() => (
+                        <>
+                          {deformWindowOpen && activeLayer?.meta?.deformAnim?.enabled && (
+                            <Suspense fallback={null}>
+                              <DeformKeyframeOverlay
+                                meta={activeLayer.meta.deformAnim}
+                                currentFrame={animFrame}
+                                canvasWidth={canvas.width}
+                                canvasHeight={canvas.height}
+                                canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                                screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                                canEdit={canManageLayer(activeLayer)}
+                                onCommitMeta={(next) => commitLayerMetaUndo(activeLayer.id, { deformAnim: next }, t.deformAnim.title)}
+                                onAddPinAt={(x, y) => void handleAddDeformPin(activeLayer.id, x, y)}
+                                onDeletePin={(pinId) => void handleDeleteDeformPin(activeLayer.id, pinId)}
+                              />
+                            </Suspense>
+                          )}
+                          {rigWindowOpen && activeRigGroupLayer?.meta?.rig?.enabled && (
+                            <Suspense fallback={null}>
+                              <SkeletonRigOverlay
+                                rig={activeRigGroupLayer.meta.rig}
+                                currentFrame={animFrame}
+                                mode={rigMode}
+                                selectedBoneId={rigSelectedBoneId}
+                                onSelectBone={setRigSelectedBoneId}
+                                weightBrush={rigWeightBrush}
+                                canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
+                                screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                                canEdit={canManageLayer(activeRigGroupLayer)}
+                                onCommitRig={(next) => commitLayerMetaUndo(activeRigGroupLayer.id, { rig: next }, t.skeletonRig.title)}
+                              />
+                            </Suspense>
+                          )}
+                        </>
+                      )}
+                    </ConditionalViewportConsumer>
+                  )}
+                </WorkspaceAnimRuntimeConsumer>
+              )}
+
               <Reference3DOverlay
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
@@ -13510,6 +13941,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onToggleStoryboard={() => setStoryboardOpen((v) => !v)}
                 xsheetOpen={xsheetOpen}
                 onToggleXSheet={() => setXsheetOpen((v) => !v)}
+                deformWindowOpen={deformWindowOpen}
+                onToggleDeformWindow={() => setDeformWindowOpen((v) => !v)}
+                rigWindowOpen={rigWindowOpen}
+                onToggleRigWindow={() => setRigWindowOpen((v) => !v)}
+                motionBlurWindowOpen={motionBlurWindowOpen}
+                onToggleMotionBlurWindow={() => setMotionBlurWindowOpen((v) => !v)}
+                allLayers={layers}
               />
             </Suspense>
           )}
@@ -13560,10 +13998,90 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {inbetweenOpen ? <InbetweenWindow ops={inbetween} /> : <SpacingChartWindow tracks={animTracks} ops={celSpacing} onDraw={inbetween.open} />}
             </Suspense>
           )}
-          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || subtitleWindowOpen || xsheetOpen || playbackWindowOpen) && (
+          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || subtitleWindowOpen || xsheetOpen || playbackWindowOpen || deformWindowOpen || rigWindowOpen || motionBlurWindowOpen) && (
             <WorkspaceAnimRuntimeConsumer>
               {({ animFrame }) => (
                 <>
+                  {deformWindowOpen && (
+                    <Suspense fallback={null}>
+                      <DeformAnimationWindow
+                        open={deformWindowOpen}
+                        onClose={() => setDeformWindowOpen(false)}
+                        activeLayer={activeLayer ?? null}
+                        canEdit={Boolean(activeLayer && canManageLayer(activeLayer))}
+                        currentFrame={animFrame}
+                        timelineEndFrame={Math.max(0, animTimelineLength - 1)}
+                        shapeChanged={Boolean(activeLayer && deformShapeChangedIds.has(activeLayer.id))}
+                        onGoToFrame={(f) => animationEngine?.goTo(f)}
+                        onEnableOrRebuild={(mode, opts) =>
+                          activeLayer ? handleEnableOrRebuildDeform(activeLayer.id, mode, opts) : Promise.resolve()
+                        }
+                        onUpdateDeformMeta={(next) => {
+                          if (activeLayer) commitLayerMetaUndo(activeLayer.id, { deformAnim: next }, t.deformAnim.title);
+                        }}
+                        onBakeToCels={(s, e) =>
+                          activeLayer ? handleBakeDeformToCels(activeLayer.id, s, e) : Promise.resolve()
+                        }
+                        bakeProgress={deformBakeProgress}
+                      />
+                    </Suspense>
+                  )}
+                  {rigWindowOpen && (
+                    <Suspense fallback={null}>
+                      <SkeletonRigWindow
+                        open={rigWindowOpen}
+                        onClose={() => setRigWindowOpen(false)}
+                        rigGroupLayer={activeRigGroupLayer}
+                        childLayers={activeRigGroupLayer ? layers.filter((l) => l.parentId === activeRigGroupLayer.id) : []}
+                        canEdit={Boolean(!isGuest && !isCanvasViewer && (!activeRigGroupLayer || canManageLayer(activeRigGroupLayer)))}
+                        currentFrame={animFrame}
+                        timelineEndFrame={Math.max(0, animTimelineLength - 1)}
+                        canvasWidth={canvas.width}
+                        canvasHeight={canvas.height}
+                        mode={rigMode}
+                        onModeChange={setRigMode}
+                        selectedBoneId={rigSelectedBoneId}
+                        onSelectBone={setRigSelectedBoneId}
+                        weightBrush={rigWeightBrush}
+                        onWeightBrushChange={setRigWeightBrush}
+                        onGoToFrame={(f) => animationEngine?.goTo(f)}
+                        onCreateRigGroup={(tpl) => void handleCreateRigGroup(tpl)}
+                        onUpdateRigMeta={(next) => {
+                          if (activeRigGroupLayer) commitLayerMetaUndo(activeRigGroupLayer.id, { rig: next }, t.skeletonRig.title);
+                        }}
+                        onBindLayerRigid={(lid, bid) => {
+                          if (activeRigGroupLayer) handleBindLayerRigid(activeRigGroupLayer.id, lid, bid);
+                        }}
+                        onBindLayerSkinned={(lid) =>
+                          activeRigGroupLayer ? handleBindLayerSkinned(activeRigGroupLayer.id, lid) : Promise.resolve()
+                        }
+                        onUnbindLayer={(lid) => {
+                          if (!activeRigGroupLayer?.meta?.rig) return;
+                          const rig = activeRigGroupLayer.meta.rig;
+                          commitLayerMetaUndo(activeRigGroupLayer.id, { rig: { ...rig, bindings: rig.bindings.filter((b) => b.layerId !== lid) } }, t.skeletonRig.unbind);
+                        }}
+                        onRecomputeWeights={(lid) =>
+                          activeRigGroupLayer ? handleRecomputeRigWeights(activeRigGroupLayer.id, lid) : Promise.resolve()
+                        }
+                        onBakeToCels={(s, e) =>
+                          activeRigGroupLayer ? handleBakeRigToCels(activeRigGroupLayer.id, s, e) : Promise.resolve()
+                        }
+                        bakeProgress={rigBakeProgress}
+                      />
+                    </Suspense>
+                  )}
+                  {motionBlurWindowOpen && (
+                    <Suspense fallback={null}>
+                      <MotionBlurWindow
+                        open={motionBlurWindowOpen}
+                        onClose={() => setMotionBlurWindowOpen(false)}
+                        targetLayer={activeLayer ?? null}
+                        cameraLayer={cameraLayer}
+                        canEdit={Boolean(!isGuest && !isCanvasViewer && (!activeLayer || canManageLayer(activeLayer)))}
+                        onUpdateMotionBlur={handleUpdateMotionBlur}
+                      />
+                    </Suspense>
+                  )}
                   {xsheetOpen && (
                     <Suspense fallback={null}>
                       <XSheetDrawer

@@ -86,6 +86,10 @@ export interface AnimationExportPlanRequest {
   film?: boolean;
   /** 多鏡頭: this shot from its first frame to its last (the whole picture, no range) */
   shotId?: string;
+  /** A3.3: temporarily disable motion blur for this export */
+  disableMotionBlur?: boolean;
+  /** A3.3: override motion blur export sample count */
+  motionBlurSamples?: number;
 }
 
 /** 多鏡頭: a shot the export can name (strip order) */
@@ -311,6 +315,14 @@ interface AnimationTimelineBarProps {
   onToggleStoryboard?: () => void;
   xsheetOpen?: boolean;
   onToggleXSheet?: () => void;
+  /** A3.1-A3.3 Deform Keyframes, Skeleton Rig & Motion Blur windows */
+  deformWindowOpen?: boolean;
+  onToggleDeformWindow?: () => void;
+  rigWindowOpen?: boolean;
+  onToggleRigWindow?: () => void;
+  motionBlurWindowOpen?: boolean;
+  onToggleMotionBlurWindow?: () => void;
+  allLayers?: LayerModel[];
 }
 
 const TRACK_LABEL_WIDTH = 96;
@@ -351,6 +363,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   subtitleLayers = [], subtitleWindowOpen = false, onToggleSubtitleWindow,
   storyboardOpen = false, storyboardCutCount = 0, onToggleStoryboard,
   xsheetOpen = false, onToggleXSheet,
+  deformWindowOpen = false, onToggleDeformWindow,
+  rigWindowOpen = false, onToggleRigWindow,
+  motionBlurWindowOpen = false, onToggleMotionBlurWindow,
+  allLayers = [],
 }) => {
   const { t } = useI18n();
   const busyLocked = useIsCanvasBusyLocked();
@@ -1199,7 +1215,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       </button>
     );
   };
-  const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0 || videos.length > 0 || (scene3d.keyframes?.length ?? 0) > 0;
+  const hasTimelineContent =
+    tracks.length > 0 ||
+    Boolean(cameraLayer) ||
+    audioLayers.length > 0 ||
+    videos.length > 0 ||
+    (scene3d.keyframes?.length ?? 0) > 0 ||
+    allLayers.some((l) => Boolean(l.meta?.keyframes?.length || l.meta?.deformAnim?.enabled || l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled));
   const lightCount = lightNow.size + lightExternalNow.length;
   const commitLength = () => {
     if (lengthDraft === null) return;
@@ -1358,6 +1380,42 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
           >
             <TableProperties className="h-3.5 w-3.5" />
             <span>{t.xsheet.openDrawer}</span>
+          </button>
+        )}
+        {onToggleDeformWindow && !isPhone && (
+          <button
+            type="button"
+            data-testid="timeline-deform-btn"
+            onClick={onToggleDeformWindow}
+            aria-pressed={deformWindowOpen}
+            title={t.deformAnim.title}
+            className={chip(deformWindowOpen || Boolean(activeLayer?.meta?.deformAnim?.enabled))}
+          >
+            {t.deformAnim.toolbarBtn}
+          </button>
+        )}
+        {onToggleRigWindow && !isPhone && (
+          <button
+            type="button"
+            data-testid="timeline-rig-btn"
+            onClick={onToggleRigWindow}
+            aria-pressed={rigWindowOpen}
+            title={t.skeletonRig.title}
+            className={chip(rigWindowOpen || allLayers.some((l) => l.meta?.rig?.enabled))}
+          >
+            {t.skeletonRig.toolbarBtn}
+          </button>
+        )}
+        {onToggleMotionBlurWindow && !isPhone && (
+          <button
+            type="button"
+            data-testid="timeline-motion-blur-btn"
+            onClick={onToggleMotionBlurWindow}
+            aria-pressed={motionBlurWindowOpen}
+            title={t.motionBlur.title}
+            className={chip(motionBlurWindowOpen || allLayers.some((l) => l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled))}
+          >
+            {t.motionBlur.toolbarBtn}
           </button>
         )}
         {hasTimelineContent && isPhone && (
@@ -3652,6 +3710,21 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     <span className="text-[10px] font-bold leading-none">CC</span>{t.animation.subtitleTrack}
                   </button>
                 )}
+                {onToggleDeformWindow && (
+                  <button type="button" data-testid="phone-drawer-deform-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleDeformWindow(); }} className={chip(deformWindowOpen || Boolean(activeLayer?.meta?.deformAnim?.enabled))}>
+                    {t.deformAnim.toolbarBtn}
+                  </button>
+                )}
+                {onToggleRigWindow && (
+                  <button type="button" data-testid="phone-drawer-rig-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleRigWindow(); }} className={chip(rigWindowOpen || allLayers.some((l) => l.meta?.rig?.enabled))}>
+                    {t.skeletonRig.toolbarBtn}
+                  </button>
+                )}
+                {onToggleMotionBlurWindow && (
+                  <button type="button" data-testid="phone-drawer-motion-blur-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleMotionBlurWindow(); }} className={chip(motionBlurWindowOpen || allLayers.some((l) => l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled))}>
+                    {t.motionBlur.toolbarBtn}
+                  </button>
+                )}
                 {onToggleAudioScrub && (
                   <button type="button" data-testid="phone-drawer-audio-scrub-btn" onClick={() => onToggleAudioScrub()} aria-pressed={audioScrubEnabled} className={chip(audioScrubEnabled)}>
                     <Headphones className="h-3.5 w-3.5" />{t.animation.audioScrub}
@@ -3700,6 +3773,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         onExportComposite={onExportComposite}
         audioLayers={audioLayers}
         subtitleLayers={subtitleLayers}
+        allLayers={allLayers}
         audioAssetSummaries={audioAssetSummaries}
       />
     </div>

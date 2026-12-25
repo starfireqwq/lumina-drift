@@ -121,6 +121,9 @@ export interface TextPathMeta {
 
 /** Free-form per-layer data the server stores as JSON */
 import type { TransformKeyframe } from '../animation/keyframes';
+import type { DeformAnimMeta } from '../animation/deform-keyframes';
+import type { SkeletonRigMeta } from '../animation/skeleton';
+import type { MotionBlurMeta } from '../animation/motionBlur';
 import type { CameraFrameMeta } from '../animation/camera';
 import type { ShotMeta } from '../animation/shots';
 import type { PageMeta } from '../canvas/pages';
@@ -193,6 +196,12 @@ export interface LayerMeta {
   celPrint?: string;
   /** Non-destructive keyframe transform track (supports interpolation & joint pivot) */
   keyframes?: TransformKeyframe[];
+  /** Non-destructive deform animation keyframes (puppet pins / mesh grid) */
+  deformAnim?: DeformAnimMeta | null;
+  /** On a group: 2D skeleton rig animation with FK/IK, bindings & pose keyframes */
+  rig?: SkeletonRigMeta | null;
+  /** Optional motion blur & trailing afterimage ghosting settings */
+  motionBlur?: MotionBlurMeta | null;
   /** Optional multiplane depth Z offset on a layer or group (0 = legacy / neutral plane) */
   depth?: { z?: number };
   /** On a group: 2D camera framing box whose motion is driven by `keyframes` */

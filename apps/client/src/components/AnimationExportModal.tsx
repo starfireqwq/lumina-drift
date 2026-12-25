@@ -18,6 +18,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  estimateMotionBlurExportMultiplier,
   formatSrt,
   formatVtt,
   isAudioLayer,
@@ -125,6 +126,8 @@ export interface AnimationExportModalProps {
   audioAssetSummaries?: Record<string, AudioAssetSummary>;
   /** A2.4: Subtitle layers for burn-in or sidecar SRT/VTT export */
   subtitleLayers?: LayerModel[];
+  /** A3.3: Full layer list for estimating motion-blur export cost multiplier */
+  allLayers?: LayerModel[];
 }
 
 export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
@@ -148,6 +151,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   audioLayers = [],
   audioAssetSummaries = {},
   subtitleLayers = [],
+  allLayers = [],
 }) => {
   const { t, language } = useI18n();
   const folderBridge = getDesktopExportFolder();
@@ -192,6 +196,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [gifTransparent, setGifTransparent] = useState(false);
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [subtitleSidecar, setSubtitleSidecar] = useState<'none' | 'srt' | 'vtt'>('none');
+  const [disableMotionBlurExport, setDisableMotionBlurExport] = useState(false);
+  const [overrideMotionBlurSamples, setOverrideMotionBlurSamples] = useState<number>(0);
   const [seqFrameMode, setSeqFrameMode] = useState<SequenceFrameMode>('every-frame');
   const [sizeMode, setSizeMode] = useState<'original' | 'scale'>('original');
   const [scalePercent, setScalePercent] = useState(100);
@@ -261,6 +267,20 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       }),
     [timelineLength, rangeMode, playbackRange, customStartText, customEndText, fps]
   );
+
+  const motionBlurEstimate = useMemo(() => {
+    if (!allLayers.length) return null;
+    const hasAny = allLayers.some((l) => l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled);
+    if (!hasAny) return null;
+    return estimateMotionBlurExportMultiplier(
+      allLayers,
+      resolvedRange.start,
+      resolvedRange.end,
+      canvasWidth,
+      canvasHeight,
+      overrideMotionBlurSamples > 0 ? overrideMotionBlurSamples : undefined
+    );
+  }, [allLayers, resolvedRange.start, resolvedRange.end, canvasWidth, canvasHeight, overrideMotionBlurSamples]);
 
   const seqPreviewName = useMemo(
     () =>
@@ -396,6 +416,8 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
         ...req,
         ...(shotScope === 'film' && multiShot ? { film: true } : {}),
         ...(run ? { shotId: run.id } : {}),
+        ...(disableMotionBlurExport ? { disableMotionBlur: true } : {}),
+        ...(overrideMotionBlurSamples > 0 ? { motionBlurSamples: overrideMotionBlurSamples } : {}),
       });
       const deliver = (blob: Blob, name: string) => {
         if (eachShots) collected.push({ name: run ? `${fileSafe(run.label)}_${name}` : name, blob });
@@ -1168,6 +1190,67 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               </div>
             );
           })()}
+
+          {/* A3.3 Motion blur & ghosting export time multiplier notice */}
+          {!isCelAssetExport && !isComposite && motionBlurEstimate && (
+            <div
+              data-testid="anim-export-motion-blur-summary"
+              className="flex flex-col gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 py-2 text-[11px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-sky-200">{t.motionBlur.exportSummaryTitle}</span>
+                <span
+                  data-testid="anim-export-motion-blur-mult"
+                  className="rounded-full border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-100"
+                >
+                  {disableMotionBlurExport
+                    ? '×1.0'
+                    : `×${motionBlurEstimate.multiplier.toFixed(1)}`}
+                </span>
+              </div>
+              <p className="text-[10px] text-sky-100/85">
+                {disableMotionBlurExport
+                  ? t.motionBlur.exportDisabled
+                  : motionBlurEstimate.movingFrames > 0 || motionBlurEstimate.hasGhosting
+                    ? t.motionBlur.exportMultiplier
+                        .replace('{mult}', motionBlurEstimate.multiplier.toFixed(1))
+                        .replace('{moving}', String(motionBlurEstimate.movingFrames))
+                        .replace('{total}', String(motionBlurEstimate.totalFrames))
+                        .replace('{samples}', String(motionBlurEstimate.activeSamples))
+                    : t.motionBlur.exportStillOnly}
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-500/20 pt-1.5 text-[10px]">
+                <label className="flex cursor-pointer items-center gap-1.5 text-neutral-200">
+                  <input
+                    type="checkbox"
+                    data-testid="anim-export-disable-motion-blur"
+                    checked={disableMotionBlurExport}
+                    onChange={(e) => setDisableMotionBlurExport(e.target.checked)}
+                    disabled={busy}
+                    className="h-3.5 w-3.5 accent-sky-500"
+                  />
+                  {t.motionBlur.exportDisableToggle}
+                </label>
+                {!disableMotionBlurExport && (
+                  <label className="flex items-center gap-1.5 text-neutral-300">
+                    <span>{t.motionBlur.exportOverrideSamples}</span>
+                    <select
+                      value={overrideMotionBlurSamples}
+                      onChange={(e) => setOverrideMotionBlurSamples(Number(e.target.value))}
+                      disabled={busy}
+                      className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] text-white"
+                    >
+                      <option value={0}>{t.common.default}</option>
+                      <option value={8}>8</option>
+                      <option value={16}>16</option>
+                      <option value={24}>24</option>
+                      <option value={32}>32</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Phase E1: Camera framing region toggle when a visible camera layer exists */}
           {!isCelAssetExport && !isComposite && cameraFrameSize && (

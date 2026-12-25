@@ -9,20 +9,34 @@ import {
   CelMark,
   CelSpacing,
   DEFAULT_MULTIPLANE_FOCAL_LENGTH,
+  DeformAnimMeta,
   IDENTITY_AFFINE,
+  MotionBlurMeta,
+  SkeletonRigMeta,
   TimelineLabel,
   TransformKeyframe,
   composeMultiplaneTransform,
+  computeDeformedMeshPositions,
   computeDepthBlurRadius,
+  computeLayerMotionVector,
   computeMultiplaneTransform,
+  deformStateSignature,
+  deformSkinnedMesh,
   evaluateCameraFrame,
+  evaluateRigPoseAt,
   evaluateTransformKeyframes,
   findCameraLayer,
   multiplyAffine,
   normalizeCelSpacing,
+  resolveEffectiveMotionBlurMeta,
+  resolveGhostFrames,
   resolveLayerDepthZ,
+  rigStateSignature,
   transformToAffineMatrix,
 } from '@atelier/shared';
+import { getCachedDeformMesh } from './deformMeshAttachments';
+import { getCachedRigSkin } from './rigSkinAttachments';
+import type { RenderDeformPayload, RenderGhostCopy, RenderMotionBlurPayload } from './deformRender';
 import { timelineFps, videoAt, videoOf } from './video/videoLayer';
 import { loadRamProxyEnabled, saveRamProxyEnabled } from './AnimationFrameCache';
 
@@ -217,6 +231,9 @@ type AnimLayer = {
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
     cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; end?: number; spacing?: CelSpacing };
     keyframes?: TransformKeyframe[];
+    deformAnim?: DeformAnimMeta | null;
+    rig?: SkeletonRigMeta | null;
+    motionBlur?: MotionBlurMeta | null;
     depth?: { z?: number };
     camera?: CameraFrameMeta;
     audio?: unknown;
@@ -1383,6 +1400,10 @@ export interface AnimationView {
   shared3DLens?: CameraPerspectiveConfig | null;
   /** True while rendering final export frames (forces full-resolution DOF blur) */
   exporting?: boolean;
+  /** True during motion-blur subframe accumulation (disables single-frame directional filter) */
+  subframeAccumulating?: boolean;
+  /** Optional export-time motion blur override */
+  disableMotionBlur?: boolean;
 }
 
 /** The layer, or a group around it, has keyframes: on screen it may sit somewhere else than where it is drawn */
@@ -1391,7 +1412,7 @@ export function movedByKeyframes(layers: ReadonlyArray<AnimLayer>, layerId: stri
   for (const l of layers) byId.set(l.id, l);
   let cur = layerId ? byId.get(layerId) : undefined;
   for (let depth = 0; cur && depth < 32; depth++) {
-    if (cur.meta?.keyframes?.length) return true;
+    if (cur.meta?.keyframes?.length || cur.meta?.deformAnim?.enabled || cur.meta?.rig?.enabled) return true;
     cur = cur.parentId ? byId.get(cur.parentId) : undefined;
   }
   return false;
@@ -1406,7 +1427,7 @@ export function animationDisplay<T extends AnimLayer>(
   view: AnimationView | null,
   canvasWidth = 0,
   canvasHeight = 0
-): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDepthZ?: number; renderDepthLowRes?: boolean }> {
+): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDepthZ?: number; renderDepthLowRes?: boolean; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[] }> {
   if (view && layers.some(videoOf)) {
     const fps = view.fps ?? timelineFps(layers, view.activeFolderId);
     layers = layers.map((l) => videoAt(l, view.time, fps));
@@ -1415,6 +1436,9 @@ export function animationDisplay<T extends AnimLayer>(
   let hasKeyframes = false;
   let hasAdjustmentKeys = false;
   let hasDepthLayers = false;
+  let hasDeformLayers = false;
+  let hasRigGroups = false;
+  let hasMotionBlur = false;
   for (let i = 0; i < layers.length; i++) {
     const l = layers[i];
     if (l.meta?.keyframes?.length) {
@@ -1423,13 +1447,16 @@ export function animationDisplay<T extends AnimLayer>(
     }
     if (l.meta?.adjustmentKeys?.length) hasAdjustmentKeys = true;
     if (l.meta?.depth?.z) hasDepthLayers = true;
+    if (l.meta?.deformAnim?.enabled && l.meta.deformAnim.meshHash) hasDeformLayers = true;
+    if (l.meta?.rig?.enabled && l.meta.rig.bones.length > 0) hasRigGroups = true;
+    if (!view?.disableMotionBlur && (l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled)) hasMotionBlur = true;
   }
   const activeCameraLayer = findCameraLayer(layers, { visibleOnly: true });
   const multiplaneMeta = activeCameraLayer?.meta?.camera?.multiplane;
   const multiplaneActive = Boolean(
     multiplaneMeta?.enabled || hasDepthLayers || multiplaneMeta?.dof?.enabled
   );
-  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys && !multiplaneActive) return layers;
+  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys && !multiplaneActive && !hasDeformLayers && !hasRigGroups && !hasMotionBlur) return layers;
   const time = view?.time ?? 0;
   // Keyed adjustment layers: their parameters at this frame (the string tells frames apart)
   const adjustedAt = (l: T): T & { renderAdjustmentKey?: string } => {
@@ -1620,17 +1647,187 @@ export function animationDisplay<T extends AnimLayer>(
     }
   }
 
+  // Evaluate A3.2 skeleton rigs (rigid bindings cascade to child cels/switchable parts; skinned bindings reuse GPU `renderDeform`)
+  const rigRigidTransforms = hasRigGroups ? new Map<string, Affine2D>() : null;
+  const rigSkinPayloads = hasRigGroups ? new Map<string, RenderDeformPayload>() : null;
+  const rigEvaluations = hasRigGroups ? new Map<string, ReturnType<typeof evaluateRigPoseAt>>() : null;
+  if (hasRigGroups && rigRigidTransforms && rigSkinPayloads && rigEvaluations) {
+    const propagateRigid = (id: string, m: Affine2D, depth = 0) => {
+      if (depth > 24) return;
+      const prev = rigRigidTransforms.get(id);
+      rigRigidTransforms.set(id, prev ? multiplyAffine(m, prev) : m);
+      for (const child of children.get(id) ?? []) {
+        propagateRigid(child.id, m, depth + 1);
+      }
+    };
+    for (const l of layers) {
+      const rig = l.meta?.rig;
+      if (!rig?.enabled || rig.bones.length === 0) continue;
+      const ev = evaluateRigPoseAt(rig, time);
+      rigEvaluations.set(l.id, ev);
+      const rigSig = rigStateSignature(rig, time);
+      for (const bd of rig.bindings ?? []) {
+        if (bd.layerId === view?.original) continue;
+        if (bd.mode === 'rigid' && bd.boneId) {
+          const wb = ev.pose.get(bd.boneId);
+          if (wb && !wb.deltaMatrix.isIdentity) {
+            propagateRigid(bd.layerId, wb.deltaMatrix);
+          }
+        } else if (bd.mode === 'skinned' && bd.skinHash) {
+          const cached = getCachedRigSkin(bd.skinHash);
+          if (cached) {
+            rigSkinPayloads.set(bd.layerId, {
+              hash: bd.skinHash,
+              key: `s:${bd.skinHash.slice(0, 8)}:${rigSig}`,
+              positions: deformSkinnedMesh(cached, ev.rest, ev.pose, rig.bones),
+              uvs: cached.uvs,
+              indices: cached.indices,
+              kind: 'skin',
+            });
+          } else {
+            rigSkinPayloads.set(bd.layerId, {
+              hash: bd.skinHash,
+              key: `s:${bd.skinHash.slice(0, 8)}:${rigSig}`,
+              kind: 'skin',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Evaluate A3.1 deform keyframe meshes when enabled (skip active layer being hand-drawn via `view.original`)
+  const deformPayloads = hasDeformLayers ? new Map<string, RenderDeformPayload>() : null;
+  if (deformPayloads) {
+    for (const l of layers) {
+      const dm = l.meta?.deformAnim;
+      if (!dm?.enabled || !dm.meshHash || l.layerType === 'group' || l.layerType === 'adjustment' || l.layerType === 'mask') continue;
+      if (l.id === view?.original) continue;
+      const sig = deformStateSignature(dm, time);
+      if (!sig) continue;
+      const cached = getCachedDeformMesh(dm.meshHash);
+      if (cached) {
+        deformPayloads.set(l.id, {
+          hash: dm.meshHash,
+          key: sig,
+          positions: computeDeformedMeshPositions(cached, dm, time),
+          uvs: cached.uvs,
+          indices: cached.indices,
+          kind: 'deform',
+        });
+      } else {
+        deformPayloads.set(l.id, { hash: dm.meshHash, key: sig, kind: 'deform' });
+      }
+    }
+  }
+
+  // Evaluate A3.3 motion blur vectors & trailing afterimage ghost copies
+  const motionBlurMap = hasMotionBlur && !view?.subframeAccumulating ? new Map<string, RenderMotionBlurPayload>() : null;
+  const ghostMap = hasMotionBlur ? new Map<string, RenderGhostCopy[]>() : null;
+  if (hasMotionBlur) {
+    const defaultPx = canvasWidth * 0.5;
+    const defaultPy = canvasHeight * 0.5;
+    for (const l of layers) {
+      if (!l.isVisible || l.layerType === 'group' || l.layerType === 'adjustment' || l.layerType === 'mask') continue;
+      if (l.id === view?.original) continue;
+      const mb = resolveEffectiveMotionBlurMeta(l, byId, activeCameraLayer);
+      if (!mb) continue;
+      if (motionBlurMap && mb.enabled && mb.shutterAngle > 0) {
+        const mv = computeLayerMotionVector(l, byId, time, canvasWidth, canvasHeight, activeCameraLayer, {
+          exporting: Boolean(view?.exporting),
+        });
+        if (mv.active) {
+          motionBlurMap.set(l.id, {
+            vx: mv.vx,
+            vy: mv.vy,
+            angularDelta: mv.angularDelta,
+            pivotX: mv.pivotX,
+            pivotY: mv.pivotY,
+            samples: mv.samples,
+          });
+        }
+      }
+      if (ghostMap && mb.ghosting?.enabled) {
+        const specs = resolveGhostFrames(mb, time);
+        if (specs.length > 0) {
+          const copies: RenderGhostCopy[] = [];
+          for (const sp of specs) {
+            // Evaluate ghost transform from own & ancestor keyframes + rigid rig binding
+            let gm = IDENTITY_AFFINE;
+            const chain: T[] = [];
+            let cur: T | undefined = l;
+            for (let d = 0; cur && d < 32; d++) {
+              chain.unshift(cur);
+              cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+            }
+            let deformPositions: Float32Array | undefined;
+            let deformUvs: Float32Array | undefined;
+            let deformIndices: Uint32Array | undefined;
+            for (const node of chain) {
+              if (node.meta?.keyframes?.length) {
+                const ev = evaluateTransformKeyframes(node.meta.keyframes, sp.frame, defaultPx, defaultPy);
+                gm = multiplyAffine(gm, transformToAffineMatrix(ev));
+              }
+              const rig = node.meta?.rig;
+              if (rig?.enabled && rig.bindings?.length) {
+                const bd = rig.bindings.find((b) => chain.some((c) => c.id === b.layerId));
+                if (bd) {
+                  const rigEv = evaluateRigPoseAt(rig, sp.frame);
+                  if (bd.mode === 'rigid' && bd.boneId) {
+                    const wb = rigEv.pose.get(bd.boneId);
+                    if (wb) gm = multiplyAffine(gm, wb.deltaMatrix);
+                  } else if (bd.mode === 'skinned' && bd.skinHash && bd.layerId === l.id) {
+                    const skin = getCachedRigSkin(bd.skinHash);
+                    if (skin) {
+                      deformPositions = deformSkinnedMesh(skin, rigEv.rest, rigEv.pose, rig.bones);
+                      deformUvs = skin.uvs;
+                      deformIndices = skin.indices;
+                    }
+                  }
+                }
+              }
+            }
+            const dm = l.meta?.deformAnim;
+            if (!deformPositions && dm?.enabled && dm.meshHash) {
+              const mesh = getCachedDeformMesh(dm.meshHash);
+              if (mesh) {
+                deformPositions = computeDeformedMeshPositions(mesh, dm, sp.frame);
+                deformUvs = mesh.uvs;
+                deformIndices = mesh.indices;
+              }
+            }
+            copies.push({
+              step: sp.step,
+              opacity: sp.opacity,
+              ...(sp.tintColor !== undefined ? { tintColor: sp.tintColor } : {}),
+              ...(!gm.isIdentity ? { transform: gm } : {}),
+              ...(deformPositions && deformUvs && deformIndices
+                ? { deformPositions, deformUvs, deformIndices }
+                : {}),
+            });
+          }
+          if (copies.length > 0) ghostMap.set(l.id, copies);
+        }
+      }
+    }
+  }
+
   const opacity = view?.onion?.opacity ?? 0.35;
   const shown = layers.map((l) => {
     const baseM = worldTransforms?.get(l.id) ?? IDENTITY_AFFINE;
+    const rigM = rigRigidTransforms?.get(l.id);
+    const withRig = rigM ? multiplyAffine(rigM, baseM) : baseM;
     const mpM = multiplaneMatrices?.get(l.id);
-    const withMp = mpM ? composeMultiplaneTransform(baseM, mpM) : baseM;
+    const withMp = mpM ? composeMultiplaneTransform(withRig, mpM) : withRig;
     const ltM = lightTransformOf.get(l.id);
     const m = ltM ? multiplyAffine(ltM, withMp) : withMp;
     const kfOpacity = localOpacities?.get(l.id);
     const baseOpacity = kfOpacity === undefined ? l.opacity : Math.max(0, Math.min(1, l.opacity * kfOpacity));
     const depthBlur = multiplaneBlurs?.get(l.id);
     const depthZ = multiplaneDepths?.get(l.id);
+    const rd = rigSkinPayloads?.get(l.id) ?? deformPayloads?.get(l.id);
+    const rmb = motionBlurMap?.get(l.id);
+    const rgh = ghostMap?.get(l.id);
     const withTransform = m && !m.isIdentity ? { renderTransform: m } : null;
     const withOpacity = kfOpacity === undefined ? null : { opacity: baseOpacity, renderOpacityApplied: true as const };
     const withDepth =
@@ -1640,7 +1837,12 @@ export function animationDisplay<T extends AnimLayer>(
             ...(depthZ !== undefined ? { renderDepthZ: depthZ } : {}),
           }
         : null;
-    const withKf = withTransform || withOpacity || withDepth ? { ...withTransform, ...withOpacity, ...withDepth } : null;
+    const withDeform = rd ? { renderDeform: rd } : null;
+    const withBlur = rmb ? { renderMotionBlur: rmb } : null;
+    const withGhosts = rgh ? { renderGhosts: rgh } : null;
+    const withKf = withTransform || withOpacity || withDepth || withDeform || withBlur || withGhosts
+      ? { ...withTransform, ...withOpacity, ...withDepth, ...withDeform, ...withBlur, ...withGhosts }
+      : null;
     if (allowed && !allowed.has(l.id) && l.layerType !== 'group') {
       return withKf ? { ...l, isVisible: false, ...withKf } : { ...l, isVisible: false };
     }
@@ -1678,7 +1880,7 @@ export function animationDisplay<T extends AnimLayer>(
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
 export function frameSignature(
-  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number }>,
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[] }>,
   /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
   extra?: (layer: AnimLayer) => string
 ): string {
@@ -1702,6 +1904,9 @@ export function frameSignature(
     if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;
     if (l.renderVideoTime !== undefined) s += `>${l.renderVideoTime}`;
     if (l.renderDepthBlur !== undefined && l.renderDepthBlur > 0) s += `*b${l.renderDepthBlur.toFixed(2)}`;
+    if (l.renderDeform) s += `^d${l.renderDeform.key}`;
+    if (l.renderMotionBlur) s += `!m${l.renderMotionBlur.vx.toFixed(1)},${l.renderMotionBlur.vy.toFixed(1)}`;
+    if (l.renderGhosts?.length) s += `!g${l.renderGhosts.length}`;
     if (extra) s += `#${extra(l)}`;
     s += '|';
   }
@@ -1725,7 +1930,7 @@ export function exportSegments<T extends AnimLayer>(
 ): Array<{ time: number; hold: number }> {
   const segments: Array<{ time: number; hold: number }> = [];
   let keyAt: (t: number) => string;
-  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.camera?.multiplane?.enabled || l.meta?.camera?.multiplane?.dof?.enabled || videoOf(l))) {
+  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.deformAnim?.enabled || l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled || l.meta?.camera?.multiplane?.enabled || l.meta?.camera?.multiplane?.dof?.enabled || videoOf(l))) {
     keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only, fps, exporting: true }, canvasWidth, canvasHeight));
   } else {
     // Nothing moves by keyframes: the picture changes only where a track's drawing does, so the
