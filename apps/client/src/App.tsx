@@ -521,6 +521,7 @@ const AppContent: React.FC = () => {
   const dirtyRevRef = useRef<Map<string, number>>(new Map());
   const savedRevRef = useRef<Map<string, number>>(new Map());
   const autoSavedRevRef = useRef<Map<string, number>>(new Map());
+  const handleUpdateCanvasBgColorRef = useRef<(canvasId: string, color: string) => Promise<void>>(async () => {});
   const p2pRoomActiveRef = useRef<boolean>(p2pRoom.active);
   p2pRoomActiveRef.current = p2pRoom.active;
   const p2pCanvasId = p2pRoom.active ? p2pRoom.canvasId : null;
@@ -1272,6 +1273,7 @@ const AppContent: React.FC = () => {
           enqueueP2PRemoteOp(ownTilePatchConfirmation(localCid, layerId, clientOpId, seq, tiles, { storedSeq }));
         }
       },
+      onPaperColor: (localCid, color) => { void handleUpdateCanvasBgColorRef.current(localCid, color); },
       onRemoteCursor: (packet) => {
         const cid = canvasIdRef.current;
         if (!cid) return;
@@ -1360,10 +1362,12 @@ const AppContent: React.FC = () => {
         ? { ...canvas, title, bgColor: savedColor, accessMode, updatedAt }
         : canvas));
       markCanvasDirty(canvasId);
+      p2pStarSession.setPaperColor(canvasId, savedColor);
     } catch (error) {
       console.warn('[canvas] Could not update paper color:', error);
     }
   };
+  handleUpdateCanvasBgColorRef.current = handleUpdateCanvasBgColor;
 
   const handleDeleteCanvas = async (canvasId: string) => {
     try {
@@ -1629,6 +1633,7 @@ const AppContent: React.FC = () => {
 
   const handleToggleLock = async (layer: LayerModel) => {
     if (!activeCanvasId) return;
+    if (p2pStarSession.isActive()) return handleUpdateLayerProps(layer.id, { isLocked: !layer.isLocked });
     const isOwner = user?.id === layer.ownerId;
     const isAdmin = user?.serverRole === 'admin';
     if (!isOwner && !isAdmin) {
@@ -1647,6 +1652,7 @@ const AppContent: React.FC = () => {
 
   const handleToggleVisibility = async (layer: LayerModel) => {
     if (!activeCanvasId) return;
+    if (p2pStarSession.isActive()) return handleUpdateLayerProps(layer.id, { isVisible: !layer.isVisible });
     const isOwner = user?.id === layer.ownerId;
     const isAdmin = user?.serverRole === 'admin';
     if (!isOwner && !isAdmin && !layer.isPublic) {
@@ -1787,6 +1793,13 @@ const AppContent: React.FC = () => {
       }
       return tidyLayerModels(copy.map((l) => (l.id === layerId ? { ...l, sortOrder: newSortOrder } : l))).layers;
     });
+
+    if (activeCanvasId && p2pStarSession.isActive()) {
+      await p2pStarSession.requestReorderLayers(ascendingIds
+        ?? layers.map((l) => (l.id === layerId ? { ...l, sortOrder: newSortOrder } : l)).sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id));
+      markCanvasDirty(activeCanvasId);
+      return;
+    }
 
     // 2. Emit over socket AND REST API for rock-solid persistence
     if (ascendingIds) {

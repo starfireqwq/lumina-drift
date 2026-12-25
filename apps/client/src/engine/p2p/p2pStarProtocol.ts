@@ -26,7 +26,8 @@ import type {
   Room3DAnswer,
   Room3DMessage,
 } from '@atelier/shared';
-import { convertLayerType } from '@atelier/shared';
+import { convertLayerType, tidyLayerModels } from '@atelier/shared';
+import { reorderedLayout } from '../layerEditHistory';
 import type { P2PLayerAclAction, P2PLayerDenyReason } from './p2pLayerAcl';
 
 export const P2P_STAR_PROTOCOL_VERSION = 1;
@@ -169,6 +170,8 @@ export type P2PRoomStatePacket =
   /** The shared 3D reference scene (objects, camera, light; never model files) */
   | { type: 'ROOM_SCENE3D_STATE'; scene: unknown }
   | { type: 'LASER_POINTER'; packet: LaserPointerPacket }
+  /** The host gave the paper another colour */
+  | { type: 'PAPER_COLOR'; color: string }
   /** Asking for, and sending, a layer attachment (binary data a layer refers to by its SHA-256) */
   /** 3D layers and paint on 3D objects (room-3d.ts): a member asks, the host answers and tells the others */
   | { type: 'ROOM_3D_ASK'; id: number; msg: Room3DMessage }
@@ -669,18 +672,10 @@ export class HostAuthoritySequencer {
     layerIds: string[]
   ): Extract<P2PStarPacket, { type: 'LAYERS_SYNC' }> {
     this.seq += 1;
-    const byId = new Map(this.layers.map((l) => [l.id, l]));
-    const ordered: LayerModel[] = [];
-    for (const id of layerIds) {
-      const found = byId.get(id);
-      if (found) {
-        ordered.push(found);
-        byId.delete(id);
-      }
-    }
-    for (const leftover of byId.values()) {
-      ordered.push(leftover);
-    }
+    // A layer the list leaves out (made meanwhile, or a mask) stays above the one it was above
+    const now = [...this.layers].sort((a, b) => a.sortOrder - b.sortOrder);
+    const wanted = reorderedLayout(now, [...new Set(layerIds)]).map((l, idx) => ({ ...l, sortOrder: idx }));
+    const ordered = tidyLayerModels(wanted).layers.sort((a, b) => a.sortOrder - b.sortOrder);
     this.layers = ordered.map((l, idx) => ({ ...l, sortOrder: idx }));
     return {
       type: 'LAYERS_SYNC',

@@ -185,6 +185,8 @@ export interface P2PCanvasBridge {
   confirmTilePatch: (localCanvasId: string, layerId: string, clientOpId: string, seq: number, tiles?: TileData[]) => void;
   /** 收到遠端游標 */
   onRemoteCursor?: (packet: Extract<P2PStarPacket, { type: 'CURSOR' }>) => void;
+  /** The host gave the paper another colour */
+  onPaperColor?: (localCanvasId: string, color: string) => void;
   /** 收到遠端即時預覽筆畫 */
   onRemotePreviewDab?: (packet: Extract<P2PStarPacket, { type: 'PREVIEW_DAB' }>) => void;
   /** 房主離線時強制將本地畫布落盤，確保防白畫保檔 */
@@ -985,6 +987,28 @@ export class P2PStarSession {
     }
   }
 
+  /** Host: the paper of canvas `canvasId` has another colour. As in a server room, only the host decides it. */
+  public setPaperColor(canvasId: string, color: string): void {
+    if (!this.snapshot.active || this.snapshot.role !== 'host' || !this.authority || canvasId !== this.localCanvasId) return;
+    this.authority.setCanvas({ ...this.authority.getCanvas(), bgColor: color });
+    this.broadcastFromHost({ type: 'PAPER_COLOR', color });
+  }
+
+  /** The new order of the layers, bottom to top */
+  public async requestReorderLayers(layerIds: string[]): Promise<void> {
+    if (!this.snapshot.active) return;
+    if (this.snapshot.role === 'host' && this.authority) {
+      const syncPacket = this.authority.applyReorderLayers(this.localUserId, this.localDisplayName, layerIds);
+      this.emitSnapshot({ hostSeq: syncPacket.seq });
+      if (this.localCanvasId && this.bridge) await this.bridge.applyRemoteLayersSync(this.localCanvasId, syncPacket.layers, { action: 'reorder' });
+      this.broadcastFromHost(syncPacket);
+      return;
+    }
+    if (this.snapshot.role === 'guest') {
+      this.sendFromGuestToHost({ type: 'OP_LAYER_REORDER_REQ', senderPeerId: this.snapshot.localPeerId, senderUserId: this.localUserId, layerIds });
+    }
+  }
+
   public sendCursor(x: number, y: number, isDrawing: boolean, brushSize: number, shotId?: string | null): void {
     if (!this.snapshot.active || this.snapshot.status !== 'connected') return;
     const packet: Extract<P2PStarPacket, { type: 'CURSOR' }> = {
@@ -1544,8 +1568,9 @@ export class P2PStarSession {
           return;
         }
         case 'OP_LAYER_REORDER_REQ': {
+          if (!Array.isArray(packet.layerIds)) return;
           const syncPacket = this.authority.applyReorderLayers(
-            packet.senderUserId,
+            link.userId || packet.senderUserId,
             link.displayName,
             packet.layerIds
           );
@@ -1837,6 +1862,10 @@ export class P2PStarSession {
         }
         case 'MEMBERS_UPDATE': {
           this.emitSnapshot({ members: packet.members });
+          return;
+        }
+        case 'PAPER_COLOR': {
+          if (this.localCanvasId && /^#[0-9a-f]{6}$/i.test(String(packet.color))) this.bridge?.onPaperColor?.(this.localCanvasId, packet.color);
           return;
         }
         case 'CURSOR': {
