@@ -1,7 +1,9 @@
 import {
   VectorAnchor,
   VectorBoundingBox,
+  VectorBrushSnapshot,
   VectorStroke,
+  VectorTaperPreset,
 } from './vector-types';
 import { Point2D } from '../ruler/ruler-math';
 
@@ -847,6 +849,22 @@ export function renderVectorStrokeToCanvas(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
+  if (stroke.closed && (stroke.fillColor || (stroke.holes && stroke.holes.length > 0))) {
+    ctx.save();
+    ctx.fillStyle = stroke.fillColor ?? color;
+    ctx.beginPath();
+    traceAnchorLoopOnCanvas(ctx, anchors);
+    if (stroke.holes) {
+      for (const hole of stroke.holes) traceAnchorLoopOnCanvas(ctx, hole);
+    }
+    ctx.fill('evenodd');
+    ctx.restore();
+    if (stroke.fillColor && stroke.baseWidth <= 0.25) {
+      ctx.restore();
+      return;
+    }
+  }
+
   if (anchors.length === 1) {
     const a = anchors[0];
     ctx.beginPath();
@@ -1378,4 +1396,213 @@ export function connectVectorStrokes(strokes: VectorStroke[], opts: ConnectVecto
   }
   const added = list.filter((s) => !originalIds.has(s.id));
   return { strokes: list, removedIds: [...removed], added, joins, closed };
+}
+
+/* ───────────────────── 順序 20：起收筆預設、局部粗細與筆刷相容性 ───────────────────── */
+
+export const VECTOR_TAPER_PRESETS: readonly VectorTaperPreset[] = ['none', 'both', 'start', 'end', 'bullet', 'brush'];
+
+export const VECTOR_ANCHOR_WIDTH_MIN = 0.2;
+export const VECTOR_ANCHOR_WIDTH_MAX = 500;
+
+/** Evaluates a normalized width multiplier (0..1+) along normalized arc length t in [0, 1]. */
+export function evaluateVectorTaperFactor(t: number, preset: VectorTaperPreset): number {
+  const u = Math.max(0, Math.min(1, t));
+  switch (preset) {
+    case 'none':
+      return 1;
+    case 'start': {
+      const k = Math.min(1, u / 0.35);
+      return 0.12 + 0.88 * (1 - Math.pow(1 - k, 2.2));
+    }
+    case 'end': {
+      const k = Math.min(1, (1 - u) / 0.35);
+      return 0.12 + 0.88 * (1 - Math.pow(1 - k, 2.2));
+    }
+    case 'both': {
+      const s = Math.min(1, u / 0.25);
+      const e = Math.min(1, (1 - u) / 0.25);
+      return 0.12 + 0.88 * Math.min(1 - Math.pow(1 - s, 2), 1 - Math.pow(1 - e, 2));
+    }
+    case 'bullet': {
+      const s = Math.min(1, u / 0.18);
+      const e = Math.min(1, (1 - u) / 0.18);
+      return 0.45 + 0.55 * Math.sqrt(Math.min(s, e));
+    }
+    case 'brush': {
+      // Quick entry, full swell around 35%, long calligraphic tail
+      if (u < 0.35) {
+        const k = u / 0.35;
+        return 0.2 + 0.95 * Math.sin((k * Math.PI) / 2);
+      }
+      const k = (u - 0.35) / 0.65;
+      return 1.15 * Math.pow(1 - k, 1.45) + 0.08 * k;
+    }
+  }
+}
+
+/**
+ * Applies a start/end taper preset along a stroke's true arc length using `baseWidth` so switching
+ * presets repeatedly never degrades or compounds previous tapers.
+ */
+export function applyVectorTaperPreset(stroke: VectorStroke, preset: VectorTaperPreset): VectorStroke {
+  const { anchors } = stroke;
+  if (anchors.length === 0) return stroke;
+  const baseW = Math.max(VECTOR_ANCHOR_WIDTH_MIN, Number.isFinite(stroke.baseWidth) ? stroke.baseWidth : 2);
+  if (anchors.length === 1) {
+    const width = Math.max(VECTOR_ANCHOR_WIDTH_MIN, Math.min(VECTOR_ANCHOR_WIDTH_MAX, baseW * evaluateVectorTaperFactor(0.5, preset)));
+    const nextAnchors = [{ ...anchors[0], width }];
+    return { ...stroke, taperPreset: preset, anchors: nextAnchors, bounds: computeStrokeBounds(nextAnchors, baseW) };
+  }
+  const cum: number[] = [0];
+  let total = 0;
+  for (let i = 0; i < anchors.length - 1; i++) {
+    total += Math.max(1e-4, vectorSegmentLength(stroke, i));
+    cum.push(total);
+  }
+  const nextAnchors = anchors.map((a, i) => {
+    const t = total > 1e-4 ? cum[i] / total : i / (anchors.length - 1);
+    const factor = evaluateVectorTaperFactor(t, preset);
+    const width = Math.max(VECTOR_ANCHOR_WIDTH_MIN, Math.min(VECTOR_ANCHOR_WIDTH_MAX, baseW * factor));
+    return { ...a, width: Math.round(width * 100) / 100, pressure: Math.max(0.05, Math.min(1, factor)) };
+  });
+  return {
+    ...stroke,
+    taperPreset: preset,
+    anchors: nextAnchors,
+    bounds: computeStrokeBounds(nextAnchors, Math.max(baseW, ...nextAnchors.map((a) => a.width))),
+  };
+}
+
+/** Sets a single anchor's local stroke width, optionally blending smoothly onto neighbouring anchors. */
+export function setVectorAnchorWidth(
+  stroke: VectorStroke,
+  anchorIndex: number,
+  width: number,
+  falloffAnchors = 0,
+): VectorStroke {
+  const { anchors } = stroke;
+  if (anchorIndex < 0 || anchorIndex >= anchors.length || !Number.isFinite(width)) return stroke;
+  const clamped = Math.round(Math.max(VECTOR_ANCHOR_WIDTH_MIN, Math.min(VECTOR_ANCHOR_WIDTH_MAX, width)) * 100) / 100;
+  const baseW = Math.max(VECTOR_ANCHOR_WIDTH_MIN, stroke.baseWidth || clamped);
+  const nextAnchors = anchors.map((a, i) => {
+    const dist = Math.abs(i - anchorIndex);
+    if (dist === 0) {
+      return { ...a, width: clamped, pressure: Math.max(0.05, Math.min(1, clamped / baseW)) };
+    }
+    if (falloffAnchors > 0 && dist <= falloffAnchors) {
+      const k = 1 - dist / (falloffAnchors + 1);
+      const blended = Math.round((a.width + (clamped - a.width) * k * k) * 100) / 100;
+      return { ...a, width: Math.max(VECTOR_ANCHOR_WIDTH_MIN, Math.min(VECTOR_ANCHOR_WIDTH_MAX, blended)) };
+    }
+    return a;
+  });
+  return {
+    ...stroke,
+    anchors: nextAnchors,
+    bounds: computeStrokeBounds(nextAnchors, Math.max(baseW, ...nextAnchors.map((a) => a.width))),
+  };
+}
+
+export type VectorBrushIncompatibleReason = 'reads_under_color' | 'eraser_mode';
+
+export interface VectorBrushCompatibility {
+  supported: boolean;
+  reason?: VectorBrushIncompatibleReason;
+}
+
+const UNDER_COLOR_ENGINES = new Set(['color_smudge', 'clone', 'filter']);
+
+/** Checks whether a brush preset can be deterministically baked onto a vector path. */
+export function checkVectorBrushCompatibility(brush: {
+  isEraser?: boolean;
+  isBlendBrush?: boolean;
+  colorMixing?: number;
+  wetMix?: number;
+  smudge?: number;
+  paintEngine?: string;
+  engineV3?: { mode?: string; kubelkaWetPaint?: { enabled?: boolean; wetMix?: number } };
+  mixMode?: string;
+}): VectorBrushCompatibility {
+  if (brush.isEraser) return { supported: false, reason: 'eraser_mode' };
+  const mode = brush.paintEngine ?? brush.engineV3?.mode;
+  if (mode && UNDER_COLOR_ENGINES.has(mode)) {
+    return { supported: false, reason: 'reads_under_color' };
+  }
+  if (brush.isBlendBrush) return { supported: false, reason: 'reads_under_color' };
+  if (typeof brush.colorMixing === 'number' && brush.colorMixing > 0.05) {
+    return { supported: false, reason: 'reads_under_color' };
+  }
+  if (typeof brush.wetMix === 'number' && brush.wetMix > 0.05) {
+    return { supported: false, reason: 'reads_under_color' };
+  }
+  if (typeof brush.smudge === 'number' && brush.smudge > 0.05) {
+    return { supported: false, reason: 'reads_under_color' };
+  }
+  if (brush.engineV3?.kubelkaWetPaint?.enabled && (brush.engineV3.kubelkaWetPaint.wetMix ?? 0) > 0.05) {
+    return { supported: false, reason: 'reads_under_color' };
+  }
+  return { supported: true };
+}
+
+/** Builds a compact deterministic VectorBrushSnapshot from a brush preset's properties. */
+export function buildVectorBrushSnapshot(props: {
+  hardness?: number;
+  spacing?: number;
+  scatter?: number;
+  scatterBoth?: boolean;
+  roundness?: number;
+  tipAngle?: number;
+  angleMode?: 'direction' | 'pen' | 'fixed';
+  flow?: number;
+  dabCount?: number;
+  textureDensity?: number;
+  textureScale?: number;
+  brushType?: string;
+  engineV3?: { mode?: string; bristle?: { bristleCount?: number; count?: number }; impasto?: { depth?: number } };
+}): VectorBrushSnapshot {
+  const paintEngine = props.engineV3?.mode;
+  let tipShape: VectorBrushSnapshot['tipShape'] = 'round';
+  if (paintEngine === 'bristle') tipShape = 'bristle';
+  else if (props.brushType === 'pencil') tipShape = 'diamond';
+  else if ((props.roundness ?? 1) < 0.72) tipShape = 'flat';
+  return {
+    hardness: typeof props.hardness === 'number' ? Math.max(0.05, Math.min(1, props.hardness)) : 0.85,
+    spacing: typeof props.spacing === 'number' ? Math.max(0.04, Math.min(1.5, props.spacing)) : 0.12,
+    scatter: typeof props.scatter === 'number' ? Math.max(0, Math.min(3, props.scatter)) : 0,
+    scatterBoth: Boolean(props.scatterBoth),
+    sizeJitter: props.brushType === 'pencil' ? 0.12 : 0,
+    opacityJitter: props.brushType === 'pencil' ? 0.2 : 0,
+    angleJitter: props.brushType === 'pencil' ? 0.15 : 0,
+    roundness: typeof props.roundness === 'number' ? Math.max(0.15, Math.min(1, props.roundness)) : 1,
+    angle: typeof props.tipAngle === 'number' ? props.tipAngle : 0,
+    angleMode: props.angleMode ?? 'direction',
+    tipShape,
+    grainStrength: typeof props.textureDensity === 'number' ? Math.max(0, Math.min(1, props.textureDensity)) : 0,
+    grainScale: typeof props.textureScale === 'number' ? Math.max(0.25, Math.min(4, props.textureScale)) : 1,
+    paintEngine: paintEngine && paintEngine !== 'standard' ? paintEngine : props.brushType,
+    bristleCount: props.engineV3?.bristle?.bristleCount ?? props.engineV3?.bristle?.count ?? (paintEngine === 'bristle' ? 7 : undefined),
+    edgeDarkening: props.brushType === 'watercolor' ? 0.35 : 0,
+    flow: typeof props.flow === 'number' ? Math.max(0.05, Math.min(1, props.flow)) : 1,
+    dabCount: typeof props.dabCount === 'number' ? Math.max(1, Math.min(16, Math.round(props.dabCount))) : 1,
+  };
+}
+
+/** Traces a closed anchor loop onto a CanvasRenderingContext2D without calling beginPath. */
+export function traceAnchorLoopOnCanvas(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  anchors: readonly VectorAnchor[],
+): void {
+  if (anchors.length === 0) return;
+  ctx.moveTo(anchors[0].x, anchors[0].y);
+  for (let i = 0; i < anchors.length; i++) {
+    const a0 = anchors[i];
+    const a1 = anchors[(i + 1) % anchors.length];
+    const cp1x = a0.cp2x ?? a0.x;
+    const cp1y = a0.cp2y ?? a0.y;
+    const cp2x = a1.cp1x ?? a1.x;
+    const cp2y = a1.cp1y ?? a1.y;
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, a1.x, a1.y);
+  }
+  ctx.closePath();
 }

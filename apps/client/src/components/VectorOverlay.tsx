@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { VectorStroke, ToolType } from '@atelier/shared';
 import { CanvasViewport } from '../engine/Viewport';
-import { isCornerAnchor, PenPoint, pointsInBox, shownHandles, type VectorBox, type VectorPoint, type VectorPreviewStore } from '../engine/vectorEditing';
+import { anchorWidthHandles, isCornerAnchor, PenPoint, pointsInBox, shownHandles, type VectorBox, type VectorPoint, type VectorPreviewStore } from '../engine/vectorEditing';
 import { MIN_HANDLE_PX } from './workspace/tools/useVectorTools';
 
 interface VectorOverlayProps {
@@ -156,10 +156,40 @@ export const VectorOverlay: React.FC<VectorOverlayProps> = ({
         const s = edited.get(stroke.id) ?? stroke;
         const isSel = s.id === selectedStrokeId;
         const isMulti = multiSelected.has(s.id);
-        if (currentTool === 'vector_edit' && isSel) {
+        if ((currentTool === 'vector_edit' || currentTool === 'vector_width') && isSel) {
           const zoom = viewport.getState().zoom || 1;
-          for (const h of shownHandles(s, pickedPoints.length > 1 ? -1 : selectedAnchorIndex, MIN_HANDLE_PX / zoom)) {
-            drawHandle(s.anchors[h.index].x, s.anchors[h.index].y, h.x, h.y);
+          if (currentTool === 'vector_edit') {
+            for (const h of shownHandles(s, pickedPoints.length > 1 ? -1 : selectedAnchorIndex, MIN_HANDLE_PX / zoom)) {
+              drawHandle(s.anchors[h.index].x, s.anchors[h.index].y, h.x, h.y);
+            }
+          }
+          // Order 20: Local width drag handles along the selected anchor's normal
+          const widthIdx = pickedPoints.length === 1 && pickedPoints[0].strokeId === s.id
+            ? pickedPoints[0].index
+            : selectedAnchorIndex;
+          if (widthIdx >= 0 && widthIdx < s.anchors.length) {
+            const wHandles = anchorWidthHandles(s, widthIdx, 16 / zoom);
+            const anc = S(s.anchors[widthIdx].x, s.anchors[widthIdx].y);
+            for (const wh of wHandles) {
+              const p = S(wh.x, wh.y);
+              ctx.save();
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath();
+              ctx.moveTo(anc.x, anc.y);
+              ctx.lineTo(p.x, p.y);
+              ctx.strokeStyle = 'rgba(244, 114, 182, 0.85)';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.translate(p.x, p.y);
+              ctx.rotate(Math.PI / 4);
+              ctx.fillStyle = '#f472b6';
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.4;
+              ctx.fillRect(-4, -4, 8, 8);
+              ctx.strokeRect(-4, -4, 8, 8);
+              ctx.restore();
+            }
           }
         }
         s.anchors.forEach((a, i) => {

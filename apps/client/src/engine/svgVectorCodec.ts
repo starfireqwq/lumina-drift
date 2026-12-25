@@ -1399,6 +1399,20 @@ function outlinePath(stroke: VectorStroke, format: FormatNumber, fill: string): 
   return `<path d="${d}" ${fill} fill-rule="evenodd" stroke="none" data-lumina-outline="1"/>`;
 }
 
+function strokeLoopPath(anchors: ReadonlyArray<VectorAnchor>, format: FormatNumber): string {
+  if (!anchors.length) return '';
+  const parts: string[] = [`M ${pointText(anchors[0], format)}`];
+  for (let i = 0; i < anchors.length; i++) {
+    const a0 = anchors[i];
+    const a1 = anchors[(i + 1) % anchors.length];
+    const c1 = { x: a0.cp2x ?? a0.x, y: a0.cp2y ?? a0.y };
+    const c2 = { x: a1.cp1x ?? a1.x, y: a1.cp1y ?? a1.y };
+    parts.push(`C ${pointText(c1, format)} ${pointText(c2, format)} ${pointText(a1, format)}`);
+  }
+  parts.push('Z');
+  return parts.join(' ');
+}
+
 export function encodeVectorLayersToSvg(
   layers: ReadonlyArray<LayerModel>,
   vectorStrokes: Record<string, VectorStroke[] | undefined>,
@@ -1426,6 +1440,17 @@ export function encodeVectorLayersToSvg(
     if (!stroke.anchors.length) return '';
     const paint = readPaint(stroke.color) ?? { color: '#000000', alpha: 1 };
     const opacity = format(clamp(stroke.opacity, 0, 1) * paint.alpha);
+    if (stroke.closed && (stroke.fillColor || (stroke.holes && stroke.holes.length > 0))) {
+      const fillPaint = readPaint(stroke.fillColor ?? stroke.color) ?? paint;
+      const fillOpacity = format(clamp(stroke.opacity, 0, 1) * fillPaint.alpha);
+      const loops = [strokeLoopPath(stroke.anchors, format), ...(stroke.holes ?? []).map((h) => strokeLoopPath(h, format))].filter(Boolean).join(' ');
+      const fallbackWidth = usableWidth(stroke.baseWidth, 1);
+      const avgWidth = stroke.anchors.reduce((total, anchor) => total + usableWidth(anchor.width, fallbackWidth), 0) / stroke.anchors.length;
+      const strokeAttr = stroke.fillColor && stroke.baseWidth <= 0.25
+        ? 'stroke="none"'
+        : `stroke="${paint.color}" stroke-width="${format(avgWidth)}" stroke-opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"`;
+      return `<path d="${loops}" fill="${fillPaint.color}" fill-opacity="${fillOpacity}" fill-rule="evenodd" ${strokeAttr}/>`;
+    }
     if (options.mode === 'outline') return outlinePath(stroke, format, `fill="${paint.color}" fill-opacity="${opacity}"`);
     const fallbackWidth = usableWidth(stroke.baseWidth, 1);
     const width = stroke.anchors.reduce((total, anchor) => total + usableWidth(anchor.width, fallbackWidth), 0) / stroke.anchors.length;

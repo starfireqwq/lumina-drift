@@ -5,7 +5,50 @@ import { computeStrokeBounds, sampleBezierSegment, VectorAnchor, VectorStroke, t
  * easy to reason about. A "smooth" anchor has its two handles on one line through the anchor;
  * a "corner" anchor has independent (or collapsed) handles.
  */
-export type HandleKind = 'anchor' | 'cp1' | 'cp2';
+export type HandleKind = 'anchor' | 'cp1' | 'cp2' | 'width';
+
+export interface AnchorWidthHandle {
+  strokeId: string;
+  index: number;
+  side: -1 | 1;
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+  anchorX: number;
+  anchorY: number;
+  width: number;
+}
+
+/**
+ * Computes the two normal-direction local width drag handles for a selected anchor.
+ */
+export function anchorWidthHandles(stroke: VectorStroke, index: number, minHalfCanvasPx = 12): AnchorWidthHandle[] {
+  const anchors = stroke.anchors;
+  const a = anchors[index];
+  if (!a || anchors.length < 2) return [];
+  const prev = anchors[index - 1] ?? (stroke.closed ? anchors[anchors.length - 1] : a);
+  const next = anchors[index + 1] ?? (stroke.closed ? anchors[0] : a);
+  let tx = next.x - prev.x;
+  let ty = next.y - prev.y;
+  const len = Math.hypot(tx, ty);
+  if (len < 1e-4) { tx = 1; ty = 0; } else { tx /= len; ty /= len; }
+  const nx = -ty;
+  const ny = tx;
+  const half = Math.max(minHalfCanvasPx, a.width / 2);
+  return ([-1, 1] as const).map((side) => ({
+    strokeId: stroke.id,
+    index,
+    side,
+    x: a.x + nx * side * half,
+    y: a.y + ny * side * half,
+    nx,
+    ny,
+    anchorX: a.x,
+    anchorY: a.y,
+    width: a.width,
+  }));
+}
 
 export interface VectorHit {
   strokeId: string;

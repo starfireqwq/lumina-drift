@@ -8,6 +8,7 @@ import {
   type CanvasPaperTexture,
 } from '@atelier/shared';
 import { bakePaperTextureIntoCanvas, loadPaperTexture } from './paperTexture';
+import { renderVectorBrushStrokeToCanvas } from './vectorBrushRenderer';
 import { animationDisplay } from './AnimationEngine';
 import { scaledTileRect } from './luminaHistory';
 import { replayPlaces, replayResizeOf, settleReplayWithSnapshot, type ReplayPlace } from './replayResize';
@@ -1414,7 +1415,8 @@ export class TimeLapseEngine {
       if (op.place) ctx.translate(op.place.dx, op.place.dy);
       for (const s of addedVectors) {
         try {
-          renderVectorStrokeToCanvas(ctx, s);
+          if (s.brush) renderVectorBrushStrokeToCanvas(ctx, s);
+          else renderVectorStrokeToCanvas(ctx, s);
         } catch {
           // Skip malformed vector stroke
         }

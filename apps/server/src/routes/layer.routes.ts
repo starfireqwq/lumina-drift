@@ -56,12 +56,26 @@ function parentDenied(parentId: string, canvasId: string, user: UserPayload): st
   return canAddToFolder(parent, user.id) ? null : '這個資料夾需要擁有者授權，才能新增或移入圖層。';
 }
 function validVectorStroke(stroke: VectorStroke): boolean {
-  return Boolean(stroke && typeof stroke.id === 'string' && stroke.id && typeof stroke.color === 'string'
-    && [stroke.opacity, stroke.baseWidth, stroke.createdAt].every(Number.isFinite)
-    && stroke.bounds && [stroke.bounds.minX, stroke.bounds.minY, stroke.bounds.maxX, stroke.bounds.maxY].every(Number.isFinite)
-    && Array.isArray(stroke.anchors) && stroke.anchors.length > 0
-    && stroke.anchors.every((a) => a && [a.x, a.y, a.pressure, a.width].every(Number.isFinite)
-      && [a.cp1x, a.cp1y, a.cp2x, a.cp2y].every((n) => n === undefined || Number.isFinite(n))));
+  if (!stroke || typeof stroke.id !== 'string' || !stroke.id || typeof stroke.color !== 'string'
+    || ![stroke.opacity, stroke.baseWidth, stroke.createdAt].every(Number.isFinite)
+    || !stroke.bounds || ![stroke.bounds.minX, stroke.bounds.minY, stroke.bounds.maxX, stroke.bounds.maxY].every(Number.isFinite)
+    || !Array.isArray(stroke.anchors) || stroke.anchors.length === 0) {
+    return false;
+  }
+  const anchorsOk = stroke.anchors.every((a) => a && [a.x, a.y, a.pressure, a.width].every(Number.isFinite)
+    && [a.cp1x, a.cp1y, a.cp2x, a.cp2y].every((n) => n === undefined || Number.isFinite(n)));
+  if (!anchorsOk) return false;
+  if (stroke.brush !== undefined) {
+    if (!stroke.brush || typeof stroke.brush.brushId !== 'string' || !Number.isFinite(stroke.brush.seed)) return false;
+  }
+  if (stroke.holes !== undefined) {
+    if (!Array.isArray(stroke.holes)) return false;
+    const holesOk = stroke.holes.every((hole) => Array.isArray(hole) && hole.length >= 2
+      && hole.every((a) => a && [a.x, a.y, a.pressure, a.width].every(Number.isFinite)
+        && [a.cp1x, a.cp1y, a.cp2x, a.cp2y].every((n) => n === undefined || Number.isFinite(n))));
+    if (!holesOk) return false;
+  }
+  return true;
 }
 
 export const layerRoutes: FastifyPluginAsync = async (fastify) => {
