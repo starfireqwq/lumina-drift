@@ -44,6 +44,8 @@ interface PagesDeps {
   /** The paper's colour (null = see-through) */
   paper: string | null;
   thumbSource: ShotThumbSource | null;
+  /** Shows these layers once the pictures of their videos are there */
+  showExactly(layers: LayerModel[]): Promise<void>;
   displayLayersFor(layers: LayerModel[], opts: { time?: number; shot?: string | null; personal?: boolean }): LayerModel[];
   displayLayersRef: RefObject<LayerModel[]>;
   localVisibilityRef: RefObject<Record<string, boolean>>;
@@ -293,7 +295,7 @@ export function usePages(deps: PagesDeps) {
           await new Promise((resolve) => setTimeout(resolve, 30));
         }
         const now = d.current;
-        lm.syncLayers(now.displayLayersFor(hideReferenceOnly3D(now.layersRef.current), { personal: false, time: 0, shot: id }));
+        await now.showExactly(now.displayLayersFor(hideReferenceOnly3D(now.layersRef.current), { personal: false, time: 0, shot: id }));
         try {
           return lm.renderCompositeCanvas({ transparent: request.transparent });
         } finally {

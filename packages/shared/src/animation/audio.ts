@@ -42,6 +42,10 @@ export interface AudioTrackMeta {
   volume: number;
   /** Mute switch */
   muted: boolean;
+  /** 2 = twice as fast (absent = 1) */
+  speed?: number;
+  /** The video layer with the same mark moves, is trimmed and changes speed along */
+  link?: string;
   /** Optional lip-sync mouth shape / dialogue cue markers (pure lightweight metadata) */
   cueMarkers?: AudioCueMarker[];
 }
@@ -213,6 +217,9 @@ export function normalizeAudioTrackMeta(meta: Partial<AudioTrackMeta> | null | u
     ? Math.max(startFrame, Math.min(MAX_AUDIO_START_FRAME, Math.round(rawEnd)))
     : undefined;
   const cueMarkers = normalizeAudioCueMarkers(meta?.cueMarkers);
+  const rawSpeed = Number(meta?.speed);
+  const speed = Number.isFinite(rawSpeed) && rawSpeed > 0 ? Math.max(0.05, Math.min(20, rawSpeed)) : 1;
+  const link = typeof meta?.link === 'string' && /^[\w-]{1,64}$/.test(meta.link) ? meta.link : undefined;
 
   return {
     localAssetId,
@@ -223,6 +230,8 @@ export function normalizeAudioTrackMeta(meta: Partial<AudioTrackMeta> | null | u
     ...(trimStartSec > 0 ? { trimStartSec } : {}),
     volume,
     muted,
+    ...(speed !== 1 ? { speed } : {}),
+    ...(link ? { link } : {}),
     ...(cueMarkers.length > 0 ? { cueMarkers } : {}),
   };
 }
@@ -234,7 +243,7 @@ export function resolveAudioClipFrameRange(
 ): ResolvedAudioFrameRange {
   const safeFps = Math.max(1, Math.min(60, fps || 12));
   const norm = normalizeAudioTrackMeta(meta);
-  const remainingSec = Math.max(0, norm.durationSec - (norm.trimStartSec ?? 0));
+  const remainingSec = Math.max(0, norm.durationSec - (norm.trimStartSec ?? 0)) / (norm.speed ?? 1);
   const naturalFrames = Math.max(1, Math.ceil(remainingSec * safeFps));
   const naturalEnd = Math.min(MAX_AUDIO_START_FRAME, norm.startFrame + naturalFrames - 1);
   const endFrame = norm.endFrame !== undefined ? Math.min(naturalEnd, Math.max(norm.startFrame, norm.endFrame)) : naturalEnd;
@@ -273,11 +282,12 @@ export function computeAudioPlaybackWindow(
   const clipStartSec = range.startFrame / safeFps;
   const playheadSec = Math.max(0, currentFrame) / safeFps;
   const clipEndSec = (effectiveEnd + 1) / safeFps;
-  const maxSourceEndSec = Math.min(norm.durationSec, trimStart + (clipEndSec - clipStartSec));
+  const speed = norm.speed ?? 1;
+  const maxSourceEndSec = Math.min(norm.durationSec, trimStart + (clipEndSec - clipStartSec) * speed);
 
   if (playheadSec >= clipStartSec) {
     const elapsedInClip = playheadSec - clipStartSec;
-    const bufferOffsetSec = trimStart + elapsedInClip;
+    const bufferOffsetSec = trimStart + elapsedInClip * speed;
     const playDurationSec = Math.max(0, maxSourceEndSec - bufferOffsetSec);
     if (playDurationSec <= 0.005) return null;
     return {
@@ -374,7 +384,7 @@ export function sliceWaveformPeaksForClip(
 
   const range = resolveAudioClipFrameRange(norm, fps);
   const trimStart = Math.max(0, Math.min(norm.durationSec, norm.trimStartSec ?? 0));
-  const trimEnd = Math.max(trimStart, Math.min(norm.durationSec, trimStart + range.playableDurationSec));
+  const trimEnd = Math.max(trimStart, Math.min(norm.durationSec, trimStart + range.playableDurationSec * (norm.speed ?? 1)));
   const trimStartRatio = trimStart / norm.durationSec;
   const trimEndRatio = Math.max(trimStartRatio, trimEnd / norm.durationSec);
 
@@ -421,6 +431,8 @@ export interface ExportAudioClipPlan {
   playDurationSec: number;
   /** Linear gain (0..1) */
   gain: number;
+  /** Seconds of sound per second of the timeline */
+  speed: number;
 }
 
 export interface ExportAudioMixPlan {
@@ -452,7 +464,8 @@ export function planExportAudioMix(
     if (norm.muted || norm.volume <= 0 || norm.durationSec <= 0 || !norm.localAssetId) continue;
     const win = computeAudioPlaybackWindow(norm, safeStart, safeFps, safeEnd);
     if (!win || win.playDurationSec <= 0.002) continue;
-    const clampedDur = Math.min(win.playDurationSec, Math.max(0, totalDurationSec - win.delaySec));
+    const speed = norm.speed ?? 1;
+    const clampedDur = Math.min(win.playDurationSec / speed, Math.max(0, totalDurationSec - win.delaySec));
     if (clampedDur <= 0.002) continue;
     clips.push({
       layerId: item.layerId,
@@ -462,6 +475,7 @@ export function planExportAudioMix(
       timelineStartSec: win.delaySec,
       playDurationSec: clampedDur,
       gain: win.gain,
+      speed,
     });
   }
 
@@ -483,6 +497,8 @@ export interface PcmClipInput {
   timelineStartSec: number;
   playDurationSec: number;
   gain: number;
+  /** Seconds of sound per second of the mix (absent = 1) */
+  speed?: number;
 }
 
 export interface PcmMixResult {
@@ -526,7 +542,7 @@ export function mixPcmChannels(
     const dstEnd = Math.min(frameCount, dstStart + clipDstFrames);
     if (dstEnd <= dstStart) continue;
 
-    const ratio = srcRate / sampleRate;
+    const ratio = srcRate / sampleRate * (clip.speed && clip.speed > 0 ? clip.speed : 1);
     const baseSrcPos = Math.max(0, clip.sourceOffsetSec * srcRate);
     let wroteAny = false;
 

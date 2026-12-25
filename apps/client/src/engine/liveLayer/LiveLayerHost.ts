@@ -60,6 +60,8 @@ type Dirty = Set<TileKey> | 'all';
 
 interface LiveState {
   recipe: string;
+  /** File objects: what their stored pixels show */
+  mark: string;
   dirty: Dirty | null;
   running: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -92,7 +94,8 @@ const recipeKey = (live: LiveLayerMeta) => JSON.stringify([live.kind, live.param
 
 /** Two devices that drew the same file object the same way have the same mark */
 export function fileRecipeMark(params: LiveFileParams): string {
-  const text = JSON.stringify([originalKey(params), liveFileMatrix(params), params.resample ?? null]);
+  // The stored picture of a video is the first one shown
+  const text = JSON.stringify([originalKey(params), liveFileMatrix(params), params.resample ?? null, ...(params.video ? [params.video.in] : [])]);
   let a = 0x811c9dc5, b = 0x1000193;
   for (let i = 0; i < text.length; i++) {
     a = Math.imul(a ^ text.charCodeAt(i), 0x01000193);
@@ -177,11 +180,18 @@ export class LiveLayerHost {
         const drawn = live.kind === 'file' && Boolean(live.bake.fingerprint) && live.bake.recipe === fileRecipeMark(live.params);
         this.states.set(layer.id, {
           recipe: key, dirty: drawn ? null : 'all', asked: live.bake.rev, running: false, timer: null, abort: null, bakedVersion: '', seenVersion: '',
+          mark: live.kind === 'file' ? fileRecipeMark(live.params) : '',
           pending: new Map(), commitTimer: null, sums: null, checked: live.kind === 'file' && Boolean(live.bake.recipe), suspect: false, rev: live.bake.rev,
         });
         this.schedule(layer.id, 400);
       } else if (state.recipe !== key) {
+        const before = state.mark;
         state.recipe = key;
+        if (live.kind === 'file') {
+          state.mark = fileRecipeMark(live.params);
+          // A video that starts later or plays faster: its stored picture is the same
+          if (before === state.mark && live.params.video) continue;
+        }
         state.dirty = 'all';
         state.asked = live.bake.rev;
         // An undo brings back the fingerprint of an earlier picture: that is no sign of an edit

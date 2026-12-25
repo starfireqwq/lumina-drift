@@ -1,3 +1,4 @@
+import { timelineFps } from '../../engine/video/videoLayer';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { shotFoldersOf, hideOtherShots, shotOfLayer, type LayerModel, type StoryboardCutTiming } from '@atelier/shared';
 import { animationDisplay, celEntriesOf, isAnimationFolder, trackLength } from '../../engine/AnimationEngine';
@@ -125,12 +126,12 @@ const idOf = (value: unknown) => {
 /** Everything the picture depends on, as text */
 function pictureKey(source: StoryboardPictureSource, layers: LayerModel[], plan: StoryboardPicturePlan): string {
   const shown = animationDisplay(hideOtherShots(layers, plan.shot),
-    { time: plan.time, activeFolderId: null, onion: null, only: null, light: null }, source.width, source.height);
+    { time: plan.time, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(layers) }, source.width, source.height);
   const parts = [`${plan.shot ?? ''}@${plan.time}`, source.bgColor, `${source.width}x${source.height}`];
   for (const l of shown) {
     if (!l.isVisible) continue;
     parts.push([l.id, l.layerType === 'group' ? '' : source.getLayerThumb(l.id) ?? '', l.opacity, l.blendMode, l.sortOrder, l.parentId ?? '',
-      l.clipToBelow ? 1 : 0, idOf(l.meta), l.renderTransform ? JSON.stringify(l.renderTransform) : ''].join(':'));
+      l.clipToBelow ? 1 : 0, idOf(l.meta), l.renderTransform ? JSON.stringify(l.renderTransform) : '', (l as { renderVideoTime?: number }).renderVideoTime ?? ''].join(':'));
   }
   return parts.join('|');
 }

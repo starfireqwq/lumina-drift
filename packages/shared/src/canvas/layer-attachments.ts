@@ -15,10 +15,10 @@ export const isAttachmentHash = (value: unknown): value is string => typeof valu
 /** The attachments a layer refers to */
 export function layerAttachmentHashes(layer: Pick<LayerModel, 'meta'>): string[] {
   const masks = layer.meta?.filterMasks;
-  const live = layer.meta?.live as { kind?: unknown; params?: { parts?: unknown } } | undefined;
-  const parts = live?.kind === 'file' ? live.params?.parts : null;
+  const live = layer.meta?.live as { kind?: unknown; params?: { parts?: unknown; preview?: unknown } } | undefined;
+  const file = live?.kind === 'file' ? [live.params?.parts, live.params?.preview] : [];
   return [...(Array.isArray(masks) ? masks.map((mask) => mask?.image?.hash) : []), layer.meta?.effects?.patternOverlay?.image?.hash,
-    ...(Array.isArray(parts) ? parts : [])]
+    ...file.flatMap((parts) => (Array.isArray(parts) ? parts : []))]
     .filter(isAttachmentHash);
 }
 

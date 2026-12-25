@@ -1,3 +1,4 @@
+import { timelineFps } from '../../engine/video/videoLayer';
 import { useEffect, useRef, useState } from 'react';
 import { layersInShot, type LayerModel } from '@atelier/shared';
 import { animationDisplay } from '../../engine/AnimationEngine';
@@ -30,7 +31,7 @@ export interface ShotThumbLayer { id: string; opacity: number; blend: GlobalComp
  */
 export function shotThumbLayers(layers: readonly LayerModel[], shotId: string, width = 0, height = 0): ShotThumbLayer[] {
   const sub = layersInShot(layers, shotId);
-  const shown = animationDisplay(sub, { time: 0, activeFolderId: null, onion: null, only: null, light: null }, width, height);
+  const shown = animationDisplay(sub, { time: 0, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(sub) }, width, height);
   const children = new Map<string | null, LayerModel[]>();
   for (const l of shown) {
     if (l.layerType === 'mask') continue;

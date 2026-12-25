@@ -11,6 +11,7 @@
  * - file: an image file (檔案物件): the original travels with the work, or only its name when it is linked
  */
 import { isAttachmentHash } from '../canvas/layer-attachments';
+import { normalizeLiveVideo, type LiveVideoParams } from './live-video';
 
 export type LiveLayerKind = 'clone' | 'transform' | 'fill' | 'file';
 
@@ -98,6 +99,10 @@ export interface LiveFileParams {
    */
   parts?: string[];
   mime?: string;
+  /** The file is a video: what is shown changes along the timeline */
+  video?: LiveVideoParams;
+  /** A video that is not kept with the work: a small copy of it, for every device without the file */
+  preview?: string[];
 }
 
 /** The most pieces one original is cut into (each up to MAX_ATTACHMENT_BYTES) */
@@ -236,7 +241,12 @@ function normalizeFile(raw: Record<string, unknown>): LiveFileParams | null {
   if (resample) params.resample = resample;
   if (Array.isArray(raw.parts) && raw.parts.length && raw.parts.length <= LIVE_FILE_MAX_PARTS && raw.parts.every(isAttachmentHash)) {
     params.parts = [...raw.parts];
-    if (typeof raw.mime === 'string' && /^(image|video)\/[\w.+-]{1,60}$/.test(raw.mime)) params.mime = raw.mime;
+  }
+  if ((params.parts || raw.video) && typeof raw.mime === 'string' && /^(image|video)\/[\w.+-]{1,60}$/.test(raw.mime)) params.mime = raw.mime;
+  const video = normalizeLiveVideo(raw.video);
+  if (video) {
+    params.video = video;
+    if (Array.isArray(raw.preview) && raw.preview.length && raw.preview.length <= LIVE_FILE_MAX_PARTS && raw.preview.every(isAttachmentHash)) params.preview = [...raw.preview];
   }
   return params;
 }

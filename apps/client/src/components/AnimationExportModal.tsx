@@ -425,7 +425,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
               exportBusy.update({ progress: Math.round(((i + 1) / total) * 100), detail: `${i + 1}/${total}` });
               setProgressText(t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total)));
               await new Promise((r) => setTimeout(r, 0));
-              const frame = plan.render(plan.segments[i].time);
+              const frame = await plan.render(plan.segments[i].time);
               if (sheet) {
                 const r = sheet.rects[i];
                 octx.imageSmoothingQuality = 'high';
@@ -484,7 +484,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                 t.animation.renderingFrame.replace('{current}', String(i + 1)).replace('{total}', String(total))
               );
               await new Promise((r) => setTimeout(r, 0));
-              return { canvas: plan.render(plan.segments[i].time), hold: plan.segments[i].hold };
+              return { canvas: await plan.render(plan.segments[i].time), hold: plan.segments[i].hold };
             };
             let blob: Blob;
             const effectiveCrop = applyingCamera ? null : cameraCropRect;

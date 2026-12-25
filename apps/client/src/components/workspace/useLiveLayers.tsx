@@ -30,6 +30,10 @@ import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
 import type { Translations } from '../../locales';
 import { LiveLayerHost } from '../../engine/liveLayer/LiveLayerHost';
 import { contentBounds, parseTileKey, tileKeyOf } from '../../engine/liveLayer/liveClone';
+import { VideoStage } from '../../engine/video/VideoStage';
+import { paintVideoPicture } from '../../engine/video/videoClip';
+import { recallVideo } from '../../engine/video/videoFiles';
+import { videoOf } from '../../engine/video/videoLayer';
 import { decodeOriginal, originalKey, originals, readOriginal, takeOriginal } from '../../engine/liveLayer/fileSource';
 import { appendStep, integerTranslation, isIdentityAffine, multiplyAffine, translation } from '../../engine/liveLayer/liveTransform';
 import { resampleChoice } from '../../engine/resample';
@@ -88,6 +92,12 @@ interface Deps {
   updateUndoRedoState: () => void;
   /** A new empty layer right above this one, undoable; null where it would become a cel of its own */
   addLayerAbove: (layer: LayerModel) => (() => Promise<unknown>) | null;
+  /** Another picture of a video object is ready: show the frame again */
+  onVideoPicture: () => void;
+  /** Turns a video object into cels (it cannot be painted on as it is) */
+  videoToCels: (layer: LayerModel) => Promise<boolean>;
+  /** Menu entries of a video object besides moving it */
+  videoMenu: (layer: LayerModel, blocked: string | null) => LiveMenuItem[];
 }
 
 type FileLive = Extract<LiveLayerMeta, { kind: 'file' }>;
@@ -140,6 +150,7 @@ export function useLiveLayers(deps: Deps) {
   const [fillBusy, setFillBusy] = useState<number | null>(null);
   const s = deps.t.liveLayers;
   const activeIdRef = useRef<string | null>(null);
+  const stageRef = useRef<VideoStage | null>(null);
   const linkStamps = useRef(new Map<string, number>()).current;
   const warnedLinks = useRef(new Set<string>()).current;
   /** File objects whose original has not arrived from the room yet */
@@ -150,15 +161,53 @@ export function useLiveLayers(deps: Deps) {
     const done = holds.get(layerId);
     holds.delete(layerId);
     done?.();
+    if (done && videoOf(layerById(layerId))) depsRef.current.onVideoPicture(); // in the same moment
   };
   /** Recipes on their way into the layer list */
   const sent = useRef(new Map<string, string>()).current;
   const maxPixels = () => (depsRef.current.layerManagerRef.current?.deviceProfile.isConstrained ? 16_000_000 : 120_000_000);
 
+  const isConstrained = () => Boolean(depsRef.current.layerManagerRef.current?.deviceProfile.isConstrained);
+  /** The file of a video object: with the work, on this device, else the small copy. null = none of them */
+  const readVideo = async (layer: LayerModel, params: LiveFileParams, ask = false): Promise<Blob | null> => {
+    // Listed before reading: a piece that arrives meanwhile has to count
+    const pieces = [...(params.parts ?? []), ...(params.preview ?? [])];
+    if (pieces.length) waiting.set(layer.id, pieces);
+    const whole = params.parts && await readOriginal(params);
+    if (whole) {
+      waiting.delete(layer.id);
+      return whole;
+    }
+    const known = await recallVideo(params.contentHash, ask).catch(() => null);
+    if (known && known !== 'permission') return known;
+    if (params.preview) {
+      const small = await readOriginal({ parts: params.preview, mime: 'video/mp4' });
+      if (small) return small;
+    }
+    if (!depsRef.current.isRoom && !warnedLinks.has(layer.id)) {
+      warnedLinks.add(layer.id);
+      const { liveLayers: text } = depsRef.current.t;
+      depsRef.current.warn((known === 'permission' ? text.videoNeedsPermission : text.videoMissing).replace('{name}', () => params.fileName), 4500);
+    }
+    return null;
+  };
+
   // One host per canvas
   useEffect(() => {
     if (!deps.isEngineReady || !deps.canvasId) return;
     const canvasId = deps.canvasId;
+    const stage = stageRef.current = new VideoStage({
+      grid: () => {
+        const d = depsRef.current;
+        return d.canvasWidth > 0 && d.canvasHeight > 0 ? { width: d.canvasWidth, height: d.canvasHeight, tileSize: d.tileSize() } : null;
+      },
+      read: (layer, params) => readVideo(layer, params),
+      onPicture: () => depsRef.current.onVideoPicture(),
+      isHeld: (id) => holds.has(id),
+      maxSide: () => (isConstrained() ? 1280 : 8192),
+    });
+    const manager = depsRef.current.layerManagerRef.current;
+    if (manager) manager.pictureFor = (layer) => stage.picture(layer);
     const host = new LiveLayerHost({
       getLayers: () => depsRef.current.layersRef.current ?? [],
       getManager: () => depsRef.current.layerManagerRef.current,
@@ -195,15 +244,25 @@ export function useLiveLayers(deps: Deps) {
         }
       },
       readOriginal: async (layer, live) => {
+        const { video } = live.params;
+        if (video) {
+          const clip = await stage.open(layer);
+          return clip && clip.picture(video.in, (picture) => {
+            const canvas = document.createElement('canvas');
+            const scale = isConstrained() ? Math.min(1, 1280 / Math.max(live.params.width, live.params.height)) : 1;
+            paintVideoPicture(canvas, picture, Math.max(1, Math.round(live.params.width * scale)), Math.max(1, Math.round(live.params.height * scale)));
+            return { canvas, scale: canvas.width / live.params.width };
+          }).catch(() => null);
+        }
         originals.maxPixels = maxPixels();
         if (live.params.parts) {
           const key = originalKey(live.params);
           const known = originals.get(key);
           if (known) return known;
+          waiting.set(layer.id, live.params.parts); // before reading: a piece may arrive meanwhile
           const blob = await readOriginal(live.params);
           if (!blob) {
             // The room still has to send it; a work opened alone has lost it. The last picture stays
-            waiting.set(layer.id, live.params.parts);
             if (!depsRef.current.isRoom && !warnedLinks.has(layer.id)) {
               warnedLinks.add(layer.id);
               depsRef.current.warn(depsRef.current.t.liveLayers.originalMissing.replace('{name}', () => live.params.fileName), 4500);
@@ -247,20 +306,31 @@ export function useLiveLayers(deps: Deps) {
     });
     hostRef.current = host;
     host.sync();
+    stage.sync(depsRef.current.layersRef.current ?? []);
     const stopWaiting = layerAttachments.onArrival((hash) => {
-      for (const [id, parts] of waiting) if (parts.includes(hash)) host.refresh(id);
+      for (const [id, parts] of waiting) {
+        if (!parts.includes(hash)) continue;
+        stage.retry(id);
+        host.refresh(id);
+      }
     });
     return () => {
       stopWaiting();
       waiting.clear();
       originals.clear();
       host.dispose();
+      stage.destroy();
+      if (manager) manager.pictureFor = null;
+      if (stageRef.current === stage) stageRef.current = null;
       if (hostRef.current === host) hostRef.current = null;
     };
   }, [deps.isEngineReady, deps.canvasId]);
 
   // New layers, edited recipes, deleted sources
-  useEffect(() => { hostRef.current?.sync(); }, [deps.layers]);
+  useEffect(() => {
+    hostRef.current?.sync();
+    stageRef.current?.sync(deps.layers);
+  }, [deps.layers]);
 
   // Linked files: check the modification time when the window comes back, and every few seconds
   useEffect(() => {
@@ -273,7 +343,7 @@ export function useLiveLayers(deps: Deps) {
       try {
         for (const layer of depsRef.current.layersRef.current ?? []) {
           const live = liveOf(layer);
-          if (live?.kind !== 'file' || live.detached || live.params.parts || !linkStamps.has(layer.id)) continue;
+          if (live?.kind !== 'file' || live.detached || live.params.parts || live.params.video || !linkStamps.has(layer.id)) continue;
           const read = await readLinkedFile(canvasId, layer.id, false);
           if (read.ok && read.file.lastModified !== linkStamps.get(layer.id)) {
             linkStamps.set(layer.id, read.file.lastModified);
@@ -441,10 +511,15 @@ export function useLiveLayers(deps: Deps) {
     const addAbove = why === 'paint' ? d.addLayerAbove(layer) : null;
     asking.current = true;
     try {
-      const answer = await atelierChoose(s.fileAsk.replace('{name}', () => layer.name), {
-        title: s.kindFile, confirmLabel: s.menuRasterize, ...(addAbove && { otherLabel: s.fileAskAbove }),
+      const isVideo = Boolean(videoOf(layer));
+      const answer = await atelierChoose((isVideo ? s.videoAsk : s.fileAsk).replace('{name}', () => layer.name), {
+        title: s.kindFile, confirmLabel: isVideo ? s.menuToCels : s.menuRasterize, ...(addAbove && { otherLabel: s.fileAskAbove }),
       });
       const now = layerById(layer.id);
+      if (answer === 'confirm' && now && videoOf(now)) {
+        await d.videoToCels(now);
+        return null;
+      }
       if (answer === 'confirm' && now && fileOf(now)) {
         await hostRef.current?.drawn(layer.id);
         await detach(layerById(layer.id) ?? now);
@@ -641,6 +716,10 @@ export function useLiveLayers(deps: Deps) {
       }
       if (live.kind === 'transform') items.push({ id: 'apply', label: s.menuApplyTransform, disabledReason: blocked ?? manage, onClick: () => void applyTransform(layer, live) });
       if (live.kind === 'fill') items.push({ id: 'fill', label: s.menuEditFill, disabledReason: blocked ?? manage, onClick: () => void openFill(layer) });
+      if (live.kind === 'file' && live.params.video) {
+        items.push({ id: 'resetFile', label: s.menuResetFile, disabledReason: blocked ?? manage, onClick: () => resetFile(layer, live) });
+        return [...items, ...d.videoMenu(layer, blocked ?? manage), { id: 'clone', label: s.menuClone, disabledReason: blocked, onClick: () => void createClone(layer) }];
+      }
       if (live.kind === 'file') {
         items.push({ id: 'resetFile', label: s.menuResetFile, disabledReason: blocked ?? manage, onClick: () => resetFile(layer, live) });
         if (live.params.parts) {
@@ -775,6 +854,9 @@ export function useLiveLayers(deps: Deps) {
 
   return {
     hostRef,
+    stageRef,
+    readVideo,
+    setRecipe,
     menuItems,
     paintBlockMessage,
     fileObject,

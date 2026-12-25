@@ -25,6 +25,8 @@ export function isImageDrag(dt: DataTransfer | null | undefined): boolean {
   return types.includes('Files') || types.includes('text/uri-list');
 }
 
+export const isVideoFile = (file: File): boolean => file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.name);
+
 export interface DroppedImages {
   files: File[];
   /** An image dragged out of a web page (no file): its address */

@@ -32,6 +32,7 @@ import {
   type LayerModel,
   type TimelineLabel,
   type AdjustmentKey,
+  type LiveVideoParams,
   type TransformKeyframe,
 } from '@atelier/shared';
 import {
@@ -51,6 +52,8 @@ import { usePhoneLayout } from './workspace/dockStore';
 import { getUserColor } from '../utils/userColors';
 import { getPaletteContrastColor } from '../utils/layerColorDisplay';
 import { useI18n } from '../context/I18nContext';
+import { VideoTrackRow, type TimelineVideo } from './timeline/VideoTrackRow';
+import { soundLike } from './workspace/useVideoObjects';
 import { isReducedMotion } from '../theme/motion';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { MAX_VIDEO_FRAMES, VIDEO_IMPORT_FPS_PRESETS, planVideoFrameSamples, type VideoImportRateMode } from '../utils/videoFrames';
@@ -90,7 +93,7 @@ export interface AnimationExportPlan {
   height: number;
   bgColor: string;
   segments: Array<{ time: number; hold: number }>;
-  render: (time: number) => HTMLCanvasElement;
+  render: (time: number) => Promise<HTMLCanvasElement>;
   /** Puts the screen back */
   done: () => void;
 }
@@ -128,6 +131,8 @@ interface AnimationTimelineBarProps {
     createFolder: boolean;
     /** Folder settings: FPS, shared */
     editFolder: boolean;
+    /** Frames per second: the track's, or that of the videos when there is no track */
+    editFps?: boolean;
     addCel: boolean;
     /** Entries this viewer may time, move or delete */
     editableEntryIds: Set<string>;
@@ -185,6 +190,15 @@ interface AnimationTimelineBarProps {
   onDuplicateTrackBlank?: (folderId: string) => void;
   /** Lip-sync: from each frame on, the track shows that cel (a mouth drawing of the same track) */
   onPlaceMouthShapes?: (folderId: string, items: Array<{ frame: number; celId: string }>) => void;
+  /** Videos as one layer each, topmost first */
+  videos?: TimelineVideo[];
+  onChangeVideo?: (layerId: string, video: LiveVideoParams) => Promise<void> | void;
+  onLinkVideoSound?: (layerId: string, on: boolean) => void;
+  /** The sound track that belongs to a video */
+  soundOfVideo?: (layerId: string) => string | null;
+  onSelectLayer?: (layerId: string) => void;
+  /** The part of a video file between two times as one layer (with its sound) */
+  onAddVideo?: (file: File, part: { from: number; to: number }) => Promise<boolean>;
   /** Rotoscope: a video's frames as the cels of a new track */
   onImportVideoFrames?: (
     file: File,
@@ -318,7 +332,7 @@ const AnimThumbImg: React.FC<{
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -410,7 +424,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         file,
         duration,
         start: 0,
-        end: Math.round(Math.min(duration, MAX_VIDEO_FRAMES / defaultImportFps) * 100) / 100,
+        end: Math.round((onAddVideo ? duration : Math.min(duration, MAX_VIDEO_FRAMES / defaultImportFps)) * 100) / 100,
         mode: 'fps',
         importFps: defaultImportFps,
         step: 1,
@@ -423,6 +437,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     probe.src = url;
   };
   const [videoError, setVideoError] = useState(false);
+  /** Bring a video in whole (one layer), or as cels to trace */
+  const [videoAsCels, setVideoAsCels] = useState(false);
+  const [videoDragged, setVideoDragged] = useState<{ layerId: string; video: LiveVideoParams } | null>(null);
+  const [audioDragged, setAudioDragged] = useState<{ layerId: string; meta: AudioTrackMeta } | null>(null);
   // Which cel is which mouth, per track (this viewer's own; cels named A / I / U / E / O / N are found by name)
   const [lipSaved, setLipSaved] = useState<Record<string, LipSyncMap>>(() => {
     try {
@@ -1097,7 +1115,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       </button>
     );
   };
-  const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0 || (scene3d.keyframes?.length ?? 0) > 0;
+  const hasTimelineContent = tracks.length > 0 || Boolean(cameraLayer) || audioLayers.length > 0 || videos.length > 0 || (scene3d.keyframes?.length ?? 0) > 0;
   const lightCount = lightNow.size + lightExternalNow.length;
   const commitLength = () => {
     if (lengthDraft === null) return;
@@ -1345,7 +1363,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             </button>
             <label className="ml-1 flex shrink-0 items-center gap-1 border-l border-neutral-800 pl-2" title={t.animation.fpsTooltip}>
               <span className="text-[10px] font-bold text-neutral-500">FPS</span>
-              <select value={fps} disabled={!can.editFolder} onChange={(e) => onFpsChange(Number(e.target.value))} aria-label={t.animation.fpsAria}
+              <select value={fps} disabled={!(can.editFps ?? can.editFolder)} onChange={(e) => onFpsChange(Number(e.target.value))} aria-label={t.animation.fpsAria}
                 className="atelier-field h-6 px-1 text-[11px]">
                 {ANIMATION_FPS_CHOICES.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
@@ -1467,9 +1485,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             </button>
             {onImportVideoFrames && (
               <button type="button" data-testid="timeline-video-empty-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
-                title={t.animation.videoFramesTitle}
+                title={onAddVideo ? t.liveLayers.videoModeObjectTitle : t.animation.videoFramesTitle}
                 className="atelier-btn">
-                <Film className="h-3.5 w-3.5" />{t.animation.videoFrames}
+                <Film className="h-3.5 w-3.5" />{onAddVideo ? t.liveLayers.kindVideo : t.animation.videoFrames}
               </button>
             )}
           </div>
@@ -1768,12 +1786,27 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               const num = (v: string, max: number) => Math.max(0, Math.min(max, Math.round((Number(v) || 0) * 100) / 100));
               return (
                 <>
-                  <span className="shrink-0 text-neutral-400" title={t.animation.videoFramesTitle}>{t.animation.videoFrames}:</span>
+                  <span className="shrink-0 text-neutral-400" title={t.animation.videoFramesTitle}>{onAddVideo ? t.liveLayers.kindVideo : t.animation.videoFrames}:</span>
                   <input ref={videoInputRef} type="file" accept="video/*" className="hidden" data-testid="timeline-video-input"
                     onChange={(e) => { pickVideo(e.target.files?.[0]); e.target.value = ''; }} />
                   <button type="button" onClick={() => videoInputRef.current?.click()} disabled={d?.busy} className={chip(Boolean(d))}>
                     {d ? d.file.name.slice(0, 24) : t.animation.videoPick}
                   </button>
+                  {d && onAddVideo && (
+                    <div className="flex shrink-0 items-center overflow-hidden rounded border border-neutral-700/80 text-[10px]">
+                      {([false, true] as const).map((cels) => (
+                        <button key={String(cels)} type="button" disabled={d.busy} aria-pressed={videoAsCels === cels} data-testid={`timeline-video-as-${cels ? 'cels' : 'object'}`}
+                          title={cels ? t.animation.videoFramesTitle : t.liveLayers.videoModeObjectTitle}
+                          onClick={() => {
+                            setVideoAsCels(cels);
+                            if (cels) setVideoDraft({ ...d, end: num(String(Math.min(d.end, d.start + MAX_VIDEO_FRAMES / d.importFps)), d.duration) });
+                          }}
+                          className={`px-1.5 py-0.5 ${videoAsCels === cels ? 'bg-indigo-500/30 text-indigo-100' : 'text-neutral-400 hover:text-neutral-200'}`}>
+                          {cels ? t.liveLayers.videoModeCels : t.liveLayers.videoModeObject}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {videoError && !d && <span className="shrink-0 text-[11px] text-rose-400">{t.animation.videoUnsupported}</span>}
                   {d && (
                     <>
@@ -1786,6 +1819,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                           onChange={(e) => setVideoDraft({ ...d, end: num(e.target.value, d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
                         <span className="text-neutral-500">/ {d.duration.toFixed(1)}s</span>
                       </label>
+                      {onAddVideo && !videoAsCels ? (
+                        <span className="sticky right-0 z-10 flex shrink-0 rounded bg-neutral-900 pl-1"><button type="button" data-testid="timeline-video-add" disabled={d.end <= d.start || d.busy} title={t.liveLayers.videoModeObjectTitle}
+                          onClick={async () => {
+                            setVideoDraft({ ...d, busy: true });
+                            const ok = await onAddVideo(d.file, { from: d.start, to: d.end });
+                            setVideoDraft(ok ? null : { ...d, busy: false });
+                            if (ok) setPanel(null);
+                          }}
+                          className={chip(true)}>
+                          {d.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                          {t.liveLayers.videoAdd}
+                        </button></span>
+                      ) : (<>
                       <div className="flex shrink-0 items-center overflow-hidden rounded border border-neutral-700/80 text-[10px]">
                         <button type="button" onClick={() => setVideoDraft({ ...d, mode: 'fps' })}
                           className={`px-1.5 py-0.5 ${d.mode === 'fps' ? 'bg-indigo-500/30 text-indigo-100' : 'text-neutral-400 hover:text-neutral-200'}`}>
@@ -1845,6 +1891,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         {t.animation.videoImport.replace('{count}', String(count))}
                         {plan && plan.hold > 1 ? ` (×${plan.hold})` : ''}
                       </button>
+                      </>)}
                     </>
                   )}
                   <button type="button" onClick={() => setPanel(null)} className={`${iconBtn} ml-auto`}>{t.common.close}</button>
@@ -2032,7 +2079,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 )}
                 {onImportVideoFrames && (
                   <button type="button" data-testid="timeline-video-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
-                    title={t.animation.videoFramesTitle} className={iconBtn}><Film className="h-3.5 w-3.5" />{t.animation.videoFrames}</button>
+                    title={onAddVideo ? t.liveLayers.videoModeObjectTitle : t.animation.videoFramesTitle} className={iconBtn}><Film className="h-3.5 w-3.5" />{onAddVideo ? t.liveLayers.kindVideo : t.animation.videoFrames}</button>
                 )}
                 <button
                   type="button"
@@ -2917,9 +2964,29 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 </div>
               )}
 
+              {videos.map((item) => (
+                <VideoTrackRow
+                  key={item.layer.id}
+                  item={item}
+                  selected={activeLayer?.id === item.layer.id}
+                  cell={CELL}
+                  labelWidth={trackLabelWidth}
+                  fps={fps}
+                  thumbnail={<AnimThumbImg layerId={item.layer.id} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="h-5 w-8 shrink-0 rounded-sm object-cover" />}
+                  onSelect={(id) => onSelectLayer?.(id)}
+                  onChange={(id, next) => onChangeVideo?.(id, next)}
+                  onDraft={setVideoDragged}
+                  onLink={(id, on) => onLinkVideoSound?.(id, on)}
+                  onGoTo={(frame) => engine.goTo(Math.max(0, Math.min(length - 1, frame)))}
+                />
+              ))}
+
               {/* Phase E3 / v1.5 Phase 6.1: Real-time Canvas Audio Waveform tracks with inline offset/volume/mute */}
               {audioLayers.map((audLayer) => {
-                const meta = normalizeAudioTrackMeta(audLayer.meta?.audio);
+                const saved = normalizeAudioTrackMeta(audLayer.meta?.audio);
+                const meta = videoDragged && soundOfVideo?.(videoDragged.layerId) === audLayer.id ? soundLike(saved, videoDragged.video, fps)
+                  : audioDragged?.layerId === audLayer.id ? audioDragged.meta : saved;
+                const followsVideo = videos.some((v) => v.linked && soundOfVideo?.(v.layer.id) === audLayer.id);
                 const clipRange = resolveAudioClipFrameRange(meta, fps);
                 const summary = audioAssetSummaries[meta.localAssetId];
                 const linked = Boolean(summary?.linked);
@@ -2939,27 +3006,28 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   const startX = e.clientX;
                   const origStart = clipRange.startFrame;
                   const origEnd = meta.endFrame;
-                  let dragged = false;
+                  let dragged: AudioTrackMeta | null = null;
                   const pointerId = e.pointerId;
                   const onMove = (ev: PointerEvent) => {
                     if (ev.pointerId !== pointerId) return;
                     const deltaFrames = Math.round((ev.clientX - startX) / CELL);
-                    if (deltaFrames === 0) return;
-                    dragged = true;
+                    if (deltaFrames === 0 && !dragged) return;
                     const nextStart = Math.max(0, origStart + deltaFrames);
                     const appliedDelta = nextStart - origStart;
-                    onUpdateAudioTrack(audLayer.id, {
-                      meta: normalizeAudioTrackMeta({
-                        ...meta,
-                        startFrame: nextStart,
-                        ...(origEnd !== undefined ? { endFrame: Math.max(nextStart, origEnd + appliedDelta) } : {}),
-                      }),
+                    dragged = normalizeAudioTrackMeta({
+                      ...meta,
+                      startFrame: nextStart,
+                      ...(origEnd !== undefined ? { endFrame: Math.max(nextStart, origEnd + appliedDelta) } : {}),
                     });
+                    setAudioDragged({ layerId: audLayer.id, meta: dragged });
                   };
                   const onUp = () => {
                     window.removeEventListener('pointermove', onMove);
                     window.removeEventListener('pointerup', onUp);
-                    if (!dragged) onToggleAudioWindow?.();
+                    const done = dragged;
+                    if (!done) return onToggleAudioWindow?.();
+                    onUpdateAudioTrack(audLayer.id, { meta: done }); // one change, one undo step
+                    setTimeout(() => setAudioDragged((now) => (now?.meta === done ? null : now)), 400);
                   };
                   window.addEventListener('pointermove', onMove);
                   window.addEventListener('pointerup', onUp);
@@ -2980,7 +3048,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                         type="button"
                         onClick={() => onToggleAudioWindow?.()}
                         className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-emerald-200"
-                        title={`${audLayer.name} (${Math.round(meta.volume * 100)}%)`}
+                        title={`${audLayer.name} (${Math.round(meta.volume * 100)}%)${followsVideo ? ` · ${t.liveLayers.videoSoundLinked}` : ''}`}
                       >
                         <Music className="h-3 w-3 shrink-0" />
                         <span className="truncate">{audLayer.name}</span>
@@ -3575,7 +3643,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={toggleTimecode} className={chip(false)}>{formatTimecode(time, fps, timecode)}/{formatTimecode(length - 1, fps, timecode)}</button>
                 <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                   <span>FPS</span>
-                  <select value={fps} disabled={!can.editFolder} onChange={(e) => onFpsChange(Number(e.target.value))} aria-label={t.animation.fpsAria}
+                  <select value={fps} disabled={!(can.editFps ?? can.editFolder)} onChange={(e) => onFpsChange(Number(e.target.value))} aria-label={t.animation.fpsAria}
                     className="atelier-field h-7 px-1.5 text-xs">
                     {ANIMATION_FPS_CHOICES.map((f) => <option key={f} value={f}>{f}</option>)}
                   </select>

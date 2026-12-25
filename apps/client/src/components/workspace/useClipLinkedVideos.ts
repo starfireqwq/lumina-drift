@@ -5,7 +5,8 @@ import type { Translations } from '../../locales/types';
 import { importLocalAudioFile } from '../../engine/AudioTrackEngine';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { MAX_VIDEO_FRAMES } from '../../utils/videoFrames';
-import { atelierConfirm } from '../atelierDialogStore';
+import { atelierChoose, atelierConfirm } from '../atelierDialogStore';
+import type { AddVideoOptions } from './useVideoObjects';
 import type { VideoPlacement } from './useTimelineClipOps';
 
 /** The videos a just opened .clip links to, and where that .clip is (desktop app only) */
@@ -29,7 +30,7 @@ const pickVideo = () => new Promise<File | null>((resolve) => {
   input.click();
 });
 
-/** Offers to turn the external videos of an imported .clip into cels, where the original showed them. */
+/** Offers to bring in the external videos of an imported .clip where the original showed them: each as one layer, or as cels. */
 export function useClipLinkedVideos(deps: {
   pending: PendingClipVideos | null | undefined;
   onDone?: () => void;
@@ -37,6 +38,7 @@ export function useClipLinkedVideos(deps: {
   ready: boolean;
   layersRef: RefObject<LayerModel[]>;
   t: Translations;
+  addVideo: (file: File, opts: AddVideoOptions) => Promise<boolean>;
   importVideoFrames: (file: File, opts: { start: number; end: number; step: number; fps: number; place?: VideoPlacement }) => Promise<boolean>;
 }): void {
   const ref = useRef(deps);
@@ -56,22 +58,33 @@ export function useClipLinkedVideos(deps: {
         if (!(await free())) return;
         const text = ref.current.t.navbar;
         const say = (line: string, filePath = '') => line.replace('{name}', () => video.fileName).replace('{path}', () => filePath);
-        const options = { title: text.clipVideoTitle, confirmLabel: text.clipVideoConvert, cancelLabel: text.clipVideoSkip };
+        const options = { title: text.clipVideoTitle, confirmLabel: ref.current.t.liveLayers.videoAdd, otherLabel: text.clipVideoConvert, cancelLabel: text.clipVideoSkip };
         const link = pending.filePath ? { clipPath: pending.filePath, recorded: video.path } : null;
         const found = link ? await bridge?.findClipVideo?.(link).catch(() => null) : null;
         let file: File | null = null;
+        let answer: 'confirm' | 'other' | null = null;
         if (link && found?.ok && found.filePath) {
           // Nothing is read before the person has seen which file it is
-          if (!(await atelierConfirm(say(text.clipVideoFound, found.filePath), options))) continue;
+          answer = await atelierChoose(say(text.clipVideoFound, found.filePath), options);
+          if (!answer) continue;
           const read = await bridge?.readClipVideo?.(link).catch(() => null);
           if (read?.ok && read.data) file = new File([read.data as BlobPart], read.fileName || video.fileName, { type: read.mimeType || 'video/mp4' });
         } else {
-          if (!(await atelierConfirm(say(link ? text.clipVideoMissing : text.clipVideoChoose), { ...options, confirmLabel: text.clipVideoPick }))) continue;
+          if (!(await atelierConfirm(say(link ? text.clipVideoMissing : text.clipVideoChoose), { title: text.clipVideoTitle, confirmLabel: text.clipVideoPick, cancelLabel: text.clipVideoSkip }))) continue;
           file = await pickVideo();
+          if (file) answer = await atelierChoose(say(text.clipVideoHow), options);
+          if (!answer) continue;
         }
         if (!file || !(await free())) continue;
         const place = ref.current.layersRef.current.find((l) => l.meta?.audio?.localAssetId === video.assetId);
         const frames = video.endFrame - video.startFrame + 1;
+        if (answer === 'confirm') {
+          await ref.current.addVideo(file, {
+            from: 0, to: frames / video.fps, fps: video.fps,
+            place: { ...video, afterId: place?.id ?? null, parentId: place?.parentId ?? null, soundLayerId: place?.id },
+          });
+          continue;
+        }
         const done = await ref.current.importVideoFrames(file, {
           start: 0, end: frames / video.fps, step: Math.ceil(frames / MAX_VIDEO_FRAMES), fps: video.fps,
           place: { ...video, afterId: place?.id ?? null, parentId: place?.parentId ?? null },

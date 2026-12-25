@@ -194,6 +194,9 @@ const HYDRATE_DRAW_DELAY_MS = 250;
 const HYDRATE_STALL_MS = 1500;
 const FULL_COMPOSITE_COLD_LIMIT = 2400;
 const TILE_LABEL = 'layer-tile';
+const NO_COLD_TILES: Map<string, CpuTile> = new Map();
+/** Textures kept for a video object: what is on screen while other moments are drawn for the playback cache */
+const KEPT_PICTURES = 3;
 
 /** GPU memory for tiles of layers that are not on screen (animation frames, hidden layers): over it, the least recently shown go to the CPU */
 const HIDDEN_TILE_BUDGET = (() => {
@@ -249,6 +252,15 @@ interface NavigatorSlot {
   buildKey: string;
 }
 
+/** What a video object shows at one moment: drawn at canvas pixels, its corner at x, y */
+export interface LayerPicture {
+  canvas: HTMLCanvasElement;
+  x: number;
+  y: number;
+  /** Another key = the canvas has another picture on it */
+  key: string;
+}
+
 export interface NavigatorPreviewOptions {
   /** true: paper on, false: no paper or checkerboard (transparent); left out: as the main view shows it */
   paper?: boolean;
@@ -272,6 +284,10 @@ type ThumbVersion = ThumbSize & { version: number };
 class LayerItem implements PixiLayerItem {
   readonly display = new Container();
   readonly sprite = new Sprite();
+  /** Holds the sprites of its pixels: the display, or a container nobody sees while a video picture stands in */
+  pixels: Container = this.display;
+  /** A video object: the picture of this moment, shown instead of the stored pixels */
+  picture: { sprite: Sprite; drawn: Map<HTMLCanvasElement, { texture: Texture; key: string }> } | null = null;
   rt: RenderTexture | null = null;
   /** True while `rt` is freshly cleared with zero non-empty pixels uploaded yet */
   rtBlank = false;
@@ -860,6 +876,7 @@ export class LayerManager {
         item.display.skew.set(0, 0);
         item.hasAnimatedTransform = false;
       }
+      this.showPicture(item, model.meta?.live ? this.pictureFor?.(model) ?? null : null);
     }
 
     for (const [id, entry] of this.isolatedGroups) {
@@ -1459,7 +1476,13 @@ export class LayerManager {
     this.magFilter = mode;
     this.atlas.setMagFilter(mode);
     if (this.wrapRT) applyMagFilter(this.wrapRT, mode);
-    for (const item of this.layersMap.values()) if (item.rt) applyMagFilter(item.rt, mode);
+    for (const item of this.layersMap.values()) {
+      if (item.rt) applyMagFilter(item.rt, mode);
+      for (const { texture } of item.picture?.drawn.values() ?? []) {
+        texture.source.style.magFilter = mode;
+        texture.source.style.update();
+      }
+    }
     if (notify) this.onStageChange?.();
   }
 
@@ -2518,7 +2541,7 @@ export class LayerManager {
     if (!t) return undefined;
     if (clear) this.writeTilePixels(t, null, 0, 0, t.w, t.h);
     item.gpu!.set(keyOf(col, row), t);
-    item.display.addChildAt(t.sprite, 0);
+    item.pixels.addChildAt(t.sprite, 0);
     return t;
   }
 
@@ -2662,7 +2685,7 @@ export class LayerManager {
         t = this.makeTile(item, col, row, s);
         if (!t) return;
         gpu.set(key, t);
-        item.display.addChildAt(t.sprite, 0);
+        item.pixels.addChildAt(t.sprite, 0);
       }
       this.markGutterNeighbors(item, t.col, t.row, t);
       const clean = bakClean?.get(key);
@@ -3471,7 +3494,7 @@ export class LayerManager {
   /** The display holds the full sprite (resident) or the tile sprites (warm); other children (previews) stay */
   private rebuildDisplay(item: LayerItem) {
     item.stackRevision++;
-    const d = item.display;
+    const d = item.pixels;
     for (const c of [...d.children]) if (c === item.sprite || c.label === TILE_LABEL) d.removeChild(c);
     if (item.rt) d.addChildAt(item.sprite, 0);
     else if (item.gpu) {
@@ -5066,7 +5089,68 @@ export class LayerManager {
   private sparsePreviews = new Map<LayerItem, SparsePreview>();
   private sparseMaskSamples = new Map<LayerItem, { sprite: Sprite; target: RenderTexture; version: number }>();
 
+  /** Asked for every live layer on each sync: the picture a video object shows right now (null = its stored pixels) */
+  public pictureFor: ((model: LayerModel) => LayerPicture | null) | null = null;
+
+  /** Shows `next` in place of the layer's pixels, which stay as they are for tools, files and rooms */
+  private showPicture(item: LayerItem, next: LayerPicture | null) {
+    if (!next) {
+      if (item.picture) this.dropPicture(item);
+      return;
+    }
+    if (!item.picture) {
+      const sprite = new Sprite();
+      sprite.label = TILE_LABEL;
+      const hidden = new Container();
+      for (const child of [...item.display.children]) {
+        if (child === item.sprite || child.label === TILE_LABEL || child === this.sparsePreviews.get(item)?.sprite) hidden.addChild(child);
+      }
+      item.pixels = hidden;
+      item.display.addChildAt(sprite, 0);
+      item.picture = { sprite, drawn: new Map() };
+    }
+    const { sprite, drawn } = item.picture;
+    let one = drawn.get(next.canvas);
+    const { width, height } = next.canvas;
+    if (one?.key === next.key && sprite.texture === one.texture && sprite.x === next.x && sprite.y === next.y) return;
+    if (!one) {
+      const source = new CanvasSource({ resource: next.canvas, autoGenerateMipmaps: true, scaleMode: 'linear' });
+      source.style.magFilter = this.magFilter;
+      one = { texture: new Texture({ source }), key: next.key };
+    } else if (one.key !== next.key) {
+      const { source } = one.texture;
+      if (source.pixelWidth !== width || source.pixelHeight !== height) source.resize(width, height, 1);
+      source.update();
+      one.key = next.key;
+    }
+    drawn.delete(next.canvas);
+    drawn.set(next.canvas, one);
+    sprite.texture = one.texture;
+    sprite.position.set(next.x, next.y);
+    for (const [canvas, { texture }] of drawn) {
+      if (drawn.size <= KEPT_PICTURES) break;
+      drawn.delete(canvas);
+      texture.destroy(true);
+    }
+    item.stackRevision++;
+    if (item.shown) this.onStageChange?.();
+  }
+
+  private dropPicture(item: LayerItem) {
+    const { picture, pixels } = item;
+    if (!picture) return;
+    item.picture = null;
+    item.pixels = item.display;
+    picture.sprite.destroy();
+    for (const { texture } of picture.drawn.values()) texture.destroy(true);
+    [...pixels.children].forEach((child, i) => item.display.addChildAt(child, i));
+    pixels.destroy();
+    item.stackRevision++;
+    if (item.shown) this.onStageChange?.();
+  }
+
   private maskSample(item: LayerItem): Sprite {
+    if (item.picture) return item.picture.sprite;
     if (this.allowFullCanvasTextures) return item.sprite;
     return this.sparseMaskSamples.get(item)?.sprite ?? item.sprite;
   }
@@ -5373,7 +5457,7 @@ export class LayerManager {
       const sprite = new Sprite(new Texture({ source: new CanvasSource({ resource: canvas }) }));
       sprite.width = this.canvasWidth;
       sprite.height = this.canvasHeight;
-      item.display.addChildAt(sprite, 0);
+      item.pixels.addChildAt(sprite, 0);
       entry = { sprite, canvas, ctx, version: item.version, tiles: new Map(), dirty: false };
       this.sparsePreviews.set(item, entry);
       item.stackRevision++;
@@ -5813,6 +5897,7 @@ export class LayerManager {
     const render = (clear: boolean) => this.renderer.render({ container: this.layersContainer, target, clear, clearColor, transform });
     const temporary: Array<() => void> = [];
     const load = (item: LayerItem) => {
+      if (item.picture) return () => {};
       item.display.updateLocalTransform();
       const affine = item.display.localTransform;
       const inverse = affine.clone().invert();
@@ -6264,6 +6349,20 @@ export class LayerManager {
     this.thumbnailService.clearTilePreview(preview, col, row, w, h);
   }
 
+  /** The picture shown in place of a layer's pixels (a video object) as a whole canvas; null = its own pixels are shown */
+  public shownPicture(layerId: string): HTMLCanvasElement | null {
+    const picture = this.layersMap.get(layerId)?.picture;
+    if (!picture) return null;
+    const { sprite, drawn } = picture;
+    const shown = [...drawn].find(([, one]) => one.texture === sprite.texture)?.[0];
+    if (!shown) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = this.canvasWidth;
+    canvas.height = this.canvasHeight;
+    canvas.getContext('2d')!.drawImage(shown, sprite.x, sprite.y);
+    return canvas;
+  }
+
   /**
    * The whole layer as a 2D canvas (straight alpha) for export, without making a sparse layer
    * resident: ten sparse 10000×8000 layers exported one by one never need ten full textures.
@@ -6584,6 +6683,7 @@ export class LayerManager {
   }
 
   private getColdPreviewTiles(item: LayerItem): Map<string, CpuTile> {
+    if (item.picture) return NO_COLD_TILES;
     return (!item.rt && !item.gpu ? item.cpu : null) ?? item.coldTiles;
   }
 
@@ -7158,6 +7258,7 @@ export class LayerManager {
 
   private destroyItem(item: LayerItem) {
     this.flushPendingReads();
+    this.dropPicture(item);
     if (this.filterOverlayLayerId === item.model.id) this.setFilterOverlay(null);
     this.dropSparsePreview(item);
     this.dropSparseMaskSample(item);

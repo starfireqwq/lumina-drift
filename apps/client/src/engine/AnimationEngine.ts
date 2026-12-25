@@ -14,6 +14,7 @@ import {
   normalizeCelSpacing,
   transformToAffineMatrix,
 } from '@atelier/shared';
+import { timelineFps, videoAt, videoOf } from './video/videoLayer';
 import { loadRamProxyEnabled, saveRamProxyEnabled } from './AnimationFrameCache';
 
 /**
@@ -1318,6 +1319,8 @@ export interface LightTableDisplayItem {
 export interface AnimationView {
   /** Timeline frame on screen */
   time: number;
+  /** The timeline's frames per second, for video objects (absent = as the layers say) */
+  fps?: number;
   /** The folder being edited: only it gets onion skin */
   activeFolderId: string | null;
   onion: OnionSkinConfig | null;
@@ -1360,7 +1363,11 @@ export function animationDisplay<T extends AnimLayer>(
   view: AnimationView | null,
   canvasWidth = 0,
   canvasHeight = 0
-): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string }> {
+): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number }> {
+  if (view && layers.some(videoOf)) {
+    const fps = view.fps ?? timelineFps(layers, view.activeFolderId);
+    layers = layers.map((l) => videoAt(l, view.time, fps));
+  }
   const folders = layers.filter(isAnimationFolder);
   let hasKeyframes = false;
   let hasAdjustmentKeys = false;
@@ -1575,7 +1582,7 @@ export function animationDisplay<T extends AnimLayer>(
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
 export function frameSignature(
-  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string }>,
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number }>,
   /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
   extra?: (layer: AnimLayer) => string
 ): string {
@@ -1597,6 +1604,7 @@ export function frameSignature(
     const m = l.renderTransform;
     if (m && !m.isIdentity) s += `@${m.a.toFixed(4)},${m.b.toFixed(4)},${m.c.toFixed(4)},${m.d.toFixed(4)},${m.tx.toFixed(2)},${m.ty.toFixed(2)}`;
     if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;
+    if (l.renderVideoTime !== undefined) s += `>${l.renderVideoTime}`;
     if (extra) s += `#${extra(l)}`;
     s += '|';
   }
@@ -1614,12 +1622,14 @@ export function exportSegments<T extends AnimLayer>(
   end: number,
   only: Set<string> | null,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  /** Frames per second: what a video shows depends on it */
+  fps?: number,
 ): Array<{ time: number; hold: number }> {
   const segments: Array<{ time: number; hold: number }> = [];
   let keyAt: (t: number) => string;
-  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length)) {
-    keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only }, canvasWidth, canvasHeight));
+  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || videoOf(l))) {
+    keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only, fps }, canvasWidth, canvasHeight));
   } else {
     // Nothing moves by keyframes: the picture changes only where a track's drawing does, so the
     // drawings on screen are the key (a long timeline plans in a few ms, also on a phone)

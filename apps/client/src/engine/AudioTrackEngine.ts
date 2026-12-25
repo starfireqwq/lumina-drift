@@ -310,6 +310,7 @@ export async function renderMixedAudioTrack(
       timelineStartSec: clip.timelineStartSec,
       playDurationSec: clip.playDurationSec,
       gain: clip.gain,
+      speed: clip.speed,
     });
   }
 
@@ -438,12 +439,14 @@ export class AudioTrackPlayer {
       if (!buffer || revision !== this.playbackRevision) return;
       const startAt = now + win.delaySec;
       const lateBy = Math.max(0, ctx.currentTime - startAt);
-      const offset = win.bufferOffsetSec + lateBy;
-      const safeDur = Math.min(win.playDurationSec - lateBy, buffer.duration - offset);
+      const speed = item.meta.speed ?? 1;
+      const offset = win.bufferOffsetSec + lateBy * speed;
+      const safeDur = Math.min(win.playDurationSec - lateBy * speed, buffer.duration - offset);
       if (safeDur <= 0) return;
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
+      source.playbackRate.value = speed;
       const gain = ctx.createGain();
       gain.gain.value = win.gain;
       source.connect(gain);
@@ -519,7 +522,7 @@ export class AudioTrackPlayer {
       const buffer = await ensureAudioBufferLoaded(item.meta.localAssetId);
       if (revision !== this.scrubRevision) return;
       if (!buffer) continue;
-      const offset = (item.meta.trimStartSec ?? 0) + (frame - range.startFrame) / safeFps;
+      const offset = (item.meta.trimStartSec ?? 0) + (frame - range.startFrame) / safeFps * (item.meta.speed ?? 1);
       if (offset < 0 || offset >= buffer.duration - 0.01) continue;
 
       const actualDur = Math.min(sliceSec, buffer.duration - offset);

@@ -1,7 +1,7 @@
-import { filterTopLevelSelectedLayers, tidyLayerModels, type LayerModel } from '@atelier/shared';
+import { filterTopLevelSelectedLayers, normalizeLiveLayerMeta, tidyLayerModels, type LayerModel } from '@atelier/shared';
 import { LayerHierarchy } from '../../engine/layerHierarchy';
 
-export type LayerMergeBlocker = 'empty' | 'owner' | 'locked' | 'mask' | 'adjustment' | 'textVector' | 'appearance';
+export type LayerMergeBlocker = 'empty' | 'owner' | 'locked' | 'mask' | 'adjustment' | 'textVector' | 'video' | 'appearance';
 export const layerMergeBlockerKeys = {
   empty: 'mergeBlockNoBelow',
   owner: 'mergeBlockOtherOwner',
@@ -9,8 +9,15 @@ export const layerMergeBlockerKeys = {
   mask: 'mergeBlockMask',
   adjustment: 'mergeBlockAdjustment',
   textVector: 'mergeBlockRasterize',
+  video: 'mergeBlockVideo',
   appearance: 'mergeBlockAppearance',
 } as const satisfies Record<LayerMergeBlocker, string>;
+
+/** A whole video as one layer: merging would leave a single picture of it */
+export const isVideoLayer = (layer: LayerModel): boolean => {
+  const live = normalizeLiveLayerMeta(layer.meta?.live);
+  return live?.kind === 'file' && Boolean(live.params.video) && !live.detached;
+};
 
 export type LayerMergePlan =
   | { kind: 'blocked'; reason: LayerMergeBlocker }
@@ -39,6 +46,7 @@ export function planLayerMerge(
     if (!target) return { kind: 'blocked', reason: 'empty' };
     if (target.layerType === 'mask') return { kind: 'blocked', reason: 'mask' };
     if (target.layerType === 'adjustment') return { kind: 'blocked', reason: 'adjustment' };
+    if (isVideoLayer(target)) return { kind: 'blocked', reason: 'video' };
     if (target.layerType !== 'group') return { kind: 'down', target };
   }
   const ordered = tidyLayerModels(layers).layers;
@@ -62,6 +70,7 @@ export function planLayerMerge(
   if (members.some((layer) => (layer.layerType === 'text' || layer.layerType === 'vector') && !canRasterize(layer))) {
     return { kind: 'blocked', reason: 'textVector' };
   }
+  if (members.some(isVideoLayer)) return { kind: 'blocked', reason: 'video' };
   if (members.some((layer) => layer.meta?.animation || layer.meta?.cel || layer.meta?.audio || layer.meta?.camera || layer.meta?.keyframes?.length)) {
     return { kind: 'blocked', reason: 'appearance' };
   }

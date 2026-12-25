@@ -27,6 +27,8 @@ import { useM4ToolsBridge } from './workspace/useM4ToolsBridge';
 import { applyLayerLayout, useCanvasSnapshots } from './workspace/useCanvasSnapshots';
 import { canvasSnapshotStore } from '../engine/canvasSnapshots';
 import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
+import { useVideoObjects } from './workspace/useVideoObjects';
+import { timelineFps, videoOf, videosEnd } from '../engine/video/videoLayer';
 import { transformBoxAffine } from '../utils/transformProjection';
 import { loadCanvasGrid } from '../engine/canvasGrid';
 import { loadCanvasRuler } from '../engine/canvasRuler';
@@ -180,7 +182,7 @@ import { recordBrushUse } from '../services/brushUsage';
 import { useWorkspaceBusyLockGuard } from './workspace/useWorkspaceBusyLockGuard';
 import { useWorkspacePluginBridge } from './workspace/useWorkspacePluginBridge';
 import { useCommandPaletteBridge, type CanvasCommandPaletteBridge } from './workspace/useCommandPaletteBridge';
-import { layerMergeBlockerKeys, planLayerMerge } from './workspace/layerMergePlan';
+import { isVideoLayer, layerMergeBlockerKeys, planLayerMerge } from './workspace/layerMergePlan';
 import { useWorkspaceAutoActions } from './workspace/useWorkspaceAutoActions';
 import { useLayerClipboard } from './workspace/useLayerClipboard';
 import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
@@ -498,7 +500,7 @@ import { atelierConfirm } from './atelierDialogStore';
 import { AlertCircle, Compass, Eye, Grid2x2, Image as ImageIcon, ImagePlus, Layers, ListVideo, Loader2, Minimize2, Paintbrush, Palette, Sliders } from 'lucide-react';
 import { captureLayersForChat } from '../utils/layerChatCapture';
 import { LaserPointerOverlay } from './LaserPointerOverlay';
-import { type DroppedImages, type ImageDropTarget, ImageImportError, imageEntries, isImageDrag, loadImageEntry, readDroppedImages } from '../utils/imageImport';
+import { type DroppedImages, type ImageDropTarget, ImageImportError, imageEntries, isImageDrag, isVideoFile, loadImageEntry, readDroppedImages } from '../utils/imageImport';
 
 /** Where a key types text (a text field), unlike a focused button, slider, checkbox or the page */
 const isTypingTarget = (target: EventTarget | null) => {
@@ -981,6 +983,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const lastReplayedCanvasIdRef = useRef<string | null>(null);
   /** 第四批 即時圖層 (clone / transform / fill / linked image), set once its hook is created below */
   const liveLayersRef = useRef<ReturnType<typeof useLiveLayers> | null>(null);
+  const videoObjectsRef = useRef<ReturnType<typeof useVideoObjects> | null>(null);
+  const videoPictureRef = useRef<(() => void) | null>(null);
   const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
   const [isCanvasPresented, setIsCanvasPresented] = useState(false);
   const requestRenderRef = useRef<() => void>(() => pixiAppRef.current?.render());
@@ -1452,6 +1456,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         pegs: aids ? pegTransformsFor(lightTableRef.current, canvas?.width ?? 0, canvas?.height ?? 0) : null,
         // Drawing on a keyframed layer: shown where it is drawn (never in playback or in files)
         original: !exporting && !engine?.getIsPlaying() ? originalEditRef.current : null,
+        fps: timelineFps(ls, animFolderIdRef.current),
       },
       canvas?.width ?? 0,
       canvas?.height ?? 0
@@ -2044,7 +2049,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animEntriesRef = useRef(animEntries);
   animEntriesRef.current = animEntries;
   // Timeline length: set on the edited folder (or another track), else up to the end of the longest track
-  const animAutoLength = Math.max(1, ...animTracks.map((t) => trackLength(t.entries)));
+  const animFps = timelineFps(layers, animFolder?.id);
+  const animAutoLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(1, videosEnd(shotLayers, animFps), ...animTracks.map((t) => trackLength(t.entries))));
   const animSetLength = Number(animFolder?.meta?.animation?.length ?? animFolders.find((f) => f.meta?.animation?.length)?.meta?.animation?.length) || 0;
   const animTimelineLength = animSetLength > 0 ? Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(animSetLength))) : animAutoLength;
   // As the timeline shows them: a last cel that stays on reaches the end
@@ -7472,9 +7478,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // frame, playback, playback range and onion skin stay local.
   useEffect(() => {
     if (!animationEngine) return;
-    animationEngine.setFps(animFolder?.meta?.animation?.fps ?? 12);
+    animationEngine.setFps(animFps);
     animationEngine.setLength(animTimelineLength);
-  }, [animationEngine, animFolder?.meta?.animation?.fps, animTimelineLength]);
+  }, [animationEngine, animFps, animTimelineLength]);
 
   // Timeline clicks pick their own layer, so the frame change must not pick one too
   const skipSelectShownRef = useRef(false);
@@ -7503,6 +7509,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       playbackFrames.set(time, displayed);
       return displayed;
     };
+    const videoStage = () => liveLayersRef.current?.stageRef.current ?? null;
     let lastSyncSig = '';
     let lastPrefetchSig = '';
     const buildDisplaySig = (list: ReturnType<typeof displayLayersFor>) => {
@@ -7517,6 +7524,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         const adjustmentKey = (l as { renderAdjustmentKey?: string }).renderAdjustmentKey;
         if (adjustmentKey) s += `~${adjustmentKey}`;
+        const videoTime = (l as { renderVideoTime?: number }).renderVideoTime;
+        if (videoTime !== undefined) s += `>${videoTime}`;
         s += '|';
       }
       return s;
@@ -7579,7 +7588,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       // A changed layer model (blend, mask, effects…) is a new object: a new serial
       const sig = frameSignature(displayed, (l) => `${lm.getLayerVersion(l.id)}.${serialOf(proxySourceById.get(l.id) ?? l)}`);
-      return `${size.width}x${size.height}|${lm.getPlaybackProxyContextKey()}|${sig}`;
+      return `${size.width}x${size.height}|${lm.getPlaybackProxyContextKey()}|${sig}${videoStage()?.missing(displayed) ?? ''}`;
     };
     const getPlayheadWindow = (anchorFrame: number) => {
       const range = engine.getRange();
@@ -7639,6 +7648,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const lm = layerManagerRef.current;
       if (!lm) return;
       const playing = engine.getIsPlaying();
+      videoStage()?.setAhead(playing ? 4 : 0);
       const displayed = solo && playing && !liveKeyframePreviewRef.current
         ? playbackDisplay(engine.getTime()) : displayLayersFor(layersRef.current);
       let proxied = false;
@@ -7651,6 +7661,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           proxyCache.bindFrame(t, key);
           lm.setPlaybackProxy(hit);
           proxied = true;
+          // A video goes on decoding where the kept pictures end
+          const last = engine.getRange()?.end ?? engine.getLength() - 1;
+          for (let k = 1; k <= 12 && t + k <= last; k++) {
+            if (proxyCache.isFrameCached(t + k)) continue;
+            videoStage()?.warm(playbackDisplay(t + k));
+            break;
+          }
         } else {
           lm.setPlaybackProxy(null);
           const sig = buildDisplaySig(displayed);
@@ -7662,7 +7679,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           const win = getPlayheadWindow(t);
           const protectedKeys = proxyCache.keysForFrames(win.windowFrames);
           protectedKeys.add(key);
-          captureProxy(t, key, size, protectedKeys, t);
+          if (videoStage()?.isExact() ?? true) captureProxy(t, key, size, protectedKeys, t);
           proxied = true;
         }
       }
@@ -7716,6 +7733,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let idleId = 0;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     let revalidateCursor = 0;
+    let videoWaits = 0;
     let shortIdleSlices = 0;
     let lastInputAt = 0;
     let pointerPressed = false;
@@ -7799,8 +7817,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const protectedKeys = proxyCache.keysForFrames(winPlan.windowFrames);
       if (inSlidingWindow) protectedKeys.add(key);
       if (!inSlidingWindow && proxyCache.usedBytes + size.bytes > proxyCache.budgetBytes) return idleWait('full', 2000);
+      // Decoded first, away from the screen
+      const decoding = videoWaits < 3 ? videoStage()?.prepareToShow(displayed) : null;
+      if (decoding) {
+        videoWaits++;
+        void decoding.then(() => idleWait('video', 0));
+        return;
+      }
+      const stuck = videoWaits >= 3;
+      videoWaits = 0;
       const t0 = performance.now();
       lm.syncLayers(displayed);
+      if (stuck && !(videoStage()?.isExact() ?? true)) {
+        show();
+        return idleWait('video-late', 2000);
+      }
       const ok = captureProxy(next, key, size, inSlidingWindow ? protectedKeys : undefined, anchor);
       show(); // the frame being edited again, before the next paint
       if (!ok) return idleWait('full', 2000);
@@ -7829,7 +7860,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const lm = layerManagerRef.current;
       const frame = engine.getTime(), models = layersRef.current;
       const displayed = lm ? displayLayersFor(models) : [];
-      const wait = lm?.prepareToShow(displayed.filter((l) => l.isVisible).map((l) => l.id)) ?? null;
+      const waits = [lm?.prepareToShow(displayed.filter((l) => l.isVisible).map((l) => l.id)), videoStage()?.prepareToShow(displayed)].filter(Boolean);
+      const wait = waits.length ? Promise.race([Promise.all(waits), new Promise((resolve) => setTimeout(resolve, 600))]) : null;
       if (!wait) return show();
       const turn = seeking = ++seekCount;
       void wait.then(() => {
@@ -7842,6 +7874,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           showSeek();
         } else show();
       });
+    };
+    videoPictureRef.current = () => {
+      lastSyncSig = '';
+      if (!seeking) show();
     };
     const settleSeek = () => {
       if (selectTimer !== null) {
@@ -7924,6 +7960,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       unsubFrame();
       unsubPlay();
       seekDisposed = true;
+      videoPictureRef.current = null;
       window.removeEventListener('pointerdown', settleSeek, true);
       window.removeEventListener('keydown', settleSeek, true);
       if (selectTimer !== null) {
@@ -8298,7 +8335,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     get canManageLayer() { return canManageLayer; },
     get stampImportedImage() { return stampImportedImage; },
   });
-  useClipLinkedVideos({ pending: clipVideos, onDone: onClipVideosDone, canvas, ready: isCanvasPresented, layersRef, t, importVideoFrames });
+  useClipLinkedVideos({ pending: clipVideos, onDone: onClipVideosDone, canvas, ready: isCanvasPresented, layersRef, t, importVideoFrames,
+    addVideo: async (file, opts) => Boolean(await videoObjectsRef.current?.add(file, opts)),
+  });
   const celSpacing = useCelSpacing({
     canvas, layersRef, layerManagerRef, t, warn, canAddCel, buildNewCelMeta, mirrorPersonalCelColor, createCelLike,
     createLayerWithUndo, deleteLayerWithUndo, asOneStep, waitForLayerModels, onUpdateLayerProps, onSelectLayer,
@@ -8398,8 +8437,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const animation = { fps: 12, ...animFolder.meta?.animation };
     onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animation, shared: !animation.shared } } });
   };
+  /** For files: the canvas shows these layers once every video is at its exact picture */
+  const showExactly = async (shown: LayerModel[]) => {
+    await liveLayersRef.current?.stageRef.current?.prepare(shown);
+    layerManagerRef.current?.syncLayers(shown);
+  };
   const setAnimationFps = (fps: number) => {
-    if (animFolder && canManageLayer(animFolder)) onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animFolder.meta?.animation, fps } } });
+    if (animFolder) {
+      if (!canManageLayer(animFolder)) return;
+      onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animFolder.meta?.animation, fps } } });
+    }
+    videoObjectsRef.current?.fpsChanged(fps, !animFolder);
   };
   /** Rename cels (1, 2, 3...) in timeline appearance order; skips other painters' cels with a notice */
   const renameAnimationCelsInOrder = (folderId: string) => {
@@ -8611,26 +8659,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const { scope, useRange, range: explicitRange, transparent, useCamera } = req;
     const lm = layerManagerRef.current;
     const engine = animationEngine;
-    if (!lm || !engine || !canvas || !animFolder) return null;
+    if (!lm || !engine || !canvas || !(animFolder || layersRef.current.some(videoOf))) return null;
     const range = explicitRange ?? (useRange ? engine.getRange() : null);
     const maxFrame = Math.max(0, animTimelineLength - 1);
     const start = Math.max(0, Math.min(maxFrame, range?.start ?? 0));
     const end = Math.max(start, Math.min(maxFrame, range?.end ?? maxFrame));
-    const only = scope === 'folder' ? new Set([animFolder.id]) : scope === 'folders' ? new Set(animFolders.map((f) => f.id)) : null;
+    const only = scope === 'folder' && animFolder ? new Set([animFolder.id]) : scope === 'folders' ? new Set(animFolders.map((f) => f.id)) : null;
     const activeCam = useCamera ? findCameraLayer(layersRef.current, { visibleOnly: true }) : null;
     const camMeta = activeCam?.meta?.camera
       ? normalizeCameraMeta(activeCam.meta.camera, canvas.width, canvas.height)
       : null;
-    const segments = exportSegments(layersRef.current, start, end, only, canvas.width, canvas.height);
+    const segments = exportSegments(layersRef.current, start, end, only, canvas.width, canvas.height, animFps);
     const bgColor = canvas.bgColor || '#FFFFFF';
     return {
       width: camMeta ? camMeta.width : canvas.width,
       height: camMeta ? camMeta.height : canvas.height,
       bgColor,
       segments,
-      render: (time) => {
+      render: async (time) => {
         // Personal eyes and onion skin never go into a file
-        lm.syncLayers(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only }));
+        await showExactly(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only }));
         const fullCanvas = lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
         if (!camMeta || !activeCam) return fullCanvas;
         const evCam = evaluateCameraFrame(
@@ -8684,7 +8732,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const shot of order) {
       const length = Math.max(1, shotFrames.get(shot.id) ?? 0);
       const sub = hideOtherShots(layersInShot(all, shot.id), shot.id);
-      for (const seg of exportSegments(sub, 0, length - 1, null, canvas.width, canvas.height)) {
+      for (const seg of exportSegments(sub, 0, length - 1, null, canvas.width, canvas.height, animFps)) {
         segments.push({ time: offset + seg.time, hold: seg.hold });
       }
       parts.push({ id: shot.id, offset, length });
@@ -8695,9 +8743,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       height: canvas.height,
       bgColor: canvas.bgColor || '#FFFFFF',
       segments,
-      render: (time) => {
+      render: async (time) => {
         const part = parts.find((p) => time >= p.offset && time < p.offset + p.length) ?? parts[parts.length - 1];
-        lm.syncLayers(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time: time - part.offset, only: null, shot: part.id }));
+        await showExactly(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time: time - part.offset, only: null, shot: part.id }));
         return lm.renderCompositeCanvas({ transparent: Boolean(transparent) });
       },
       done: () => {
@@ -8732,7 +8780,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const l of all) if (l.parentId) { const list = kids.get(l.parentId) ?? []; list.push(l); kids.set(l.parentId, list); }
     type Unit = (typeof plan.renders)[number]['unit'];
     const plainOf = (l: LayerModel): LayerModel => (l.meta?.keyframes ? { ...l, meta: { ...l.meta, keyframes: undefined } } : l);
-    const renderUnit = (unit: Unit): HTMLCanvasElement => {
+    const renderUnit = async (unit: Unit): Promise<HTMLCanvasElement> => {
       // The unit and everything inside it as it is; the folders around it shown, plain; the rest hidden
       const inside = new Set<string>();
       const walk = (id: string) => { inside.add(id); for (const c of kids.get(id) ?? []) walk(c.id); };
@@ -8753,7 +8801,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           if (l.layerType === 'mask' && l.parentId && around.has(l.parentId)) return l;
           return { ...l, isVisible: false };
         });
-        lm.syncLayers(shown as LayerModel[]);
+        await showExactly(shown as LayerModel[]);
         return lm.renderCompositeCanvas({ transparent: !unit.paper });
       }
       const isolated = renderLayers.map((l) => {
@@ -8782,7 +8830,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const job = plan.renders[i];
         let bytes = done.get(job.unit.key);
         if (!bytes) {
-          bytes = await toPng(renderUnit(job.unit));
+          bytes = await toPng(await renderUnit(job.unit));
           done.set(job.unit.key, bytes);
         }
         zip.file(job.path, bytes, { compression: 'STORE' });
@@ -8847,6 +8895,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const updateAudioTrack = (layerId: string, patch: { name?: string; meta: AudioTrackMeta }) => {
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !canManageLayer(target)) return;
+    if (videoObjectsRef.current?.changeSound(target, patch.meta)) return;
     onUpdateLayerProps?.(layerId, {
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       meta: { ...(target.meta ?? {}), audio: normalizeAudioTrackMeta(patch.meta) },
@@ -9208,6 +9257,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       warn('下面是文字／向量圖層，請先點陣化再合併。');
       return false;
     }
+    if (isVideoLayer(top) || isVideoLayer(below)) {
+      warn(t.layers.mergeBlockVideo);
+      return false;
+    }
     if (!canMergeLayer(top) || !canMergeLayer(below)) {
       warn('不能合併別人的圖層。');
       return false;
@@ -9563,7 +9616,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const lm = layerManagerRef.current;
       if (!lm) return null;
       // In one go: the screen never shows the other frame
-      lm.syncLayers(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only: null, shot }));
+      await showExactly(displayLayersFor(hideReferenceOnly3D(layersRef.current), { personal: false, time, only: null, shot }));
       try {
         return lm.getCanvasThumbnail(STORYBOARD_PICTURE_SIDE, { mimeType: 'image/webp', quality: 0.9, coldTiles: true });
       } finally {
@@ -9736,6 +9789,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     waitForLayerItem,
     requestRender: () => requestRenderRef.current(),
     updateUndoRedoState,
+    onVideoPicture: () => {
+      if (videoPictureRef.current) videoPictureRef.current();
+      else layerManagerRef.current?.syncLayers(displayLayersFor(layersRef.current));
+      requestRenderRef.current();
+    },
+    videoToCels: async (layer) => await videoObjectsRef.current?.toCels(layer) ?? false,
+    videoMenu: (layer, blocked) => videoObjectsRef.current?.menu(layer, blocked) ?? [],
     addLayerAbove: (layer) => {
       // Right inside an animation folder it would be a cel of its own
       if (!onCreateLayer || layersRef.current.some((l) => l.id === layer.parentId && isAnimationFolder(l))) return null;
@@ -9744,6 +9804,45 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
   });
   liveLayersRef.current = liveLayers;
+  const videoObjects = useVideoObjects({
+    canvasId: canvas?.id ?? null,
+    width: canvas?.width ?? 0,
+    height: canvas?.height ?? 0,
+    tileSize: () => tileEngineRef.current?.tileSize ?? 256,
+    layers,
+    layersRef,
+    stageRef: liveLayers.stageRef,
+    readVideo: liveLayers.readVideo,
+    activeLayerId: () => activeLayerRef.current?.id ?? null,
+    fps: () => timelineFps(layersRef.current, animFolderIdRef.current),
+    hasTracks: () => layersRef.current.some((l) => isAnimationFolder(l) || videoOf(l)),
+    setLength: () => animSetLength,
+    onSetLength: setAnimationLength,
+    time: () => animEngineRef.current?.getTime() ?? 0,
+    isTimelineOpen: () => animTimelineOpenRef.current,
+    openTimeline: () => setIsAnimationTimelineOpen(true),
+    isRoom: !isOffline || isP2PRoomActive,
+    readOnly: isGuest || isCanvasViewer,
+    canManageLayer,
+    t,
+    warn,
+    asOneStep,
+    createLayer: (...args) => createLayerWithUndo(...args),
+    createBare: async (...args) => await onCreateLayer?.(...args) ?? null,
+    deleteLayer: deleteLayerWithUndo,
+    updateLayer: (id, props) => onUpdateLayerProps?.(id, props),
+    selectLayer: (id) => onSelectLayer?.(id),
+    claim: (id, meta) => liveLayers.fileObject.claim(id, meta ?? undefined),
+    waitForLayerItem,
+    stamp: (layer, source, x, y) => stampImportedImage(layer, source, x, y),
+  });
+  videoObjectsRef.current = videoObjects;
+  const timelineVideos = shotLayers.filter(videoOf).sort((a, b) => b.sortOrder - a.sortOrder).map((layer) => ({
+    layer,
+    canEdit: !isGuest && !isCanvasViewer && canManageLayer(layer),
+    linked: Boolean(videoObjects.soundFor(layer)),
+    canLink: Boolean(videoObjects.looseSound(layer)),
+  }));
   const openSplitByColor = (layerId: string) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked() || isGuest || isCanvasViewer) return;
     setSplitColorLayerId(layerId);
@@ -9769,7 +9868,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isBusy: () => autoActionBusyRef.current,
     toolHoldsPixels: isTransformActive || Boolean(adjustmentEditor?.open) || filterMenuOpen,
     wrapAround: wrapAroundEnabled, paper: paperVisible ? effectivePaperColor : null, thumbSource: shotThumbSource,
-    displayLayersFor, displayLayersRef, localVisibilityRef, asOneStep,
+    displayLayersFor, displayLayersRef, localVisibilityRef, asOneStep, showExactly,
     createLayer: (...args) => trackAutoActionEdit(createLayerWithUndo(...args)),
     groupLayers: (ids, opts) => trackAutoActionEdit(groupLayers(ids, { name: opts.name, meta: opts.meta ?? undefined })),
     deleteLayer: (id) => trackAutoActionEdit(deleteLayerWithUndo(id)),
@@ -11837,7 +11936,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               e.preventDefault();
               setImageDragOver(false);
               if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
-              void trackAutoActionEdit(importImages(readDroppedImages(e.dataTransfer), { at: { x: e.clientX, y: e.clientY } }));
+              const dropped = readDroppedImages(e.dataTransfer);
+              const videos = dropped.files.filter(isVideoFile);
+              const images = videos.length ? { ...dropped, files: dropped.files.filter((file) => !isVideoFile(file)) } : dropped;
+              const at = { x: e.clientX, y: e.clientY };
+              void trackAutoActionEdit((async () => {
+                if (!videos.length || images.files.length) await importImages(images, { at });
+                if (videos.length) setIsAnimationTimelineOpen(true);
+                for (const file of videos) await videoObjects.add(file);
+              })());
             }}
           >
             {activeQuickShape && (
@@ -12834,6 +12941,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 can={{
                   createFolder: !isGuest && !isCanvasViewer && Boolean(onCreateLayer),
                   editFolder: Boolean(animFolder && canManageLayer(animFolder)),
+                  editFps: animFolder ? canManageLayer(animFolder) : timelineVideos.some((v) => v.canEdit),
                   addCel: canAddCel(animFolder),
                   editableEntryIds: new Set(animTracks.flatMap((t) => t.entries).filter((e) => { const l = layers.find((x) => x.id === e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id)),
                   addableFolderIds: new Set(animFolders.filter((f) => canAddCel(f)).map((f) => f.id)),
@@ -12863,6 +12971,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onSetLastCelStaysOn={setLastCelStaysOn}
                 onSetEntriesHold={setAnimationEntriesHold}
                 onPlaceMouthShapes={(folderId, items) => void placeMouthShapes(folderId, items)}
+                videos={timelineVideos}
+                onChangeVideo={(id, video) => videoObjects.change(id, video)}
+                onLinkVideoSound={(id, on) => void videoObjects.setLinked(id, on)}
+                soundOfVideo={(id) => { const l = layersRef.current.find((x) => x.id === id); return (l && videoObjects.soundFor(l)?.id) ?? null; }}
+                onSelectLayer={(id) => onSelectLayer?.(id)}
+                onAddVideo={async (file, part) => Boolean(await videoObjects.add(file, part))}
                 onImportVideoFrames={importVideoFrames}
                 onBake3DKeyframes={bake3DKeyframesToTrack}
                 onCreateFolder={() => void createAnimationFolder()}

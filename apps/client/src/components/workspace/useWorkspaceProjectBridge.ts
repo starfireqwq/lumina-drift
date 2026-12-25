@@ -57,7 +57,7 @@ export function readLayerItems(source: LayerItemSource): LayerCanvasItem[] {
   const results: LayerCanvasItem[] = [];
   const extract = (layerId: string) => {
     try {
-      return layerManagerRef.current?.layerToCanvas(layerId) ?? undefined;
+      return layerManagerRef.current?.shownPicture(layerId) ?? layerManagerRef.current?.layerToCanvas(layerId) ?? undefined;
     } catch {
       return undefined;
     }

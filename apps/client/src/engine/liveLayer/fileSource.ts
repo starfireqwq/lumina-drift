@@ -148,6 +148,16 @@ class DecodedOriginals {
 
 export const originals = new DecodedOriginals();
 
+/** The part of the canvas a placed original covers, from tile borders on; null = none of it */
+export function placedBounds(params: LiveFileParams, { width, height, tileSize }: { width: number; height: number; tileSize: number }): { x: number; y: number; w: number; h: number } | null {
+  const corners = liveFileCorners(params);
+  const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
+  // One pixel more on each side: a turned edge fades out there
+  const x = Math.max(0, Math.floor((Math.min(...xs) - 1) / tileSize) * tileSize), y = Math.max(0, Math.floor((Math.min(...ys) - 1) / tileSize) * tileSize);
+  const w = Math.min(width, Math.ceil(Math.max(...xs)) + 1) - x, h = Math.min(height, Math.ceil(Math.max(...ys)) + 1) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
 /**
  * Draws the original where the recipe puts it, in pieces that start on tile borders. The canvas handed
  * to `piece` is used again for the next one.
@@ -156,13 +166,10 @@ export function placeOriginal(
   { canvas: source, scale }: DecodedOriginal, params: LiveFileParams, grid: { width: number; height: number; tileSize: number },
   piece: (canvas: HTMLCanvasElement, x: number, y: number) => void,
 ): void {
-  const corners = liveFileCorners(params);
-  const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
+  const bounds = placedBounds(params, grid);
+  if (!bounds) return;
   const { tileSize } = grid;
-  // One pixel more on each side: a turned edge fades out there
-  const x0 = Math.max(0, Math.floor((Math.min(...xs) - 1) / tileSize) * tileSize), y0 = Math.max(0, Math.floor((Math.min(...ys) - 1) / tileSize) * tileSize);
-  const x1 = Math.min(grid.width, Math.ceil(Math.max(...xs)) + 1), y1 = Math.min(grid.height, Math.ceil(Math.max(...ys)) + 1);
-  if (x1 <= x0 || y1 <= y0) return;
+  const { x: x0, y: y0 } = bounds, x1 = x0 + bounds.w, y1 = y0 + bounds.h;
   const [a, b, c, d, e, f] = liveFileMatrix(params);
   const matrix: LiveAffine = [a / scale, b / scale, c / scale, d / scale, e, f];
   const side = Math.max(tileSize, Math.floor(PIECE / tileSize) * tileSize);
