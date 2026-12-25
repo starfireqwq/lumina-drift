@@ -18,7 +18,7 @@ const SHORTCUT_GROUPS = ['toolbox', 'actions', 'layers', 'filters', 'studio', 'n
 const shortName = (name: string) => name.replace(/\s*[（(][^()（）]*[)）]\s*$/, '').trim() || name;
 
 const CAT_KEY = 'atelier_help_cat';
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.8.7';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.8.8';
 
 /** Wraps every match of the search terms in <mark> */
 const Highlight: React.FC<{ text: string; terms: string[] }> = ({ text, terms }) => {
