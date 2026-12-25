@@ -43,6 +43,8 @@ export interface CanvasPinRefItem {
   crop: PinRefCrop;
   zIndex: number;
   createdAt: number;
+  /** Optional link back to the SubView panel item when switched from floating/pop-out mode */
+  sourceSubViewId?: string;
 }
 
 export interface ViewportTransformLike {
@@ -182,6 +184,9 @@ export function normalizePinRefItem(raw: Partial<CanvasPinRefItem>, fallbackCanv
     },
     zIndex: Number.isFinite(raw.zIndex) ? Number(raw.zIndex) : 1,
     createdAt: Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : Date.now(),
+    ...(typeof raw.sourceSubViewId === 'string' && raw.sourceSubViewId
+      ? { sourceSubViewId: raw.sourceSubViewId }
+      : {}),
   };
 }
 
@@ -380,6 +385,11 @@ class CanvasPinRefStore {
       x: number;
       y: number;
       width?: number;
+      rotation?: number;
+      opacity?: number;
+      grayscale?: boolean;
+      flipX?: boolean;
+      sourceSubViewId?: string;
     },
   ): CanvasPinRefItem {
     const maxZ = this.snapshot.items.reduce((m, it) => Math.max(m, it.zIndex), 0);
@@ -394,19 +404,74 @@ class CanvasPinRefStore {
       x: input.x,
       y: input.y,
       width: initialW,
-      rotation: 0,
-      opacity: 1,
-      grayscale: false,
-      flipX: false,
+      rotation: clamp(Number(input.rotation) || 0, -180, 180),
+      opacity: clamp(input.opacity ?? 1, 0.1, 1),
+      grayscale: Boolean(input.grayscale),
+      flipX: Boolean(input.flipX),
       locked: false,
       crop: { ...DEFAULT_PIN_REF_CROP },
       zIndex: maxZ + 1,
       createdAt: Date.now(),
+      ...(input.sourceSubViewId ? { sourceSubViewId: input.sourceSubViewId } : {}),
     };
     const items = [...(this.snapshot.canvasId === canvasId ? this.snapshot.items : []), item];
     void putWithPictures([item]);
     this.emit({ canvasId, items, visible: true, selectedId: item.id });
     return item;
+  }
+
+  public upsertFromSubView(
+    canvasId: string,
+    input: {
+      existingPinRefId?: string;
+      sourceSubViewId: string;
+      title: string;
+      dataUrl: string;
+      naturalWidth: number;
+      naturalHeight: number;
+      x: number;
+      y: number;
+      width?: number;
+      rotation?: number;
+      opacity?: number;
+      grayscale?: boolean;
+      flipX?: boolean;
+    },
+  ): CanvasPinRefItem {
+    const currentItems = this.snapshot.canvasId === canvasId ? this.snapshot.items : [];
+    const existing = currentItems.find(
+      (it) => (input.existingPinRefId && it.id === input.existingPinRefId) || it.sourceSubViewId === input.sourceSubViewId,
+    );
+    if (existing) {
+      const maxZ = currentItems.reduce((m, it) => Math.max(m, it.zIndex), 0);
+      const updated: CanvasPinRefItem = {
+        ...existing,
+        sourceSubViewId: input.sourceSubViewId,
+        grayscale: input.grayscale !== undefined ? Boolean(input.grayscale) : existing.grayscale,
+        flipX: input.flipX !== undefined ? Boolean(input.flipX) : existing.flipX,
+        rotation: input.rotation !== undefined ? clamp(Number(input.rotation) || 0, -180, 180) : existing.rotation,
+        opacity: input.opacity !== undefined ? clamp(Number(input.opacity), 0.1, 1) : existing.opacity,
+        zIndex: maxZ + 1,
+      };
+      const items = currentItems.map((it) => (it.id === existing.id ? updated : it));
+      this.saveSoon(existing.id);
+      this.emit({ canvasId, items, visible: true, selectedId: existing.id });
+      return updated;
+    }
+    return this.addItem(canvasId, {
+      title: input.title,
+      dataUrl: input.dataUrl,
+      naturalWidth: input.naturalWidth,
+      naturalHeight: input.naturalHeight,
+      x: input.x,
+      y: input.y,
+      width: input.width,
+      rotation: input.rotation,
+      opacity: input.opacity,
+      grayscale: input.grayscale,
+      flipX: input.flipX,
+      sourceSubViewId: input.sourceSubViewId,
+    });
   }
 
   public updateItem(id: string, patch: Partial<CanvasPinRefItem>) {

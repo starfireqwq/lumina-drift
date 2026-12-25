@@ -16,6 +16,7 @@ import {
   canPopOutPanel, closePanelPopout, forgetRestorablePopouts, installPanelPopoutHooks, PanelWindowContext, restorablePopouts, isOutsideViewport, isPanelPoppedOut, openPanelPopout,
   panelIdFromPopoutName, POPOUT_HEADER_PX, screenToClient, usePanelPopouts,
 } from './panelPopout';
+import { syncReferenceModeWithPopout, useReferenceDisplayState } from '../../services/referenceDisplayMode';
 
 export interface PanelDef {
   id: PanelId;
@@ -1254,7 +1255,7 @@ const FloatingGroup: React.FC<FloatingGroupProps> = ({ group, defs, zIndex, onFo
     const el = sectionRef.current;
     startDrag(e, (dx, dy, ev) => {
       setRect(clampRect({ ...start, x: start.x + dx, y: start.y + dy }));
-      setDrag({ source, x: ev.clientX, y: ev.clientY, label: '', target: findTarget(ev.clientX, ev.clientY, source, floats, el) });
+      setDrag({ source, x: ev.clientX, y: ev.clientY, label: defs.length === 1 ? leader.title : '', target: findTarget(ev.clientX, ev.clientY, source, floats, el) });
     }, (ev) => {
       const target = drag && ev.type !== 'pointercancel' ? findTarget(ev.clientX, ev.clientY, source, floats, el) : null;
       setDrag(null);
@@ -1458,6 +1459,9 @@ const PanelPopoutHost: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
       if (!layout.panels[p.id]?.visible || !panels.some((d) => d.id === p.id)) closePanelPopout(p.id);
     }
   }, [popouts, layout, panels]);
+  useEffect(() => {
+    syncReferenceModeWithPopout(popouts.some((p) => p.id === 'subView'));
+  }, [popouts]);
   // Desktop: the OS window released over a dock goes back in
   useEffect(() => {
     const bridge = (window as unknown as { atelierDesktop?: { onPopoutMoved?: PopoutMovedBridge } }).atelierDesktop?.onPopoutMoved;
@@ -1508,6 +1512,7 @@ const PanelPopoutHost: React.FC<{ panels: PanelDef[] }> = ({ panels }) => {
 
 export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: PanelDef[]; docks?: boolean }> = ({ panels, popoutPanels = panels, docks = true }) => {
   const layout = useDockLayout();
+  const refDisplay = useReferenceDisplayState();
   usePanelPopouts();
   currentPanelDefs = popoutPanels;
   docksShown = docks;
@@ -1523,7 +1528,8 @@ export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: Panel
     <DocklessContext.Provider value={!docks}>
       {Array.from(groups.entries()).map(([group, defs], i) => {
         const groupState = getFloatGroupState(layout, group);
-        const props = { group, defs, zIndex: front === group ? 46 : 40 + i, onFocus: () => setFront(group) };
+        const keepRefAbove = refDisplay.mode === 'floating' && defs.some((d) => d.id === 'subView');
+        const props = { group, defs, zIndex: keepRefAbove ? 55 : front === group ? 46 : 40 + i, onFocus: () => setFront(group) };
         return groupState.minimized
           ? <FloatingPillGroup key={group} {...props} groupState={groupState} />
           : <FloatingGroup key={group} {...props} />;

@@ -1,13 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, PointerEvent, ReactNode } from 'react';
 import {
-  ChevronLeft, ChevronRight, FlipHorizontal2, Hand, ImagePlus, Pipette,
+  AppWindowMac, ChevronLeft, ChevronRight, Contrast, FlipHorizontal2, Hand, ImagePlus, Layers2, Pin, Pipette,
   RotateCcw, RotateCw, Scan, Trash2, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
-import { ownerWindowOf } from './workspace/panelPopout';
+import { ownerWindowOf, usePanelPopouts } from './workspace/panelPopout';
+import { popOutPanel } from './workspace/DockSystem';
 import { useSocket } from '../context/SocketContext';
 import { RoomReferenceBoard } from './RoomReferenceBoard';
+import {
+  setReferenceBoardTab,
+  switchReferenceDisplayMode,
+  useReferenceDisplayState,
+  type ReferenceDisplayMode,
+} from '../services/referenceDisplayMode';
+import type { ViewportTransformLike } from '../engine/canvasPinRefs';
 import {
   addSubViewFiles,
   clearSubViewImages,
@@ -16,6 +24,7 @@ import {
   resetActiveSubViewTransform,
   setSubViewAutoEyedropper,
   stepSubViewIndex,
+  updateActiveSubViewAppearance,
   updateActiveSubViewTransform,
   useSubViewState,
 } from '../services/subViewStore';
@@ -35,6 +44,11 @@ export interface SubViewPanelProps {
   onPickColor: (hex: string) => void;
   embedded?: boolean;
   canvasOwnerId?: string;
+  canvasId?: string;
+  getViewportContext?: () => { viewport: ViewportTransformLike; viewW: number; viewH: number };
+  canPopout?: boolean;
+  isTouchMode?: boolean;
+  onCloseMobileSheet?: () => void;
 }
 
 type Point = { x: number; y: number };
@@ -112,11 +126,24 @@ function toCanvasPoint(canvas: HTMLCanvasElement, clientX: number, clientY: numb
   return { x: clientX - rect.left, y: clientY - rect.top };
 }
 
-export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: SubViewPanelProps) {
+export function SubViewPanel({
+  onPickColor,
+  embedded = false,
+  canvasOwnerId,
+  canvasId,
+  getViewportContext,
+  canPopout = true,
+  isTouchMode = false,
+  onCloseMobileSheet,
+}: SubViewPanelProps) {
   const { t } = useI18n();
   const labels = t.subView;
   const { roomReferenceBoard } = useSocket();
-  const [boardTab, setBoardTab] = useState<'personal' | 'room'>('personal');
+  const refDisplay = useReferenceDisplayState();
+  const boardTab = refDisplay.boardTab;
+  const popouts = usePanelPopouts();
+  const isPoppedOut = popouts.some((p) => p.id === 'subView');
+  const activeMode: ReferenceDisplayMode = isPoppedOut ? 'popout' : refDisplay.mode;
   const state = useSubViewState();
   const item = state.items[state.activeIndex];
   const imageUrl = item?.objectUrl;
@@ -188,6 +215,8 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
   const panY = transform?.panY ?? 0;
   const rotationDeg = transform?.rotationDeg ?? 0;
   const flipH = transform?.flipH ?? false;
+  const grayscale = item?.grayscale ?? false;
+  const opacity = item?.opacity ?? 1;
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !view.width || !view.height) return;
@@ -203,14 +232,21 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
     const imgW = image.naturalWidth;
     const imgH = image.naturalHeight;
     const scale = computeSubViewFitScale(view.width, view.height, imgW, imgH) * clampSubViewZoom(zoom);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.globalAlpha = Math.max(0.15, Math.min(1, opacity));
+    ctx.filter = grayscale ? 'grayscale(100%)' : 'none';
     ctx.scale(width / view.width, height / view.height);
     ctx.translate(view.width / 2 + panX, view.height / 2 + panY);
     ctx.rotate(rotationDeg * Math.PI / 180);
     ctx.scale(flipH ? -scale : scale, scale);
     ctx.drawImage(image, -imgW / 2, -imgH / 2);
-  }, [image, view, zoom, panX, panY, rotationDeg, flipH]);
+    ctx.restore();
+  }, [image, view, zoom, panX, panY, rotationDeg, flipH, grayscale, opacity]);
 
   useEffect(() => {
+    const host = ownerWindowOf(canvasRef.current);
     const setSpace = (held: boolean) => {
       if (spaceRef.current === held) return;
       spaceRef.current = held;
@@ -226,16 +262,16 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
       setSpace(false);
       setPointer(null);
     };
-    window.addEventListener('keydown', keyDown, true);
-    window.addEventListener('keyup', keyUp, true);
-    window.addEventListener('blur', blur);
+    host.addEventListener('keydown', keyDown, true);
+    host.addEventListener('keyup', keyUp, true);
+    host.addEventListener('blur', blur);
     return () => {
-      window.removeEventListener('keydown', keyDown, true);
-      window.removeEventListener('keyup', keyUp, true);
-      window.removeEventListener('blur', blur);
+      host.removeEventListener('keydown', keyDown, true);
+      host.removeEventListener('keyup', keyUp, true);
+      host.removeEventListener('blur', blur);
       window.clearTimeout(feedbackTimer.current);
     };
-  }, []);
+  }, [isPoppedOut]);
 
   const imageWidth = item?.width;
   const imageHeight = item?.height;
@@ -384,13 +420,105 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
       }}
       onDrop={handleDrop}
     >
+      {/* Display mode three-state switch: On Canvas / Floating / Pop-out */}
+      <div
+        role="group"
+        aria-label={labels.title}
+        data-testid="ref-mode-switch"
+        className="flex shrink-0 items-center gap-0.5 rounded-md border border-neutral-800/90 bg-neutral-900/90 p-0.5"
+      >
+        <button
+          type="button"
+          data-testid="ref-mode-canvas"
+          aria-pressed={activeMode === 'canvas'}
+          title={labels.modeCanvasHint}
+          onClick={() => {
+            const vpCtx = getViewportContext?.();
+            void switchReferenceDisplayMode('canvas', {
+              canvasId,
+              viewport: vpCtx?.viewport,
+              viewW: vpCtx?.viewW,
+              viewH: vpCtx?.viewH,
+              canPopout,
+              isTouchOrPhone: isTouchMode,
+              onCloseMobileSheet,
+            });
+          }}
+          className={`flex flex-1 min-w-0 items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition ${
+            activeMode === 'canvas'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-neutral-300 hover:bg-neutral-800'
+          }`}
+        >
+          <Pin className="h-3 w-3 shrink-0" />
+          <span className="truncate">{labels.modeCanvas}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="ref-mode-floating"
+          aria-pressed={activeMode === 'floating'}
+          title={labels.modeFloatingHint}
+          onClick={() => {
+            void switchReferenceDisplayMode('floating', {
+              canvasId,
+              canPopout,
+              isTouchOrPhone: isTouchMode,
+            });
+          }}
+          className={`flex flex-1 min-w-0 items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition ${
+            activeMode === 'floating'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-neutral-300 hover:bg-neutral-800'
+          }`}
+        >
+          <Layers2 className="h-3 w-3 shrink-0" />
+          <span className="truncate">{labels.modeFloating}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="ref-mode-popout"
+          aria-pressed={activeMode === 'popout'}
+          title={!canPopout || isTouchMode ? labels.popoutUnsupported : labels.modePopoutHint}
+          onClick={() => {
+            void switchReferenceDisplayMode('popout', {
+              canvasId,
+              canPopout,
+              isTouchOrPhone: isTouchMode,
+              openPopout: () => popOutPanel('subView', null),
+              notSupportedMessage: labels.popoutUnsupported,
+              blockedMessage: t.layoutPlus.popoutBlocked,
+            });
+          }}
+          className={`flex flex-1 min-w-0 items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition ${
+            activeMode === 'popout'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : !canPopout || isTouchMode
+                ? 'text-neutral-500 hover:bg-neutral-800/60'
+                : 'text-neutral-300 hover:bg-neutral-800'
+          }`}
+        >
+          <AppWindowMac className="h-3 w-3 shrink-0" />
+          <span className="truncate">{labels.modePopout}</span>
+        </button>
+      </div>
+
+      {refDisplay.popoutNotice && (
+        <div
+          role="status"
+          data-testid="ref-mode-notice"
+          className="shrink-0 rounded border border-amber-600/60 bg-amber-950/70 px-2 py-1 text-[10px] leading-snug text-amber-100"
+        >
+          {refDisplay.popoutNotice}
+        </div>
+      )}
+
       {/* Personal SubView vs Shared Room Reference Board tab switch */}
       <div className="flex shrink-0 items-center gap-1 border-b border-neutral-800/80 pb-1">
         <button
           type="button"
           data-testid="subview-tab-personal"
           aria-pressed={boardTab === 'personal'}
-          onClick={() => setBoardTab('personal')}
+          onClick={() => setReferenceBoardTab('personal')}
           className={`flex-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
             boardTab === 'personal'
               ? 'bg-indigo-600 text-white'
@@ -403,7 +531,7 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
           type="button"
           data-testid="subview-tab-room-board"
           aria-pressed={boardTab === 'room'}
-          onClick={() => setBoardTab('room')}
+          onClick={() => setReferenceBoardTab('room')}
           className={`flex-1 inline-flex items-center justify-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
             boardTab === 'room'
               ? 'bg-indigo-600 text-white'
@@ -462,6 +590,7 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
           <PanelButton label={labels.zoomIn} testId="subview-zoom-in" disabled={!item || zoom >= SUB_VIEW_MAX_ZOOM} onClick={() => nudgeZoom(ZOOM_STEP)}><ZoomIn /></PanelButton>
         </div>
         <PanelButton label={labels.flipH} testId="subview-flip-h" disabled={!item} pressed={flipH} onClick={() => updateActiveSubViewTransform(previous => ({ ...previous, flipH: !previous.flipH }))}><FlipHorizontal2 /></PanelButton>
+        <PanelButton label={labels.grayscale} testId="subview-grayscale" disabled={!item} pressed={grayscale} onClick={() => updateActiveSubViewAppearance({ grayscale: !grayscale })}><Contrast /></PanelButton>
         <PanelButton label={labels.rotateCcw} testId="subview-rotate-ccw" disabled={!item} onClick={() => updateActiveSubViewTransform({ rotationDeg: normalizeSubViewRotation(rotationDeg - 90) })}><RotateCcw /></PanelButton>
         <PanelButton label={labels.rotateCw} testId="subview-rotate-cw" disabled={!item} onClick={() => updateActiveSubViewTransform({ rotationDeg: normalizeSubViewRotation(rotationDeg + 90) })}><RotateCw /></PanelButton>
         <PanelButton label={labels.resetView} testId="subview-reset" disabled={!item} onClick={resetActiveSubViewTransform}><Scan /></PanelButton>
@@ -473,6 +602,21 @@ export function SubViewPanel({ onPickColor, embedded = false, canvasOwnerId }: S
         >
           {state.autoEyedropper ? <Pipette /> : <Hand />}
         </PanelButton>
+        {item && (
+          <label className="ml-auto flex min-w-[78px] items-center gap-1 text-[10px] text-neutral-300" title={labels.opacity}>
+            <input
+              type="range"
+              data-testid="subview-opacity"
+              aria-label={labels.opacity}
+              min={15}
+              max={100}
+              value={Math.round(opacity * 100)}
+              onChange={(e) => updateActiveSubViewAppearance({ opacity: Number(e.target.value) / 100 })}
+              className="h-1 w-14 cursor-pointer accent-indigo-500"
+            />
+            <span className="w-7 text-right font-mono tabular-nums">{Math.round(opacity * 100)}%</span>
+          </label>
+        )}
       </div>
 
       <div

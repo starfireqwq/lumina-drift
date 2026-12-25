@@ -152,7 +152,9 @@ import {
   BrushSliderCenterHud,
   computeCursorRotationDeg,
 } from './workspace/BrushOutlineCursor';
-import { CanvasPinRefOverlay, dispatchAddCanvasPinRef } from './workspace/CanvasPinRefOverlay';
+import { CanvasPinRefOverlay } from './workspace/CanvasPinRefOverlay';
+import { canvasPinRefStore } from '../engine/canvasPinRefs';
+import { getReferenceDisplayState, setReferenceDisplayModeState } from '../services/referenceDisplayMode';
 import { SplitCanvasViewport } from './workspace/SplitCanvasViewport';
 import { StrokePipeline } from '../engine/StrokePipeline';
 import { PredictedStrokeOverlay } from '../engine/predictedStroke';
@@ -264,7 +266,7 @@ import type { HistoryView } from '../engine/layerEditHistory';
 import { setCanvasHistory, type PaintStep } from '../engine/reference3d/canvasHistory';
 import { ballFromDrawer, floatFromDrawer, forgetTouchFloat, useTouchFloats } from './workspace/touchFloatStore';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
-import { dialogPopoutWindow } from './workspace/panelPopout';
+import { dialogPopoutWindow, getPanelPopout, isPanelPoppedOut } from './workspace/panelPopout';
 import { PanelWindowPortal } from './workspace/PanelWindowPortal';
 import {
   dockActions, PANEL_TITLES, subscribeWorkspaceApplied, TIMELINE_WORKSPACE_IDS, useDockLayout, useFloatsAllowed,
@@ -560,7 +562,6 @@ const BrushSettingsModal = lazy(() => import('./BrushSettingsModal').then((m) =>
 const ResizeCanvasModal = lazy(() => import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal })));
 const CanvasResizeOverlay = lazy(() => import('./CanvasResizeOverlay').then((m) => ({ default: m.CanvasResizeOverlay })));
 const RulerControlsModal = lazy(() => import('./RulerControlsModal').then((m) => ({ default: m.RulerControlsModal })));
-const ReferenceViewportHUD = lazy(() => import('./ReferenceViewportHUD').then((m) => ({ default: m.ReferenceViewportHUD })));
 const TransformOverlay = lazy(() => import('./TransformOverlay').then((m) => ({ default: m.TransformOverlay })));
 const KeyframeTransformOverlay = lazy(() => import('./KeyframeTransformOverlay').then((m) => ({ default: m.KeyframeTransformOverlay })));
 const QuickShapeEditOverlay = lazy(() => import('./QuickShapeEditOverlay').then((m) => ({ default: m.QuickShapeEditOverlay })));
@@ -2110,9 +2111,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** Opened from a panel window (the layers panel in its own window): the dialog shows there */
   const [rulerModalWindow, setRulerModalWindow] = useState<(Window & typeof globalThis) | null>(null);
   const openRulerModal = (win: (Window & typeof globalThis) | null = null) => { setRulerModalWindow(win); setIsRulerModalOpen(true); };
-
-  // Reference Image HUD Viewport
-  const [isReferenceHUDOpen, setIsReferenceHUDOpen] = useState<boolean>(false);
 
   // Gesture Radial Pie Menu
   const [isRadialMenuOpen, setIsRadialMenuOpen] = useState<boolean>(false);
@@ -11193,7 +11191,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       icon: renderPanelIcon('subView'),
       render: () => (
         <Suspense fallback={null}>
-          <SubViewPanel embedded canvasOwnerId={canvas.ownerId} onPickColor={pickDrawingColor} />
+          <SubViewPanel
+            embedded
+            canvasOwnerId={canvas.ownerId}
+            canvasId={canvas.id}
+            getViewportContext={() => {
+              const vp = viewportRef.current?.getState();
+              const box = containerRef.current?.getBoundingClientRect();
+              return {
+                viewport: vp ? { x: vp.panX, y: vp.panY, zoom: vp.zoom, rotation: vp.rotation } : { x: 0, y: 0, zoom: 1 },
+                viewW: box?.width ?? 1000,
+                viewH: box?.height ?? 700,
+              };
+            }}
+            canPopout={chrome.showPopoutPanels}
+            isTouchMode={isTouchCanvasMode || isPhone}
+            onCloseMobileSheet={() => setMobileSheet((curr) => (curr === 'subView' ? null : curr))}
+            onPickColor={pickDrawingColor}
+          />
         </Suspense>
       ),
     },
@@ -12015,6 +12030,36 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
   };
 
+  const openUnifiedReference = () => {
+    const popped = getPanelPopout('subView');
+    if (popped && !popped.win.closed) {
+      popped.win.focus();
+      setReferenceDisplayModeState('popout');
+      return;
+    }
+    if (isPanelPoppedOut('subView')) {
+      setReferenceDisplayModeState('floating');
+    }
+    if (isTouchCanvasMode || workspaceModeState.mode === 'tablet-minimal' || workspaceModeState.mode === 'pocket' || workspaceModeState.mode === 'desktop-minimal') {
+      openPanelOrDrawer('subView');
+      return;
+    }
+    const mode = getReferenceDisplayState().mode;
+    if (mode === 'canvas') {
+      const pinSnap = canvasPinRefStore.getSnapshot();
+      if (pinSnap.items.length > 0 && !pinSnap.visible) {
+        canvasPinRefStore.setVisible(true);
+        return;
+      }
+      dockActions.moveTo('subView', 'float');
+      dockActions.activate('subView');
+      return;
+    }
+    setReferenceDisplayModeState('floating');
+    dockActions.moveTo('subView', 'float');
+    dockActions.activate('subView');
+  };
+
   return (
     <div
       ref={workspaceRef}
@@ -12248,6 +12293,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       viewport={{ x: vpState.panX, y: vpState.panY, zoom: vpState.zoom, rotation: vpState.rotation }}
                       containerRef={containerRef}
                       onPickColor={pickDrawingColor}
+                      canPopout={chrome.showPopoutPanels}
+                      isTouchMode={isTouchCanvasMode || isPhone}
+                      onOpenMobileSheet={() => openPanelOrDrawer('subView')}
                     />
                   )}
                 </ViewportConsumer>
@@ -13557,8 +13605,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   laserActive={isLaserActive}
                   onToggleLaser={!isOffline || isP2PRoomActive ? () => setIsLaserActive((v) => !v) : undefined}
                   onOpenRuler={() => openRulerModal()}
-                  onOpenReference={() => setIsReferenceHUDOpen(true)}
-                  onAddPinReference={() => dispatchAddCanvasPinRef()}
+                  onOpenReference={openUnifiedReference}
                   splitViewEnabled={splitViewOpen}
                   onToggleSplitView={!isPhone ? () => setSplitViewOpen((v) => !v) : undefined}
                   onOpenFilters={() => openFilterRef.current()}
@@ -13672,16 +13719,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         </PanelWindowPortal>
       )}
 
-      {isReferenceHUDOpen && (
-        <Suspense fallback={null}>
-          <ReferenceViewportHUD
-            isOpen
-            onClose={() => setIsReferenceHUDOpen(false)}
-            onPickColor={pickDrawingColor}
-          />
-        </Suspense>
-      )}
-
       {touchEyedropper && <TouchEyedropperLoupe state={touchEyedropper} />}
 
       {isClipboardMenuOpen && (
@@ -13727,7 +13764,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onRedo: handleScopedRedo,
           onFlipCanvas: () => viewportRef.current?.toggleMirrorX(),
           onToggleRuler: () => openRulerModal(),
-          onToggleReference: () => setIsReferenceHUDOpen(true),
+          onToggleReference: openUnifiedReference,
           onToggle3D: () => openPanelOrDrawer('reference3d'),
           onClearSelection: () => editSelectionFromUser('selection.clear'),
           onClearLayer: clearActiveLayerWithUndo,

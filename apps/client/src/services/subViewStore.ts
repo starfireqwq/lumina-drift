@@ -15,6 +15,9 @@ export interface SubViewImageItem {
   height: number;
   createdAt: number;
   transform: SubViewTransform;
+  grayscale: boolean;
+  opacity: number;
+  sourcePinRefId?: string;
 }
 
 export interface SubViewState {
@@ -24,9 +27,11 @@ export interface SubViewState {
   loaded: boolean;
 }
 
-interface StoredSubViewImage extends Omit<SubViewImageItem, 'objectUrl'> {
+interface StoredSubViewImage extends Omit<SubViewImageItem, 'objectUrl' | 'grayscale' | 'opacity'> {
   mimeType: string;
   blob: Blob;
+  grayscale?: boolean;
+  opacity?: number;
 }
 
 const DATABASE_NAME = 'lumina_subview_v1';
@@ -123,6 +128,11 @@ function normalizeTransform(transform: SubViewTransform): SubViewTransform {
   };
 }
 
+function clampSubViewOpacity(opacity: number | undefined): number {
+  if (!Number.isFinite(opacity)) return 1;
+  return Math.max(0.15, Math.min(1, Number(opacity)));
+}
+
 function toImageItem(record: StoredSubViewImage, objectUrl: string): SubViewImageItem {
   return {
     id: record.id,
@@ -132,6 +142,11 @@ function toImageItem(record: StoredSubViewImage, objectUrl: string): SubViewImag
     height: record.height,
     createdAt: record.createdAt,
     transform: normalizeTransform({ ...DEFAULT_SUB_VIEW_TRANSFORM, ...record.transform }),
+    grayscale: Boolean(record.grayscale),
+    opacity: clampSubViewOpacity(record.opacity),
+    ...(typeof record.sourcePinRefId === 'string' && record.sourcePinRefId
+      ? { sourcePinRefId: record.sourcePinRefId }
+      : {}),
   };
 }
 
@@ -241,6 +256,8 @@ async function prepareImage(blob: File | Blob, name: string | undefined, created
       height,
       createdAt,
       transform: { ...DEFAULT_SUB_VIEW_TRANSFORM },
+      grayscale: false,
+      opacity: 1,
     };
     return { record, item: toImageItem(record, objectUrl) };
   } catch {
@@ -346,4 +363,149 @@ export function setSubViewAutoEyedropper(enabled: boolean): void {
     void load();
   }
   if (enabled !== state.autoEyedropper) publish({ ...state, autoEyedropper: enabled });
+}
+
+export function updateActiveSubViewAppearance(patch: { grayscale?: boolean; opacity?: number }): void {
+  const index = state.activeIndex;
+  const item = state.items[index];
+  if (!item) return;
+  const grayscale = patch.grayscale !== undefined ? Boolean(patch.grayscale) : item.grayscale;
+  const opacity = patch.opacity !== undefined ? clampSubViewOpacity(patch.opacity) : item.opacity;
+  if (grayscale === item.grayscale && opacity === item.opacity) return;
+
+  const items = state.items.slice();
+  items[index] = { ...item, grayscale, opacity };
+  void enqueue(() => persist(store => {
+    const request = store.get(item.id);
+    request.onsuccess = () => {
+      const record = request.result as StoredSubViewImage | undefined;
+      if (record) store.put({ ...record, grayscale, opacity });
+    };
+  }));
+  publish({ ...state, items });
+}
+
+export function linkSubViewToPinRef(subViewId: string, pinRefId: string): void {
+  const index = state.items.findIndex(item => item.id === subViewId);
+  if (index < 0 || !pinRefId) return;
+  const item = state.items[index];
+  if (item.sourcePinRefId === pinRefId) return;
+  const items = state.items.slice();
+  items[index] = { ...item, sourcePinRefId: pinRefId };
+  void enqueue(() => persist(store => {
+    const request = store.get(subViewId);
+    request.onsuccess = () => {
+      const record = request.result as StoredSubViewImage | undefined;
+      if (record) store.put({ ...record, sourcePinRefId: pinRefId });
+    };
+  }));
+  publish({ ...state, items });
+}
+
+export function getSubViewItemBlob(id: string): Promise<Blob | null> {
+  return enqueue(async () => {
+    if (!database) return null;
+    try {
+      const record = await new Promise<StoredSubViewImage | undefined>((resolve, reject) => {
+        const tx = database!.transaction(IMAGE_STORE, 'readonly');
+        const req = tx.objectStore(IMAGE_STORE).get(id);
+        req.onsuccess = () => resolve(req.result as StoredSubViewImage | undefined);
+        req.onerror = () => reject(req.error);
+      });
+      return record?.blob ?? null;
+    } catch {
+      return null;
+    }
+  });
+}
+
+function decodeDataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return new Blob([], { type: 'image/png' });
+  const header = dataUrl.slice(0, commaIdx);
+  const body = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = /^data:([^;,]+)/i.exec(header);
+  const mime = mimeMatch?.[1] || 'image/png';
+  if (/;base64$/i.test(header)) {
+    const binary = typeof atob === 'function'
+      ? atob(body)
+      : Buffer.from(body, 'base64').toString('binary');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+  return new Blob([decodeURIComponent(body)], { type: mime });
+}
+
+export interface PinRefSyncInput {
+  id: string;
+  title: string;
+  dataUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  grayscale: boolean;
+  flipX: boolean;
+  rotation: number;
+  opacity: number;
+  sourceSubViewId?: string;
+}
+
+export function upsertSubViewFromPinRef(pinItem: PinRefSyncInput): Promise<SubViewImageItem | null> {
+  return enqueue(async () => {
+    const existingIdx = state.items.findIndex(item =>
+      (pinItem.sourceSubViewId && item.id === pinItem.sourceSubViewId) ||
+      item.sourcePinRefId === pinItem.id,
+    );
+    const nextTransformPatch: Partial<SubViewTransform> = {
+      flipH: Boolean(pinItem.flipX),
+      rotationDeg: normalizeSubViewRotation(pinItem.rotation),
+    };
+    const nextGrayscale = Boolean(pinItem.grayscale);
+    const nextOpacity = clampSubViewOpacity(pinItem.opacity);
+
+    if (existingIdx >= 0) {
+      const existing = state.items[existingIdx];
+      const nextTransform = normalizeTransform({ ...existing.transform, ...nextTransformPatch });
+      const updated: SubViewImageItem = {
+        ...existing,
+        transform: nextTransform,
+        grayscale: nextGrayscale,
+        opacity: nextOpacity,
+        sourcePinRefId: pinItem.id,
+      };
+      const items = state.items.slice();
+      items[existingIdx] = updated;
+      await persist(store => {
+        const request = store.get(existing.id);
+        request.onsuccess = () => {
+          const record = request.result as StoredSubViewImage | undefined;
+          if (record) {
+            store.put({
+              ...record,
+              transform: nextTransform,
+              grayscale: nextGrayscale,
+              opacity: nextOpacity,
+              sourcePinRefId: pinItem.id,
+            });
+          }
+        };
+      });
+      publish({ ...state, items, activeIndex: existingIdx });
+      return updated;
+    }
+
+    const blob = decodeDataUrlToBlob(pinItem.dataUrl);
+    const createdAt = Math.max(Date.now(), (state.items.at(-1)?.createdAt ?? 0) + 1);
+    const entry = await prepareImage(blob, pinItem.title, createdAt);
+    if (!entry) return null;
+    entry.record.transform = normalizeTransform({ ...entry.record.transform, ...nextTransformPatch });
+    entry.record.grayscale = nextGrayscale;
+    entry.record.opacity = nextOpacity;
+    entry.record.sourcePinRefId = pinItem.id;
+    const item = toImageItem(entry.record, entry.item.objectUrl);
+
+    await persist(store => { store.add(entry.record); });
+    publish({ ...state, items: [...state.items, item], activeIndex: state.items.length });
+    return item;
+  });
 }

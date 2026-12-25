@@ -2712,6 +2712,14 @@ export interface Translations {
     perspEllipseAngle: string;
     perspEllipseRatio: string;
     perspEllipseTangentBox: string;
+    perspEllipseSnapPlane: string;
+    perspEllipsePlaneGround: string;
+    perspEllipsePlaneLeft: string;
+    perspEllipsePlaneRight: string;
+    perspEllipseRectilinearOnly: string;
+    perspGridAlign3D: string;
+    perspGridSpacingMeters: string;
+    perspGridAlign3DHint: string;
     symmetryAxes: string;
     perspectivePoints: string;
     vanishingPoints: string;
@@ -3047,6 +3055,18 @@ export interface Translations {
     pickedColor: string;
     emptyTitle: string;
     emptyHint: string;
+    modeCanvas: string;
+    modeCanvasHint: string;
+    modeFloating: string;
+    modeFloatingHint: string;
+    modePopout: string;
+    modePopoutHint: string;
+    popoutUnsupported: string;
+    grayscale: string;
+    opacity: string;
+    pinToCanvas: string;
+    openFloating: string;
+    openPopout: string;
   };
 
   history: {

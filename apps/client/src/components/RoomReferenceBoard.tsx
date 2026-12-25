@@ -4,12 +4,14 @@ import {
   canManageRoomCollab,
   RoomReferenceItem,
 } from '@atelier/shared';
-import { ImagePlus, Lock, Move, Pipette, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { Contrast, ImagePlus, Lock, Move, Pipette, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { encodeReferenceFileToDataUrl, isLikelyImageFile } from '../utils/collabLocalStore';
+import { ownerWindowOf } from './workspace/panelPopout';
+import { setRoomRefGrayscale, useReferenceDisplayState } from '../services/referenceDisplayMode';
 
 interface RoomReferenceBoardProps {
   onPickColor: (hex: string) => void;
@@ -54,6 +56,7 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pickedHex, setPickedHex] = useState<string | null>(null);
   const [draggingPos, setDraggingPos] = useState<{ id: string; x: number; y: number } | null>(null);
+  const { roomGrayscale } = useReferenceDisplayState();
 
   const isOffline = !activeCanvasId || OfflineSessionStore.isOfflineCanvas(activeCanvasId);
   const selfMember = user ? members.find((m) => m.userId === user.id) : undefined;
@@ -115,6 +118,7 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
       };
     };
 
+    const hostWin = ownerWindowOf(e.currentTarget as Node);
     const onMove = (ev: PointerEvent) => {
       const clamped = clampBoardPos(origX + (ev.clientX - startClientX), origY + (ev.clientY - startClientY));
       setDraggingPos({ id: item.id, x: clamped.x, y: clamped.y });
@@ -126,15 +130,17 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
     };
 
     const onUp = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      hostWin.removeEventListener('pointermove', onMove);
+      hostWin.removeEventListener('pointerup', onUp);
+      hostWin.removeEventListener('pointercancel', onUp);
       const clamped = clampBoardPos(origX + (ev.clientX - startClientX), origY + (ev.clientY - startClientY));
       setDraggingPos(null);
       updateRoomRefItem(item.id, { x: clamped.x, y: clamped.y });
     };
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    hostWin.addEventListener('pointermove', onMove);
+    hostWin.addEventListener('pointerup', onUp);
+    hostWin.addEventListener('pointercancel', onUp);
   };
 
   const nudgeScale = (item: RoomReferenceItem, factor: number) => {
@@ -176,6 +182,20 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
         >
           <ImagePlus className="h-3.5 w-3.5" />
           <span className="truncate">{t.collab.refBoardAdd}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="room-ref-grayscale-toggle"
+          aria-pressed={roomGrayscale}
+          onClick={() => setRoomRefGrayscale(!roomGrayscale)}
+          title={t.subView.grayscale}
+          aria-label={t.subView.grayscale}
+          className={`atelier-icon-btn h-7 w-7 ${
+            roomGrayscale ? 'border-indigo-500/80 bg-indigo-600/80 text-white' : ''
+          } ${!(canManage && !isOffline) ? 'ml-auto' : ''}`}
+        >
+          <Contrast className="h-3.5 w-3.5" />
         </button>
 
         {canManage && !isOffline && (
@@ -307,7 +327,12 @@ export const RoomReferenceBoard: React.FC<RoomReferenceBoardProps> = ({ onPickCo
                     src={item.imageDataUrl}
                     alt={item.title}
                     draggable={false}
-                    style={{ width: displayW, height: displayH, opacity: item.opacity }}
+                    style={{
+                      width: displayW,
+                      height: displayH,
+                      opacity: item.opacity,
+                      filter: roomGrayscale ? 'grayscale(100%)' : undefined,
+                    }}
                     className="block cursor-crosshair object-contain bg-neutral-950"
                     onClick={(e) => {
                       const hex = sampleImageColorAtClick(e.currentTarget, e.clientX, e.clientY);

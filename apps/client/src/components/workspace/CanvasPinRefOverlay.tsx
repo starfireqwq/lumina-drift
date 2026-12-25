@@ -10,14 +10,17 @@
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  AppWindowMac,
   Contrast,
   Crop,
   Eye,
   EyeOff,
   FlipHorizontal2,
   ImagePlus,
+  Layers2,
   LocateFixed,
   Lock,
+  Pin,
   Pipette,
   RotateCw,
   Trash2,
@@ -33,12 +36,21 @@ import {
 } from '../../engine/canvasPinRefs';
 import { encodeLosslessReferenceDataUrl, isLikelyImageFile } from '../../utils/collabLocalStore';
 import { useI18n } from '../../context/I18nContext';
+import {
+  setReferenceDisplayModeState,
+  switchReferenceDisplayMode,
+  useReferenceDisplayState,
+} from '../../services/referenceDisplayMode';
+import { popOutPanel } from './DockSystem';
 
 interface CanvasPinRefOverlayProps {
   canvasId: string;
   viewport: ViewportTransformLike;
   containerRef: React.RefObject<HTMLDivElement | null>;
   onPickColor: (hex: string) => void;
+  canPopout?: boolean;
+  isTouchMode?: boolean;
+  onOpenMobileSheet?: () => void;
 }
 
 function sampleNaturalPixel(img: HTMLImageElement, clientX: number, clientY: number, flipX: boolean): string | null {
@@ -80,10 +92,15 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
   viewport,
   containerRef,
   onPickColor,
+  canPopout = true,
+  isTouchMode = false,
+  onOpenMobileSheet,
 }) => {
   const { t } = useI18n();
   const m7 = t.m7;
+  const svLabels = t.subView;
   const snap = useSyncExternalStore(canvasPinRefStore.subscribe, canvasPinRefStore.getSnapshot, canvasPinRefStore.getSnapshot);
+  const refDisplay = useReferenceDisplayState();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [eyedropperId, setEyedropperId] = useState<string | null>(null);
   const [cropOpenId, setCropOpenId] = useState<string | null>(null);
@@ -141,6 +158,7 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
           y: safe.y,
           width: worldWidth,
         });
+        setReferenceDisplayModeState('canvas');
       } catch {
         // Ignore invalid files
       }
@@ -266,6 +284,70 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
             <LocateFixed className="h-3.5 w-3.5" />
             <span>{m7.pinRefRecallShort}</span>
           </button>
+          <span className="mx-0.5 h-3.5 w-px bg-white/15" aria-hidden="true" />
+          <div className="flex items-center gap-0.5 rounded-full bg-black/30 p-0.5" data-testid="pin-ref-mode-switch">
+            <button
+              type="button"
+              data-testid="pin-ref-mode-canvas"
+              aria-pressed={snap.visible && refDisplay.mode === 'canvas'}
+              title={svLabels.modeCanvasHint}
+              onClick={() => setReferenceDisplayModeState('canvas')}
+              className={`rounded-full p-1 transition-colors ${
+                snap.visible && refDisplay.mode === 'canvas'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-neutral-300 hover:bg-white/10'
+              }`}
+            >
+              <Pin className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="pin-ref-mode-floating"
+              aria-pressed={refDisplay.mode === 'floating'}
+              title={svLabels.openFloating}
+              onClick={() => {
+                void switchReferenceDisplayMode('floating', {
+                  canvasId,
+                  viewport: viewportRef.current,
+                  viewW,
+                  viewH,
+                  canPopout,
+                  isTouchOrPhone: isTouchMode,
+                  onOpenMobileSheet,
+                });
+              }}
+              className="rounded-full p-1 text-neutral-300 transition-colors hover:bg-white/10"
+            >
+              <Layers2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="pin-ref-mode-popout"
+              aria-pressed={refDisplay.mode === 'popout'}
+              title={!canPopout || isTouchMode ? svLabels.popoutUnsupported : svLabels.openPopout}
+              onClick={() => {
+                void switchReferenceDisplayMode('popout', {
+                  canvasId,
+                  viewport: viewportRef.current,
+                  viewW,
+                  viewH,
+                  canPopout,
+                  isTouchOrPhone: isTouchMode,
+                  onOpenMobileSheet,
+                  openPopout: () => popOutPanel('subView', null),
+                  notSupportedMessage: svLabels.popoutUnsupported,
+                  blockedMessage: t.layoutPlus.popoutBlocked,
+                });
+              }}
+              className={`rounded-full p-1 transition-colors ${
+                !canPopout || isTouchMode
+                  ? 'text-neutral-500 hover:bg-white/5'
+                  : 'text-neutral-300 hover:bg-white/10'
+              }`}
+            >
+              <AppWindowMac className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -388,6 +470,50 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
                 >
                   {item.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                 </button>
+                <button
+                  type="button"
+                  data-testid={`pin-ref-to-floating-${item.id}`}
+                  title={svLabels.openFloating}
+                  onClick={() => {
+                    void switchReferenceDisplayMode('floating', {
+                      canvasId,
+                      viewport: viewportRef.current,
+                      viewW,
+                      viewH,
+                      canPopout,
+                      isTouchOrPhone: isTouchMode,
+                      onOpenMobileSheet,
+                      preferredPinRefId: item.id,
+                    });
+                  }}
+                  className="rounded p-1 text-neutral-200 hover:bg-white/10"
+                >
+                  <Layers2 className="h-3 w-3" />
+                </button>
+                {canPopout && !isTouchMode && (
+                  <button
+                    type="button"
+                    data-testid={`pin-ref-to-popout-${item.id}`}
+                    title={svLabels.openPopout}
+                    onClick={() => {
+                      void switchReferenceDisplayMode('popout', {
+                        canvasId,
+                        viewport: viewportRef.current,
+                        viewW,
+                        viewH,
+                        canPopout,
+                        isTouchOrPhone: isTouchMode,
+                        openPopout: () => popOutPanel('subView', null),
+                        notSupportedMessage: svLabels.popoutUnsupported,
+                        blockedMessage: t.layoutPlus.popoutBlocked,
+                        preferredPinRefId: item.id,
+                      });
+                    }}
+                    className="rounded p-1 text-neutral-200 hover:bg-white/10"
+                  >
+                    <AppWindowMac className="h-3 w-3" />
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid={`pin-ref-delete-${item.id}`}
