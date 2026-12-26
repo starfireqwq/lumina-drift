@@ -97,7 +97,7 @@ export function getCurrentAppVersion(): string {
   } catch {
     // non-Vite Node test runtime
   }
-  return '1.8.8';
+  return '1.9.0';
 }
 
 export function parseSemVer(raw: string | null | undefined): ParsedSemVer | null {
