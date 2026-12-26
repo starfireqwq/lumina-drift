@@ -43,7 +43,7 @@ export interface SurfaceLook {
   opacity: number;
   eraser?: boolean;
   parts?: SurfaceParts;
-  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number; glass?: number };
+  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number; glass?: number; surroundReflect?: number };
 }
 
 /**
@@ -143,6 +143,7 @@ const refused = (s: PaintSurface | undefined) => {
 };
 
 const surfaces = new Map<string, PaintSurface>();
+const surroundUndoBefore = new Map<string, FoilLook | undefined>();
 const loading = new Map<string, Promise<void>>();
 const MAX_SURFACES = 6;
 const PLAIN_ROUGHNESS = 224;
@@ -366,7 +367,16 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
   const channels = [...s.touched];
   const across = size / TILE;
   let lastId = -1, tile: Tile | undefined;
-  if (foil && parts.metal) s.textures.foil = { envPreset: m.envPreset, bands: m.bands };
+  const surround = !look.eraser && m.enabled && typeof m.surroundReflect === 'number' && Number.isFinite(m.surroundReflect)
+    ? Math.max(0, Math.min(1, m.surroundReflect))
+    : 0;
+  if ((foil && parts.metal) || (clear > 0 && parts.glass && surround > 0)) {
+    s.textures.foil = {
+      envPreset: m.envPreset,
+      bands: m.bands,
+      ...(surround > 0 ? { surround } : {}),
+    };
+  }
 
   return (texel: number, coverage: number, own?: ArrayLike<number>) => {
     const x = texel % size, y = (texel - x) / size;
@@ -682,6 +692,39 @@ export const surfacePaint3d = {
     show(s, [], PAINT_CHANNELS);
   },
 
+  /** Live-updates surrounding reflection strength (0..1) on an already-painted object, with 1-step undo & room sync. */
+  setSurroundReflect(objId: string, surround: number, opts?: { begin?: boolean; commit?: boolean }) {
+    const s = surfaces.get(objId);
+    if (!s || s.blank || s.coarse) return;
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(surround) ? surround : 0));
+    if (opts?.begin && !surroundUndoBefore.has(objId)) {
+      surroundUndoBefore.set(objId, s.textures.foil ? { ...s.textures.foil } : undefined);
+    }
+    const prev = s.textures.foil;
+    const next: FoilLook = {
+      envPreset: prev?.envPreset ?? 'studio_window',
+      bands: prev?.bands ?? 1.6,
+      ...(clamped > 0.0005 ? { surround: clamped } : {}),
+    };
+    const changed = (prev?.surround ?? 0) !== (next.surround ?? 0) || !prev;
+    if (changed) {
+      s.textures.foil = next;
+      s.changes += 1;
+      s.mine = true;
+      show(s, [], []);
+    }
+    if (opts?.commit !== false) {
+      const before = surroundUndoBefore.has(objId) ? surroundUndoBefore.get(objId) : prev;
+      surroundUndoBefore.delete(objId);
+      const beforeVal = before?.surround ?? 0;
+      const afterVal = s.textures.foil?.surround ?? 0;
+      if (Math.abs(beforeVal - afterVal) > 1e-4) {
+        record({ objId: s.objId, size: s.size, tiles: new Map(), foil: before, blank: s.blank, bytes: 64 });
+        paintRoom.changed(s.objId, new Map());
+        scheduleSave();
+      }
+    }
+  },
   /** The paint itself, for files; null when the object has none */
   async read(objId: string, savedId?: string): Promise<PaintPixels | null> {
     if (!surfaces.has(objId) && savedId) await loadSaved(objId, savedId);
@@ -867,7 +910,9 @@ export const surfacePaint3d = {
 
 const lookOf = (foil: unknown): FoilLook | undefined => {
   const f = foil as FoilLook | undefined;
-  return f && FOIL_ENV_PRESETS.includes(f.envPreset) ? { envPreset: f.envPreset, bands: Math.max(0.5, Math.min(8, Number(f.bands) || 1.6)) } : undefined;
+  if (!f || !FOIL_ENV_PRESETS.includes(f.envPreset)) return undefined;
+  const rawS = typeof f.surround === 'number' && Number.isFinite(f.surround) ? Math.max(0, Math.min(1, f.surround)) : 0;
+  return { envPreset: f.envPreset, bands: Math.max(0.5, Math.min(8, Number(f.bands) || 1.6)), ...(rawS > 0 ? { surround: rawS } : {}) };
 };
 
 /** Others painted on an object: steps made before keep that paint when they are taken back or done again */

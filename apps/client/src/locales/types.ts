@@ -6068,6 +6068,19 @@ export interface Translations {
     ambientImage: string;
     ambientColor: string;
     ambientIntensity: string;
+    surroundReflections: string;
+    fingers: string;
+    leftHand: string;
+    rightHand: string;
+    collapseFingers: string;
+    expandFingersHint: string;
+    fingerJointNames: {
+      thumb: string;
+      index: string;
+      middle: string;
+      ring: string;
+      pinky: string;
+    };
     envStudio: string;
     envWarmSun: string;
     envCoolNight: string;
@@ -6274,6 +6287,8 @@ export interface Translations {
     viewAll: string;
     viewFoil: string;
     bandsLabel: string;
+    surroundReflectLabel: string;
+    surroundReflectHint: string;
     presetLacquer: string;
     presetBrushedMetal: string;
     presetEmboss: string;

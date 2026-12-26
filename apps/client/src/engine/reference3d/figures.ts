@@ -50,6 +50,8 @@ export interface FigureAsset {
   height: number;
   /** Characters: joint positions in the T-pose, in `ORDER` */
   joints: THREE.Vector3[];
+  /** Characters: optional 30 finger joints (15 left + 15 right, parent indices into 0..48) */
+  fingers: PropJoint[];
   /** Props with moving parts */
   parts: PropJoint[];
   positions: Float32Array;
@@ -103,6 +105,7 @@ export function parseFigure(buffer: ArrayBuffer) {
   return {
     height: head.height as number,
     parts: (head.parts ?? []) as PropJoint[],
+    fingers: (head.fingers ?? []) as PropJoint[],
     /** How much of the picture the clay look hides; props have no line picture (their edges are drawn) */
     fade: (head.fade ?? 0.72) as number,
     printed: head.printed !== false,
@@ -227,12 +230,18 @@ export interface FigureSkin {
 export interface FigureBody extends FigureSkin {
   body: THREE.Group;
   joints: Map<MannequinJoint, THREE.Group>;
+  fingerJoints: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
 }
 
 /** The joint that moves most of the triangle a ray hit */
 export function jointAtHit(hit: THREE.Intersection | undefined): MannequinJoint | undefined {
   const skin = hit?.object.userData.jointOfVertex as Uint8Array | undefined;
-  if (skin && hit?.face) return ORDER[skin[hit.face.a]];
+  if (skin && hit?.face) {
+    const idx = skin[hit.face.a];
+    if (idx >= 19 && idx < 34) return 'handL';
+    if (idx >= 34 && idx < 49) return 'handR';
+    return ORDER[idx];
+  }
   return hit?.object.userData.joint as MannequinJoint | undefined;
 }
 
@@ -277,6 +286,22 @@ export function buildFigureBody(
   });
   const sizes = ORDER.map((j) => grow[part(j)]);
 
+  // Scale finger rest positions with the same arm/hand proportion transform as their parent hand
+  const fingerCount = asset.fingers.length;
+  const fingerFrom: THREE.Vector3[] = [];
+  const fingerTo: THREE.Vector3[] = [];
+  const fingerGrow: [number, number, number][] = [];
+  for (let fi = 0; fi < fingerCount; fi++) {
+    const fp = asset.fingers[fi];
+    const handIdx = fi < 15 ? 8 : 12; // handL = 8, handR = 12
+    const fPos = new THREE.Vector3(...fp.pos);
+    const g = sizes[handIdx];
+    const tPos = fPos.clone().sub(from[handIdx]).multiply(new THREE.Vector3(g[0], g[1], g[2])).add(to[handIdx]);
+    fingerFrom.push(fPos);
+    fingerTo.push(tPos);
+    fingerGrow.push(g);
+  }
+
   const n = asset.positions.length / 3;
   const bind = new Float32Array(n * 3);
   let low = Infinity, high = -Infinity;
@@ -286,7 +311,11 @@ export function buildFigureBody(
     for (let s = 0; s < 4; s++) {
       const w = asset.skinWeight[i * 4 + s] / 255;
       if (!w) continue;
-      const j = asset.skinIndex[i * 4 + s], f = from[j], t = to[j], g = sizes[j];
+      const j = asset.skinIndex[i * 4 + s];
+      const f = j < ORDER.length ? from[j] : fingerFrom[j - ORDER.length];
+      const t = j < ORDER.length ? to[j] : fingerTo[j - ORDER.length];
+      const g = j < ORDER.length ? sizes[j] : fingerGrow[j - ORDER.length];
+      if (!f || !t || !g) continue;
       x += w * (t.x + (px - f.x) * g[0]); y += w * (t.y + (py - f.y) * g[1]); z += w * (t.z + (pz - f.z) * g[2]);
     }
     bind[i * 3] = x; bind[i * 3 + 1] = y; bind[i * 3 + 2] = z;
@@ -296,6 +325,7 @@ export function buildFigureBody(
   const size = (spec.height * shape.height) / Math.max(0.01, high - low);
   for (let i = 0; i < bind.length; i++) bind[i] *= size;
   for (const t of to) t.multiplyScalar(size);
+  for (const t of fingerTo) t.multiplyScalar(size);
 
   const body = new THREE.Group();
   body.name = 'body';
@@ -318,11 +348,29 @@ export function buildFigureBody(
     unbind.push(new THREE.Matrix4().compose(to[i], turn[i], new THREE.Vector3(1, 1, 1)).invert());
   });
 
-  const skin = makeSkin(asset, bind, ORDER.map((j) => joints.get(j)!), unbind, body, material);
+  const allPivots: THREE.Group[] = ORDER.map((j) => joints.get(j)!);
+  const fingerJoints = new Map<string, { group: THREE.Group; rest: [number, number, number] }>();
+  for (let fi = 0; fi < fingerCount; fi++) {
+    const fp = asset.fingers[fi];
+    const pivot = new THREE.Group();
+    pivot.name = fp.name;
+    pivot.userData.subJoint = fp.name;
+    pivot.userData.fingerSide = fi < 15 ? 'L' : 'R';
+    const worldM = new THREE.Matrix4().compose(fingerTo[fi], new THREE.Quaternion(...fp.quat), new THREE.Vector3(1, 1, 1));
+    unbind.push(worldM.clone().invert());
+    const localM = worldM.clone().premultiply(unbind[fp.parent]);
+    localM.decompose(pivot.position, pivot.quaternion, pivot.scale);
+    pivot.rotation.setFromQuaternion(pivot.quaternion, 'XYZ');
+    allPivots[fp.parent].add(pivot);
+    allPivots.push(pivot);
+    fingerJoints.set(fp.name, { group: pivot, rest: [pivot.rotation.x, pivot.rotation.y, pivot.rotation.z] });
+  }
+
+  const skin = makeSkin(asset, bind, allPivots, unbind, body, material);
   const main = new Uint8Array(n);
   for (let i = 0; i < n; i++) main[i] = asset.skinIndex[i * 4]; // weights are stored strongest first
   skin.mesh.userData.jointOfVertex = main;
-  return { body, joints, ...skin };
+  return { body, joints, fingerJoints, ...skin };
 }
 
 /** A prop's model; its moving parts (if any) come back as named pivots */

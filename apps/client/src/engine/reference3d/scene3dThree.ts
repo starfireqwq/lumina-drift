@@ -21,6 +21,7 @@ import { hitNormal, layOutModel, modelSeeds, paintUv, worldGeometry, worldPerPix
 import type { PaintTarget } from './surfacePaint3d';
 import { lightFoil, showFoil, type FoilLook } from './foilMaterial3d';
 import { GLASS_VEIL, GlassPass, glassShadow, mixGlassShadow, showGlass, type GlassShadow, type GlassUniforms } from './glassMaterial3d';
+import { SurroundingReflectionPass, buildSurroundSceneSignature, resolveSurroundStrength, type ReflectiveObjectTarget } from './envReflection3d';
 import {
   buildAnimeHeadBustGroup,
   buildAnimeMannequin,
@@ -564,6 +565,7 @@ interface Entry {
   /** While part of it is glass */
   glass?: { uniforms: GlassUniforms; shadow: GlassShadow };
   joints?: Map<MannequinJoint, THREE.Group>;
+  fingerJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
   subJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
   subPoseKey?: string;
   bones?: Map<string, { bone: THREE.Bone; rest: [number, number, number] }>;
@@ -646,6 +648,8 @@ export class Scene3DGraph {
 
   disposeResources() {
     this.forgetPaintTargets();
+    this.surroundPass?.dispose();
+    this.surroundPass = null;
     this.glassPass?.dispose();
     this.glassPass = null;
     this.envRenderTarget?.dispose();
@@ -944,6 +948,64 @@ export class Scene3DGraph {
     this.outlineMat.color.set(scene.overlay.lineColor);
     for (const e of this.entries.values()) this.applyStyleTo(e.root, e);
     paintBeforeDraw(this);
+    const lightSig = `${light.azimuth.toFixed(1)},${light.elevation.toFixed(1)},${light.intensity.toFixed(2)},${light.color},${light.shading},${light.shadows ? 1 : 0},${light.ambient.mode}:${light.ambient.preset}:${light.ambient.color}:${light.ambient.intensity.toFixed(2)}`;
+    this.lastSurroundSceneSignature = buildSurroundSceneSignature(
+      scene.objects.map((obj) => {
+        const entry = this.entries.get(obj.id);
+        return {
+          id: obj.id,
+          visible: entry?.root.visible ?? obj.visible,
+          position: obj.position,
+          rotation: obj.rotation,
+          scale: obj.scale,
+          color: obj.color,
+          paintRevision: entry?.paintRevision ?? -1,
+          poseKey: entry?.poseKey ?? entry?.subPoseKey,
+        };
+      }),
+      lightSig,
+    );
+  }
+
+  private surroundPass: SurroundingReflectionPass | null = null;
+  private lastSurroundSceneSignature = '';
+
+  /**
+   * Captures surrounding-scene CubeMaps for metal/foil/glass objects whose `foil.surround > 0`.
+   * Reuses cached maps during interactive drags (`interactive: true`) and re-captures when idle.
+   */
+  prepareSurroundings(renderer: THREE.WebGLRenderer, eye: THREE.Vector3, o: { size: number; phone?: boolean; interactive?: boolean; force?: boolean }) {
+    const light = this.lastLight;
+    const enabled = this.style === 'shaded' && !this.channelView && light?.receiveLight !== false && light?.surroundReflections !== false;
+    const targets: ReflectiveObjectTarget[] = [];
+    let anyActive = false;
+    for (const [id, e] of this.entries.entries()) {
+      const rawStrength = e.paint?.foil?.surround ?? 0;
+      const strength = resolveSurroundStrength(rawStrength, enabled);
+      if (strength > 0.0005 && e.root.visible) anyActive = true;
+      if (e.paint?.foil || e.glass) {
+        targets.push({
+          id,
+          root: e.root,
+          materials: [e.material, e.toonMaterial],
+          glassUniforms: e.glass?.uniforms,
+          strength,
+        });
+      }
+    }
+    if (!anyActive && !this.surroundPass) return;
+    this.surroundPass ??= new SurroundingReflectionPass();
+    const groundColor = light?.ambient.mode === 'preset'
+      ? AMBIENT_PRESET_PALETTES[light.ambient.preset].ground
+      : (light?.shadowColor ?? '#64748b');
+    this.surroundPass.prepare(renderer, this.scene, eye, targets, {
+      size: o.size,
+      phone: o.phone,
+      interactive: o.interactive,
+      force: o.force,
+      groundColor,
+      sceneSignature: this.lastSurroundSceneSignature,
+    });
   }
 
   private glassPass: GlassPass | null = null;
@@ -1249,7 +1311,10 @@ export class Scene3DGraph {
       const preset = o.mannequinPreset ?? 'block_figure';
       const figure = asset && buildFigureBody(preset, asset, o.bodyShape, material);
       const { body, joints } = figure ?? buildAnimeMannequin(preset, o.bodyShape, material);
-      if (figure) entry.figure = this.wearModel(figure, asset!);
+      if (figure) {
+        entry.figure = this.wearModel(figure, asset!);
+        if (figure.fingerJoints.size > 0) entry.fingerJoints = figure.fingerJoints;
+      }
       body.scale.setScalar(o.build ?? 1);
       pivotHolder.add(body);
       entry.body = body;
@@ -1319,12 +1384,22 @@ export class Scene3DGraph {
   }
 
   private applyPose(e: Entry, o: Obj3D) {
-    const key = JSON.stringify(o.pose ?? {}) + (o.build ?? 1);
+    const key = JSON.stringify(o.pose ?? {}) + '|' + JSON.stringify(o.fingerPose ?? {}) + '|' + (o.build ?? 1);
     if (!e.joints || !e.body || e.poseKey === key) return;
     e.poseKey = key;
     for (const id of MANNEQUIN_JOINTS) {
       const r = o.pose?.[id] ?? [0, 0, 0];
       e.joints.get(id)!.rotation.set(r[0] * DEG, r[1] * DEG, r[2] * DEG, 'XYZ');
+    }
+    if (e.fingerJoints) {
+      for (const [name, { group, rest }] of e.fingerJoints.entries()) {
+        const delta = o.fingerPose?.[name as keyof typeof o.fingerPose];
+        if (delta) {
+          group.rotation.set(rest[0] + delta[0] * DEG, rest[1] + delta[1] * DEG, rest[2] + delta[2] * DEG, 'XYZ');
+        } else {
+          group.rotation.set(rest[0], rest[1], rest[2], 'XYZ');
+        }
+      }
     }
     // Set the figure down: its lowest point touches the ground, whatever the pose
     e.body.position.set(0, 0, 0);
@@ -1999,11 +2074,11 @@ export class PictureRenderer {
     };
   }
 
-  /** Project all articulated joints (mannequin 19-joint or articulated hand/cat subJoints) to main-canvas pixels, sorted near-first */
+  /** Project all articulated joints (mannequin 19-joint + 30 finger joints, or articulated hand/cat subJoints) to main-canvas pixels, sorted near-first */
   projectObjectJoints(
     o: Pick<RenderPictureOptions, 'scene' | 'lens' | 'canvasWidth' | 'canvasHeight'>,
     objId: string,
-  ): Array<{ id: string; kind: 'mannequin' | 'sub'; canvasX: number; canvasY: number; depth: number; worldPos: [number, number, number] }> {
+  ): Array<{ id: string; kind: 'mannequin' | 'sub'; canvasX: number; canvasY: number; depth: number; worldPos: [number, number, number]; fingerSide?: 'L' | 'R' }> {
     this.graph.sync(o.scene);
     this.graph.objects.updateMatrixWorld(true);
     orientCamera(this.camera, o.lens, o.scene.camera);
@@ -2011,7 +2086,7 @@ export class PictureRenderer {
     this.camera.updateMatrixWorld(true);
     const root = this.graph.objects.children.find((c) => c.userData.objectId === objId);
     if (!root) return [];
-    const results: Array<{ id: string; kind: 'mannequin' | 'sub'; canvasX: number; canvasY: number; depth: number; worldPos: [number, number, number] }> = [];
+    const results: Array<{ id: string; kind: 'mannequin' | 'sub'; canvasX: number; canvasY: number; depth: number; worldPos: [number, number, number]; fingerSide?: 'L' | 'R' }> = [];
     const seen = new Set<string>();
     const tmp = new THREE.Vector3();
     const camSpace = new THREE.Vector3();
@@ -2030,6 +2105,7 @@ export class PictureRenderer {
       if (!Number.isFinite(depth) || depth <= 0.05) return;
       const ndc = tmp.clone().project(this.camera);
       if (!Number.isFinite(ndc.x) || !Number.isFinite(ndc.y) || ndc.z > 1) return;
+      const fingerSide = node.userData.fingerSide === 'L' || node.userData.fingerSide === 'R' ? (node.userData.fingerSide as 'L' | 'R') : undefined;
       results.push({
         id,
         kind: isMannequinJoint ? 'mannequin' : 'sub',
@@ -2037,6 +2113,7 @@ export class PictureRenderer {
         canvasY: ((1 - ndc.y) * 0.5) * o.canvasHeight,
         depth,
         worldPos: [tmp.x, tmp.y, tmp.z],
+        ...(fingerSide ? { fingerSide } : {}),
       });
     });
     // Near-first sort: overlapping joint handles prioritize the joint closest to the camera
@@ -2073,6 +2150,11 @@ export class PictureRenderer {
         this.curvedSize = size;
       }
     }
+    this.graph.prepareSurroundings(this.renderer, this.camera.position, {
+      size: o.mobilePerf ? 128 : 256,
+      phone: o.mobilePerf,
+      interactive: o.interactive,
+    });
     this.graph.prepareGlass(this.renderer, this.camera.position, { size: o.mobilePerf ? (o.interactive ? 512 : 1024) : o.interactive ? 1024 : 2048, phone: o.mobilePerf, final: !o.interactive });
     const tile = this.maxTile;
     for (let ty = 0; ty < outH; ty += tile) {

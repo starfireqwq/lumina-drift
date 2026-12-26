@@ -50,6 +50,8 @@ export interface SurfaceMaterialConfig {
   glow: number;
   /** 0..1: how much light goes through (3D objects) */
   glass: number;
+  /** 0..1: how strongly surrounding objects & floor reflect on metal / foil / glass (default 0) */
+  surroundReflect: number;
   /** Reflection light azimuth (-180..180 deg) */
   lightAngle: number;
   /** Reflection tilt pitch (-1..1), sweeps bright window band across the canvas */
@@ -64,6 +66,7 @@ export interface MaterialBrushPreset {
   foilGrain: number;
   iridescence?: number;
   glass?: number;
+  surroundReflect?: number;
   /** Suggested swatch color (optional when user applies preset) */
   suggestedColor: string;
   /** Swatch gradient for instant visual recognition in UI */
@@ -220,6 +223,7 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   parts3D: { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true, glass: true },
   glow: 0,
   glass: 0,
+  surroundReflect: 0,
   lightAngle: -32,
   lightTilt: 0,
 };
@@ -274,6 +278,9 @@ function loadInitial(): SurfaceMaterialConfig {
       return {
         ...DEFAULT_SURFACE_MATERIAL,
         ...raw,
+        surroundReflect: typeof raw.surroundReflect === 'number' && Number.isFinite(raw.surroundReflect)
+          ? Math.max(0, Math.min(1, raw.surroundReflect))
+          : 0,
         parts3D: { ...DEFAULT_SURFACE_MATERIAL.parts3D, ...raw.parts3D },
       };
     }
@@ -314,6 +321,7 @@ export const materialBrushStore = {
       iridescence: preset.iridescence ?? 0,
       glow: 0,
       glass: preset.glass ?? 0,
+      surroundReflect: preset.surroundReflect ?? 0,
     };
     emit();
     return preset;

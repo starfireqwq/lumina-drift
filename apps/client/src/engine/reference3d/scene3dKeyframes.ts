@@ -5,8 +5,10 @@
  */
 import { evaluateEasing } from '@atelier/shared';
 import {
+  MANNEQUIN_FINGER_JOINTS,
   MANNEQUIN_JOINTS,
   cloneScene,
+  type MannequinFingerPose,
   type MannequinPose,
   type Scene3D,
   type Scene3DKeyframe,
@@ -64,6 +66,13 @@ export function captureScene3DKeyframe(
       }
       snap.pose = poseCopy;
     }
+    if (o.kind === 'mannequin' && o.fingerPose) {
+      const fpCopy: MannequinFingerPose = {};
+      for (const j of MANNEQUIN_FINGER_JOINTS) {
+        if (o.fingerPose[j]) fpCopy[j] = [...o.fingerPose[j]!];
+      }
+      if (Object.keys(fpCopy).length > 0) snap.fingerPose = fpCopy;
+    }
     objects[o.id] = snap;
   }
   return {
@@ -120,6 +129,10 @@ function applySnapshot(scene: Scene3D, kf: Scene3DKeyframe): Scene3D {
     obj.scale = [...snap.scale];
     if (obj.kind === 'mannequin' && snap.pose) {
       obj.pose = JSON.parse(JSON.stringify(snap.pose));
+    }
+    if (obj.kind === 'mannequin') {
+      if (snap.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(snap.fingerPose));
+      else delete obj.fingerPose;
     }
   }
   if (kf.camera) {
@@ -179,6 +192,10 @@ export function evaluateScene3DAtFrame(scene: Scene3D, frame: number): Scene3D {
       obj.rotation = [...a.rotation];
       obj.scale = [...a.scale];
       if (obj.kind === 'mannequin' && a.pose) obj.pose = JSON.parse(JSON.stringify(a.pose));
+      if (obj.kind === 'mannequin') {
+        if (a.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(a.fingerPose));
+        else delete obj.fingerPose;
+      }
       continue;
     }
     if (!a && b) {
@@ -186,6 +203,10 @@ export function evaluateScene3DAtFrame(scene: Scene3D, frame: number): Scene3D {
       obj.rotation = [...b.rotation];
       obj.scale = [...b.scale];
       if (obj.kind === 'mannequin' && b.pose) obj.pose = JSON.parse(JSON.stringify(b.pose));
+      if (obj.kind === 'mannequin') {
+        if (b.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(b.fingerPose));
+        else delete obj.fingerPose;
+      }
       continue;
     }
     obj.position = lerpVec3(a!.position, b!.position, t);
@@ -200,6 +221,18 @@ export function evaluateScene3DAtFrame(scene: Scene3D, frame: number): Scene3D {
         nextPose[j] = lerpVec3(ja ?? [0, 0, 0], jb ?? [0, 0, 0], t);
       }
       obj.pose = nextPose;
+    }
+    if (obj.kind === 'mannequin' && (a!.fingerPose || b!.fingerPose)) {
+      const nextFp: MannequinFingerPose = {};
+      for (const j of MANNEQUIN_FINGER_JOINTS) {
+        const ja = a!.fingerPose?.[j];
+        const jb = b!.fingerPose?.[j];
+        if (!ja && !jb) continue;
+        const v = lerpVec3(ja ?? [0, 0, 0], jb ?? [0, 0, 0], t);
+        if (Math.abs(v[0]) > 1e-4 || Math.abs(v[1]) > 1e-4 || Math.abs(v[2]) > 1e-4) nextFp[j] = v;
+      }
+      if (Object.keys(nextFp).length > 0) obj.fingerPose = nextFp;
+      else delete obj.fingerPose;
     }
   }
 

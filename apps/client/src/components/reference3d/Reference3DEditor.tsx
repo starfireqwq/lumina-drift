@@ -13,9 +13,10 @@ import {
   type SurfaceHitInfo,
 } from '../../engine/reference3d/scene3dThree';
 import {
-  MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, createMannequin, createProp, isClay, loadModelPlacement, mirrorPose,
-  newObjectId, saveModelPlacement, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type ShadingStyle, type Vec3,
+  HAND_JOINTS, HAND_POSE_IDS, MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, applyHandPresetToFingerPose, createMannequin, createProp, isClay, loadModelPlacement, mirrorFingerPose, mirrorPose,
+  newObjectId, resetHandFingerPose, saveModelPlacement, type AmbientPresetId, type HandSide, type MannequinFingerJoint, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type ShadingStyle, type Vec3,
 } from '../../engine/reference3d/scene3d';
+import { clampJointRotation } from '../../engine/reference3d/jointConstraints';
 import { dollyBy, frameBall, orbitBy, panBy, type CameraState } from '../../engine/reference3d/touchCamera';
 import { hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
@@ -142,6 +143,8 @@ export default function Reference3DEditor({
     }
   }, [sharedSelectedId, selectedId, scene.objects]);
   const [joint, setJoint] = useState<MannequinJoint | null>(null);
+  const [expandedHand, setExpandedHand] = useState<HandSide | null>(null);
+  const [fingerJoint, setFingerJoint] = useState<MannequinFingerJoint | null>(null);
   const [modelBone, setModelBone] = useState<string | null>(null);
   const [modelBoneNames, setModelBoneNames] = useState<string[]>([]);
   const [poseMode, setPoseMode] = useState(false);
@@ -267,6 +270,9 @@ export default function Reference3DEditor({
     orbit.target.set(0, 1, -4);
     orbit.enableDamping = false;
     orbit.update();
+    let draggingViewport = false;
+    orbit.addEventListener('start', () => { draggingViewport = true; });
+    orbit.addEventListener('end', () => { draggingViewport = false; redraw(); });
     orbit.addEventListener('change', redraw);
 
     // Where the ruler camera stands, drawn as a small frustum in the free view
@@ -283,12 +289,16 @@ export default function Reference3DEditor({
     let dragCheckpoint = false;
     transform.addEventListener('dragging-changed', (e) => {
       const dragging = Boolean((e as unknown as { value: boolean }).value);
+      draggingViewport = dragging;
       orbit.enabled = !dragging && live.current.view === 'free';
       if (dragging && !dragCheckpoint) {
         scene3dStore.checkpoint();
         dragCheckpoint = true;
       }
-      if (!dragging) dragCheckpoint = false;
+      if (!dragging) {
+        dragCheckpoint = false;
+        redraw();
+      }
     });
     transform.addEventListener('change', redraw);
     transform.addEventListener('objectChange', () => {
@@ -326,11 +336,12 @@ export default function Reference3DEditor({
     };
 
     const backdrop = new THREE.Color();
-    // The handles are part of the scene: glass does not bend them
+    // The handles are part of the scene: neither surrounding reflections nor glass see them
     const prepareGlass = (eye: THREE.Vector3) => {
       const tools = [gizmoRoot, marker].filter((x) => x.visible);
       for (const x of tools) x.visible = false;
       const phone = window.matchMedia?.('(pointer: coarse)').matches;
+      graph.prepareSurroundings(renderer, eye, { size: phone ? 128 : 256, phone, interactive: draggingViewport });
       graph.prepareGlass(renderer, eye, { size: phone ? 512 : 1024, phone, backdrop: renderer.getClearColor(backdrop) });
       for (const x of tools) x.visible = true;
     };
@@ -1174,6 +1185,9 @@ export default function Reference3DEditor({
             onPasteLayer={readActiveLayer ? pasteLayer : undefined}
             onFill3D={() => onSelected((target) => surfacePaint3d.fill(target, paintLook()))}
             onMaterial3D={() => onSelected((target) => surfacePaint3d.fill(target, { ...paintLook(), eraser: false, parts: { ...ALL_PARTS, ...materialBrushStore.get().parts3D, color: false } }))}
+            onSurroundReflectStart={() => { if (selected) surfacePaint3d.setSurroundReflect(selected.id, materialBrushStore.get().surroundReflect, { begin: true, commit: false }); }}
+            onSurroundReflectChange={(v) => { if (selected) surfacePaint3d.setSurroundReflect(selected.id, v, { commit: false }); }}
+            onSurroundReflectEnd={(v) => { if (selected) surfacePaint3d.setSurroundReflect(selected.id, v, { commit: true }); }}
             onApplySuggestedColor={onPickBrushColor}
             onCreateFoilCardDemo={() => {
               const card = createProp('folded_card', [0, 0.52, -2.2], r3.props.folded_card);
@@ -1714,7 +1728,7 @@ export default function Reference3DEditor({
                       <option value="">{r3.pose}</option>
                       {POSE_IDS.map((id) => <option key={id} value={id}>{poseLabel(id)}</option>)}
                     </select>
-                    <button type="button" className="atelier-btn !h-6 !px-2 text-[11px]" onClick={() => update((o) => { o.pose = mirrorPose(o.pose ?? {}); })}>{r3.mirrorPose}</button>
+                    <button type="button" className="atelier-btn !h-6 !px-2 text-[11px]" onClick={() => update((o) => { o.pose = mirrorPose(o.pose ?? {}); o.fingerPose = mirrorFingerPose(o.fingerPose); })}>{r3.mirrorPose}</button>
                   </div>
                   <Slider label={r3.build} value={selected.build ?? 1} min={0.6} max={1.3} step={0.01} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => update((o) => { o.build = v; }, false)} />
                   <select
@@ -1722,7 +1736,12 @@ export default function Reference3DEditor({
                     value={joint ?? ''}
                     aria-label={r3.joint}
                     data-testid="r3d-joint"
-                    onChange={(e) => setJoint((e.target.value || null) as MannequinJoint | null)}
+                    onChange={(e) => {
+                      const next = (e.target.value || null) as MannequinJoint | null;
+                      setJoint(next);
+                      if (next === 'handL') setExpandedHand('L');
+                      else if (next === 'handR') setExpandedHand('R');
+                    }}
                   >
                     <option value="">{r3.jointNone}</option>
                     {MANNEQUIN_JOINTS.map((j) => <option key={j} value={j}>{jointLabel(j)}</option>)}
@@ -1733,6 +1752,93 @@ export default function Reference3DEditor({
                         <Slider key={axis} label={`${r3.bend} ${axis}`} value={jointRot[i]} min={-180} max={180} step={1} format={(v) => `${Math.round(v)}°`}
                           onChange={(v) => update((o) => { const cur = [...(o.pose?.[joint] ?? [0, 0, 0])] as Vec3; cur[i] = v; o.pose = { ...(o.pose ?? {}), [joint]: cur }; }, false)} />
                       ))}
+                    </div>
+                  )}
+                  {(selected.mannequinPreset ?? 'block_figure') !== 'block_figure' && (
+                    <div className="space-y-1.5 rounded-md border border-neutral-800/80 bg-neutral-900/40 p-1.5" data-testid="r3d-finger-section">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-medium text-neutral-300">{r3.fingers}</span>
+                        <div className="flex items-center gap-1">
+                          {(['L', 'R'] as const).map((side) => (
+                            <button
+                              key={side}
+                              type="button"
+                              data-testid={`r3d-panel-hand-${side}`}
+                              onClick={() => {
+                                const nextSide = expandedHand === side ? null : side;
+                                setExpandedHand(nextSide);
+                                if (!nextSide || (fingerJoint && !fingerJoint.endsWith(nextSide))) setFingerJoint(null);
+                              }}
+                              className={`h-6 rounded border px-2 text-[10px] transition [@media(pointer:coarse)]:h-8 ${
+                                expandedHand === side
+                                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                                  : 'border-neutral-700 bg-neutral-800 text-neutral-300 hover:border-neutral-500'
+                              }`}
+                            >
+                              {side === 'L' ? r3.leftHand : r3.rightHand}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {expandedHand && (
+                        <div className="space-y-1.5 pt-0.5">
+                          <div className="grid grid-cols-3 gap-1">
+                            {HAND_POSE_IDS.map((pid) => (
+                              <button
+                                key={pid}
+                                type="button"
+                                data-testid={`r3d-panel-gesture-${expandedHand}-${pid}`}
+                                onClick={() => update((o) => {
+                                  o.fingerPose = pid === 'relaxed'
+                                    ? resetHandFingerPose(o.fingerPose, expandedHand)
+                                    : applyHandPresetToFingerPose(o.fingerPose, pid, expandedHand);
+                                })}
+                                className="h-6 truncate rounded border border-neutral-700 bg-neutral-800/90 px-1.5 text-[10px] text-neutral-200 hover:border-emerald-400/60 hover:text-emerald-200 [@media(pointer:coarse)]:h-8"
+                              >
+                                {(r3.handPoses as Record<string, string> | undefined)?.[pid] ?? pid}
+                              </button>
+                            ))}
+                          </div>
+                          <select
+                            className="h-6 w-full rounded border border-neutral-800 bg-neutral-900 px-1.5 text-[10px]"
+                            value={fingerJoint ?? ''}
+                            aria-label={r3.fingers}
+                            data-testid="r3d-finger-joint-select"
+                            onChange={(e) => setFingerJoint((e.target.value || null) as MannequinFingerJoint | null)}
+                          >
+                            <option value="">{r3.jointNone}</option>
+                            {HAND_JOINTS.map((hj) => {
+                              const full = `${hj}${expandedHand}` as MannequinFingerJoint;
+                              const m = /^(thumb|index|middle|ring|pinky)([123])$/.exec(hj);
+                              const fLabel = m ? `${(r3.fingerJointNames as Record<string, string>)[m[1]] ?? m[1]} ${m[2]}` : hj;
+                              return <option key={full} value={full}>{fLabel}</option>;
+                            })}
+                          </select>
+                          {fingerJoint && (
+                            <div className="space-y-1">
+                              {(['X', 'Y', 'Z'] as const).map((axis, i) => {
+                                const rot = selected.fingerPose?.[fingerJoint] ?? [0, 0, 0];
+                                return (
+                                  <Slider
+                                    key={axis}
+                                    label={`${r3.bend} ${axis}`}
+                                    value={rot[i]}
+                                    min={-90}
+                                    max={110}
+                                    step={1}
+                                    format={(v) => `${Math.round(v)}°`}
+                                    onChange={(v) => update((o) => {
+                                      const cur = [...(o.fingerPose?.[fingerJoint] ?? [0, 0, 0])] as Vec3;
+                                      cur[i] = v;
+                                      o.fingerPose = { ...(o.fingerPose ?? {}), [fingerJoint]: clampJointRotation(fingerJoint, cur, true) };
+                                    }, false)}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -1990,6 +2096,15 @@ export default function Reference3DEditor({
               format={(v) => v.toFixed(2)}
               onChange={(v) => scene3dStore.update((d) => { d.light.ambient.intensity = v; }, { checkpoint: false })}
             />
+            <label className="flex items-center gap-1.5 pt-0.5 text-[10px]">
+              <input
+                type="checkbox"
+                data-testid="r3d-surround-reflections-toggle"
+                checked={scene.light.surroundReflections !== false}
+                onChange={(e) => scene3dStore.update((d) => { d.light.surroundReflections = e.target.checked; })}
+              />
+              <span>{r3.surroundReflections}</span>
+            </label>
           </div>
         </Section>
 

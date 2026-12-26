@@ -39,6 +39,10 @@ interface Props {
   onFill3D?: () => void;
   /** The whole object gets the material and keeps its colours */
   onMaterial3D?: () => void;
+  /** Live surrounding reflection strength slider hooks for the selected painted 3D object */
+  onSurroundReflectStart?: () => void;
+  onSurroundReflectChange?: (v: number) => void;
+  onSurroundReflectEnd?: (v: number) => void;
   textureControls?: ReactNode;
 }
 
@@ -75,6 +79,9 @@ export function MaterialBrushControls({
   onPasteLayer,
   onFill3D,
   onMaterial3D,
+  onSurroundReflectStart,
+  onSurroundReflectChange,
+  onSurroundReflectEnd,
   textureControls,
 }: Props) {
   const { t } = useI18n();
@@ -270,6 +277,29 @@ export function MaterialBrushControls({
         {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', iridescence: v }))}
         {sliderRow(mb.glowLabel, mat.glow, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glow: v }))}
         {sliderRow(mb.glassLabel, mat.glass, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glass: v }))}
+        {on && (mat.metallic >= 0.15 || mat.glass > 0.01) && (
+          <label className="flex items-center gap-2 text-[10px] text-neutral-300" title={mb.surroundReflectHint}>
+            <span className="w-20 shrink-0 truncate text-neutral-400">{mb.surroundReflectLabel}</span>
+            <input
+              type="range"
+              data-testid="mat-surround-reflect"
+              min={0}
+              max={1}
+              step={0.02}
+              value={mat.surroundReflect}
+              onPointerDown={() => onSurroundReflectStart?.()}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                materialBrushStore.update({ surroundReflect: v });
+                onSurroundReflectChange?.(v);
+              }}
+              onPointerUp={(e) => onSurroundReflectEnd?.(Number((e.target as HTMLInputElement).value))}
+              onKeyUp={(e) => onSurroundReflectEnd?.(Number((e.target as HTMLInputElement).value))}
+              className="min-w-0 flex-1 accent-amber-400"
+            />
+            <span className="w-8 shrink-0 text-right text-neutral-400">{Math.round(mat.surroundReflect * 100)}%</span>
+          </label>
+        )}
         {on && mat.metallic >= 0.15 && (
           <div className="space-y-1 border-t border-neutral-800/70 pt-1.5">
             {sliderRow(mb.bandsLabel, (mat.bands - 0.5) / 5.5, (v) => materialBrushStore.update({ bands: 0.5 + v * 5.5 }))}

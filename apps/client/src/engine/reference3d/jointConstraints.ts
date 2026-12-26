@@ -2,7 +2,7 @@
  * Anatomical joint limits, single-axis locking, left-right symmetry mirroring,
  * and near-first screen-space joint picking for direct on-canvas posing.
  */
-import type { MannequinJoint, MannequinPose, Vec3 } from './scene3d';
+import type { MannequinFingerJoint, MannequinFingerPose, MannequinJoint, MannequinPose, Vec3 } from './scene3d';
 
 export type JointAxisLock = 'free' | 'x' | 'y' | 'z';
 
@@ -38,15 +38,16 @@ export const MANNEQUIN_JOINT_LIMITS: Record<MannequinJoint, JointLimits> = {
   footR:     { x: [-45, 65],   y: [-30, 30],   z: [-28, 28] },
 };
 
-/** Anatomical limits for 15-joint articulated hand & posable cat sub-joints */
+/** Anatomical limits for 15-joint articulated hand (with or without L/R mannequin suffix) & posable cat sub-joints */
 export function getSubJointLimits(jointId: string): JointLimits {
-  if (/^(index|middle|ring|pinky)1$/.test(jointId)) {
+  const base = jointId.replace(/[LR]$/, '');
+  if (/^(index|middle|ring|pinky)1$/.test(base)) {
     return { x: [-20, 95], y: [-15, 15], z: [-22, 22] };
   }
-  if (/^(index|middle|ring|pinky)[23]$/.test(jointId)) {
+  if (/^(index|middle|ring|pinky)[23]$/.test(base)) {
     return { x: [-5, 105], y: [-5, 5], z: [-5, 5] };
   }
-  if (/^thumb[123]$/.test(jointId)) {
+  if (/^thumb[123]$/.test(base)) {
     return { x: [-25, 85], y: [-60, 45], z: [-45, 45] };
   }
   if (jointId.startsWith('catTail')) {
@@ -147,12 +148,39 @@ export function applyMannequinJointWithSymmetry(
   return next;
 }
 
+export function mirrorFingerJointId(jointId: string): MannequinFingerJoint | null {
+  if (/^(thumb|index|middle|ring|pinky)[123]L$/.test(jointId)) return `${jointId.slice(0, -1)}R` as MannequinFingerJoint;
+  if (/^(thumb|index|middle|ring|pinky)[123]R$/.test(jointId)) return `${jointId.slice(0, -1)}L` as MannequinFingerJoint;
+  return null;
+}
+
+/** Write a mannequin finger joint rotation, mirroring to the opposite hand when symmetry is enabled. */
+export function applyMannequinFingerWithSymmetry(
+  fingerPose: MannequinFingerPose | undefined,
+  joint: MannequinFingerJoint,
+  rot: Vec3,
+  opts: { symmetry: boolean; anatomicalLimits: boolean },
+): MannequinFingerPose {
+  const clamped = clampJointRotation(joint, rot, opts.anatomicalLimits);
+  const next: MannequinFingerPose = { ...(fingerPose ?? {}), [joint]: clamped };
+  if (opts.symmetry) {
+    const twin = mirrorFingerJointId(joint);
+    if (twin) {
+      const mirrored: Vec3 = [clamped[0], -clamped[1] || 0, -clamped[2] || 0];
+      next[twin] = clampJointRotation(twin, mirrored, opts.anatomicalLimits);
+    }
+  }
+  return next;
+}
+
 export interface ProjectedJointHandle {
   id: string;
   kind: 'mannequin' | 'sub';
   screenX: number;
   screenY: number;
   depth: number;
+  /** Present for mannequin finger joints ('L' or 'R') so UI can keep fingers collapsed until a palm is tapped */
+  fingerSide?: 'L' | 'R';
 }
 
 /**

@@ -69,6 +69,22 @@ export const HAND_JOINTS = [
 ] as const;
 export type HandJoint = typeof HAND_JOINTS[number];
 
+export type HandSide = 'L' | 'R';
+export const MANNEQUIN_FINGER_JOINTS = [
+  'thumb1L', 'thumb2L', 'thumb3L',
+  'index1L', 'index2L', 'index3L',
+  'middle1L', 'middle2L', 'middle3L',
+  'ring1L', 'ring2L', 'ring3L',
+  'pinky1L', 'pinky2L', 'pinky3L',
+  'thumb1R', 'thumb2R', 'thumb3R',
+  'index1R', 'index2R', 'index3R',
+  'middle1R', 'middle2R', 'middle3R',
+  'ring1R', 'ring2R', 'ring3R',
+  'pinky1R', 'pinky2R', 'pinky3R',
+] as const;
+export type MannequinFingerJoint = typeof MANNEQUIN_FINGER_JOINTS[number];
+export type MannequinFingerPose = Partial<Record<MannequinFingerJoint, Vec3>>;
+
 export const CAT_JOINTS = [
   'catSpine', 'catNeck', 'catHead',
   'catLegFL', 'catLegFR', 'catLegBL', 'catLegBR',
@@ -122,6 +138,8 @@ export interface Obj3D {
   visible: boolean;
   /** Mannequin joint rotations (degrees) */
   pose?: MannequinPose;
+  /** Optional 30-joint mannequin finger rotations (15 left + 15 right, degrees; omitted = relaxed rest pose) */
+  fingerPose?: MannequinFingerPose;
   /** Imported rigged model bone rotation offsets from rest pose (degrees, keyed by bone name) */
   bonePose?: Record<string, Vec3>;
   /** Mannequin body build: 0.6 (child) … 1.3 (large) */
@@ -173,6 +191,8 @@ export interface Scene3DLight {
   outlineEnabled: boolean;
   outlineWidth: number;
   ambient: Scene3DAmbient;
+  /** Capture nearby scene objects & floor into metal/foil/glass reflections (default true when omitted) */
+  surroundReflections?: boolean;
 }
 
 export interface Scene3DObjectPoseSnapshot {
@@ -180,6 +200,7 @@ export interface Scene3DObjectPoseSnapshot {
   rotation: Vec3;
   scale: Vec3;
   pose?: MannequinPose;
+  fingerPose?: MannequinFingerPose;
 }
 
 export interface Scene3DKeyframe {
@@ -319,6 +340,22 @@ function normalizePose(raw: unknown): MannequinPose {
   return out;
 }
 
+export function normalizeFingerPose(raw: unknown): MannequinFingerPose | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: MannequinFingerPose = {};
+  let count = 0;
+  for (const joint of MANNEQUIN_FINGER_JOINTS) {
+    const v = (raw as Record<string, unknown>)[joint];
+    if (!Array.isArray(v)) continue;
+    const r = vec(v, [0, 0, 0], -180, 180);
+    if (r[0] !== 0 || r[1] !== 0 || r[2] !== 0) {
+      out[joint] = r;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
 export function normalizeObject(raw: unknown): Obj3D | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -351,6 +388,8 @@ export function normalizeObject(raw: unknown): Obj3D | null {
   }
   if (kind === 'mannequin') {
     obj.pose = normalizePose(o.pose);
+    const fp = normalizeFingerPose(o.fingerPose);
+    if (fp) obj.fingerPose = fp;
     obj.build = clamp(finite(o.build, 1), 0.6, 1.3);
     if ((MANNEQUIN_PRESETS as readonly string[]).includes(o.mannequinPreset as string)) {
       obj.mannequinPreset = o.mannequinPreset as MannequinPresetId;
@@ -453,6 +492,8 @@ function normalizeKeyframes(raw: unknown): Scene3DKeyframe[] | undefined {
           scale: vec(sr.scale, [1, 1, 1], 0.001, 1000),
         };
         if (sr.pose && typeof sr.pose === 'object') snap.pose = normalizePose(sr.pose);
+        const sfp = normalizeFingerPose(sr.fingerPose);
+        if (sfp) snap.fingerPose = sfp;
         objects[id] = snap;
       }
     }
@@ -532,6 +573,7 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
       outlineEnabled: light.outlineEnabled === true,
       outlineWidth: clamp(finite(light.outlineWidth, 10), 0, 30),
       ambient: normalizeAmbient(light.ambient),
+      ...(light.surroundReflections === false ? { surroundReflections: false } : {}),
     },
     overlay: {
       visible: overlay.visible === true,
@@ -731,6 +773,53 @@ const MIRROR: Partial<Record<MannequinJoint, MannequinJoint>> = {
   shoulderR: 'shoulderL', upperArmR: 'upperArmL', forearmR: 'forearmL', handR: 'handL',
   thighL: 'thighR', shinL: 'shinR', footL: 'footR', thighR: 'thighL', shinR: 'shinL', footR: 'footL',
 };
+
+export const HAND_POSE_IDS = ['relaxed', 'open', 'fist', 'point', 'hold_pen', 'peace'] as const;
+
+/**
+ * Convert a `HAND_POSES` preset (authored for right hand `hand.bin`) into left or right mannequin finger rotations.
+ * Right hand uses the preset directly; left hand mirrors Y and Z across the symmetry plane so both hands curl identically.
+ */
+export function applyHandPresetToFingerPose(
+  current: MannequinFingerPose | undefined,
+  presetId: string,
+  side: HandSide,
+): MannequinFingerPose | undefined {
+  const preset = HAND_POSES[presetId];
+  if (!preset) return current;
+  const next: MannequinFingerPose = { ...(current ?? {}) };
+  for (const j of HAND_JOINTS) {
+    const key = `${j}${side}` as MannequinFingerJoint;
+    const v = preset[j];
+    if (!v || (v[0] === 0 && v[1] === 0 && v[2] === 0)) {
+      delete next[key];
+    } else {
+      next[key] = side === 'R' ? [v[0], v[1], v[2]] : [v[0], -v[1] || 0, -v[2] || 0];
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/** Reset one hand's fingers back to the relaxed rest pose (omitting zeroed entries). */
+export function resetHandFingerPose(current: MannequinFingerPose | undefined, side: HandSide): MannequinFingerPose | undefined {
+  if (!current) return undefined;
+  const next: MannequinFingerPose = { ...current };
+  for (const j of HAND_JOINTS) delete next[`${j}${side}` as MannequinFingerJoint];
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/** Left ↔ right mirror of mannequin finger rotations. */
+export function mirrorFingerPose(fingerPose: MannequinFingerPose | undefined): MannequinFingerPose | undefined {
+  if (!fingerPose) return undefined;
+  const out: MannequinFingerPose = {};
+  for (const joint of MANNEQUIN_FINGER_JOINTS) {
+    const v = fingerPose[joint];
+    if (!v) continue;
+    const twin = (joint.endsWith('L') ? `${joint.slice(0, -1)}R` : `${joint.slice(0, -1)}L`) as MannequinFingerJoint;
+    out[twin] = [v[0], -v[1] || 0, -v[2] || 0];
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 /** Left ↔ right mirror of a pose (y and z rotations flip sign across the body's middle plane). */
 export function mirrorPose(pose: MannequinPose): MannequinPose {

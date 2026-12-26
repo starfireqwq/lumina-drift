@@ -5,7 +5,7 @@
  * to the side see a studio with windows, which gives glass its dark and bright edges.
  */
 import * as THREE from 'three';
-import { extendMaterial, releaseMaterial } from './foilMaterial3d';
+import { dummyCubeTexture, extendMaterial, releaseMaterial } from './foilMaterial3d';
 
 const ROOM_W = 512, ROOM_H = 256;
 let room: THREE.DataTexture | null = null;
@@ -51,6 +51,8 @@ uniform sampler2D glassScene;
 uniform highp sampler2D glassDepth;
 uniform highp sampler2D glassBack;
 uniform sampler2D glassRoom;
+uniform samplerCube glassSurround;
+uniform float glassSurroundMix;
 uniform mat4 glassView;
 uniform vec4 glassInfo; // radius, near, far, width of the textures
 uniform int glassMode;
@@ -164,7 +166,16 @@ vec4 glassLook(vec3 at, vec3 n, vec3 film, vec3 surf, vec3 lit, vec3 shine, floa
     if (brink > 0.0) seen = mix(seen, glassBehind(at, normalize(view * 0.4 - n), view, rough), brink);
   }
   vec3 through = pow(tint, vec3(0.5 + 0.5 * min(1.0, deep / (r * 1.6)))) * (1.0 - bounce);
-  vec3 mirror = glassRoomAt(reflect(view, n), rough);
+  vec3 reflDir = reflect(view, n);
+  vec3 mirror = glassRoomAt(reflDir, rough);
+  if (glassSurroundMix > 0.0005) {
+    vec4 sr = textureLod(glassSurround, normalize(reflDir), clamp(rough * 7.2, 0.0, 7.5));
+    float sVis = clamp(sr.a, 0.0, 1.0);
+    if (sVis > 0.001) {
+      vec3 envRgb = sr.rgb / max(sVis, 0.05);
+      mirror = mix(mirror, envRgb * 1.15, clamp(glassSurroundMix * sVis, 0.0, 0.9));
+    }
+  }
   vec3 inner = has > 0.5 ? glassRoomAt(reflect(inside, back), rough) * tint * tint * 0.05 : vec3(0.0);
   vec3 light = mirror * bounce + inner + shine;
   if (cel > 0.5) {
@@ -215,9 +226,17 @@ else if (glassBackdrop.a > 0.5) gl_FragColor = vec4(mix(glassBackdrop.rgb, gl_Fr
 export type GlassUniforms = Record<string, THREE.IUniform>;
 const makeUniforms = (): GlassUniforms => ({
   glassMap: { value: null }, glassSurf: { value: null }, glassLeaf: { value: null }, glassScene: { value: null }, glassDepth: { value: null }, glassBack: { value: null },
-  glassRoom: { value: roomTexture() }, glassView: { value: new THREE.Matrix4() }, glassInfo: { value: new THREE.Vector4(1, 0.1, 100, 1024) },
+  glassRoom: { value: roomTexture() }, glassSurround: { value: dummyCubeTexture() }, glassSurroundMix: { value: 0 }, glassView: { value: new THREE.Matrix4() }, glassInfo: { value: new THREE.Vector4(1, 0.1, 100, 1024) },
   glassMode: { value: NO_PASS }, glassTurn: { value: 0 }, glassSteps: { value: 48 }, glassBackdrop: { value: new THREE.Vector4() },
 });
+
+/** Shares the captured surrounding-scene CubeMap with glass reflections (mix=0 disables cleanly). */
+export function setGlassSurround(uniforms: GlassUniforms | undefined, cubeTex: THREE.CubeTexture | null, mix: number) {
+  if (!uniforms) return;
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(mix) ? mix : 0));
+  uniforms.glassSurround.value = clamped > 0.0005 && cubeTex ? cubeTex : dummyCubeTexture();
+  uniforms.glassSurroundMix.value = clamped > 0.0005 && cubeTex ? clamped : 0;
+}
 
 /** Glass as painted in `map` (red), on the smooth and the cel material of one object. Null: no glass any more */
 export function showGlass(materials: { smooth: THREE.MeshStandardMaterial; cel: THREE.MeshToonMaterial }, map: THREE.Texture | null, paint: { mrMap: THREE.Texture; bumpMap: THREE.Texture } | null, known?: GlassUniforms): GlassUniforms | undefined {

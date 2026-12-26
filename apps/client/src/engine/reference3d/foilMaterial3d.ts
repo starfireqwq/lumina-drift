@@ -6,7 +6,26 @@
 import * as THREE from 'three';
 import { ENV_H, ENV_W, FOIL_DENT_SCALE, NOISE_SIZE, getFoilEnvMap, getFoilNoiseField, FOIL_BLUR, type FoilEnvPresetId } from '../foilEnvReflection';
 
-export interface FoilLook { envPreset: FoilEnvPresetId; bands: number }
+export interface FoilLook { envPreset: FoilEnvPresetId; bands: number; surround?: number }
+
+let emptyCube: THREE.CubeTexture | null = null;
+/** 1x1 transparent black CubeTexture so samplerCube uniforms are always bound even when surround === 0 */
+export function dummyCubeTexture(): THREE.CubeTexture {
+  if (!emptyCube) {
+    const face = new Uint8Array([0, 0, 0, 0]);
+    const makeFace = () => {
+      const t = new THREE.DataTexture(face, 1, 1, THREE.RGBAFormat);
+      t.needsUpdate = true;
+      return t;
+    };
+    emptyCube = new THREE.CubeTexture([makeFace(), makeFace(), makeFace(), makeFace(), makeFace(), makeFace()]);
+    emptyCube.minFilter = THREE.LinearFilter;
+    emptyCube.magFilter = THREE.LinearFilter;
+    emptyCube.generateMipmaps = false;
+    emptyCube.needsUpdate = true;
+  }
+  return emptyCube;
+}
 
 function halfTexture(width: number, height: number, at: (i: number, c: number) => number): THREE.DataTexture {
   const data = new Uint16Array(width * height * 4);
@@ -45,6 +64,8 @@ function roomTexture(preset: FoilEnvPresetId) {
 const PARS = /* glsl */`
 uniform sampler2D foilCreases;
 uniform sampler2D foilRoom;
+uniform samplerCube foilSurround;
+uniform float foilSurroundMix;
 uniform float foilBands;
 uniform vec2 foilLight;
 float foldRoom(float v) { float t = mod((v - 0.2) / 0.5, 2.0); return 0.2 + 0.5 * (t > 1.0 ? 2.0 - t : t); }
@@ -91,6 +112,25 @@ vec3 foilColour(vec3 leaf, vec3 surf, vec2 at, vec3 tint, vec3 seen, float cel) 
   float coat = 0.015 + 0.095 * pow(1.0 - min(1.0, tintLum), 6.0);
   vec3 matte = tint * (1.0 - surf.b) * (0.45 + lum * 0.4);
   vec3 metal = e * tint * (tint + (1.0 - tint) * (0.55 + 0.45 * min(1.0, lum))) * surf.b + lum * coat + matte + max(0.0, lum - 1.2) * 0.16;
+  if (foilSurroundMix > 0.0005) {
+    vec3 sDir = normalize(seen + vec3(bend.x, bend.y, 0.0) * 0.45 + vec3(facet.x, facet.y, -facet.x) * frost * 0.22);
+    float sLod = clamp(surf.g * 7.2, 0.0, 7.5);
+    vec4 sr = textureLod(foilSurround, sDir, sLod);
+    float sVis = clamp(sr.a, 0.0, 1.0);
+    if (sVis > 0.001) {
+      vec3 envRgb = sr.rgb / max(sVis, 0.05);
+      if (cel > 0.5) {
+        float el = dot(envRgb, weigh);
+        float stepL = el > 0.55 ? 1.15 : el > 0.2 ? 0.72 : 0.35;
+        envRgb = envRgb / max(el, 0.05) * stepL;
+      }
+      vec3 metalTint = mix(vec3(1.0), mix(vec3(1.0), tint, 0.55), surf.b);
+      vec3 envCol = envRgb * metalTint;
+      float w = clamp(foilSurroundMix * sVis * (0.35 + 0.65 * surf.b) * (1.0 - surf.g * 0.28), 0.0, 0.92);
+      // Preserve existing bright studio bands & highlights while mixing surrounding reflection cleanly
+      metal = mix(metal, envCol + max(vec3(0.0), metal - vec3(0.95)) * 0.45, w);
+    }
+  }
   if (surf.r > 0.0) {
     float turn = rx * 0.8 + ry * 0.35 + (bend.x + bend.y) * 1.6;
     if (cel > 0.5) turn = floor(turn * 6.0) / 6.0;
@@ -157,6 +197,8 @@ export function showFoil(material: THREE.MeshStandardMaterial | THREE.MeshToonMa
   const uniforms: Record<string, THREE.IUniform> = {
     foilCreases: { value: creaseTexture() },
     foilRoom: { value: roomTexture(look.envPreset) },
+    foilSurround: { value: dummyCubeTexture() },
+    foilSurroundMix: { value: 0 },
     foilBands: { value: look.bands / 1.6 },
     foilLight: { value: new THREE.Vector2() },
     ...(cel ? { foilLeaf: { value: cel.leaf }, foilSurf: { value: cel.surf } } : {}),
@@ -175,4 +217,13 @@ export function showFoil(material: THREE.MeshStandardMaterial | THREE.MeshToonMa
 export function lightFoil(material: THREE.Material, azimuth: number, elevation: number) {
   const foil = material.userData.foil as Record<string, THREE.IUniform> | undefined;
   (foil?.foilLight.value as THREE.Vector2 | undefined)?.set(azimuth / 180, (elevation - 45) / 180);
+}
+
+/** Updates the surrounding-scene CubeMap reflection on a foil/metal material (mix=0 disables cleanly). */
+export function setFoilSurround(material: THREE.Material, cubeTex: THREE.CubeTexture | null, mix: number) {
+  const foil = material.userData.foil as Record<string, THREE.IUniform> | undefined;
+  if (!foil) return;
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(mix) ? mix : 0));
+  foil.foilSurround.value = clamped > 0.0005 && cubeTex ? cubeTex : dummyCubeTexture();
+  foil.foilSurroundMix.value = clamped > 0.0005 && cubeTex ? clamped : 0;
 }

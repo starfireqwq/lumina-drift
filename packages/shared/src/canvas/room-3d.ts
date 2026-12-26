@@ -25,7 +25,7 @@ export interface Paint3DHead {
   size: number;
   /** No paint: the object looks like itself */
   blank: boolean;
-  foil?: { envPreset: string; bands: number };
+  foil?: { envPreset: string; bands: number; surround?: number };
   /** Per part, the colour (r, g, b, a) of every square that is not sent */
   fill: Partial<Record<Paint3DPart, number[]>>;
 }
@@ -86,8 +86,11 @@ function normalizeHead(raw: unknown): Paint3DHead | null {
     const colour = h.fill?.[part];
     if (Array.isArray(colour) && colour.length === 4 && colour.every((v) => Number.isInteger(v) && v >= 0 && v <= 255)) fill[part] = colour;
   }
+  const rawSurround = h.foil && typeof h.foil.surround === 'number' && Number.isFinite(h.foil.surround)
+    ? Math.max(0, Math.min(1, h.foil.surround))
+    : 0;
   const foil = h.foil && typeof h.foil.envPreset === 'string' && h.foil.envPreset.length <= 40 && Number.isFinite(h.foil.bands)
-    ? { envPreset: h.foil.envPreset, bands: Math.max(0.5, Math.min(8, h.foil.bands)) } : undefined;
+    ? { envPreset: h.foil.envPreset, bands: Math.max(0.5, Math.min(8, h.foil.bands)), ...(rawSurround > 0 ? { surround: rawSurround } : {}) } : undefined;
   return { objId: h.objId, size: h.size as number, blank: h.blank === true, ...(foil ? { foil } : {}), fill };
 }
 
