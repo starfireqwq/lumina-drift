@@ -189,8 +189,9 @@ test('X2: independent L/R hand gestures, symmetry mirroring, anatomical limits, 
   assert.ok(fp && fp.ring1R && fp.ring1R[0] > 70);
   assert.ok(fp && fp.index1R && fp.index1R[0] < 10);
 
-  // All 6 gesture presets apply cleanly
-  for (const gid of HAND_POSE_IDS) {
+  // All 6 gesture presets apply cleanly (relaxed resets back to undefined; 5 active gestures produce calibrated rotations)
+  assert.equal(applyHandPresetToFingerPose(fp, 'relaxed', 'L')?.index1L, undefined);
+  for (const gid of HAND_POSE_IDS.filter((id) => id !== 'relaxed')) {
     const applied = applyHandPresetToFingerPose(undefined, gid, 'L');
     assert.ok(applied && Object.keys(applied).length > 0, `gesture ${gid} should produce rotations`);
   }
@@ -205,10 +206,10 @@ test('X2: independent L/R hand gestures, symmetry mirroring, anatomical limits, 
   assert.deepEqual(mirrored?.index1R, [40, -12, 14]);
   assert.equal(mirrored?.index1L, undefined);
 
-  // Anatomical limits match hand_15joint for both L and R suffixes
-  assert.deepEqual(getSubJointLimits('index2L'), getSubJointLimits('index2'));
-  assert.deepEqual(getSubJointLimits('thumb1R'), getSubJointLimits('thumb1'));
-  assert.deepEqual(clampJointRotation('index2L', [150, 30, -30], true), [105, 5, -5]);
+  // Anatomical limits allow mannequin fingers to straighten natural rest curl while preserving hand_15joint limits
+  assert.deepEqual(getSubJointLimits('index2'), { x: [-5, 105], y: [-5, 5], z: [-5, 5] });
+  assert.deepEqual(clampJointRotation('index2L', [150, 30, -30], true), [115, 5, -5]);
+  assert.deepEqual(clampJointRotation('index2L', [-25, 0, 0], true), [-25, 0, 0]);
 
   // Symmetry helper mirrors left finger edit onto right finger
   assert.equal(mirrorFingerJointId('middle2L'), 'middle2R');

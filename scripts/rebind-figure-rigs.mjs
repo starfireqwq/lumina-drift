@@ -593,38 +593,39 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
   const pinkyTip = tips[4].pos;
   const middleTip = tips[2].pos;
   const handSpan = dist(wristL, middleTip);
-  const acrossHand = norm(sub(pinkyTip, indexTip)); // thumb->pinky (~ -Z)
+  const acrossHand = norm(sub(pinkyTip, indexTip)); // index->pinky (~ -Z)
   const alongHand = norm(sub(middleTip, wristL));   // wrist->middle (~ +X)
-  // For left hand: alongHand (~ +X) x acrossHand (~ -Z) = (0, +1, 0) back of hand; negate -> palm (-Y)!
+  // For left hand: acrossHand (~ -Z) x alongHand (~ +X) = (0, -1, 0) palm underside!
   let palmDirL = norm(cross(acrossHand, alongHand));
   if (palmDirL[1] > 0) palmDirL = mul(palmDirL, -1); // ensure palm faces downward (-Y) in T-pose
+  // Flat palm plane forward axis (orthogonal to palmDirL)
+  const flatAlongL = norm(sub(alongHand, mul(palmDirL, dot(alongHand, palmDirL))));
 
   // Estimate each finger's 3 joint positions (f1=MCP/CMC, f2=PIP/MCP, f3=DIP/IP) along the mesh centerline
-  const leftFingerData = []; // { name, joints: [p1, p2, p3], tipPos, quat, axis }
+  const leftFingerData = []; // { fingerName, isThumb, p: [p1,p2,p3], tip, quats: [q1,q2,q3], bases, restCurls }
   for (let f = 0; f < 5; f++) {
     const isThumb = f === 0;
     const tipPos = tips[f].pos;
-    // Find geodesic fork / root point along path
     const pathNodes = paths[f];
-    // For thumb, base starts closer to wrist (34% of geodesic path); for 4 fingers, MCP knuckle sits at ~56% (true finger webbing)
-    const fracs = isThumb ? [0.34, 0.60, 0.80] : [0.56, 0.74, 0.87];
+    // Anatomical knuckle positions:
+    // - 4 fingers: MCP knuckle right at palm-finger boundary (50%), PIP at 71%, DIP at 86%
+    // - Thumb: CMC/MCP/IP at [0.46, 0.68, 0.83] along wrist->tip geodesic path so thumb pivot sits
+    //   right at the actual thumb base (never back at the wrist!) and never leaves orphan purlicue vertices!
+    const fracs = isThumb ? [0.46, 0.68, 0.83] : [0.50, 0.71, 0.86];
     const totalD = geoDist[tips[f].w];
 
-    // Helper: pick centerline point near geodesic distance targetD by averaging nearby vertices on this finger
     const sampleCenterAt = (frac) => {
       const targetD = totalD * frac;
-      // Find node on path closest to targetD
       let bestNode = pathNodes[0], bestErr = Infinity;
       for (const u of pathNodes) {
         const err = Math.abs(geoDist[u] - targetD);
         if (err < bestErr) { bestErr = err; bestNode = u; }
       }
       const p0 = wPos[bestNode];
-      // Average vertices within a small ball around p0 (1-2 hops or radius ~0.011m) to sit dead-center inside the finger tube!
-      const rad = Math.max(0.008, handSpan * (isThumb ? 0.08 : 0.065));
+      const rad = Math.max(0.008, handSpan * (isThumb ? 0.085 : 0.068));
       const pts = [];
       for (const u of handLNodes) {
-        if (dist(wPos[u], p0) <= rad && Math.abs(geoDist[u] - targetD) <= rad * 1.1) {
+        if (dist(wPos[u], p0) <= rad && Math.abs(geoDist[u] - targetD) <= rad * 1.15) {
           pts.push(wPos[u]);
         }
       }
@@ -632,59 +633,92 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
     };
 
     const p1 = sampleCenterAt(fracs[0]);
-    const p2 = sampleCenterAt(fracs[1]);
-    const p3 = sampleCenterAt(fracs[2]);
-    // Refine p2 slightly along straight line p1->tip so segments don't zigzag
+    const p2Raw = sampleCenterAt(fracs[1]);
+    const p3Raw = sampleCenterAt(fracs[2]);
+    // Slightly smooth centerline while preserving natural rest curvature
     const segDir = norm(sub(tipPos, p1));
-    const p2Blend = add(mul(p2, 0.65), mul(add(p1, mul(segDir, dist(p1, tipPos) * (isThumb ? 0.42 : 0.44))), 0.35));
-    const p3Blend = add(mul(p3, 0.65), mul(add(p1, mul(segDir, dist(p1, tipPos) * (isThumb ? 0.72 : 0.72))), 0.35));
+    const p2 = add(mul(p2Raw, 0.75), mul(add(p1, mul(segDir, dist(p1, tipPos) * (isThumb ? 0.44 : 0.43))), 0.25));
+    const p3 = add(mul(p3Raw, 0.75), mul(add(p1, mul(segDir, dist(p1, tipPos) * (isThumb ? 0.72 : 0.72))), 0.25));
 
-    // Compute right-handed local frame for LEFT hand finger:
-    // +Y = along finger bone toward fingertip
-    // +Z = curl direction (toward palm: Rx > 0 curls +Y toward +Z!)
-    // +X = Y x Z (right-handed)
-    const yAxis = norm(sub(tipPos, p1));
-    let zHint;
-    if (isThumb) {
-      // Exact hand.bin thumb curl basis: 86.4% across palm toward pinky + 48.8% into palm + 11.8% toward fingertips
-      zHint = norm(add(add(mul(acrossHand, 0.864), mul(palmDirL, 0.488)), mul(alongHand, 0.118)));
+    // Per-segment bone vectors for accurate curl measurement and orthonormal frames
+    const v1 = norm(sub(p2, p1));
+    const v2 = norm(sub(p3, p2));
+    const v3 = norm(sub(tipPos, p3));
+    const segVecs = [v1, v2, v3];
+
+    // Measure natural rest curl (degrees) of each segment toward palmDirL relative to flat palm plane / parent bone
+    const restCurls = [0, 0, 0];
+    if (!isThumb) {
+      const a1 = Math.atan2(dot(v1, palmDirL), Math.max(1e-5, dot(v1, flatAlongL))) * (180 / Math.PI);
+      const a2 = Math.atan2(dot(v2, palmDirL), Math.max(1e-5, dot(v2, flatAlongL))) * (180 / Math.PI);
+      const a3 = Math.atan2(dot(v3, palmDirL), Math.max(1e-5, dot(v3, flatAlongL))) * (180 / Math.PI);
+      restCurls[0] = Math.max(-15, Math.min(55, +a1.toFixed(1)));
+      restCurls[1] = Math.max(-15, Math.min(55, +(a2 - a1).toFixed(1)));
+      restCurls[2] = Math.max(-15, Math.min(55, +(a3 - a2).toFixed(1)));
     } else {
-      zHint = palmDirL;
+      // Thumb CMC (seg 0) opposition angle is authored directly around its calibrated cross-palm axis (restCurl = 0),
+      // while thumb MCP/IP (seg 1,2) measure natural inward bend relative to previous segment.
+      const b12 = Math.acos(Math.max(-1, Math.min(1, dot(v1, v2)))) * (180 / Math.PI);
+      const b23 = Math.acos(Math.max(-1, Math.min(1, dot(v2, v3)))) * (180 / Math.PI);
+      restCurls[0] = 0;
+      restCurls[1] = Math.max(0, Math.min(25, +(b12 * 0.6).toFixed(1)));
+      restCurls[2] = Math.max(0, Math.min(25, +(b23 * 0.6).toFixed(1)));
     }
-    // Gram-Schmidt orthonormalize Z against Y
-    const zAxis = norm(sub(zHint, mul(yAxis, dot(zHint, yAxis))));
-    const xAxis = norm(cross(yAxis, zAxis));
-    const quatL = basisToQuat(xAxis, yAxis, zAxis);
+
+    const quats = [];
+    const bases = [];
+    for (let seg = 0; seg < 3; seg++) {
+      const yAxis = segVecs[seg];
+      let zHint;
+      if (isThumb) {
+        if (seg === 0) {
+          // Thumb CMC (base): +X rotation swings thumb diagonally FORWARD & ACROSS palm onto curled index/middle fingers!
+          // Balanced vector: 52% acrossHand (toward middle/ring), 56% into palmDirL, 64% forward along flatAlongL
+          // so thumb wraps neatly over the curled index/middle phalanges instead of poking past the pinky!
+          zHint = norm(add(add(mul(acrossHand, 0.52), mul(palmDirL, 0.56)), mul(flatAlongL, 0.64)));
+        } else {
+          // Thumb MCP & IP joints: flex cleanly inward toward the index/middle finger pads
+          zHint = norm(add(add(mul(acrossHand, 0.62), mul(palmDirL, 0.68)), mul(flatAlongL, 0.38)));
+        }
+      } else {
+        // 4 fingers: +Z strictly toward palm underside so +X rotation curls purely into the palm
+        zHint = palmDirL;
+      }
+      const zAxis = norm(sub(zHint, mul(yAxis, dot(zHint, yAxis))));
+      const xAxis = norm(cross(yAxis, zAxis));
+      quats.push(basisToQuat(xAxis, yAxis, zAxis));
+      bases.push({ xAxis, yAxis, zAxis });
+    }
 
     leftFingerData.push({
       fingerName: FINGER_NAMES[f],
       isThumb,
-      p: [p1, p2Blend, p3Blend],
+      p: [p1, p2, p3],
       tip: tipPos,
-      quat: quatL,
-      xAxis, yAxis, zAxis,
+      quats,
+      bases,
+      restCurls,
     });
   }
 
   // Build mirrored right-hand finger frames (mirror X -> -X across body symmetry plane, keeping right-handed det=+1!)
-  // Mirroring a point: [x,y,z] -> [-x, y, z].
-  // For right-hand frame to match `hand.bin` (where +Y = fingertip, +Z = curl toward palm, +X = pinky->thumb):
-  //   yR = [-yL.x, yL.y, yL.z]
-  //   zR = [-zL.x, zL.y, zL.z]
-  //   xR = yR x zR  (which equals [xL.x, -xL.y, -xL.z], i.e. mirrored-and-negated xL, preserving det=+1!)
   const mirrorPt = (p) => [-p[0], p[1], p[2]];
   const rightFingerData = leftFingerData.map((fd) => {
     const pR = fd.p.map(mirrorPt);
     const tipR = mirrorPt(fd.tip);
-    const yR = norm([-fd.yAxis[0], fd.yAxis[1], fd.yAxis[2]]);
-    const zR = norm([-fd.zAxis[0], fd.zAxis[1], fd.zAxis[2]]);
-    const xR = norm(cross(yR, zR));
+    const quatsR = fd.bases.map((b) => {
+      const yR = norm([-b.yAxis[0], b.yAxis[1], b.yAxis[2]]);
+      const zR = norm([-b.zAxis[0], b.zAxis[1], b.zAxis[2]]);
+      const xR = norm(cross(yR, zR));
+      return basisToQuat(xR, yR, zR);
+    });
     return {
       fingerName: fd.fingerName,
       isThumb: fd.isThumb,
       p: pR,
       tip: tipR,
-      quat: basisToQuat(xR, yR, zR),
+      quats: quatsR,
+      restCurls: fd.restCurls,
     };
   });
 
@@ -704,7 +738,8 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
           name: `${fd.fingerName}${seg + 1}${suf}`,
           parent: parentGlobal,
           pos: fd.p[seg].map((v) => +v.toFixed(5)),
-          quat: fd.quat.map((v) => +v.toFixed(5)),
+          quat: fd.quats[seg].map((v) => +v.toFixed(5)),
+          restCurl: fd.restCurls[seg],
         });
       }
     }
@@ -745,18 +780,18 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
     for (let f = 0; f < 5; f++) {
       const fd = dataList[f];
       const segs = [[fd.p[0], fd.p[1]], [fd.p[1], fd.p[2]], [fd.p[2], fd.tip]];
-      // Seed radius small enough to stay strictly inside this finger cylinder
-      const seedRad = Math.max(0.007, handSpan * (fd.isThumb ? 0.085 : 0.058));
+      // Keep seed radius strictly inside each finger cylinder (thumb slightly wider to cover its whole root ring)
+      const seedRad = Math.max(0.007, handSpan * (fd.isThumb ? 0.11 : 0.058));
       for (const w of sideNodes) {
         let minD = Infinity;
         for (const [a, b] of segs) {
           const { d } = pointSegDist(wPos[w], a, b);
           if (d < minD) minD = d;
         }
-        // Only seed vertices forward of the finger base p1
+        // Only seed vertices forward of the finger base p1 (allow slight behind-p1 for thumb thenar transition)
         const fDir = norm(sub(fd.tip, fd.p[0]));
         const along = dot(sub(wPos[w], fd.p[0]), fDir);
-        if (minD <= seedRad && along >= 0 && minD < seedDist[w]) {
+        if (minD <= seedRad && along >= (fd.isThumb ? -handSpan * 0.08 : 0) && minD < seedDist[w]) {
           seedDist[w] = minD;
           fingerOwner[w] = f;
         }
@@ -765,7 +800,7 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
     for (const w of sideNodes) {
       if (fingerOwner[w] >= 0) mq.push([seedDist[w], w, fingerOwner[w]]);
     }
-    // Expand slightly along mesh edges to capture fingertips/undersides of each finger without leaking into palm
+    // Expand slightly along mesh edges to capture fingertips/undersides of each finger without leaking into central palm
     while (mq.length) {
       mq.sort((a, b) => a[0] - b[0]);
       const [d, u, f] = mq.shift();
@@ -775,9 +810,9 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       for (const nb of adj[u]) {
         if (!inSide[nb]) continue;
         const along = dot(sub(wPos[nb], fd.p[0]), fDir);
-        if (along < -handSpan * (fd.isThumb ? 0.05 : 0.04)) continue;
+        if (along < -handSpan * (fd.isThumb ? 0.10 : 0.025)) continue;
         const nd = d + dist(wPos[u], wPos[nb]);
-        if (nd < seedDist[nb] && nd < handSpan * 0.25) {
+        if (nd < seedDist[nb] && nd < handSpan * (fd.isThumb ? 0.22 : 0.22)) {
           seedDist[nb] = nd;
           fingerOwner[nb] = f;
           mq.push([nd, nb, f]);
@@ -785,16 +820,36 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       }
     }
 
-    // Compute smooth per-phalanx weights along each finger's 3-segment polyline
+    // Compute webbing-safe finger boundary ONLY between the 4 adjacent fingers (f=1..4, excluding thumb),
+    // and then run topology-aware Laplacian smoothing purely between `handIdx <-> single finger`
+    // so low-poly anime hands transition seamlessly from palm to thumb/fingers with ZERO spikes or membranes!
+    const isFourFingerWeb = new Uint8Array(W);
+    for (const w of sideNodes) {
+      const f = fingerOwner[w];
+      if (f < 1) continue; // only between index/middle/ring/pinky
+      for (const nb of adj[w]) {
+        const nf = fingerOwner[nb];
+        if (nf >= 1 && nf !== f) {
+          isFourFingerWeb[w] = 1;
+          isFourFingerWeb[nb] = 1;
+        }
+      }
+    }
+
+    // Compute initial smooth per-phalanx weights along each finger's 3-segment polyline
     const smooth = (edge0, edge1, x) => {
       if (edge1 <= edge0) return x < edge0 ? 0 : 1;
       const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
       return t * t * (3 - 2 * t);
     };
 
+    // Track per-node palm->finger factor [0..1] for each owned finger so we can Laplacian-smooth it along mesh edges!
+    const fingerFactor = new Float32Array(W); // 0 = 100% palm, 1 = 100% finger
+    const phalanxSplit = new Array(W); // [wF1Rel, wF2Rel, wF3Rel] summing to 1
+
     for (const w of sideNodes) {
       const f = fingerOwner[w];
-      if (f < 0) continue; // pure palm vertex -> stays on handL/handR
+      if (f < 0) continue;
       const fd = dataList[f];
       const pt = wPos[w];
       const dir = norm(sub(fd.tip, fd.p[0]));
@@ -803,21 +858,56 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       const d3 = dot(sub(fd.p[2], fd.p[0]), dir);
       const s = dot(sub(pt, fd.p[0]), dir);
 
-      // Blend band widths at each knuckle (smooth volume-preserving transition, keeping palm rigid!)
-      const b0 = Math.max(0.004, (d2 - d1) * 0.30); // palm -> f1 transition
-      const b1 = Math.max(0.004, (d2 - d1) * 0.32); // f1 -> f2 transition
-      const b2 = Math.max(0.0035, (d3 - d2) * 0.32); // f2 -> f3 transition
+      const b0 = Math.max(0.005, (d2 - d1) * (f === 0 ? 0.55 : 0.40));
+      const b1 = Math.max(0.004, (d2 - d1) * 0.34);
+      const b2 = Math.max(0.0035, (d3 - d2) * 0.34);
 
-      const tPalmTo1 = smooth(d1 - b0, d1 + b0, s);
-      if (tPalmTo1 <= 1e-4) continue; // stays 100% palm
+      let tPalmTo1 = smooth(d1 - b0 * (f === 0 ? 0.45 : 0.10), d1 + b0 * 1.15, s);
+      if (isFourFingerWeb[w] && s < d2 * 0.45) tPalmTo1 *= 0.15;
+      fingerFactor[w] = tPalmTo1;
 
       const t1To2 = smooth(d2 - b1, d2 + b1, s);
       const t2To3 = smooth(d3 - b2, d3 + b2, s);
+      phalanxSplit[w] = [1 - t1To2, t1To2 * (1 - t2To3), t1To2 * t2To3];
+    }
 
+    // Run 3 iterations of pure palm<->finger Laplacian smoothing along mesh edges (NEVER mixes two different fingers!)
+    for (let iter = 0; iter < 3; iter++) {
+      const nextF = new Float32Array(fingerFactor);
+      for (const w of sideNodes) {
+        const f = fingerOwner[w];
+        if (f < 0) continue;
+        // Keep mid/distal phalanges untouched (already 1.0); smooth only the base transition zone
+        if (fingerFactor[w] > 0.98) {
+          let anyLower = false;
+          for (const nb of adj[w]) if (inSide[nb] && fingerFactor[nb] < 0.95) { anyLower = true; break; }
+          if (!anyLower) continue;
+        }
+        let sum = fingerFactor[w] * 2;
+        let wtSum = 2;
+        for (const nb of adj[w]) {
+          if (!inSide[nb]) continue;
+          const nf = fingerOwner[nb];
+          if (nf === f) { sum += fingerFactor[nb]; wtSum += 1; }
+          else if (nf < 0) { sum += 0; wtSum += 1; }
+          // Neighbors on a different finger count as 0 (webbing crease anchors smoothly to palm!)
+          else if (f >= 1 && nf >= 1) { sum += 0; wtSum += 1.5; }
+        }
+        nextF[w] = sum / wtSum;
+      }
+      fingerFactor.set(nextF);
+    }
+
+    for (const w of sideNodes) {
+      const f = fingerOwner[w];
+      if (f < 0) continue;
+      const tPalmTo1 = fingerFactor[w];
+      if (tPalmTo1 <= 1e-4) continue;
+      const [r1, r2, r3] = phalanxSplit[w];
       const wPalm = 1 - tPalmTo1;
-      const wF1 = tPalmTo1 * (1 - t1To2);
-      const wF2 = tPalmTo1 * t1To2 * (1 - t2To3);
-      const wF3 = tPalmTo1 * t1To2 * t2To3;
+      const wF1 = tPalmTo1 * r1;
+      const wF2 = tPalmTo1 * r2;
+      const wF3 = tPalmTo1 * r3;
 
       // Preserve any forearm weight if vertex is somehow right at wrist, scale the handIdx portion into palm + fingers
       const handShare = maps[w].get(handIdx) ?? 0;

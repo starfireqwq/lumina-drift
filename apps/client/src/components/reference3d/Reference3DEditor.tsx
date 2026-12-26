@@ -18,7 +18,7 @@ import {
 } from '../../engine/reference3d/scene3d';
 import { clampJointRotation } from '../../engine/reference3d/jointConstraints';
 import { dollyBy, frameBall, orbitBy, panBy, type CameraState } from '../../engine/reference3d/touchCamera';
-import { hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
+import { fingerRestCurlsOf, hasOwnColours, jointAtHit } from '../../engine/reference3d/figures';
 import { MODEL_MAX_BYTES, hasModel, putModel, scene3dStore } from '../../engine/reference3d/scene3dStore';
 import { useI18n } from '../../context/I18nContext';
 import { CameraShareChoice, LensControls } from '../LensControls';
@@ -1791,7 +1791,7 @@ export default function Reference3DEditor({
                                 onClick={() => update((o) => {
                                   o.fingerPose = pid === 'relaxed'
                                     ? resetHandFingerPose(o.fingerPose, expandedHand)
-                                    : applyHandPresetToFingerPose(o.fingerPose, pid, expandedHand);
+                                    : applyHandPresetToFingerPose(o.fingerPose, pid, expandedHand, fingerRestCurlsOf(o.mannequinPreset));
                                 })}
                                 className="h-6 truncate rounded border border-neutral-700 bg-neutral-800/90 px-1.5 text-[10px] text-neutral-200 hover:border-emerald-400/60 hover:text-emerald-200 [@media(pointer:coarse)]:h-8"
                               >

@@ -37,6 +37,7 @@ import {
   type ProjectedJointHandle,
 } from '../../engine/reference3d/jointConstraints';
 import { ensurePictureRenderer, getLoadedPictureRenderer } from './pictureHost';
+import { fingerRestCurlsOf } from '../../engine/reference3d/figures';
 import { useI18n } from '../../context/I18nContext';
 
 interface Props {
@@ -292,7 +293,7 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
     scene3dStore.update((d) => {
       const target = d.objects.find((o) => o.id === selectedObj.id);
       if (!target || target.kind !== 'mannequin') return;
-      target.fingerPose = applyHandPresetToFingerPose(target.fingerPose, gestureId, side);
+      target.fingerPose = applyHandPresetToFingerPose(target.fingerPose, gestureId, side, fingerRestCurlsOf(target.mannequinPreset));
     });
     onSceneMutated(false);
   };

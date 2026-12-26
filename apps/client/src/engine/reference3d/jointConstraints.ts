@@ -40,15 +40,16 @@ export const MANNEQUIN_JOINT_LIMITS: Record<MannequinJoint, JointLimits> = {
 
 /** Anatomical limits for 15-joint articulated hand (with or without L/R mannequin suffix) & posable cat sub-joints */
 export function getSubJointLimits(jointId: string): JointLimits {
+  const isMannequinFinger = /[LR]$/.test(jointId);
   const base = jointId.replace(/[LR]$/, '');
   if (/^(index|middle|ring|pinky)1$/.test(base)) {
-    return { x: [-20, 95], y: [-15, 15], z: [-22, 22] };
+    return { x: [isMannequinFinger ? -45 : -20, isMannequinFinger ? 110 : 95], y: [-15, 15], z: [isMannequinFinger ? -24 : -22, isMannequinFinger ? 24 : 22] };
   }
   if (/^(index|middle|ring|pinky)[23]$/.test(base)) {
-    return { x: [-5, 105], y: [-5, 5], z: [-5, 5] };
+    return { x: [isMannequinFinger ? -45 : -5, isMannequinFinger ? 115 : 105], y: [-5, 5], z: [-5, 5] };
   }
   if (/^thumb[123]$/.test(base)) {
-    return { x: [-25, 85], y: [-60, 45], z: [-45, 45] };
+    return { x: [isMannequinFinger ? -35 : -25, isMannequinFinger ? 95 : 85], y: [-60, isMannequinFinger ? 60 : 45], z: [isMannequinFinger ? -50 : -45, isMannequinFinger ? 50 : 45] };
   }
   if (jointId.startsWith('catTail')) {
     return { x: [-75, 75], y: [-75, 75], z: [-45, 45] };

@@ -43,8 +43,8 @@ export const PROP_MODELS: Partial<Record<PropKind, string>> = {
   posable_cat: 'cat', car: 'car', school_bag: 'school_bag', umbrella: 'umbrella',
 };
 
-/** A joint of a prop: where it is and which way it points when at rest */
-export interface PropJoint { name: string; parent: number; pos: [number, number, number]; quat: [number, number, number, number] }
+/** A joint of a prop or mannequin finger: where it is, which way it points at rest, and optional natural rest curl (deg) */
+export interface PropJoint { name: string; parent: number; pos: [number, number, number]; quat: [number, number, number, number]; restCurl?: number }
 
 export interface FigureAsset {
   height: number;
@@ -214,6 +214,22 @@ export function hasOwnColours(o: { kind: string; prop?: PropKind; modelled?: boo
 export const thumbnailOf = (id: string) => `${import.meta.env?.BASE_URL ?? './'}figures/thumbs/${id}.webp`;
 
 export const getAsset = (file: string): FigureAsset | null => loaded.get(file) ?? null;
+
+/** Returns per-finger natural rest curl angles (degrees, keyed by base joint name e.g. 'index2') for a loaded mannequin preset. */
+export function fingerRestCurlsOf(preset: MannequinPresetId | undefined): Record<string, number> | undefined {
+  if (!preset) return undefined;
+  const file = FIGURES[preset]?.file;
+  const asset = file ? loaded.get(file) : null;
+  if (!asset?.fingers?.length) return undefined;
+  const out: Record<string, number> = {};
+  for (let i = 0; i < Math.min(15, asset.fingers.length); i++) {
+    const f = asset.fingers[i];
+    if (typeof f.restCurl === 'number' && Number.isFinite(f.restCurl)) {
+      out[f.name.replace(/[LR]$/, '')] = f.restCurl;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 export function requestAsset(file: string): Promise<FigureAsset | null> {
   let job = loading.get(file);

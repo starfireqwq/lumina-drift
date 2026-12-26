@@ -777,24 +777,90 @@ const MIRROR: Partial<Record<MannequinJoint, MannequinJoint>> = {
 export const HAND_POSE_IDS = ['relaxed', 'open', 'fist', 'point', 'hold_pen', 'peace'] as const;
 
 /**
- * Convert a `HAND_POSES` preset (authored for right hand `hand.bin`) into left or right mannequin finger rotations.
- * Right hand uses the preset directly; left hand mirrors Y and Z across the symmetry plane so both hands curl identically.
+ * Calibrated absolute anatomical finger gesture targets (degrees, right-hand convention; 0° = straight finger)
+ * authored for the 30-joint mannequin hand rig where thumb +X is pure cross-palm opposition and 4-finger +X is pure palm curl.
+ * When applied to any mannequin archetype, each joint subtracts that archetype's measured `restCurl` so every body type
+ * (anime or realistic) forms crisp, anatomically accurate gestures without hollow fists or half-bent peace signs.
+ */
+export const MANNEQUIN_HAND_GESTURES: Record<string, Record<string, Vec3>> = {
+  relaxed: {},
+  open: {
+    thumb1: [-10, 0, -10], thumb2: [-4, 0, 0], thumb3: [-2, 0, 0],
+    index1: [-4, 0, -11], index2: [0, 0, 0], index3: [0, 0, 0],
+    middle1: [-4, 0, -2], middle2: [0, 0, 0], middle3: [0, 0, 0],
+    ring1: [-4, 0, 6], ring2: [0, 0, 0], ring3: [0, 0, 0],
+    pinky1: [-4, 0, 15], pinky2: [0, 0, 0], pinky3: [0, 0, 0],
+  },
+  fist: {
+    thumb1: [48, 10, 4], thumb2: [38, 0, 0], thumb3: [44, 0, 0],
+    index1: [84, 0, 4], index2: [96, 0, 0], index3: [68, 0, 0],
+    middle1: [88, 0, 1], middle2: [98, 0, 0], middle3: [70, 0, 0],
+    ring1: [90, 0, -2], ring2: [98, 0, 0], ring3: [68, 0, 0],
+    pinky1: [88, 0, -5], pinky2: [94, 0, 0], pinky3: [66, 0, 0],
+  },
+  point: {
+    thumb1: [50, 8, 4], thumb2: [36, 0, 0], thumb3: [40, 0, 0],
+    index1: [-3, 0, -2], index2: [0, 0, 0], index3: [0, 0, 0],
+    middle1: [88, 0, 0], middle2: [98, 0, 0], middle3: [70, 0, 0],
+    ring1: [90, 0, -2], ring2: [98, 0, 0], ring3: [68, 0, 0],
+    pinky1: [88, 0, -4], pinky2: [94, 0, 0], pinky3: [66, 0, 0],
+  },
+  hold_pen: {
+    thumb1: [40, 14, -8], thumb2: [26, 0, 0], thumb3: [22, 0, 0],
+    index1: [42, 0, -2], index2: [46, 0, 0], index3: [28, 0, 0],
+    middle1: [52, 0, 2], middle2: [56, 0, 0], middle3: [34, 0, 0],
+    ring1: [76, 0, -2], ring2: [86, 0, 0], ring3: [58, 0, 0],
+    pinky1: [82, 0, -4], pinky2: [90, 0, 0], pinky3: [62, 0, 0],
+  },
+  peace: {
+    thumb1: [52, 10, 6], thumb2: [38, 0, 0], thumb3: [42, 0, 0],
+    index1: [-4, 0, -14], index2: [0, 0, 0], index3: [0, 0, 0],
+    middle1: [-4, 0, 12], middle2: [0, 0, 0], middle3: [0, 0, 0],
+    ring1: [90, 0, -2], ring2: [98, 0, 0], ring3: [68, 0, 0],
+    pinky1: [88, 0, -5], pinky2: [94, 0, 0], pinky3: [66, 0, 0],
+  },
+};
+
+/** Default fallback rest curl (degrees) when a figure asset has not been loaded yet */
+const DEFAULT_MANNEQUIN_REST_CURL: Record<string, number> = {
+  thumb1: 4, thumb2: 2, thumb3: 0,
+  index1: -6, index2: 15, index3: -4,
+  middle1: -5, middle2: 22, middle3: -5,
+  ring1: -4, ring2: 24, ring3: -1,
+  pinky1: -4, pinky2: 28, pinky3: -3,
+};
+
+/**
+ * Apply a calibrated anatomical hand gesture preset onto left or right mannequin fingers.
+ * Subtracts each joint's measured `restCurl` so every body type reaches the exact target posture,
+ * and mirrors Y/Z for left hand so L and R hands form strictly symmetric gestures.
  */
 export function applyHandPresetToFingerPose(
   current: MannequinFingerPose | undefined,
   presetId: string,
   side: HandSide,
+  restCurls?: Record<string, number>,
 ): MannequinFingerPose | undefined {
-  const preset = HAND_POSES[presetId];
+  if (presetId === 'relaxed') return resetHandFingerPose(current, side);
+  const preset = MANNEQUIN_HAND_GESTURES[presetId];
   if (!preset) return current;
+  const rcMap = restCurls ?? DEFAULT_MANNEQUIN_REST_CURL;
   const next: MannequinFingerPose = { ...(current ?? {}) };
   for (const j of HAND_JOINTS) {
     const key = `${j}${side}` as MannequinFingerJoint;
-    const v = preset[j];
-    if (!v || (v[0] === 0 && v[1] === 0 && v[2] === 0)) {
+    const target = preset[j];
+    if (!target) {
+      delete next[key];
+      continue;
+    }
+    const rest = rcMap[j] ?? 0;
+    const rx = Math.round((target[0] - rest) * 10) / 10;
+    const ry = side === 'R' ? target[1] : (-target[1] || 0);
+    const rz = side === 'R' ? target[2] : (-target[2] || 0);
+    if (Math.abs(rx) < 0.05 && Math.abs(ry) < 0.05 && Math.abs(rz) < 0.05) {
       delete next[key];
     } else {
-      next[key] = side === 'R' ? [v[0], v[1], v[2]] : [v[0], -v[1] || 0, -v[2] || 0];
+      next[key] = [rx, ry, rz];
     }
   }
   return Object.keys(next).length > 0 ? next : undefined;
