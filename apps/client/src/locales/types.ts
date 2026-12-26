@@ -2410,6 +2410,8 @@ export interface Translations {
     collapseTimeline: string;
     expandTimeline: string;
     closeTimeline: string;
+    rippleMode: string;
+    rippleModeHint: string;
     createFolder: string;
     createFolderDesc: string;
     exportModalTitle: string;

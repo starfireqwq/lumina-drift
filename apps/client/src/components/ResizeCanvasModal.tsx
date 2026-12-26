@@ -90,7 +90,7 @@ const getAnchorLabel = (key: AnchorKey, t: Translations): string => {
   }
 };
 
-const getPresetLabel = (index: number, defaultLabel: string, t: Translations): string => {
+export const getPresetLabel = (index: number, defaultLabel: string, t: Translations): string => {
   switch (index) {
     case 0: return t.canvas.preset2k;
     case 1: return t.canvas.presetFhdH;

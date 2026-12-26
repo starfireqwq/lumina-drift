@@ -7,6 +7,7 @@ import {
 import { useI18n } from '../context/I18nContext';
 import { ownerWindowOf, usePanelPopouts } from './workspace/panelPopout';
 import { popOutPanel } from './workspace/DockSystem';
+import { useDockLayout } from './workspace/dockStore';
 import { useSocket } from '../context/SocketContext';
 import { RoomReferenceBoard } from './RoomReferenceBoard';
 import {
@@ -142,8 +143,16 @@ export function SubViewPanel({
   const refDisplay = useReferenceDisplayState();
   const boardTab = refDisplay.boardTab;
   const popouts = usePanelPopouts();
+  const dockLayout = useDockLayout();
   const isPoppedOut = popouts.some((p) => p.id === 'subView');
-  const activeMode: ReferenceDisplayMode = isPoppedOut ? 'popout' : refDisplay.mode;
+  const isFloatingNow = isTouchMode || dockLayout.panels.subView?.place === 'float';
+  const activeMode: ReferenceDisplayMode | 'docked' = isPoppedOut
+    ? 'popout'
+    : refDisplay.mode === 'canvas'
+      ? 'canvas'
+      : isFloatingNow
+        ? 'floating'
+        : 'docked';
   const state = useSubViewState();
   const item = state.items[state.activeIndex];
   const imageUrl = item?.objectUrl;
@@ -402,7 +411,7 @@ export function SubViewPanel({
   return (
     <section
       aria-label={labels.title}
-      className={`relative flex h-full min-w-0 flex-col gap-1.5 p-1.5 ${embedded ? 'min-h-36' : 'min-h-64 rounded-lg border border-neutral-800 bg-neutral-950'}`}
+      className={`relative flex h-full min-w-0 flex-col gap-1 overflow-y-auto p-1.5 ${embedded ? 'min-h-40' : 'min-h-64 rounded-lg border border-neutral-800 bg-neutral-950'}`}
       onPaste={handlePaste}
       onKeyDown={event => {
         // Let the native paste event reach this panel before canvas shortcuts handle it.
@@ -620,7 +629,7 @@ export function SubViewPanel({
       </div>
 
       <div
-        className="relative min-h-16 min-w-0 flex-1 overflow-hidden rounded-md border border-neutral-800 bg-neutral-950"
+        className="relative min-h-[112px] min-w-0 flex-1 overflow-hidden rounded-md border border-neutral-800 bg-neutral-950"
         style={item ? { backgroundImage: 'conic-gradient(#242424 25%, #181818 0 50%, #242424 0 75%, #181818 0)', backgroundSize: '16px 16px' } : undefined}
       >
         <canvas
@@ -642,13 +651,13 @@ export function SubViewPanel({
           onPointerLeave={() => setPointer(null)}
         />
         {state.loaded && !item && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
-            <p className="text-xs font-medium text-neutral-300">{labels.emptyTitle}</p>
-            <p className="text-[11px] text-neutral-400">{labels.emptyHint}</p>
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 p-1.5 text-center">
+            <p className="text-xs font-medium leading-tight text-neutral-300">{labels.emptyTitle}</p>
+            <p className="line-clamp-2 text-[10px] leading-snug text-neutral-400">{labels.emptyHint}</p>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="pointer-events-auto mt-1 inline-flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-[11px] font-medium text-neutral-200 transition hover:bg-neutral-700 active:scale-95"
+              className="pointer-events-auto mt-0.5 inline-flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-[11px] font-medium text-neutral-200 transition hover:bg-neutral-700 active:scale-95"
             >
               <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
               <span>{labels.importImages}</span>

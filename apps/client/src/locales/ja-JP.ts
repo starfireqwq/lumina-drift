@@ -2498,6 +2498,8 @@ export const jaJP: Translations = {
     collapseTimeline: 'タイムラインを折りたたむ',
     expandTimeline: 'タイムラインを展開',
     closeTimeline: 'タイムラインを閉じる',
+    rippleMode: 'リップル',
+    rippleModeHint: 'オンにするとセルの追加・削除で後続フレームをまとめて移動します。オフでは後続の位置を保持します',
     createFolder: 'アニメーションフォルダーを作成',
     createFolderDesc: 'アニメーションフォルダーを作成して開始：フォルダー内の各レイヤーが1セルになります。',
     exportModalTitle: 'アニメーション書き出し',

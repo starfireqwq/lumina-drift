@@ -225,7 +225,7 @@ export function Reference3DOverlay({
     try { localStorage.setItem('atelier_3d_hud_offset', JSON.stringify(barOffset)); } catch { /* ignore */ }
   };
   const rulerHudVisible = ruler.mode !== 'off' && ruler.boundSource?.enabled !== false;
-  const barBaseTop = rulerHudVisible ? 58 : 12;
+  const barBaseTop = rulerHudVisible ? 98 : 12;
   const barStyle: React.CSSProperties = {
     top: Math.max(8, barBaseTop + barOffset.y),
     transform: `translateX(calc(-50% + ${barOffset.x}px))`,

@@ -2084,6 +2084,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setIsAnimationTimelineOpen(true);
     onTimelineShown?.();
   }, [animatedFileId, canvas?.id]);
+  useEffect(() => {
+    const onToggleTimeline = () => setIsAnimationTimelineOpen((v) => !v);
+    window.addEventListener('atelier:toggle-timeline', onToggleTimeline);
+    return () => window.removeEventListener('atelier:toggle-timeline', onToggleTimeline);
+  }, []);
   animTimelineOpenRef.current = isAnimationTimelineOpen;
   // 原位作畫: with a drawing tool on a layer moved by keyframes, that layer (and the groups around
   // it) shows where it is drawn, so a stroke lands under the pen; playback and the keyframe panel
@@ -14148,6 +14153,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onPasteEntries={(folderId, frame) => void pasteAnimationEntries(folderId, frame)}
                 ripple={animRipple}
                 onToggleRipple={toggleAnimRipple}
+                currentShotId={currentShotId}
+                onSelectShot={switchShot}
                 timelineLength={animTimelineLength}
                 lengthIsSet={animSetLength > 0}
                 onSetLength={setAnimationLength}

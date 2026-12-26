@@ -2498,6 +2498,8 @@ export const zhCN: Translations = {
     collapseTimeline: '收起时间轴',
     expandTimeline: '展开时间轴',
     closeTimeline: '关闭时间轴',
+    rippleMode: '顺移',
+    rippleModeHint: '开启后，新增或删除赛璐珞格会把后面整段顺移；关闭则保留后续格的时间位置',
     createFolder: '创建动画文件夹',
     createFolderDesc: '创建动画文件夹开始制作：文件夹内每个图层即为一帧。',
     exportModalTitle: '导出动画',

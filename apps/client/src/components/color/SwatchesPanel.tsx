@@ -193,7 +193,7 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
 
   const iconBtn = 'atelier-icon-btn h-7 w-7 shrink-0 disabled:opacity-40';
   const toolbar = (
-    <div className={`flex shrink-0 flex-wrap items-center gap-1 ${inline ? '' : 'border-t border-neutral-800 px-2 py-1'}`}>
+    <div className={`no-scrollbar flex shrink-0 flex-nowrap items-center gap-0.5 overflow-x-auto ${inline ? '' : 'border-t border-neutral-800 px-1.5 py-1'}`}>
       {!inline && <ColorSlotChips brushProps={brushProps} onUpdateBrushProps={onUpdateBrushProps} />}
       <button type="button" data-testid="color-add-current-to-set" onClick={addCurrent}
         disabled={!current || activeSet.colors.some((swatch) => swatch.hex === current)}
@@ -215,15 +215,15 @@ export const SwatchesPanel: React.FC<SwatchesPanelProps> = ({ brushProps, onUpda
       </button>
       <button type="button" data-testid="color-palette-from-canvas" onClick={() => { void extractFromSource('canvas'); }}
         title={studio.extractCanvasSource} aria-label={studio.extractCanvasSource}
-        className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1.5 text-[10px]">{studio.extractCanvasShort}</button>
+        className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1 text-[10px]">{studio.extractCanvasShort}</button>
       <button type="button" data-testid="color-palette-from-ref" onClick={() => { void extractFromSource('reference'); }}
         title={studio.extractRefSource} aria-label={studio.extractRefSource}
-        className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1.5 text-[10px]">{studio.extractRefShort}</button>
-      <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-neutral-700" />
+        className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1 text-[10px]">{studio.extractRefShort}</button>
+      <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-neutral-700" />
       <button type="button" data-testid="color-export-gpl" onClick={() => exportPalette('gpl')}
-        title={studio.exportGpl} aria-label={studio.exportGpl} className="atelier-icon-btn h-7 px-1.5 text-[11px]">GPL</button>
+        title={studio.exportGpl} aria-label={studio.exportGpl} className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1 text-[10px]">GPL</button>
       <button type="button" data-testid="color-export-aco" onClick={() => exportPalette('aco')}
-        title={studio.exportAco} aria-label={studio.exportAco} className="atelier-icon-btn h-7 px-1.5 text-[11px]">ACO</button>
+        title={studio.exportAco} aria-label={studio.exportAco} className="atelier-icon-btn h-7 shrink-0 whitespace-nowrap px-1 text-[10px]">ACO</button>
     </div>
   );
   return (

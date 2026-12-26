@@ -10,7 +10,8 @@ import { CanvasSizeNote, WebAppHomeCards } from './WebAppNotes';
 import { isFixedWebApp } from '../utils/webApp';
 import { parseP2PShareParams } from '../engine/p2p/p2pSignalingClient';
 import { useAuth } from '../context/AuthContext';
-import { PRESETS } from './ResizeCanvasModal';
+import { PRESETS, getPresetLabel } from './ResizeCanvasModal';
+import { formatLocalArtistDisplayName, isDefaultLocalArtistName } from '../utils/roomJoinGuard';
 import { useI18n } from '../context/I18nContext';
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
 import {
@@ -74,7 +75,7 @@ type Where = 'here' | 'lan' | 'internet';
  * LAN, the internet) is an advanced setting most people never touch.
  */
 export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve, initialServerUrl = '', onOpenLuminaProject, onOpenAuth, focusOnOpen, thumbnails }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { user, isGuest, setGuestDisplayName } = useAuth();
   const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : null;
   const isDesktop = Boolean(desktop?.isElectron);
@@ -113,7 +114,10 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     window.addEventListener(PRIMARY_ACCOUNT_EVENT, refresh);
     return () => window.removeEventListener(PRIMARY_ACCOUNT_EVENT, refresh);
   }, []);
-  const [nickname, setNickname] = useState(user?.displayName || '');
+  const [nickname, setNickname] = useState(() => formatLocalArtistDisplayName(user?.displayName, language));
+  useEffect(() => {
+    setNickname((prev) => (isDefaultLocalArtistName(prev) ? formatLocalArtistDisplayName(user?.displayName, language) : prev));
+  }, [language, user?.displayName]);
   const [remember, setRemember] = useState(!isDesktop);
   const [recentCanvases, setRecentCanvases] = useState<CanvasModel[]>([]);
   const [offlineThumbnails, setOfflineThumbnails] = useState<Record<string, string>>({});
@@ -603,7 +607,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         {PRESETS.map((item, index) => (
           <button key={item.label} type="button" aria-pressed={preset === index} onClick={() => setPreset(index)}
             className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${preset === index ? selectedStyle : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'}`}>
-            {item.label}<span className="ml-1 text-neutral-300/80">{item.w}×{item.h}</span>
+            {getPresetLabel(index, item.label, t)}<span className="ml-1 text-neutral-300/80">{item.w}×{item.h}</span>
           </button>
         ))}
         <button type="button" aria-pressed={preset === 'custom'} onClick={() => setPreset('custom')}
@@ -737,8 +741,8 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         </div>
       )}
 
-      {/* Non-blocking startup intro animation banner showing creator 星火セイカ */}
-      <div aria-hidden="true" className={`atelier-startup-splash pointer-events-none fixed inset-x-0 ${isDesktop && !windowFullscreen ? 'top-10' : 'top-4'} z-[60] flex justify-center px-4`}>
+      {/* Non-blocking startup intro animation banner showing creator 星火セイカ (hidden on narrow phone so it never covers the header title) */}
+      <div aria-hidden="true" className={`atelier-startup-splash pointer-events-none fixed inset-x-0 ${isDesktop && !windowFullscreen ? 'top-10' : 'top-4'} z-[60] hidden justify-center px-4 sm:flex`}>
         <div className="flex items-center gap-2.5 rounded-full border border-cyan-400/50 bg-neutral-900/95 px-4 py-2 text-xs font-bold text-white shadow-xl shadow-cyan-500/20 backdrop-blur-md">
           <span className="atelier-motion-animate inline-block h-2 w-2 animate-ping rounded-full bg-cyan-400" />
           <span className="bg-gradient-to-r from-cyan-300 via-indigo-200 to-fuchsia-300 bg-clip-text text-transparent">

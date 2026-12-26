@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { UserPayload, ServerRole } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { LOCAL_ARTIST_ID, OfflineSessionStore } from '../services/offlineStore';
-import { sanitizeOnlineGuestName } from '../utils/roomJoinGuard';
+import { getLocalizedLocalArtistName, isDefaultLocalArtistName, sanitizeOnlineGuestName } from '../utils/roomJoinGuard';
 import { getPrimaryAccount, notePrimaryEdit, PRIMARY_ACCOUNT_EVENT, restoreSession, syncAfterSession } from '../services/accountBridge';
 
 interface AuthContextType {
@@ -32,10 +32,13 @@ const localGuest = (): UserPayload => ({
 // Solo mode paints as the primary account when there is one.
 const localArtist = (): UserPayload => {
   const primary = getPrimaryAccount();
+  const savedGuest = localStorage.getItem('atelier_guest_name');
+  const resolvedName = primary?.displayName
+    || (savedGuest && !isDefaultLocalArtistName(savedGuest) ? savedGuest : getLocalizedLocalArtistName());
   return {
     id: LOCAL_ARTIST_ID,
     username: 'local_artist',
-    displayName: primary?.displayName || localStorage.getItem('atelier_guest_name') || '本機畫師',
+    displayName: resolvedName,
     serverRole: 'admin' as ServerRole,
     ...(primary?.avatarUrl ? { avatarUrl: primary.avatarUrl } : {}),
   };
@@ -241,7 +244,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setGuestDisplayName = (displayName: string) => {
     const offline = OfflineSessionStore.isOfflineMode();
     const trimmed = offline
-      ? (displayName.trim() || '本機畫師')
+      ? (displayName.trim() || getLocalizedLocalArtistName())
       : sanitizeOnlineGuestName(displayName, '訪客畫師');
     if (typeof window !== 'undefined') {
       localStorage.setItem('atelier_guest_name', trimmed);
@@ -276,7 +279,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         id: prev?.id || LOCAL_ARTIST_ID,
         username: prev?.username || 'local_artist',
         serverRole: 'admin' as ServerRole,
-        displayName: trimmed || prev?.displayName || '本機畫師',
+        displayName: trimmed || prev?.displayName || getLocalizedLocalArtistName(),
         avatarUrl: avatarUrl !== undefined ? avatarUrl : prev?.avatarUrl,
       }));
       setIsGuest(false);

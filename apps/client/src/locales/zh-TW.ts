@@ -2498,6 +2498,8 @@ export const zhTW: Translations = {
     collapseTimeline: '收起時間軸',
     expandTimeline: '展開時間軸',
     closeTimeline: '關閉時間軸',
+    rippleMode: '順移',
+    rippleModeHint: '開啟後，新增或刪除賽璐珞格會把後面整段順移；關閉則保留後續格的時間位置',
     createFolder: '建立動畫資料夾',
     createFolderDesc: '建立動畫資料夾開始：資料夾裡每個圖層是一格。',
     exportModalTitle: '匯出動畫',

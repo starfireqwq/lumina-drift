@@ -1348,7 +1348,7 @@ export default function Reference3DEditor({
         >
           <ScanSearch className="h-3.5 w-3.5" />
         </button>
-        <div className="pointer-events-none absolute bottom-1 left-1.5 right-1.5 truncate text-[10px] text-neutral-400">
+        <div className="pointer-events-none absolute bottom-1.5 left-2 right-2 truncate rounded bg-neutral-950/70 px-1.5 py-0.5 text-[10px] leading-tight text-neutral-300 backdrop-blur-[2px]">
           {paint3DActive ? (wand ? '' : t.materialBrush.paintOn3DHint) : coarse ? (poseMode ? r3.touchPoseHint : r3.touchHint) : view === 'camera' ? r3.viewCameraHint : r3.viewFreeHint}
         </div>
       </div>

@@ -252,9 +252,21 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
       />
 
       {/* 頂部控制列 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-neutral-800 bg-neutral-900/90 px-2 py-1 text-[11px] text-neutral-200">
-        <span className="truncate font-semibold text-neutral-100">{m7.splitViewTitle}</span>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+      <div className="flex shrink-0 flex-col border-b border-neutral-800 bg-neutral-900/90 text-[11px] text-neutral-200">
+        <div className="flex items-center justify-between gap-1 px-2 py-1">
+          <span className="min-w-0 flex-1 truncate font-semibold text-neutral-100">{m7.splitViewTitle}</span>
+          <button
+            type="button"
+            data-testid="split-view-close"
+            title={t.common.close}
+            aria-label={t.common.close}
+            onClick={onClose}
+            className="shrink-0 rounded p-1 text-neutral-400 hover:bg-rose-600/80 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto border-t border-neutral-800/70 px-2 py-0.5">
           {([
             ['normal', m7.splitNormal, Maximize2],
             ['mirror', m7.splitMirror, FlipHorizontal2],
@@ -268,7 +280,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
               aria-pressed={mode === id}
               title={label}
               onClick={() => setMode(id)}
-              className={`rounded p-1 transition-colors ${
+              className={`shrink-0 rounded p-1 transition-colors ${
                 mode === id ? 'bg-indigo-600 text-white' : 'text-neutral-400 hover:bg-neutral-800 hover:text-white'
               }`}
             >
@@ -279,7 +291,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
             type="button"
             title={m7.splitZoomOut}
             onClick={() => setZoomSmooth(zoomRef.current / 1.25)}
-            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+            className="shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -287,7 +299,7 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
             type="button"
             title={m7.splitZoomIn}
             onClick={() => setZoomSmooth(zoomRef.current * 1.25)}
-            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+            className="shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
@@ -301,18 +313,9 @@ export const SplitCanvasViewport: React.FC<SplitCanvasViewportProps> = ({
               setHudZoom(1);
               scheduleDraw();
             }}
-            className="rounded px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
+            className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
           >
             100%
-          </button>
-          <button
-            type="button"
-            data-testid="split-view-close"
-            title={t.common.close}
-            onClick={onClose}
-            className="rounded p-1 text-neutral-400 hover:bg-rose-600/80 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>

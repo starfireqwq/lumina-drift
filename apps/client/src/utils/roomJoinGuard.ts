@@ -136,11 +136,43 @@ export function resolveAutoSelectCanvasId(input: AutoSelectFallbackInput): strin
 // ============================================================================
 
 export const LOCAL_ARTIST_USER_ID = 'local-artist';
+export const LOCAL_ARTIST_DEFAULT_NAMES: Readonly<Record<string, string>> = {
+  'zh-TW': '本機畫師',
+  'zh-CN': '本地画师',
+  'en-US': 'Local Artist',
+  'ja-JP': 'ローカルアーティスト',
+};
 export const BLOCKED_ONLINE_GUEST_NAMES: ReadonlySet<string> = new Set([
   '本機畫師',
+  '本地画师',
+  'Local Artist',
+  'local artist',
+  'ローカルアーティスト',
   'local_artist',
   'local-artist',
 ]);
+
+export function getLocalizedLocalArtistName(lang?: string | null): string {
+  let code = lang;
+  if (!code && typeof window !== 'undefined') {
+    try { code = window.localStorage.getItem('atelier_language'); } catch { /* ignore */ }
+  }
+  if (code && Object.prototype.hasOwnProperty.call(LOCAL_ARTIST_DEFAULT_NAMES, code)) {
+    return LOCAL_ARTIST_DEFAULT_NAMES[code];
+  }
+  return LOCAL_ARTIST_DEFAULT_NAMES['zh-TW'];
+}
+
+export function isDefaultLocalArtistName(name?: string | null): boolean {
+  const trimmed = (name ?? '').trim();
+  if (!trimmed) return true;
+  return BLOCKED_ONLINE_GUEST_NAMES.has(trimmed) || BLOCKED_ONLINE_GUEST_NAMES.has(trimmed.toLowerCase());
+}
+
+export function formatLocalArtistDisplayName(name?: string | null, lang?: string | null): string {
+  if (isDefaultLocalArtistName(name)) return getLocalizedLocalArtistName(lang);
+  return (name ?? '').trim();
+}
 
 export interface GuardUserLike {
   id: string;

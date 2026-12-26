@@ -95,6 +95,7 @@ import { getPluginToolIcon } from './workspace/pluginToolIcons';
 import { makePluginToolKey } from '../plugins/pluginTools';
 import { useWorkspaceModeState, workspaceModeActions } from './workspace/workspaceModeStore';
 import { getUserColor } from '../utils/userColors';
+import { formatLocalArtistDisplayName } from '../utils/roomJoinGuard';
 import {
   BUILTIN_WORKSPACE_IDS, dockActions, PANEL_IDS, PANEL_TITLES, PanelId, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
   usePhoneLayout, useTouchCanvasMode, workspaceActions,
@@ -495,6 +496,14 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       checked: layout.panels[id].visible,
       onSelect: () => dockActions.toggle(id),
     })),
+    {
+      kind: 'item' as const,
+      label: t.animation.timeline,
+      icon: <Film />,
+      hint: shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction('action_studio_timeline')) || undefined,
+      testId: 'window-toggle-timeline',
+      onSelect: () => window.dispatchEvent(new Event('atelier:toggle-timeline')),
+    },
     { kind: 'sep' },
     { kind: 'title', label: t.settings.tabAppearance },
     { kind: 'item', label: t.navbar.swapPanels, icon: <ArrowLeftRight />, onSelect: () => dockActions.swapDocks() },
@@ -767,7 +776,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
               {memberCards.slice(0, 3).map((m) => (
                 <span key={memberCardKey(m)} className="flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border-2 border-neutral-900 text-[9px] font-bold"
                   style={{ backgroundColor: m.color || getUserColor(m.userId).hex, color: '#fff' }}>
-                  {m.avatarUrl ? <img src={m.avatarUrl} alt="" className="h-full w-full object-cover" /> : (m.displayName || '?')[0]}
+                  {m.avatarUrl ? <img src={m.avatarUrl} alt="" className="h-full w-full object-cover" /> : (formatLocalArtistDisplayName(m.displayName, language) || '?')[0].toUpperCase()}
                 </span>
               ))}
               {memberCards.length === 0 && <Users className="h-4 w-4" />}
@@ -922,12 +931,12 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
       <div className="flex shrink-0 items-center gap-1">
         {user && (
-          <button type="button" onClick={onOpenProfile} title={t.navbar.userProfile} aria-label={`${user.displayName} — ${t.navbar.userProfile}`} className="atelier-icon-btn h-8 shrink-0 gap-1.5 px-1.5">
+          <button type="button" onClick={onOpenProfile} title={t.navbar.userProfile} aria-label={`${formatLocalArtistDisplayName(user.displayName, language)} — ${t.navbar.userProfile}`} className="atelier-icon-btn h-8 shrink-0 gap-1.5 px-1.5">
             <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border text-[10px] font-black"
               style={{ borderColor: getUserColor(user.id).hex, backgroundColor: `${getUserColor(user.id).hex}25`, color: getUserColor(user.id).hex }}>
-              {user.avatarUrl ? <img src={user.avatarUrl} alt="" className="h-full w-full object-cover" /> : (user.displayName || user.username || '畫')[0].toUpperCase()}
+              {user.avatarUrl ? <img src={user.avatarUrl} alt="" className="h-full w-full object-cover" /> : (formatLocalArtistDisplayName(user.displayName, language) || user.username || '?')[0].toUpperCase()}
             </span>
-            {showProfileName && <span className="max-w-[90px] truncate text-xs font-medium">{user.displayName}</span>}
+            {showProfileName && <span className="max-w-[90px] truncate text-xs font-medium">{formatLocalArtistDisplayName(user.displayName, language)}</span>}
             <PainterLevelBadge visible={showLevelBadge} />
           </button>
         )}

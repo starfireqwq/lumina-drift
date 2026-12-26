@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Link2, Link2Off, SquarePlus } from 'lucide-react';
 import { CANVAS_UNITS, CanvasModel, CanvasUnit, CreateCanvasDto, clampDpi, formatUnitNumber, pixelsToUnit, unitToPixels } from '@atelier/shared';
 import { AtelierModal, modalButton } from './AtelierModal';
-import { PRESETS } from './ResizeCanvasModal';
+import { PRESETS, getPresetLabel } from './ResizeCanvasModal';
 import { CanvasSizeNote } from './WebAppNotes';
 import { useI18n } from '../context/I18nContext';
 
@@ -200,14 +200,14 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
             {sizeField('new-canvas-h', t.canvas.height, heightStr, changeHeight)}
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {PRESETS.map((p) => (
+            {PRESETS.map((p, idx) => (
               <button key={p.label} type="button" onClick={() => {
                 setWidthStr(formatUnitNumber(pixelsToUnit(p.w, unit, dpi), unit));
                 setHeightStr(formatUnitNumber(pixelsToUnit(p.h, unit, dpi), unit));
                 setAspect(null);
               }}
                 className={`rounded-md border px-2 py-1 text-[11px] transition ${Math.round(width) === p.w && Math.round(height) === p.h ? 'border-indigo-500 bg-indigo-600/20 text-white' : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'}`}>
-                {p.label}<span className="ml-1 text-neutral-500">{p.w}×{p.h}</span>
+                {getPresetLabel(idx, p.label, t)}<span className="ml-1 text-neutral-500">{p.w}×{p.h}</span>
               </button>
             ))}
           </div>

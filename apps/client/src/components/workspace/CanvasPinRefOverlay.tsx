@@ -243,8 +243,8 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
         }}
       />
 
-      {/* Compact floating control pill when at least 1 pinned reference exists */}
-      {snap.items.length > 0 && (
+      {/* Compact floating control pill when pinned references are active on canvas */}
+      {snap.items.length > 0 && (snap.visible || refDisplay.mode === 'canvas') && (
         <div
           data-testid="canvas-pin-ref-toolbar"
           onPointerDown={(e) => e.stopPropagation()}
@@ -558,7 +558,7 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
             {selected && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className="absolute left-0 top-full mt-1 w-[212px] space-y-1 rounded-lg border border-white/15 px-2 py-1.5 text-[10px] text-neutral-200 shadow-xl backdrop-blur-md"
+                className="absolute left-0 top-full mt-1 min-w-[232px] space-y-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-[10px] text-neutral-200 shadow-xl backdrop-blur-md"
                 style={{ backgroundColor: 'rgba(16, 17, 25, 0.94)' }}
               >
                 <label className="flex items-center gap-1.5">
@@ -569,9 +569,9 @@ export const CanvasPinRefOverlay: React.FC<CanvasPinRefOverlayProps> = ({
                     max={100}
                     value={Math.round(item.opacity * 100)}
                     onChange={(e) => canvasPinRefStore.updateItem(item.id, { opacity: Number(e.target.value) / 100 })}
-                    className="h-1 flex-1 accent-indigo-500"
+                    className="h-1 min-w-0 flex-1 accent-indigo-500"
                   />
-                  <span className="w-7 text-right font-mono">{Math.round(item.opacity * 100)}%</span>
+                  <span className="w-8 shrink-0 text-right font-mono tabular-nums">{Math.round(item.opacity * 100)}%</span>
                 </label>
                 {cropOpenId === item.id && (
                   <div className="grid grid-cols-2 gap-1 pt-0.5">

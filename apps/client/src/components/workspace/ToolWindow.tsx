@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { VH_UNIT } from '../../utils/viewportUnits';
 import { PanelLeft, PanelRight, X } from 'lucide-react';
 import { dragDockableTool, EDGE_HANDLES, Edge, resizeRect, startDrag } from './DockSystem';
@@ -244,7 +245,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   }
 
   if (phone) {
-    return (
+    const phoneEl = (
       <section role="dialog" aria-labelledby={titleId} data-tool-window={id} {...dataAttributes}
         onPointerDown={bringToFront}
         style={{ zIndex }}
@@ -252,9 +253,10 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
         {body}
       </section>
     );
+    return view?.document?.body ? createPortal(phoneEl, view.document.body) : phoneEl;
   }
 
-  return (
+  const desktopEl = (
     <section
       ref={boxRef}
       role="dialog"
@@ -273,4 +275,5 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
       ))}
     </section>
   );
+  return view?.document?.body ? createPortal(desktopEl, view.document.body) : desktopEl;
 };

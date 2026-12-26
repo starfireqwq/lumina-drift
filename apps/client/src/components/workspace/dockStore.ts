@@ -158,7 +158,7 @@ const defaultLayout = (): DockLayoutState => ({
     // 常用色票組, with 顏色歷史 as a tab: right under the colour wheel
     swatches: { visible: true, place: 'left', collapsed: false, weight: SWATCHES_WEIGHT, float: { x: 408, y: 120, w: 280, h: 320 }, group: 'swatches' },
     colorHistory: { visible: true, place: 'left', collapsed: false, weight: SWATCHES_WEIGHT, float: { x: 408, y: 120, w: 280, h: 320 }, group: 'swatches' },
-    subView: { visible: false, place: 'left', collapsed: false, weight: 1, float: { x: 100, y: 120, w: 300, h: 360 }, group: 'subView' },
+    subView: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 112, w: 312, h: 380 }, group: 'subView' },
     // New View: opens floating near the top right, off until opened from 視窗
     mirrorView: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 112, w: 320, h: 300 }, group: 'mirrorView' },
     // 歷史紀錄: docks right under the navigator when opened
@@ -1043,7 +1043,7 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       break; // the standard arrangement: tool settings and colour left; navigator / info and layers right
     case 'comic':
       // Storyboards: references beside the navigator, a taller layer list for many panels and balloons
-      set('subView', { visible: true, place: 'right', weight: 1 });
+      set('subView', { visible: true, place: 'right', weight: 1.5 });
       set('layers', { weight: 1.8 });
       base.order = [...base.order.filter((p) => p !== 'subView')];
       base.order.splice(base.order.indexOf('info') + 1, 0, 'subView');

@@ -440,6 +440,15 @@ export function buildCommandPaletteItems(deps: CommandPaletteBuildDeps): Command
         run: () => onTogglePanel(id),
       }, [...PANEL_ALIASES[id], ...localized((table) => table.dock.panelNames[id])]);
     }
+    add({
+      id: 'panel:timeline',
+      category: 'panel',
+      label: t.animation.timeline,
+      requiresCanvas: true,
+      run: () => {
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event('atelier:toggle-timeline'));
+      },
+    }, ['timeline', 'animation', '時間軸', '动画时间轴', '時間軸', '逐格動畫', 'タイムライン', '匯出動畫', '导出动画', 'export animation']);
   }
 
   if (onPlayAutoAction) {

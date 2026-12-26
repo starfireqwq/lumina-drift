@@ -188,6 +188,9 @@ interface AnimationTimelineBarProps {
   /** 順移: adding / deleting a cel moves the ones after it (off: neighbours give / take frames, later timing stays) */
   ripple: boolean;
   onToggleRipple: () => void;
+  /** Active shot ID & quick switcher callback when the canvas uses multi-shot folders */
+  currentShotId?: string | null;
+  onSelectShot?: (shotId: string) => void;
   /** Timeline length in frames (the player gets it after this render, so it is passed in) */
   timelineLength: number;
   /** The timeline length was set by hand (else it runs to the end of the longest track) */
@@ -353,7 +356,7 @@ const EMPTY_THUMBS: Record<string, string> = {};
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
-  onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple,
+  onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple, currentShotId, onSelectShot,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
   activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
@@ -1371,7 +1374,22 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         {!isPhone && (
           <div className="flex shrink-0 items-center gap-1.5 border-r border-neutral-800 pr-2 font-bold text-white">
             <Film className="h-4 w-4 text-rose-400" />
-            <span className="max-w-[8rem] truncate" title={active?.name}>{active?.name ?? t.animation.timeline}</span>
+            {exportShots && exportShots.length > 0 && onSelectShot ? (
+              <select
+                data-testid="timeline-shot-select"
+                value={currentShotId ?? exportShots[0]?.id ?? ''}
+                onChange={(e) => onSelectShot(e.target.value)}
+                aria-label={t.shots.title}
+                title={t.shots.title}
+                className="atelier-field h-6 max-w-[9rem] truncate px-1.5 text-[11px] font-semibold text-white"
+              >
+                {exportShots.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            ) : (
+              <span className="max-w-[8rem] truncate" title={active?.name}>{active?.name ?? t.animation.timeline}</span>
+            )}
             {active?.shared && <span title={t.animation.sharedFolderTooltip} className="rounded bg-sky-500/20 px-1 text-[9px] text-sky-300">{t.animation.trackShared}</span>}
           </div>
         )}
@@ -1691,13 +1709,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               )}
             </button>
             {(is3DShown || (has3DKeys && !on3DLayer)) && panel !== 'scene3d' && show3DButton('top')}
-            <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle}
-              className="ml-auto flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
-              <Download className="h-3 w-3" /><span className="hidden sm:inline">{t.common.export}</span>
-            </button>
           </>
         )}
-        <div className={`flex shrink-0 items-center ${hasTimelineContent ? '' : 'ml-auto'}`}>
+        <div className="sticky right-0 z-10 ml-auto flex shrink-0 items-center gap-1 bg-neutral-900/95 pl-1.5 shadow-[-10px_0_12px_-6px_rgba(10,10,16,0.9)]">
+          {hasTimelineContent && (
+            <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle}
+              className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
+              <Download className="h-3 w-3" /><span className="hidden sm:inline">{t.common.export}</span>
+            </button>
+          )}
           <button type="button" onClick={() => setIsCollapsed(!isCollapsed)} aria-label={isCollapsed ? t.animation.expandTimeline : t.animation.collapseTimeline} className={iconBtn}>
             {isCollapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
@@ -2360,6 +2380,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             {panel === null && (
               <>
                 <button type="button" onClick={onAddFrame} disabled={!can.addCel} title={t.animation.addCel} className={iconBtn}><Plus className="h-3.5 w-3.5" />{t.animation.addCel}</button>
+                <button type="button" data-testid="timeline-ripple-toggle" onClick={onToggleRipple} aria-pressed={ripple} title={t.animation.rippleModeHint} className={chip(ripple)}>{t.animation.rippleMode}</button>
                 <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" />{t.animation.duplicateCel}</button>
                 <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || realCels.length === 0} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
                 {onPlaceMouthShapes && (

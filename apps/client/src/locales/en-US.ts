@@ -2498,6 +2498,8 @@ export const enUS: Translations = {
     collapseTimeline: 'Collapse timeline',
     expandTimeline: 'Expand timeline',
     closeTimeline: 'Close timeline',
+    rippleMode: 'Ripple',
+    rippleModeHint: 'When on, adding or deleting a cel shifts later cels; when off, later cels stay at their frames',
     createFolder: 'Create Animation Folder',
     createFolderDesc: 'Create an animation folder to begin: each layer in the folder is one cel.',
     exportModalTitle: 'Export Animation',
