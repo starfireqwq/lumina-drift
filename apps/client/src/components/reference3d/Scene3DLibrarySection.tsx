@@ -21,11 +21,20 @@ import {
 } from 'lucide-react';
 import {
   catPoses,
+  getVehicleSteerDeg, getVehicleWheelSpinDeg,
+  isBikeVehicleProp, isCarVehicleProp, isVehicleProp,
+  resetVehicleSubPose, setVehicleSteerDeg, setVehicleWheelSpinDeg,
   DEFAULT_BODY_SHAPE,
   HAND_POSES,
   MANNEQUIN_PRESETS,
   createMannequin,
   createProp,
+  getPropParam,
+  getPropParamDefs,
+  hasPropParams,
+  randomizeBookshelfSeed,
+  resetPropParams,
+  setPropParam,
   newObjectId,
   type MannequinBodyShape,
   type MannequinPresetId,
@@ -67,6 +76,10 @@ const ANATOMY_AND_MANGA_PROPS: ReadonlyArray<{ kind: PropKind; group: 'study' | 
   { kind: 'cat_statue', group: 'study' },
   { kind: 'horse_statue', group: 'study' },
   { kind: 'car', group: 'manga' },
+  { kind: 'van', group: 'manga' },
+  { kind: 'sports_car', group: 'manga' },
+  { kind: 'scooter', group: 'manga' },
+  { kind: 'sportbike', group: 'manga' },
   { kind: 'katana', group: 'manga' },
   { kind: 'camera_prop', group: 'manga' },
   { kind: 'coffee_cup', group: 'manga' },
@@ -78,7 +91,109 @@ const ANATOMY_AND_MANGA_PROPS: ReadonlyArray<{ kind: PropKind; group: 'study' | 
   { kind: 'bench', group: 'manga' },
   { kind: 'street_lamp', group: 'manga' },
   { kind: 'school_desk', group: 'manga' },
+  { kind: 'book_hardcover', group: 'manga' },
+  { kind: 'book_paperback', group: 'manga' },
+  { kind: 'book_open', group: 'manga' },
+  { kind: 'desk_lamp', group: 'manga' },
+  { kind: 'drawer_cabinet', group: 'manga' },
 ];
+
+export function Slider({ testId, roomy, label, value, min, max, step, format, onChange }: {
+  testId?: string; roomy?: boolean; label: string; value: number; min: number; max: number; step: number; format: (v: number) => string; onChange: (v: number) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="flex items-center justify-between opacity-80">
+        <span>{label}</span><span className="font-mono opacity-75">{format(value)}</span>
+      </span>
+      <input type="range" data-testid={testId} className={roomy ? "h-4 w-full cursor-pointer [@media(pointer:coarse)]:h-8" : "h-1.5 w-full cursor-pointer"} min={min} max={max} step={step} value={value} aria-label={label}
+        onPointerDown={() => scene3dStore.checkpoint()}
+        onChange={(e) => onChange(parseFloat(e.target.value))} />
+    </label>
+  );
+}
+
+const degrees = (value: number) => `${Math.round(value)}°`;
+
+export function PropParamControls({ selected, onUpdateSelected, testPrefix = 'r3d-prop' }: {
+  selected: Props['selected'];
+  onUpdateSelected: Props['onUpdateSelected'];
+  testPrefix?: string;
+}) {
+  const labels = useI18n().t.reference3d.propParams;
+  if (!selected || !hasPropParams(selected)) return null;
+  const button = 'min-h-6 rounded bg-black/20 px-2 hover:bg-indigo-500/30 [@media(pointer:coarse)]:h-8 aria-pressed:bg-indigo-600 aria-pressed:text-white';
+  return (
+    <div className="space-y-1.5 border-t border-neutral-800 pt-1.5 text-[11px]" data-testid={`${testPrefix}-controls`}>
+      <div className="font-medium opacity-80">{labels.title}</div>
+      {getPropParamDefs(selected.prop).map(({ key, min, max, step, discrete, options, unit }) => {
+        const label = labels.params[key as keyof typeof labels.params];
+        const value = getPropParam(selected, key);
+        const id = `${testPrefix}-${key}`;
+        if (key === 'bookSeed') return (
+          <button key={key} type="button" className={`${button} w-full`} data-testid={id}
+            onClick={() => onUpdateSelected(randomizeBookshelfSeed, true)}>
+            {labels.shuffleLayout} <span className="font-mono" title={label}>#{value}</span>
+          </button>
+        );
+        const toggle = discrete && min === 0 && max === 1 && step === 1 && !options;
+        if (options || toggle) {
+          const choices = options?.map((option) => labels.options[option as keyof typeof labels.options])
+            ?? [labels.off, labels.on];
+          return (
+            <div key={key} role="group" aria-label={label} className="space-y-1">
+              <div className="opacity-80">{label}</div>
+              <div className="flex flex-wrap gap-1">
+                {choices.map((choice, i) => (
+                  <button key={i} type="button" data-testid={`${id}-${i}`} className={`${button} flex-1 whitespace-nowrap`}
+                    aria-pressed={value === min + i * step}
+                    onClick={() => onUpdateSelected((o) => setPropParam(o, key, min + i * step), true)}>
+                    {choice}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <Slider key={key} roomy testId={id} label={label} min={min} max={max} step={step} value={value}
+            format={(v) => unit === '%' ? `${Math.round(v * 100)}%` : unit === 'deg' ? degrees(v)
+              : unit === 'm' ? `${Math.round(v * 100)} cm` : String(Math.round(v))}
+            onChange={(v) => onUpdateSelected((o) => setPropParam(o, key, v), false)} />
+        );
+      })}
+      <button type="button" className={`${button} w-full`} data-testid={`${testPrefix}-reset`}
+        onClick={() => onUpdateSelected(resetPropParams, true)}>
+        {labels.reset}
+      </button>
+    </div>
+  );
+}
+
+export function VehicleControls({ selected, onUpdateSelected, testPrefix = 'r3d-vehicle' }: {
+  selected: Obj3D;
+  onUpdateSelected: Props['onUpdateSelected'];
+  testPrefix?: string;
+}) {
+  const labels = useI18n().t.reference3d.vehicleControls;
+  const limit = isCarVehicleProp(selected.prop) ? 38 : 42;
+  return (
+    <div className="space-y-1.5 border-t border-neutral-800 pt-1.5 text-[11px]" data-testid={`${testPrefix}-controls`}>
+      <div className="font-medium opacity-80">{labels.title}</div>
+      <Slider roomy testId={`${testPrefix}-steer`} label={isBikeVehicleProp(selected.prop) ? labels.handlebarSteer : labels.frontSteer}
+        min={-limit} max={limit} step={1} format={degrees} value={getVehicleSteerDeg(selected)}
+        onChange={(v) => onUpdateSelected((o) => setVehicleSteerDeg(o, v), false)} />
+      <Slider roomy testId={`${testPrefix}-wheel-spin`} label={labels.wheelSpin}
+        min={-360} max={360} step={1} format={degrees} value={getVehicleWheelSpinDeg(selected)}
+        onChange={(v) => onUpdateSelected((o) => setVehicleWheelSpinDeg(o, v), false)} />
+      <button type="button" data-testid={`${testPrefix}-reset`}
+        className="h-6 w-full rounded bg-black/20 px-2 hover:bg-indigo-500/30 [@media(pointer:coarse)]:h-8"
+        onClick={() => onUpdateSelected((o) => resetVehicleSubPose(o), true)}>
+        {labels.reset}
+      </button>
+    </div>
+  );
+}
 
 export const Scene3DLibrarySection: React.FC<Props> = ({
   scene,
@@ -400,6 +515,10 @@ export const Scene3DLibrarySection: React.FC<Props> = ({
                 ))}
               </div>
             </div>
+          )}
+          <PropParamControls selected={selected} onUpdateSelected={onUpdateSelected} />
+          {selected?.kind === 'prop' && isVehicleProp(selected.prop) && (
+            <VehicleControls selected={selected} onUpdateSelected={onUpdateSelected} />
           )}
         </div>
       )}

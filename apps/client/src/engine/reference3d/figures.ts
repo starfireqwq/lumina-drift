@@ -6,7 +6,7 @@
  */
 import * as THREE from 'three';
 import { resolveBodyShape } from './animeBodies';
-import { MANNEQUIN_JOINTS, REMODELLED, type MannequinBodyShape, type MannequinJoint, type MannequinPresetId, type PropKind } from './scene3d';
+import { MANNEQUIN_JOINTS, REMODELLED, type MannequinFingerPose, type MannequinBodyShape, type MannequinJoint, type MannequinPresetId, type PropKind } from './scene3d';
 
 interface FigureSpec {
   file: string;
@@ -40,6 +40,7 @@ export const PROP_MODELS: Partial<Record<PropKind, string>> = {
   bench: 'bench', street_lamp: 'street_lamp', school_desk: 'school_desk', bar_stool: 'bar_stool', chair: 'chair', table: 'table',
   bed: 'bed', bookshelf: 'bookshelf', sofa: 'sofa', marble_bust: 'marble_bust', lion_head: 'lion_head', cat_statue: 'cat_statue', horse_statue: 'horse_statue',
   // Made here (`scripts/figures/own`)
+  van: 'van', sports_car: 'sports_car', scooter: 'scooter', sportbike: 'sportbike',
   posable_cat: 'cat', car: 'car', school_bag: 'school_bag', umbrella: 'umbrella',
 };
 
@@ -62,6 +63,7 @@ export interface FigureAsset {
   triangles: Uint16Array;
   /** The model's own colours, and the same picture faded to pale clay, face still drawn */
   texture: HTMLCanvasElement | null;
+  pbr: HTMLCanvasElement | null;
   clay: HTMLCanvasElement | null;
   /** What is drawn on the model (eyes, seams, trimmings) as lines, for the line-art style */
   lines: HTMLCanvasElement | null;
@@ -102,6 +104,8 @@ export function parseFigure(buffer: ArrayBuffer) {
     uvs[i * 2] = u[i * 2] / 65535;
     uvs[i * 2 + 1] = 1 - u[i * 2 + 1] / 65535; // the app's textures have v up
   }
+  const image = new Uint8Array(buffer, at, head.image as number);
+  const pbrLen = typeof head.pbrImage === 'number' ? head.pbrImage : 0;
   return {
     height: head.height as number,
     parts: (head.parts ?? []) as PropJoint[],
@@ -112,7 +116,8 @@ export function parseFigure(buffer: ArrayBuffer) {
     soft: head.soft === true,
     joints: (head.joints as number[][]).map((j) => new THREE.Vector3(j[0], j[1], j[2])),
     positions, normals, uvs, skinIndex, skinWeight, triangles,
-    image: new Uint8Array(buffer, at, head.image as number),
+    image,
+    pbrImage: pbrLen ? new Uint8Array(buffer, at + image.length, pbrLen) : new Uint8Array(0),
     details: head.details as Array<[number, number, number, number]>,
   };
 }
@@ -173,22 +178,28 @@ function linePicture(source: HTMLCanvasElement, details: Array<[number, number, 
 const loaded = new Map<string, FigureAsset>();
 const loading = new Map<string, Promise<FigureAsset | null>>();
 
+async function decodePicture(image: Uint8Array) {
+  if (!image.length) return null;
+  const bitmap = await createImageBitmap(new Blob([image as BlobPart], { type: 'image/webp' }));
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+    return canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function load(file: string): Promise<FigureAsset | null> {
   try {
     const base = import.meta.env?.BASE_URL || './';
     const res = await fetch(`${base}figures/${file}.bin`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const { image, details, fade, printed, ...rest } = parseFigure(await res.arrayBuffer());
-    let texture: HTMLCanvasElement | null = null;
-    if (image.length > 0) {
-      const bitmap = await createImageBitmap(new Blob([image as BlobPart], { type: 'image/webp' }));
-      texture = document.createElement('canvas');
-      texture.width = bitmap.width;
-      texture.height = bitmap.height;
-      texture.getContext('2d')!.drawImage(bitmap, 0, 0);
-      bitmap.close();
-    }
-    const asset: FigureAsset = { ...rest, texture, clay: texture && clayPicture(texture, details, fade), lines: texture && printed ? linePicture(texture, details) : null };
+    const { image, pbrImage, details, fade, printed, ...rest } = parseFigure(await res.arrayBuffer());
+    const [texture, pbr] = await Promise.all([decodePicture(image), decodePicture(pbrImage)]);
+    const asset: FigureAsset = { ...rest, texture, pbr, clay: texture && clayPicture(texture, details, fade), lines: texture && printed ? linePicture(texture, details) : null };
     loaded.set(file, asset);
     return asset;
   } catch (err) {
@@ -202,11 +213,15 @@ async function load(file: string): Promise<FigureAsset | null> {
 export function modelFileOf(o: { kind: string; prop?: PropKind; modelled?: boolean; mannequinPreset?: MannequinPresetId }): string | null {
   if (o.kind === 'mannequin') return FIGURES[o.mannequinPreset ?? 'block_figure']?.file ?? null;
   if (o.kind !== 'prop' || !o.prop || (REMODELLED.includes(o.prop) && !o.modelled)) return null;
+  if (o.prop === 'umbrella') return null;
+  if (o.modelled === true && (o.prop === 'laptop' || o.prop === 'school_desk')) return null;
   return PROP_MODELS[o.prop] ?? null;
 }
 
 /** Whether an object has colours of its own to switch back to */
 export function hasOwnColours(o: { kind: string; prop?: PropKind; modelled?: boolean; mannequinPreset?: MannequinPresetId }): boolean {
+  if (o.kind === 'prop' && (o.modelled === true ||
+    ['book_hardcover', 'book_paperback', 'book_open', 'desk_lamp', 'drawer_cabinet'].includes(o.prop ?? ''))) return true;
   return modelFileOf(o) !== null && o.prop !== 'hand_15joint' && !(o.kind === 'mannequin' && FIGURES[o.mannequinPreset ?? 'block_figure']?.clay);
 }
 
@@ -243,10 +258,25 @@ export interface FigureSkin {
   updateSkin: () => void;
 }
 
+/** Restore bind orientation before applying an intrinsic XYZ delta in the digit's own frame. */
+export function applyFigureFingerPose(joints: FigureBody['fingerJoints'], pose?: MannequinFingerPose) {
+  const angles = new THREE.Euler();
+  const qDelta = new THREE.Quaternion();
+  const deg = Math.PI / 180;
+  for (const [name, { group, restQuat }] of joints) {
+    const delta = pose?.[name as keyof MannequinFingerPose];
+    group.quaternion.copy(restQuat);
+    if (delta) {
+      angles.set(delta[0] * deg, delta[1] * deg, delta[2] * deg, 'XYZ');
+      group.quaternion.multiply(qDelta.setFromEuler(angles));
+    }
+  }
+}
+
 export interface FigureBody extends FigureSkin {
   body: THREE.Group;
   joints: Map<MannequinJoint, THREE.Group>;
-  fingerJoints: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
+  fingerJoints: Map<string, { group: THREE.Group; restQuat: THREE.Quaternion }>;
 }
 
 /** The joint that moves most of the triangle a ray hit */
@@ -365,21 +395,21 @@ export function buildFigureBody(
   });
 
   const allPivots: THREE.Group[] = ORDER.map((j) => joints.get(j)!);
-  const fingerJoints = new Map<string, { group: THREE.Group; rest: [number, number, number] }>();
+  const fingerJoints = new Map<string, { group: THREE.Group; restQuat: THREE.Quaternion }>();
   for (let fi = 0; fi < fingerCount; fi++) {
     const fp = asset.fingers[fi];
     const pivot = new THREE.Group();
     pivot.name = fp.name;
     pivot.userData.subJoint = fp.name;
     pivot.userData.fingerSide = fi < 15 ? 'L' : 'R';
-    const worldM = new THREE.Matrix4().compose(fingerTo[fi], new THREE.Quaternion(...fp.quat), new THREE.Vector3(1, 1, 1));
+    const worldM = new THREE.Matrix4().compose(fingerTo[fi], new THREE.Quaternion(...fp.quat).normalize(), new THREE.Vector3(1, 1, 1));
     unbind.push(worldM.clone().invert());
     const localM = worldM.clone().premultiply(unbind[fp.parent]);
     localM.decompose(pivot.position, pivot.quaternion, pivot.scale);
-    pivot.rotation.setFromQuaternion(pivot.quaternion, 'XYZ');
+    pivot.quaternion.normalize();
     allPivots[fp.parent].add(pivot);
     allPivots.push(pivot);
-    fingerJoints.set(fp.name, { group: pivot, rest: [pivot.rotation.x, pivot.rotation.y, pivot.rotation.z] });
+    fingerJoints.set(fp.name, { group: pivot, restQuat: pivot.quaternion.clone() });
   }
 
   const skin = makeSkin(asset, bind, allPivots, unbind, body, material);

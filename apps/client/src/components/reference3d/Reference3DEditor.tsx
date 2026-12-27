@@ -13,7 +13,7 @@ import {
   type SurfaceHitInfo,
 } from '../../engine/reference3d/scene3dThree';
 import {
-  HAND_JOINTS, HAND_POSE_IDS, MANNEQUIN_JOINTS, MANNEQUIN_POSES, POSE_IDS, PROP_KINDS, applyHandPresetToFingerPose, createMannequin, createProp, isClay, loadModelPlacement, mirrorFingerPose, mirrorPose,
+  HAND_JOINTS, HAND_POSE_IDS, MANNEQUIN_JOINTS, applyMannequinPosePreset, isVehicleProp, POSE_IDS, PROP_KINDS, applyHandPresetToFingerPose, createMannequin, createProp, isClay, loadModelPlacement, mirrorFingerPose, mirrorPose,
   newObjectId, resetHandFingerPose, saveModelPlacement, type AmbientPresetId, type HandSide, type MannequinFingerJoint, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type ShadingStyle, type Vec3,
 } from '../../engine/reference3d/scene3d';
 import { clampJointRotation } from '../../engine/reference3d/jointConstraints';
@@ -31,7 +31,7 @@ import { MaterialBrushControls } from './MaterialBrushControls';
 import { PaintTextureControls } from './PaintTextureControls';
 import type { ChannelView } from '../../engine/reference3d/channelView3d';
 import { metresPerTexture, textureFiles, type PaintPixels } from '../../engine/reference3d/surfaceExport';
-import { Scene3DLibrarySection } from './Scene3DLibrarySection';
+import { Scene3DLibrarySection, Slider, VehicleControls, PropParamControls } from './Scene3DLibrarySection';
 import { materialBrushStore, useSurfaceMaterial } from '../../engine/materialBrush';
 import { useCanvasHistory } from '../../engine/reference3d/canvasHistory';
 import { room3d } from '../../engine/reference3d/room3d';
@@ -1185,6 +1185,9 @@ export default function Reference3DEditor({
             onPasteLayer={readActiveLayer ? pasteLayer : undefined}
             onFill3D={() => onSelected((target) => surfacePaint3d.fill(target, paintLook()))}
             onMaterial3D={() => onSelected((target) => surfacePaint3d.fill(target, { ...paintLook(), eraser: false, parts: { ...ALL_PARTS, ...materialBrushStore.get().parts3D, color: false } }))}
+            onIridescenceBlurStart={() => { if (selected) surfacePaint3d.setIridescenceBlur(selected.id, materialBrushStore.get().iridescenceBlur, { begin: true, commit: false }); }}
+            onIridescenceBlurChange={(v) => { if (selected) surfacePaint3d.setIridescenceBlur(selected.id, v, { commit: false }); }}
+            onIridescenceBlurEnd={(v) => { if (selected) surfacePaint3d.setIridescenceBlur(selected.id, v, { commit: true }); }}
             onSurroundReflectStart={() => { if (selected) surfacePaint3d.setSurroundReflect(selected.id, materialBrushStore.get().surroundReflect, { begin: true, commit: false }); }}
             onSurroundReflectChange={(v) => { if (selected) surfacePaint3d.setSurroundReflect(selected.id, v, { commit: false }); }}
             onSurroundReflectEnd={(v) => { if (selected) surfacePaint3d.setSurroundReflect(selected.id, v, { commit: true }); }}
@@ -1715,6 +1718,10 @@ export default function Reference3DEditor({
                   )}
                 </div>
               )}
+              <PropParamControls selected={selected} onUpdateSelected={update} testPrefix="r3d-object-prop" />
+              {selected.kind === 'prop' && isVehicleProp(selected.prop) && (
+                <VehicleControls selected={selected} onUpdateSelected={update} testPrefix="r3d-object-vehicle" />
+              )}
               {selected.kind === 'mannequin' && (
                 <>
                   <div className="flex items-center gap-1">
@@ -1723,7 +1730,7 @@ export default function Reference3DEditor({
                       value=""
                       aria-label={r3.pose}
                       data-testid="r3d-pose"
-                      onChange={(e) => { const id = e.target.value; if (id) update((o) => { o.pose = JSON.parse(JSON.stringify(MANNEQUIN_POSES[id])); }); }}
+                      onChange={(e) => { const id = e.target.value; if (id) update((o) => applyMannequinPosePreset(o, id, fingerRestCurlsOf(o.mannequinPreset))); }}
                     >
                       <option value="">{r3.pose}</option>
                       {POSE_IDS.map((id) => <option key={id} value={id}>{poseLabel(id)}</option>)}
@@ -2183,21 +2190,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <div className="text-[11px] font-medium opacity-90">{title}</div>
       {children}
     </div>
-  );
-}
-
-function Slider({ label, value, min, max, step, format, onChange }: {
-  label: string; value: number; min: number; max: number; step: number; format: (v: number) => string; onChange: (v: number) => void;
-}) {
-  return (
-    <label className="block">
-      <span className="flex items-center justify-between opacity-80">
-        <span>{label}</span><span className="font-mono opacity-75">{format(value)}</span>
-      </span>
-      <input type="range" className="h-1.5 w-full cursor-pointer" min={min} max={max} step={step} value={value} aria-label={label}
-        onPointerDown={() => scene3dStore.checkpoint()}
-        onChange={(e) => onChange(parseFloat(e.target.value))} />
-    </label>
   );
 }
 

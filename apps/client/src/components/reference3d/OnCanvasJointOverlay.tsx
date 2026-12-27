@@ -16,7 +16,7 @@ import {
   catPoses,
   HAND_POSE_IDS,
   HAND_POSES,
-  MANNEQUIN_POSES,
+  applyMannequinPosePreset, isCarVehicleProp, isVehicleProp, setVehicleSteerDeg,
   POSE_IDS,
   type HandSide,
   type MannequinFingerJoint,
@@ -71,7 +71,7 @@ const fingerEdgesFor = (side: HandSide): Array<[string, string]> =>
   ]);
 
 export const isArticulatedObject = (obj: Obj3D | null): boolean =>
-  Boolean(obj && (obj.kind === 'mannequin' || obj.prop === 'hand_15joint' || obj.prop === 'posable_cat'));
+  Boolean(obj && (obj.kind === 'mannequin' || obj.prop === 'hand_15joint' || obj.prop === 'posable_cat' || (obj.kind === 'prop' && isVehicleProp(obj.prop))));
 
 export const OnCanvasJointOverlay: React.FC<Props> = ({
   active,
@@ -181,6 +181,8 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
             rot,
             { symmetry, anatomicalLimits },
           );
+        } else if (symmetry && isCarVehicleProp(target.prop) && (jointId === 'steerFL' || jointId === 'steerFR')) {
+          setVehicleSteerDeg(target, rot[1]);
         } else {
           target.subPose = {
             ...(target.subPose ?? {}),
@@ -202,7 +204,7 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
       const sideText = m[3] === 'L' ? `${r3.leftHand} ` : m[3] === 'R' ? `${r3.rightHand} ` : '';
       return `${sideText}${fNames[m[1]] ?? m[1]} ${m[2]}`;
     }
-    return (r3.catJoints as Record<string, string>)[id] ?? id;
+    return (r3.vehicleJoints as Record<string, string>)?.[id] ?? (r3.catJoints as Record<string, string>)[id] ?? id;
   }, [r3.joints, r3.catJoints, r3.fingerJointNames, r3.leftHand, r3.rightHand]);
 
   const hasFingerHandles = useMemo(() => handles.some((h) => h.fingerSide === 'L' || h.fingerSide === 'R'), [handles]);
@@ -300,11 +302,9 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
 
   const applyPresetPose = (poseId: string) => {
     if (isMannequin) {
-      const p = MANNEQUIN_POSES[poseId];
-      if (!p) return;
       scene3dStore.update((d) => {
         const target = d.objects.find((o) => o.id === selectedObj.id);
-        if (target) target.pose = JSON.parse(JSON.stringify(p));
+        if (target) applyMannequinPosePreset(target, poseId, fingerRestCurlsOf(target.mannequinPreset));
       });
     } else if (isHand) {
       const p = HAND_POSES[poseId];
@@ -324,7 +324,7 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
     onSceneMutated(false);
   };
 
-  const presetList = isMannequin ? POSE_IDS : isHand ? Object.keys(HAND_POSES) : Object.keys(catPoses(selectedObj));
+  const presetList = isVehicleProp(selectedObj.prop) ? [] : isMannequin ? POSE_IDS : isHand ? Object.keys(HAND_POSES) : Object.keys(catPoses(selectedObj));
 
   return (
     <div
@@ -469,7 +469,7 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
               <ShieldCheck className="h-3 w-3" />
               <span className="hidden sm:inline">{r3.anatomicalLimits}</span>
             </button>
-            {isMannequin && (
+            {(isMannequin || isCarVehicleProp(selectedObj.prop)) && (
               <button
                 type="button"
                 data-testid="r3d-symmetry-pose-toggle"
@@ -509,6 +509,9 @@ export const OnCanvasJointOverlay: React.FC<Props> = ({
                   max={180}
                   step={1}
                   value={currentJointRot[idx]}
+                  onPointerDown={() => scene3dStore.checkpoint()}
+                  onPointerUp={() => onSceneMutated(false)}
+                  onPointerCancel={() => onSceneMutated(false)}
                   data-testid={`r3d-joint-slider-${axis.toLowerCase()}`}
                   onChange={(e) => {
                     const next: Vec3 = [...currentJointRot];

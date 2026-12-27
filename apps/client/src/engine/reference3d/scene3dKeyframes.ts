@@ -8,8 +8,11 @@ import {
   MANNEQUIN_FINGER_JOINTS,
   MANNEQUIN_JOINTS,
   cloneScene,
+  getPropParamDefs,
+  normalizePropParams,
   type MannequinFingerPose,
   type MannequinPose,
+  type Obj3D,
   type Scene3D,
   type Scene3DKeyframe,
   type Scene3DObjectPoseSnapshot,
@@ -66,6 +69,17 @@ export function captureScene3DKeyframe(
       }
       snap.pose = poseCopy;
     }
+    if (o.kind === 'prop' && o.propParams) {
+      const params = normalizePropParams(o.prop, o.propParams);
+      if (params) snap.propParams = params;
+    }
+    if (o.kind === 'prop' && o.subPose) {
+      const joints: Record<string, Vec3> = {};
+      for (const [key, rotation] of Object.entries(o.subPose)) {
+        if (rotation.some(Boolean)) joints[key] = [...rotation];
+      }
+      if (Object.keys(joints).length) snap.subPose = joints;
+    }
     if (o.kind === 'mannequin' && o.fingerPose) {
       const fpCopy: MannequinFingerPose = {};
       for (const j of MANNEQUIN_FINGER_JOINTS) {
@@ -119,21 +133,32 @@ export function removeScene3DKeyframe(
   return (list ?? []).filter((item) => Math.round(item.frame) !== f);
 }
 
+function applyObjectSnapshot(obj: Obj3D, snap: Scene3DObjectPoseSnapshot): void {
+  obj.position = [...snap.position];
+  obj.rotation = [...snap.rotation];
+  obj.scale = [...snap.scale];
+  if (obj.kind === 'mannequin' && snap.pose) {
+    obj.pose = JSON.parse(JSON.stringify(snap.pose));
+  }
+  if (obj.kind === 'mannequin') {
+    if (snap.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(snap.fingerPose));
+    else delete obj.fingerPose;
+  }
+  if (obj.kind === 'prop') {
+    const params = normalizePropParams(obj.prop, snap.propParams);
+    if (params) obj.propParams = params;
+    else delete obj.propParams;
+    if (snap.subPose) obj.subPose = JSON.parse(JSON.stringify(snap.subPose));
+    else delete obj.subPose;
+  }
+}
+
 function applySnapshot(scene: Scene3D, kf: Scene3DKeyframe): Scene3D {
   const out = cloneScene(scene);
   for (const obj of out.objects) {
     const snap = kf.objects[obj.id];
     if (!snap) continue;
-    obj.position = [...snap.position];
-    obj.rotation = [...snap.rotation];
-    obj.scale = [...snap.scale];
-    if (obj.kind === 'mannequin' && snap.pose) {
-      obj.pose = JSON.parse(JSON.stringify(snap.pose));
-    }
-    if (obj.kind === 'mannequin') {
-      if (snap.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(snap.fingerPose));
-      else delete obj.fingerPose;
-    }
+    applyObjectSnapshot(obj, snap);
   }
   if (kf.camera) {
     out.camera.x = kf.camera.x;
@@ -176,6 +201,7 @@ export function evaluateScene3DAtFrame(scene: Scene3D, frame: number): Scene3D {
       break;
     }
   }
+  if (frame === next.frame) return applySnapshot(scene, next);
   if (prev.frame === next.frame || prev.easing === 'hold') {
     return applySnapshot(scene, prev);
   }
@@ -187,27 +213,33 @@ export function evaluateScene3DAtFrame(scene: Scene3D, frame: number): Scene3D {
     const a = prev.objects[obj.id];
     const b = next.objects[obj.id];
     if (!a && !b) continue;
-    if (a && !b) {
-      obj.position = [...a.position];
-      obj.rotation = [...a.rotation];
-      obj.scale = [...a.scale];
-      if (obj.kind === 'mannequin' && a.pose) obj.pose = JSON.parse(JSON.stringify(a.pose));
-      if (obj.kind === 'mannequin') {
-        if (a.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(a.fingerPose));
-        else delete obj.fingerPose;
-      }
+    if (!a || !b) {
+      applyObjectSnapshot(obj, (a ?? b)!);
       continue;
     }
-    if (!a && b) {
-      obj.position = [...b.position];
-      obj.rotation = [...b.rotation];
-      obj.scale = [...b.scale];
-      if (obj.kind === 'mannequin' && b.pose) obj.pose = JSON.parse(JSON.stringify(b.pose));
-      if (obj.kind === 'mannequin') {
-        if (b.fingerPose) obj.fingerPose = JSON.parse(JSON.stringify(b.fingerPose));
-        else delete obj.fingerPose;
+    if (obj.kind === 'prop') {
+      delete obj.propParams;
+      if (a.propParams || b.propParams) {
+        const values: Record<string, number> = {};
+        for (const def of getPropParamDefs(obj.prop)) {
+          const va = a.propParams?.[def.key];
+          const vb = b.propParams?.[def.key];
+          if (va === undefined && vb === undefined) continue;
+          const start = va ?? def.default;
+          values[def.key] = def.discrete ? start : lerp(start, vb ?? def.default, t);
+        }
+        const params = normalizePropParams(obj.prop, values);
+        if (params) obj.propParams = params;
       }
-      continue;
+      delete obj.subPose;
+      if (a.subPose || b.subPose) {
+        const keys = new Set([...Object.keys(a.subPose ?? {}), ...Object.keys(b.subPose ?? {})]);
+        for (const key of keys) {
+          // Preserve full wheel revolutions instead of taking the shortest angular path.
+          const rotation = lerpVec3(a.subPose?.[key] ?? [0, 0, 0], b.subPose?.[key] ?? [0, 0, 0], t);
+          if (rotation.some(Boolean)) (obj.subPose ??= {})[key] = rotation;
+        }
+      }
     }
     obj.position = lerpVec3(a!.position, b!.position, t);
     obj.rotation = lerpVec3(a!.rotation, b!.rotation, t);

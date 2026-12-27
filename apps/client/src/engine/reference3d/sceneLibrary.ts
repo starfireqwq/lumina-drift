@@ -9,7 +9,7 @@
  *
  * License: CC0 1.0 Universal (Original procedural architecture authored for Lumina Drift).
  */
-import { REMODELLED, newObjectId, type Obj3D, type PropKind, type Scene3DCamera, type Vec3, type WallRole } from './scene3d';
+import { isRemodelledProp, newObjectId, type Obj3D, type PropKind, type Scene3DCamera, type Vec3, type WallRole } from './scene3d';
 
 export type BuiltinSceneId =
   | 'jp_classroom'
@@ -50,7 +50,7 @@ function node(
     id: newObjectId(),
     kind: 'prop',
     prop,
-    ...(REMODELLED.includes(prop) ? { modelled: true } : {}),
+    ...(isRemodelledProp(prop) ? { modelled: true } : {}),
     name,
     position,
     rotation: opts.rotation ?? [0, 0, 0],

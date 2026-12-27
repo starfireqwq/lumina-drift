@@ -12,11 +12,12 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { clampLensFov, lensScale, type CameraPerspectiveConfig, type LensProjection } from '@atelier/shared';
-import { MANNEQUIN_JOINTS, isClay, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
+import { MANNEQUIN_JOINTS, isClay, isVehicleProp, type AmbientPresetId, type MannequinJoint, type ModelFormat, type Obj3D, type OverlayStyle, type PropKind, type Scene3D, type Scene3DLight } from './scene3d';
 import { getModel, scene3dStore } from './scene3dStore';
 import { AMBIENT_PRESET_PALETTES, buildCelGradientData, buildEnvironmentCanvas } from './scene3dLighting';
 import { resolveSnapTargetY, type BoxBounds3D } from './scene3dSnap';
 import { computeBoxFaceRect, computeGridTile, type UVRect } from './scene3dUvAtlas';
+import { createParametricPropController, isBookAtlasLoading, waitForBookAtlas, type ParametricPropController } from './parametricProps3d';
 import { hitNormal, layOutModel, modelSeeds, paintUv, worldGeometry, worldPerPixel } from './surfaceTarget';
 import type { PaintTarget } from './surfacePaint3d';
 import { lightFoil, showFoil, type FoilLook } from './foilMaterial3d';
@@ -29,7 +30,7 @@ import {
   buildHand15JointGroup,
   buildPosableCatGroup,
 } from './animeBodies';
-import { buildFigureBody, buildPropModel, getAsset, modelFileOf, requestAsset, type FigureAsset, type FigureSkin } from './figures';
+import { applyFigureFingerPose, buildFigureBody, buildPropModel, getAsset, modelFileOf, requestAsset, type FigureAsset, type FigureSkin } from './figures';
 
 const DEG = Math.PI / 180;
 
@@ -235,6 +236,28 @@ function propParts(kind: PropKind): Part[] {
       ...[0.015, 0.45, 0.9, 1.35, 1.785].map((y) => B([0.84, 0.03, 0.3], [0, y, 0])),
     ];
     case 'sofa': return [B([1.9, 0.42, 0.85], [0, 0.21, 0]), B([1.9, 0.45, 0.2], [0, 0.645, -0.325]), B([0.2, 0.25, 0.85], [-0.85, 0.545, 0]), B([0.2, 0.25, 0.85], [0.85, 0.545, 0])];
+    case 'van':
+    case 'sports_car': {
+      const van = kind === 'van';
+      return [
+        B([1.88, 0.56, van ? 4.8 : 4.4], [0, 0.56, 0]),
+        van ? B([1.8, 1.14, 3.96], [0, 1.41, -0.38]) : B([1.56, 0.42, 2.05], [0, 1.05, -0.16]),
+        ...[-0.86, 0.86].flatMap(x => [-1, 1].map(z => C([0.68, 0.24, 0.68], [x, 0.34, z * (van ? 1.56 : 1.4)], [0, 0, 90]))),
+      ];
+    }
+    case 'scooter':
+    case 'sportbike': {
+      const scooter = kind === 'scooter';
+      const radius = scooter ? 0.24 : 0.31;
+      return [
+        ...[-0.68, 0.68].map(z => C([2 * radius, 0.14, 2 * radius], [0, radius, z], [0, 0, 90])),
+        B([0.42, 0.16, 1.24], [0, 0.31, 0]),
+        B([0.44, 0.4, scooter ? 0.7 : 1.02], [0, 0.56, scooter ? -0.31 : -0.1]),
+        B([0.38, 0.1, 0.62], [0, 0.77, -0.27]),
+        B([0.16, 0.76, 0.16], [0, 0.65, 0.56], [-16, 0, 0]),
+        B([0.72, 0.05, 0.05], [0, 1.02, 0.46]),
+      ];
+    }
     case 'car': return [
       B([1.8, 0.62, 4.2], [0, 0.6, 0]), B([1.6, 0.52, 2.1], [0, 1.17, -0.2]),
       ...[[-0.82, 1.35], [0.82, 1.35], [-0.82, -1.35], [0.82, -1.35]].map(([x, z]) => C([0.66, 0.24, 0.66], [x, 0.33, z], [0, 0, 90])),
@@ -390,6 +413,88 @@ const mugHandleTile: UVRect = [0.80, 0.01, 0.99, 0.99];
 const mugBodyGeom = cloneGeometryWithUVTile(new THREE.CylinderGeometry(0.36, 0.33, 0.88, 56, 1, false), mugBodyTile);
 const mugHandleGeom = cloneGeometryWithUVTile(new THREE.TorusGeometry(0.22, 0.045, 16, 32, Math.PI), mugHandleTile);
 
+export const HOLLOW_MUG_TILES = {
+  outer: [0.01, 0.52, 0.75, 0.99],
+  inner: [0.01, 0.01, 0.75, 0.49],
+  rim: [0.78, 0.52, 0.99, 0.99],
+  handle: [0.78, 0.01, 0.99, 0.49],
+} satisfies Record<string, UVRect>;
+
+type MugRing = [radius: number, y: number, radialNormal: number, verticalNormal: number];
+
+// Keep float32 UV endpoints strictly inside the paint region.
+function mugInset([u0, v0, u1, v1]: UVRect): UVRect {
+  return [u0 + 0.001, v0 + 0.001, u1 - 0.001, v1 - 0.001];
+}
+
+// Follow the profile from under the base up the outside, then down into the cup.
+// Arc length gives the walls their share of the texture even with many bevel rings.
+function mugSurface(profile: MugRing[], tile: UVRect) {
+  const [u0, v0, u1, v1] = mugInset(tile);
+  const distance = [0];
+  for (let i = 1; i < profile.length; i++) {
+    const [r, y] = profile[i];
+    distance.push(distance[i - 1] + Math.hypot(r - profile[i - 1][0], y - profile[i - 1][1]));
+  }
+  const positions: number[] = [], normals: number[] = [], uvs: number[] = [], indices: number[] = [];
+  const segments = 56;
+  profile.forEach(([r, y, nr, ny], i) => {
+    const v = v0 + (v1 - v0) * distance[i] / distance[profile.length - 1];
+    for (let j = 0; j <= segments; j++) {
+      const angle = (j % segments) * 2 * Math.PI / segments;
+      const x = Math.sin(angle), z = Math.cos(angle);
+      positions.push(r * x, y, r * z);
+      normals.push(nr * x, ny, nr * z);
+      uvs.push(u0 + (u1 - u0) * j / segments, v);
+      if (!i || !j) continue;
+      const b = i * (segments + 1) + j, a = b - segments - 1;
+      // Only one triangle per sector at the axis.
+      if (profile[i - 1][0] > 0) indices.push(a - 1, a, b - 1);
+      if (r > 0) indices.push(a, b, b - 1);
+    }
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+export function buildHollowMugGeometries() {
+  const outer: MugRing[] = [[0, 0, 0, -1]];
+  const inner: MugRing[] = [];
+  const rim: MugRing[] = [];
+  for (let i = 0; i <= 6; i++) {
+    const t = i * Math.PI / 12;
+    const s = Math.sin(t), c = Math.cos(t);
+    outer.push([0.305 + 0.025 * s, 0.025 * (1 - c), s, -c]);
+    inner.unshift([0.258 + 0.030 * s, 0.09 - 0.030 * c, -s, c]);
+  }
+  inner.push([0, 0.06, 0, 1]);
+  for (let i = 0; i <= 12; i++) {
+    const t = i * Math.PI / 12;
+    const c = Math.cos(t), s = Math.sin(t);
+    rim.push([0.339 + 0.021 * c, 0.859 + 0.021 * s, c, s]);
+  }
+  outer.push(rim[0]);
+  inner.unshift(rim[rim.length - 1]);
+
+  // Horizontal end tangents bury both complete tube ends inside the wall.
+  const path = new THREE.CubicBezierCurve3(
+    new THREE.Vector3(0.333, 0.68, 0), new THREE.Vector3(0.65, 0.68, 0),
+    new THREE.Vector3(0.65, 0.24, 0), new THREE.Vector3(0.318, 0.24, 0),
+  );
+  return {
+    outer: mugSurface(outer, HOLLOW_MUG_TILES.outer),
+    inner: mugSurface(inner, HOLLOW_MUG_TILES.inner),
+    rim: mugSurface(rim, HOLLOW_MUG_TILES.rim),
+    handle: cloneGeometryWithUVTile(new THREE.TubeGeometry(path, 32, 0.040, 16), mugInset(HOLLOW_MUG_TILES.handle)),
+  };
+}
+
+const hollowMugGeometries = buildHollowMugGeometries();
+
 function getPropPartGeometries(kind: PropKind, parts: Part[]) {
   let cached = propPartGeomsCache.get(kind);
   if (!cached) {
@@ -412,7 +517,7 @@ function getPropPartGeometries(kind: PropKind, parts: Part[]) {
   return cached;
 }
 
-function buildProp(kind: PropKind, material: THREE.Material): { group: THREE.Group; subJoints?: Map<string, THREE.Group> } {
+function buildProp(kind: PropKind, material: THREE.Material, modelled = false): { group: THREE.Group; subJoints?: Map<string, THREE.Group> } {
   const g = new THREE.Group();
   if (kind === 'asaro_head') {
     return { group: buildAsaroHeadGroup(material) };
@@ -443,6 +548,17 @@ function buildProp(kind: PropKind, material: THREE.Material): { group: THREE.Gro
     return { group: g };
   }
   if (kind === 'mug') {
+    if (modelled) {
+      for (const part of Object.keys(hollowMugGeometries) as (keyof typeof HOLLOW_MUG_TILES)[]) {
+        const mesh = new THREE.Mesh(hollowMugGeometries[part], material);
+        mesh.name = `mug_${part}`;
+        if (part === 'outer' || part === 'rim' || part === 'handle') mesh.userData.smoothLineartOutline = true;
+        mesh.castShadow = mesh.receiveShadow = true;
+        mesh.userData.uvTile = HOLLOW_MUG_TILES[part];
+        g.add(mesh);
+      }
+      return { group: g };
+    }
     const body = new THREE.Mesh(mugBodyGeom, material);
     body.position.set(0, 0.44, 0);
     body.castShadow = true;
@@ -551,7 +667,31 @@ export interface SurfacePaintTextures {
   revision: number;
 }
 
+function buildFigureEmissiveCanvas(albedo: HTMLCanvasElement, pbr: HTMLCanvasElement): HTMLCanvasElement | null {
+  const canvas = document.createElement('canvas');
+  const size = Math.min(512, pbr.width);
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(pbr, 0, 0, size, size);
+  const mask = ctx.getImageData(0, 0, size, size).data;
+  let max = 0;
+  for (let i = 0; i < mask.length; i += 4) max = Math.max(max, mask[i]);
+  if (max < 8) return null;
+  ctx.clearRect(0, 0, size, size);
+  ctx.drawImage(albedo, 0, 0, size, size);
+  const image = ctx.getImageData(0, 0, size, size);
+  for (let i = 0; i < mask.length; i += 4) {
+    const strength = mask[i] / 255;
+    for (let c = 0; c < 3; c++) image.data[i + c] *= strength;
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
 interface Entry {
+  parametric?: ParametricPropController;
+  propParamsKey?: string;
+  clayMode?: boolean;
   root: THREE.Group;
   /** Offset by -pivot inside root so root's origin acts as the live rotation/scale pivot */
   pivotHolder: THREE.Group;
@@ -565,7 +705,7 @@ interface Entry {
   /** While part of it is glass */
   glass?: { uniforms: GlassUniforms; shadow: GlassShadow };
   joints?: Map<MannequinJoint, THREE.Group>;
-  fingerJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
+  fingerJoints?: Map<string, { group: THREE.Group; restQuat: THREE.Quaternion }>;
   subJoints?: Map<string, { group: THREE.Group; rest: [number, number, number] }>;
   subPoseKey?: string;
   bones?: Map<string, { bone: THREE.Bone; rest: [number, number, number] }>;
@@ -579,7 +719,9 @@ interface Entry {
   unpainted?: Array<{ side: THREE.Side; alphaTest: number; flatShading: boolean; roughness: number; metalness: number }>;
   color?: string;
   /** Built-in model: its skin follows the joints; `clay` is the look its texture was made for */
-  figure?: FigureSkin & { asset: FigureAsset; clay?: boolean; texture: THREE.CanvasTexture | null; outline: THREE.MeshBasicMaterial; flat: THREE.MeshBasicMaterial; depth: THREE.MeshBasicMaterial; print: THREE.Mesh | null };
+  figure?: FigureSkin & { asset: FigureAsset; clay?: boolean; texture: THREE.CanvasTexture | null;
+    mrTexture: THREE.CanvasTexture | null; emissiveTexture: THREE.CanvasTexture | null;
+    outline: THREE.MeshBasicMaterial; flat: THREE.MeshBasicMaterial; depth: THREE.MeshBasicMaterial; print: THREE.Mesh | null };
   /** Model file still loading: the simple shape stands in */
   waitingFor?: string;
   /** Imported model whose file is not on this device: a stand-in box, rebuilt when a file arrives */
@@ -590,9 +732,9 @@ const signatureOf = (o: Obj3D) =>
   `${o.kind}|${o.prop ?? ''}${o.modelled ? '+' : ''}|${o.modelHash ?? ''}|${o.build ?? 1}|${o.mannequinPreset ?? ''}|${o.bodyShape ? JSON.stringify(o.bodyShape) : ''}`;
 
 /** Outline for smooth figures: the back faces, pushed out along the surface */
-function hullMaterial(color: THREE.Color) {
+function hullMaterial(color: THREE.Color, thickness = 0) {
   const m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide });
-  const width = { value: 0 };
+  const width = { value: thickness };
   m.userData.width = width;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.hullWidth = width;
@@ -632,6 +774,8 @@ export class Scene3DGraph {
   private lastLight: Scene3DLight | null = null;
   /** Shows only this part of the paint (null = everything, as usual) */
   channelView: ChannelView | null = null;
+  private smoothLineartMat = hullMaterial(this.lineColor, 0.0075);
+  private fineLineartMat = hullMaterial(this.lineColor, 0.00035);
   private outlineMat = new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.BackSide });
 
   private waitFor(job: Promise<unknown>) {
@@ -647,6 +791,7 @@ export class Scene3DGraph {
   }
 
   disposeResources() {
+    this.fineLineartMat.dispose();
     this.forgetPaintTargets();
     this.surroundPass?.dispose();
     this.surroundPass = null;
@@ -669,9 +814,9 @@ export class Scene3DGraph {
     const e = this.entries.get(id);
     if (!e || e.standIn || e.waitingFor) return null;
     const own = e.figure?.texture;
-    const seeds = own
-      ? [{ image: own.image as CanvasImageSource, color: '#ffffff', rect: [0, 0, 1, 1] as [number, number, number, number] }]
-      : e.bones ? modelSeeds(e.root) : [];
+    const seeds = e.bones || (e.parametric && !e.clayMode) ? modelSeeds(e.root) : [];
+    if (own) seeds.push({ image: own.image as CanvasImageSource, color: '#ffffff',
+      rect: [0, 0, 1, e.figure?.mesh.geometry.hasAttribute('uv3') ? .75 : 1] });
     return { objId: id, savedId: e.paintFile, baseColor: e.color ?? '#c8ccd4', seeds, geometry: worldGeometry(e.pivotHolder) };
   }
 
@@ -874,6 +1019,28 @@ export class Scene3DGraph {
       e.pivotHolder.position.set(-pv[0], -pv[1], -pv[2]);
 
       if (e.figure) this.dressFigure(e, isClay(o));
+      let restyle = false;
+      if (e.parametric) {
+        const pKey = JSON.stringify({ p: o.propParams ?? null, clay: isClay(o) });
+        if (e.propParamsKey !== pKey) {
+          const geoChanged = e.parametric.update(o, isClay(o));
+          e.propParamsKey = pKey;
+          restyle = e.clayMode !== isClay(o) || geoChanged;
+          e.clayMode = isClay(o);
+          if (geoChanged) {
+            const stale: THREE.LineSegments[] = [];
+            e.root.traverse(mesh => {
+              if (!mesh.userData.keepMaterial || !mesh.userData.edges) return;
+              stale.push(mesh.userData.edges);
+              delete mesh.userData.edges;
+            });
+            for (const line of stale) {
+              line.removeFromParent();
+              line.geometry.dispose();
+            }
+          }
+        }
+      }
       e.color = o.color;
       e.paintFile = o.paintTextureId;
       const paint = (getSurfacePaintTextures(o.id, o.paintTextureId) as SurfacePaintTextures | null) ?? null;
@@ -884,10 +1051,9 @@ export class Scene3DGraph {
         const nowHasPaint = (paint?.revision ?? -1) > 0;
         e.paintRevision = paint?.revision ?? -1;
         this.bindPaintTextures(e, paint, o.color);
-        if (o.kind === 'model' && hadPaint !== nowHasPaint) {
-          this.applyStyleTo(e.root, e);
-        }
+        if ((o.kind === 'model' || e.parametric) && hadPaint !== nowHasPaint) restyle = true;
       }
+      if (restyle) this.applyStyleTo(e.root, e);
       if (!paint) {
         const tint = e.figure?.texture && !isClay(o) ? '#ffffff' : o.color;
         e.material.color.set(tint);
@@ -908,6 +1074,9 @@ export class Scene3DGraph {
       lightFoil(e.material, light.azimuth, light.elevation);
       lightFoil(e.toonMaterial, light.azimuth, light.elevation);
       e.material.envMapIntensity = Math.max(0.35, envBoost * (0.9 + light.ambient.intensity * 1.15));
+      if (e.figure?.mrTexture && !e.figure.clay && !(e.paintRevision && e.paintRevision > 0)) {
+        e.material.envMapIntensity = Math.max(1.25, e.material.envMapIntensity);
+      }
 
       if (o.kind === 'mannequin') this.applyPose(e, o);
       if (o.kind === 'prop' && e.subJoints && e.subJoints.size > 0) this.applySubPose(e, o);
@@ -1043,7 +1212,7 @@ export class Scene3DGraph {
         showFoil(e.material, foil);
         showFoil(e.toonMaterial, foil, { leaf: paint.bumpMap, surf: paint.mrMap });
       }
-      const channel = e.bones ? 3 : 0;
+      const channel = e.bones || e.figure?.mesh.geometry.hasAttribute('uv3') ? 3 : 0;
       for (const map of [paint.albedoMap, paint.mrMap, paint.bumpMap, paint.normalMap, paint.glowMap, paint.glassMap]) if (map) map.channel = channel;
       this.bindGlass(e, paint);
       const nextNormal = paint.normalMap ?? null;
@@ -1059,6 +1228,7 @@ export class Scene3DGraph {
         for (const m of [e.material, e.toonMaterial, e.unlitMaterial]) m.alphaTest = cutOut;
       }
       e.paintChannel = channel;
+      e.material.emissiveIntensity = 1;
       e.material.map = paint.albedoMap;
       e.material.roughnessMap = paint.mrMap;
       e.material.metalnessMap = e.glass ? null : paint.mrMap; // glass reads both from one: there are 16 textures at most
@@ -1067,7 +1237,7 @@ export class Scene3DGraph {
       e.material.normalMap = nextNormal;
       for (const m of [e.material, e.toonMaterial]) {
         // Figures: a little of their colour on the shaded side, see dressFigure
-        const soft = !nextGlow && m === e.material && e.figure?.texture && !e.figure.clay;
+        const soft = !nextGlow && m === e.material && e.figure?.texture && !e.figure.clay && !e.figure.asset.pbr;
         m.emissiveMap = soft ? paint.albedoMap : nextGlow;
         m.emissive.set(nextGlow ? '#ffffff' : soft ? '#3c3c3c' : '#000000');
       }
@@ -1104,6 +1274,7 @@ export class Scene3DGraph {
         m.emissiveMap = soft ? own : null;
         m.emissive.set(soft ? '#3c3c3c' : '#000000');
       }
+      if (e.figure?.asset.pbr) this.applyFigurePbr(e);
       e.material.color.set(baseColor);
       e.toonMaterial.map = own;
       e.unlitMaterial.map = own;
@@ -1190,13 +1361,25 @@ export class Scene3DGraph {
       figure.mesh.add(print);
     }
     return {
-      mesh: figure.mesh, updateSkin: figure.updateSkin, asset, texture: null, print,
+      mesh: figure.mesh, updateSkin: figure.updateSkin, asset, texture: null, mrTexture: null, emissiveTexture: null, print,
       outline: hullMaterial(this.outlineMat.color), flat: hullMaterial(this.lineColor),
       depth: new THREE.MeshBasicMaterial({
         colorWrite: false, side: THREE.DoubleSide,
         ...(figure.mesh.userData.hardEdges ? { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 } : {}),
       }),
     };
+  }
+
+  private applyFigurePbr(e: Entry) {
+    const f = e.figure!, m = e.material;
+    const mr = f.clay ? null : f.mrTexture;
+    const glow = mr ? f.emissiveTexture : null;
+    m.roughnessMap = m.metalnessMap = mr;
+    m.roughness = mr ? 1 : .68;
+    m.metalness = mr ? 1 : .04;
+    m.emissiveMap = glow;
+    m.emissive.set(glow ? '#ffffff' : '#000000');
+    m.emissiveIntensity = glow ? .85 : 1;
   }
 
   /** Gives a figure its own colours, or the pale clay look */
@@ -1207,19 +1390,38 @@ export class Scene3DGraph {
     const picture = clay ? f.asset.clay : f.asset.texture;
     if (!picture) return;
     const old = f.texture;
-    f.texture = new THREE.CanvasTexture(picture);
-    f.texture.colorSpace = THREE.SRGBColorSpace;
-    f.texture.anisotropy = 4;
-    for (const m of [e.material, e.toonMaterial, e.unlitMaterial, f.outline, f.flat, f.depth]) {
+    f.texture = clay && f.mesh.geometry.hasAttribute('uv3') ? null : new THREE.CanvasTexture(picture);
+    if (f.texture) {
+      f.texture.colorSpace = THREE.SRGBColorSpace;
+      f.texture.anisotropy = 4;
+    }
+    if (!clay && f.asset.pbr && !f.mrTexture) {
+      f.mrTexture = new THREE.CanvasTexture(f.asset.pbr);
+      f.mrTexture.colorSpace = THREE.NoColorSpace;
+      f.mrTexture.anisotropy = 4;
+      const glow = buildFigureEmissiveCanvas(picture, f.asset.pbr);
+      if (glow) {
+        f.emissiveTexture = new THREE.CanvasTexture(glow);
+        f.emissiveTexture.colorSpace = THREE.SRGBColorSpace;
+      }
+    }
+    // Keep the underlying figure ready for undo, even when paint owns the visible maps.
+    const painted = e.paintRevision !== undefined && e.paintRevision > 0;
+    const visible = painted ? [] : [e.material, e.toonMaterial, e.unlitMaterial];
+    for (const m of [...visible, f.outline, f.flat, f.depth]) {
       if (m.map === old || !m.map) m.map = f.texture;
       m.alphaTest = 0.45; // clothes and hair are cut out of their texture
       m.side = m === f.outline ? THREE.BackSide : THREE.DoubleSide;
       m.needsUpdate = true;
     }
-    // A little of its own colour on the shaded side, so faces stay readable
-    e.material.emissive.set(clay ? '#000000' : '#3c3c3c');
-    e.material.emissiveMap = clay ? null : f.texture;
     old?.dispose();
+    if (painted) return;
+    if (f.asset.pbr) this.applyFigurePbr(e);
+    else {
+      // A little of its own colour on the shaded side, so faces stay readable
+      e.material.emissive.set(clay ? '#000000' : '#3c3c3c');
+      e.material.emissiveMap = clay ? null : f.texture;
+    }
   }
 
   /** Computes object visibility including one-click hide walls and automatic camera-side wall culling */
@@ -1272,12 +1474,12 @@ export class Scene3DGraph {
   private build(o: Obj3D, signature: string): Entry {
     const smoothMannequin = o.kind === 'mannequin' && (o.mannequinPreset ?? 'block_figure') !== 'block_figure';
     const smoothSurface =
-      smoothMannequin || o.modelled ||
+      smoothMannequin || o.modelled || isVehicleProp(o.prop) || o.prop === 'desk_lamp' || o.prop === 'drawer_cabinet' ||
       o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane' ||
       o.prop === 'mug' || o.prop === 'sphere' || o.prop === 'cylinder' ||
       o.prop === 'cone' || o.prop === 'capsule' || o.prop === 'torus' ||
       o.prop === 'anime_head' || o.prop === 'hand_15joint' || o.prop === 'posable_cat' ||
-      o.prop === 'coffee_cup' || o.prop === 'umbrella';
+      o.prop === 'coffee_cup' || o.prop === 'umbrella' || o.prop?.startsWith('book_');
     const doubleSide = o.prop === 'folded_card' || o.prop === 'flat_card' || o.prop === 'plane';
     const material = new THREE.MeshStandardMaterial({
       color: o.color,
@@ -1322,7 +1524,26 @@ export class Scene3DGraph {
     } else if (o.kind === 'prop') {
       const model = asset && buildPropModel(asset, material);
       if (model) entry.figure = this.wearModel(model, asset!);
-      const built: { group: THREE.Group; subJoints?: Map<string, THREE.Group> } = model ?? buildProp(o.prop ?? 'box', material);
+      const parts = new THREE.Group();
+      entry.parametric = createParametricPropController(o, parts, material, Boolean(model));
+      if (entry.parametric) {
+        if (isBookAtlasLoading() && (o.prop === 'bookshelf' || o.prop === 'book_hardcover'
+          || o.prop === 'book_paperback' || o.prop === 'book_open')) {
+          this.waitFor(waitForBookAtlas().then(() => this.onAsyncChange()));
+        }
+        entry.clayMode = isClay(o);
+        entry.propParamsKey = JSON.stringify({ p: o.propParams ?? null, clay: entry.clayMode });
+        if (o.prop === 'bookshelf') pivotHolder.add(parts);
+        if (model && o.prop === 'katana') {
+          // Keep the original skin UVs intact. Reserve the upper quarter of the paint atlas for the saya.
+          const uv = model.mesh.geometry.getAttribute('uv').clone();
+          for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) * .75);
+          model.mesh.geometry.setAttribute('uv3', uv);
+          pivotHolder.add(parts);
+        }
+      }
+      const built: { group: THREE.Group; subJoints?: Map<string, THREE.Group> } = model ??
+        (entry.parametric && o.prop !== 'bookshelf' ? { group: parts } : buildProp(o.prop ?? 'box', material, o.modelled === true));
       pivotHolder.add(built.group);
       if (built.subJoints && built.subJoints.size > 0) {
         const subMap = new Map<string, { group: THREE.Group; rest: [number, number, number] }>();
@@ -1391,16 +1612,7 @@ export class Scene3DGraph {
       const r = o.pose?.[id] ?? [0, 0, 0];
       e.joints.get(id)!.rotation.set(r[0] * DEG, r[1] * DEG, r[2] * DEG, 'XYZ');
     }
-    if (e.fingerJoints) {
-      for (const [name, { group, rest }] of e.fingerJoints.entries()) {
-        const delta = o.fingerPose?.[name as keyof typeof o.fingerPose];
-        if (delta) {
-          group.rotation.set(rest[0] + delta[0] * DEG, rest[1] + delta[1] * DEG, rest[2] + delta[2] * DEG, 'XYZ');
-        } else {
-          group.rotation.set(rest[0], rest[1], rest[2], 'XYZ');
-        }
-      }
-    }
+    if (e.fingerJoints) applyFigureFingerPose(e.fingerJoints, o.fingerPose);
     // Set the figure down: its lowest point touches the ground, whatever the pose
     e.body.position.set(0, 0, 0);
     const saved = { p: e.root.position.clone(), r: e.root.rotation.clone(), s: e.root.scale.clone() };
@@ -1476,6 +1688,8 @@ export class Scene3DGraph {
     if (e.figure) {
       e.figure.mesh.geometry.dispose();
       e.figure.texture?.dispose();
+      e.figure.mrTexture?.dispose();
+      e.figure.emissiveTexture?.dispose();
       e.figure.outline.dispose();
       e.figure.flat.dispose();
       e.figure.depth.dispose();
@@ -1487,6 +1701,7 @@ export class Scene3DGraph {
       const edges = child.userData.edges as THREE.LineSegments | undefined;
       edges?.geometry.dispose();
     });
+    e.parametric?.dispose();
     this.entries.delete(id);
   }
 
@@ -1505,6 +1720,8 @@ export class Scene3DGraph {
   private applyStyleTo(root: THREE.Object3D, entry?: Entry) {
     this.flat.color.copy(this.lineColor);
     this.lineMaterial.color.copy(this.lineColor);
+    this.smoothLineartMat.color.copy(this.lineColor);
+    this.fineLineartMat.color.copy(this.lineColor);
     const light = this.lastLight;
     const useCel = Boolean(light && light.receiveLight && light.shading !== 'smooth');
     const useUnlit = Boolean(light && !light.receiveLight);
@@ -1533,7 +1750,7 @@ export class Scene3DGraph {
       // A rounded figure has few hard edges, so its line art is an outline
       const figure = mesh.userData.figure ? entry?.figure : undefined;
       if (figure?.print) figure.print.visible = this.style === 'lineart';
-      const outlined = showOutline || Boolean(figure && this.style === 'lineart');
+      const outlined = showOutline || Boolean((figure || mesh.userData.smoothLineartOutline) && this.style === 'lineart');
       if (outlined && !outline) {
         outline = new THREE.Mesh(mesh.geometry, figure?.outline ?? this.outlineMat);
         outline.userData.outlineOf = true;
@@ -1542,12 +1759,18 @@ export class Scene3DGraph {
         mesh.userData.outline = outline;
       }
       if (outline) {
+        outline.geometry = mesh.geometry;
         outline.visible = outlined;
         outline.renderOrder = this.style === 'lineart' ? 1 : 0; // after every depth-only body
         if (figure) {
           figure.outline.color.copy(this.lineColor);
           figure.outline.userData.width.value = this.style === 'lineart' ? 0.0021 : (light?.outlineWidth ?? 0) * 0.0006;
-        } else outline.scale.setScalar(outlineScale);
+        } else {
+          const smoothLineart = mesh.userData.smoothLineartOutline && this.style === 'lineart';
+          outline.material = !smoothLineart ? this.outlineMat
+            : mesh.userData.smoothLineartOutline === 'fine' ? this.fineLineartMat : this.smoothLineartMat;
+          outline.scale.setScalar(smoothLineart ? 1 : outlineScale);
+        }
       }
 
       const hasPaint = Boolean(entry && entry.paintRevision !== undefined && entry.paintRevision > 0);
@@ -1560,7 +1783,7 @@ export class Scene3DGraph {
       } else if (this.style === 'silhouette') {
         figure?.flat.color.copy(this.lineColor);
         mesh.material = figure?.flat ?? this.flat;
-      } else if (entry && (!mesh.userData.keepMaterial || hasPaint)) {
+      } else if (entry && (!mesh.userData.keepMaterial || hasPaint || entry.clayMode)) {
         mesh.material = useUnlit ? entry.unlitMaterial : useCel ? entry.toonMaterial : entry.material;
       } else if (mesh.userData.keepMaterial && useCel) {
         if (!mesh.userData.celClone) {
@@ -1568,6 +1791,8 @@ export class Scene3DGraph {
           const toon = new THREE.MeshToonMaterial({
             color: (src as THREE.MeshStandardMaterial)?.color?.clone?.() ?? new THREE.Color('#ffffff'),
             map: (src as THREE.MeshStandardMaterial)?.map ?? null,
+            vertexColors: src?.vertexColors ?? false,
+            side: src?.side ?? THREE.FrontSide,
             gradientMap: this.celTexture,
           });
           mesh.userData.celClone = toon;
@@ -1649,7 +1874,12 @@ export class Scene3DGraph {
             for (const name of ['uv1', 'uv2', 'uv3']) mesh.geometry.deleteAttribute(name);
           }
         }
-        else if (mesh.isMesh && note.ownMaterial) mesh.material = note.ownMaterial;
+        else if (mesh.isMesh && note.ownMaterial) mesh.material = e.clayMode && note.keepMaterial ? e.material : note.ownMaterial;
+        // glTF always multiplies COLOR_0 into the exported material, even
+        // when Three's vertexColors switch is off for paint or clay.
+        if (mesh.isMesh && e.parametric && note.keepMaterial && (painted || e.clayMode) && mesh.geometry.hasAttribute('color')) {
+          mesh.geometry = mesh.geometry.clone().deleteAttribute('color');
+        }
       });
       copy.userData = { luminaPlacement: { onNode: true, position: copy.position.toArray(), rotation: [copy.rotation.x / DEG, copy.rotation.y / DEG, copy.rotation.z / DEG], scale: copy.scale.toArray() } };
       group.add(copy);

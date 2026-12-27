@@ -101,14 +101,136 @@ export const PROP_KINDS = [
   'folded_card', 'flat_card', 'mug',
   'box', 'cube', 'sphere', 'cylinder', 'cone', 'wedge', 'plane', 'capsule', 'torus',
   'floor', 'wall', 'doorWall', 'window_wall', 'ceiling', 'stairs', 'pillar', 'arch_gate', 'fence',
-  'table', 'chair', 'bed', 'bookshelf', 'sofa', 'car',
+  'table', 'chair', 'bed', 'bookshelf', 'sofa', 'car', 'van', 'sports_car', 'scooter', 'sportbike',
   'asaro_head', 'anime_head', 'hand_15joint', 'posable_cat', 'marble_bust', 'lion_head', 'cat_statue', 'horse_statue',
   'katana', 'camera_prop', 'coffee_cup', 'school_bag', 'laptop', 'smartphone', 'umbrella', 'guitar',
   'bench', 'street_lamp', 'school_desk', 'blackboard', 'cafe_counter', 'bar_stool',
+  'book_hardcover', 'book_paperback', 'book_open', 'desk_lamp', 'drawer_cabinet',
 ] as const;
 export type PropKind = typeof PROP_KINDS[number];
+
+export const VEHICLE_CAR_PROPS = ['van', 'sports_car'] as const;
+export const VEHICLE_BIKE_PROPS = ['scooter', 'sportbike'] as const;
+export const VEHICLE_PROPS = [...VEHICLE_CAR_PROPS, ...VEHICLE_BIKE_PROPS] as const;
+export type VehiclePropKind = typeof VEHICLE_PROPS[number];
+const CAR_WHEELS = ['wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'] as const;
+const BIKE_WHEELS = ['wheelF', 'wheelR'] as const;
+export const CAR_VEHICLE_JOINTS = ['steerFL', 'steerFR', ...CAR_WHEELS] as const;
+export const BIKE_VEHICLE_JOINTS = ['handlebar', ...BIKE_WHEELS] as const;
+export const VEHICLE_JOINTS = [...CAR_VEHICLE_JOINTS, ...BIKE_VEHICLE_JOINTS] as const;
+export const isCarVehicleProp = (prop?: PropKind): boolean => prop === 'van' || prop === 'sports_car';
+export const isBikeVehicleProp = (prop?: PropKind): boolean => prop === 'scooter' || prop === 'sportbike';
+export const isVehicleProp = (prop?: PropKind): boolean => isCarVehicleProp(prop) || isBikeVehicleProp(prop);
+
+export function getVehicleSteerDeg(o: Pick<Obj3D, 'prop' | 'subPose'>): number {
+  if (isCarVehicleProp(o.prop)) return o.subPose?.steerFL?.[1] ?? o.subPose?.steerFR?.[1] ?? 0;
+  return isBikeVehicleProp(o.prop) ? o.subPose?.handlebar?.[1] ?? 0 : 0;
+}
+
+export function setVehicleSteerDeg(o: Obj3D, deg: number): void {
+  if (isCarVehicleProp(o.prop)) {
+    const angle = clamp(deg, -38, 38);
+    o.subPose ??= {};
+    o.subPose.steerFL = [0, angle, 0];
+    o.subPose.steerFR = [0, angle, 0];
+  } else if (isBikeVehicleProp(o.prop)) {
+    o.subPose ??= {};
+    o.subPose.handlebar = [0, clamp(deg, -42, 42), 0];
+  }
+}
+
+export function getVehicleWheelSpinDeg(o: Pick<Obj3D, 'prop' | 'subPose'>): number {
+  if (isCarVehicleProp(o.prop)) return o.subPose?.wheelFL?.[0] ?? 0;
+  return isBikeVehicleProp(o.prop) ? o.subPose?.wheelF?.[0] ?? 0 : 0;
+}
+
+export function setVehicleWheelSpinDeg(o: Obj3D, deg: number): void {
+  if (!isVehicleProp(o.prop)) return;
+  const angle = clamp(deg, -360, 360);
+  o.subPose ??= {};
+  for (const wheel of isCarVehicleProp(o.prop) ? CAR_WHEELS : BIKE_WHEELS) {
+    o.subPose[wheel] = [angle, 0, 0];
+  }
+}
+
+export function resetVehicleSubPose(o: Obj3D): void {
+  delete o.subPose;
+}
+
+
 /** Simple shapes that got a real model in 1.9. Scenes saved before keep the shape (and the paint laid out for it) */
-export const REMODELLED: readonly PropKind[] = ['posable_cat', 'car', 'school_bag', 'umbrella'];
+export const REMODELLED: readonly PropKind[] = ['posable_cat', 'car', 'school_bag'];
+export const PROCEDURAL_REMODELLED: readonly PropKind[] = [
+  'mug', 'coffee_cup', 'smartphone', 'cafe_counter', 'blackboard', 'arch_gate', 'pillar', 'fence',
+  'doorWall', 'window_wall', 'stairs', 'laptop', 'katana', 'school_desk', 'umbrella',
+];
+export const isRemodelledProp = (prop: PropKind): boolean => REMODELLED.includes(prop) || PROCEDURAL_REMODELLED.includes(prop);
+
+export interface PropParamDef {
+  key: string;
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  /** Seeds, switches, counts and modes hold their value until the next keyframe. */
+  discrete?: boolean;
+  unit?: '%' | 'deg' | 'm' | '';
+  /** Option keys indexed by the parameter value. */
+  options?: readonly string[];
+}
+
+export const PROP_PARAM_DEFS: Partial<Record<PropKind, readonly PropParamDef[]>> = {
+  umbrella: [
+    { key: 'open', min: 0, max: 1, step: 0.01, default: 1, unit: '%' },
+  ],
+  bookshelf: [
+    { key: 'bookDensity', min: 0, max: 1, step: 0.01, default: 0, unit: '%' },
+    { key: 'bookSeed', min: 1, max: 999, step: 1, default: 1, discrete: true },
+  ],
+  book_open: [
+    { key: 'openAngle', min: 15, max: 180, step: 1, default: 150, unit: 'deg' },
+  ],
+  coffee_cup: [
+    { key: 'fillLevel', min: 0, max: 1, step: 0.05, default: 0.7, unit: '%' },
+    { key: 'showSpoon', min: 0, max: 1, step: 1, default: 1, discrete: true },
+  ],
+  smartphone: [
+    { key: 'screenLit', min: 0, max: 1, step: 1, default: 1, discrete: true },
+  ],
+  cafe_counter: [
+    { key: 'displayDensity', min: 0, max: 1, step: 0.05, default: 0.65, unit: '%' },
+  ],
+  laptop: [
+    { key: 'lidAngle', min: 0, max: 145, step: 1, default: 110, unit: 'deg' },
+  ],
+  doorWall: [
+    { key: 'doorAngle', min: 0, max: 120, step: 1, default: 0, unit: 'deg' },
+  ],
+  window_wall: [
+    { key: 'windowOpen', min: 0, max: 1, step: 0.02, default: 0, unit: '%' },
+  ],
+  katana: [
+    { key: 'showScabbard', min: 0, max: 1, step: 1, default: 1, discrete: true },
+    { key: 'drawProgress', min: 0, max: 1, step: 0.01, default: 1, unit: '%' },
+  ],
+  school_desk: [
+    { key: 'chairSlide', min: 0, max: 0.45, step: 0.01, default: 0, unit: 'm' },
+  ],
+  stairs: [
+    { key: 'stepCount', min: 3, max: 16, step: 1, default: 6, discrete: true },
+    { key: 'railingMode', min: 0, max: 3, step: 1, default: 0, discrete: true, options: ['none', 'left', 'right', 'both'] },
+  ],
+  desk_lamp: [
+    { key: 'lowerArmAngle', min: -35, max: 45, step: 1, default: 15, unit: 'deg' },
+    { key: 'upperArmAngle', min: -60, max: 75, step: 1, default: 25, unit: 'deg' },
+    { key: 'headTilt', min: -60, max: 60, step: 1, default: -15, unit: 'deg' },
+  ],
+  drawer_cabinet: [
+    { key: 'drawerTop', min: 0, max: 1, step: 0.02, default: 0, unit: '%' },
+    { key: 'drawerMid', min: 0, max: 1, step: 0.02, default: 0, unit: '%' },
+    { key: 'drawerBottom', min: 0, max: 1, step: 0.02, default: 0, unit: '%' },
+  ],
+};
 
 export type Obj3DKind = 'mannequin' | 'prop' | 'model';
 
@@ -118,8 +240,9 @@ export interface Obj3D {
   name: string;
   /** Built-in block prop */
   prop?: PropKind;
-  /** One of `REMODELLED`, added since it has its model */
+  /** Use the updated geometry and paint layout for this prop. */
   modelled?: boolean;
+  propParams?: Record<string, number>;
   /** Imported model: SHA-256 of the file's bytes (the bytes live in the model store) */
   modelHash?: string;
   /** Imported model: file extension, glb / gltf / obj */
@@ -196,11 +319,13 @@ export interface Scene3DLight {
 }
 
 export interface Scene3DObjectPoseSnapshot {
+  propParams?: Record<string, number>;
   position: Vec3;
   rotation: Vec3;
   scale: Vec3;
   pose?: MannequinPose;
   fingerPose?: MannequinFingerPose;
+  subPose?: Record<string, Vec3>;
 }
 
 export interface Scene3DKeyframe {
@@ -255,6 +380,56 @@ export interface Scene3D {
 
 const finite = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+export function getPropParamDefs(prop?: PropKind): readonly PropParamDef[] {
+  return prop && Object.prototype.hasOwnProperty.call(PROP_PARAM_DEFS, prop) ? PROP_PARAM_DEFS[prop]! : [];
+}
+
+export function hasPropParams(o: Pick<Obj3D, 'kind' | 'prop' | 'modelled'>): boolean {
+  return o.kind === 'prop' && !!o.prop && getPropParamDefs(o.prop).length > 0
+    && (!PROCEDURAL_REMODELLED.includes(o.prop) || o.modelled === true);
+}
+
+function propParamValue(def: PropParamDef, raw: unknown): number {
+  const value = finite(raw, def.default);
+  return clamp(def.discrete ? Math.round(value) : value, def.min, def.max);
+}
+
+export function getPropParam(o: Pick<Obj3D, 'prop' | 'propParams'>, key: string): number {
+  const def = getPropParamDefs(o.prop).find((d) => d.key === key);
+  return def ? propParamValue(def, o.propParams?.[key]) : 0;
+}
+
+export function normalizePropParams(prop: PropKind | undefined, raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  let params: Record<string, number> | undefined;
+  for (const def of getPropParamDefs(prop)) {
+    if (!Object.prototype.hasOwnProperty.call(raw, def.key)) continue;
+    const value = propParamValue(def, (raw as Record<string, unknown>)[def.key]);
+    if (value !== def.default) (params ??= {})[def.key] = value;
+  }
+  return params;
+}
+
+export function setPropParam(o: Obj3D, key: string, value: number): void {
+  if (o.kind !== 'prop' || !getPropParamDefs(o.prop).some((d) => d.key === key)) return;
+  const params = normalizePropParams(o.prop, { ...o.propParams, [key]: value });
+  if (params) o.propParams = params;
+  else delete o.propParams;
+}
+
+export function randomizeBookshelfSeed(o: Obj3D): number {
+  if (o.kind !== 'prop' || o.prop !== 'bookshelf') return 0;
+  const current = getPropParam(o, 'bookSeed');
+  const seed = (current + Math.floor(Math.random() * 998)) % 999 + 1;
+  setPropParam(o, 'bookSeed', seed);
+  return seed;
+}
+
+export function resetPropParams(o: Obj3D): void {
+  delete o.propParams;
+}
+
 const vec = (v: unknown, fallback: Vec3, min = -1e4, max = 1e4): Vec3 => {
   const a = Array.isArray(v) ? v : [];
   return [clamp(finite(a[0], fallback[0]), min, max), clamp(finite(a[1], fallback[1]), min, max), clamp(finite(a[2], fallback[2]), min, max)];
@@ -291,7 +466,7 @@ export function createMannequin(
 }
 
 export function createProp(prop: PropKind, position: Vec3 = [1.2, 0, -4.5], name: string = prop): Obj3D {
-  return { id: newObjectId(), kind: 'prop', prop, ...(REMODELLED.includes(prop) ? { modelled: true } : {}), name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, look: 'color', visible: true };
+  return { id: newObjectId(), kind: 'prop', prop, ...(isRemodelledProp(prop) ? { modelled: true } : {}), name, position, rotation: [0, 0, 0], scale: [1, 1, 1], color: PROP_COLOR, look: 'color', visible: true };
 }
 
 /** Whether a built-in model is drawn as clay */
@@ -373,8 +548,12 @@ export function normalizeObject(raw: unknown): Obj3D | null {
     color: color(o.color, kind === 'mannequin' ? MANNEQUIN_COLOR : PROP_COLOR),
     visible: o.visible !== false,
   };
-  if (kind === 'prop') obj.prop = prop;
-  if (kind === 'prop' && o.modelled === true && REMODELLED.includes(prop)) obj.modelled = true;
+  if (kind === 'prop') {
+    obj.prop = prop;
+    if (o.modelled === true && isRemodelledProp(prop)) obj.modelled = true;
+    const params = normalizePropParams(prop, o.propParams);
+    if (params) obj.propParams = params;
+  }
   if (kind !== 'model' && (o.look === 'color' || o.look === 'clay')) obj.look = o.look;
   if (kind === 'model') {
     obj.modelHash = o.modelHash as string;
@@ -415,7 +594,7 @@ export function normalizeObject(raw: unknown): Obj3D | null {
     let count = 0;
     for (const [k, rawRot] of Object.entries(o.subPose as Record<string, unknown>)) {
       if (count >= 40 || !/^[\w-]{1,32}$/.test(k) || !Array.isArray(rawRot)) continue;
-      sp[k] = vec(rawRot, [0, 0, 0], -180, 180);
+      sp[k] = vec(rawRot, [0, 0, 0], -360, 360);
       count += 1;
     }
     if (count > 0) obj.subPose = sp;
@@ -469,8 +648,9 @@ function normalizeAmbient(raw: unknown): Scene3DAmbient {
   return out;
 }
 
-function normalizeKeyframes(raw: unknown): Scene3DKeyframe[] | undefined {
+function normalizeKeyframes(raw: unknown, sceneObjects: Obj3D[]): Scene3DKeyframe[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const props = new Map(sceneObjects.map((o) => [o.id, o.prop]));
   const out: Scene3DKeyframe[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
@@ -494,6 +674,17 @@ function normalizeKeyframes(raw: unknown): Scene3DKeyframe[] | undefined {
         if (sr.pose && typeof sr.pose === 'object') snap.pose = normalizePose(sr.pose);
         const sfp = normalizeFingerPose(sr.fingerPose);
         if (sfp) snap.fingerPose = sfp;
+        if (sr.subPose && typeof sr.subPose === 'object' && !Array.isArray(sr.subPose)) {
+          const joints: Record<string, Vec3> = {};
+          for (const [key, value] of Object.entries(sr.subPose)) {
+            if (!/^[\w-]{1,40}$/.test(key) || key === '__proto__') continue;
+            const rotation = vec(value, [0, 0, 0], -360, 360);
+            if (rotation.some(Boolean)) joints[key] = rotation;
+          }
+          if (Object.keys(joints).length) snap.subPose = joints;
+        }
+        const params = normalizePropParams(props.get(id), sr.propParams);
+        if (params) snap.propParams = params;
         objects[id] = snap;
       }
     }
@@ -543,6 +734,7 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
   const objects = Array.isArray(s.objects)
     ? (s.objects.map(normalizeObject).filter(Boolean) as Obj3D[]).slice(0, MAX_SCENE_OBJECTS)
     : base.objects;
+  const keyframes = normalizeKeyframes(s.keyframes, objects);
   const cam = (s.camera && typeof s.camera === 'object' ? s.camera : {}) as Record<string, unknown>;
   const lens = normalizeCameraConfig(cam.lens, base.camera.lens) ?? base.camera.lens;
   const light = (s.light && typeof s.light === 'object' ? s.light : {}) as Record<string, unknown>;
@@ -583,7 +775,7 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
     },
     ...(s.autoHideWalls === true ? { autoHideWalls: true } : {}),
     ...(s.wallsHidden === true ? { wallsHidden: true } : {}),
-    ...(normalizeKeyframes(s.keyframes) ? { keyframes: normalizeKeyframes(s.keyframes) } : {}),
+    ...(keyframes ? { keyframes } : {}),
   };
 }
 
@@ -656,6 +848,20 @@ export const MANNEQUIN_POSES: Record<string, MannequinPose> = {
     thighL: [-24, 0, 8], shinL: [46, 0, 0], footL: [28, 0, 0],
     thighR: [8, 0, -8], shinR: [32, 0, 0], footR: [30, 0, 0],
   }),
+  ride_scooter: P({
+    spine: [17, 0, 0], chest: [12, 0, 0], neck: [-14, 0, 0], head: [-11, 0, 0],
+    thighL: [-82, -3, 11], thighR: [-82, 3, -11], shinL: [78, 0, 0], shinR: [78, 0, 0],
+    footL: [4, -7, -5], footR: [4, 7, 5], shoulderL: [-4.1, -30, -6.7], shoulderR: [-4.1, 30, 6.7],
+    upperArmL: [-50.8, 10.7, 59.5], upperArmR: [-50.8, -10.7, -59.5],
+    forearmL: [-35.8, -49, -5.9], forearmR: [-35.8, 49, 5.9], handL: [-17.7, -15, 29.2], handR: [-17.7, 15, -29.2],
+  }),
+  ride_sportbike: P({
+    hips: [10, 0, 0], spine: [30, 0, 0], chest: [24, 0, 0], neck: [-34, 0, 0], head: [-28, 0, 0],
+    thighL: [-67, -15, 17], thighR: [-67, 15, -17], shinL: [139, 0, 0], shinR: [139, 0, 0],
+    footL: [-45, -9, -17], footR: [-45, 9, 17], shoulderL: [0.9, -30, 3.5], shoulderR: [0.9, 30, -3.5],
+    upperArmL: [-68.2, 1.8, 63.4], upperArmR: [-68.2, -1.8, -63.4],
+    forearmL: [-48.5, -53, -5.9], forearmR: [-48.5, 53, 5.9], handL: [-2.8, 3.3, 33.1], handR: [-2.8, -3.3, -33.1],
+  }),
   lean_wall: P({
     hips: [8, 0, -6], spine: [-8, 6, 4], chest: [-6, 8, 4], head: [4, -14, -8],
     upperArmL: [-14, 0, 16], forearmL: [-78, 35, 0], upperArmR: [-16, 0, -18], forearmR: [-82, -35, 0],
@@ -665,8 +871,33 @@ export const MANNEQUIN_POSES: Record<string, MannequinPose> = {
 export type PoseId = keyof typeof MANNEQUIN_POSES;
 export const POSE_IDS = Object.keys(MANNEQUIN_POSES) as PoseId[];
 
+export const MANNEQUIN_POSE_HAND_GESTURES: Partial<Record<PoseId, string>> = {
+  ride_scooter: 'grip', ride_sportbike: 'grip',
+};
+export const VEHICLE_RIDER_OFFSETS: Record<'scooter' | 'sportbike', { poseId: PoseId; offset: Vec3 }> = {
+  scooter: { poseId: 'ride_scooter', offset: [0, 0.294, -0.131] },
+  sportbike: { poseId: 'ride_sportbike', offset: [0, 0.351, -0.183] },
+};
+
+export function applyMannequinPosePreset(obj: Obj3D, poseId: string, restCurls?: Record<string, number>): void {
+  if (!Object.prototype.hasOwnProperty.call(MANNEQUIN_POSES, poseId)) return;
+  obj.pose = normalizePose(MANNEQUIN_POSES[poseId]);
+  const gesture = MANNEQUIN_POSE_HAND_GESTURES[poseId];
+  if (gesture) {
+    const left = applyHandPresetToFingerPose(obj.fingerPose, gesture, 'L', restCurls);
+    obj.fingerPose = applyHandPresetToFingerPose(left, gesture, 'R', restCurls);
+  }
+}
+
 // Fingers point up with the palm to the viewer: x bends them, z spreads them (minus = towards the thumb)
 export const HAND_POSES: Record<string, Record<string, Vec3>> = {
+  grip: {
+    thumb1: [42, -38, 10], thumb2: [32, 0, 0], thumb3: [24, 0, 0],
+    index1: [58, 0, -2], index2: [68, 0, 0], index3: [44, 0, 0],
+    middle1: [62, 0, 0], middle2: [72, 0, 0], middle3: [46, 0, 0],
+    ring1: [64, 0, 2], ring2: [74, 0, 0], ring3: [48, 0, 0],
+    pinky1: [66, 0, 4], pinky2: [76, 0, 0], pinky3: [50, 0, 0],
+  },
   relaxed: {
     thumb1: [12, -22, 18], thumb2: [14, 0, 0], thumb3: [12, 0, 0],
     index1: [14, 0, -4], index2: [22, 0, 0], index3: [16, 0, 0],
@@ -774,7 +1005,7 @@ const MIRROR: Partial<Record<MannequinJoint, MannequinJoint>> = {
   thighL: 'thighR', shinL: 'shinR', footL: 'footR', thighR: 'thighL', shinR: 'shinL', footR: 'footL',
 };
 
-export const HAND_POSE_IDS = ['relaxed', 'open', 'fist', 'point', 'hold_pen', 'peace'] as const;
+export const HAND_POSE_IDS = ['relaxed', 'open', 'fist', 'point', 'hold_pen', 'peace', 'grip'] as const;
 
 /**
  * Calibrated absolute anatomical finger gesture targets (degrees, right-hand convention; 0° = straight finger)
@@ -783,51 +1014,58 @@ export const HAND_POSE_IDS = ['relaxed', 'open', 'fist', 'point', 'hold_pen', 'p
  * (anime or realistic) forms crisp, anatomically accurate gestures without hollow fists or half-bent peace signs.
  */
 export const MANNEQUIN_HAND_GESTURES: Record<string, Record<string, Vec3>> = {
+  grip: {
+    thumb1: [89, -16, -49], thumb2: [30, 0, 27], thumb3: [20, 0, 0],
+    index1: [61, 0, -1], index2: [41, 0, 0], index3: [44, 0, 0],
+    middle1: [63, 0, 0], middle2: [41, 0, 0], middle3: [46, 0, 0],
+    ring1: [57, 0, 1], ring2: [44, 0, 0], ring3: [48, 0, 0],
+    pinky1: [49, 0, 2], pinky2: [41, 0, 0], pinky3: [50, 0, 0],
+  },
   relaxed: {},
   open: {
-    thumb1: [-10, 0, -10], thumb2: [-4, 0, 0], thumb3: [-2, 0, 0],
-    index1: [-4, 0, -11], index2: [0, 0, 0], index3: [0, 0, 0],
-    middle1: [-4, 0, -2], middle2: [0, 0, 0], middle3: [0, 0, 0],
-    ring1: [-4, 0, 6], ring2: [0, 0, 0], ring3: [0, 0, 0],
-    pinky1: [-4, 0, 15], pinky2: [0, 0, 0], pinky3: [0, 0, 0],
+    thumb1: [2, 0, 0], thumb2: [3, 0, 0], thumb3: [2, 0, 0],
+    index1: [1, 0, -8], index2: [2, 0, 0], index3: [1, 0, 0],
+    middle1: [0, 0, -1], middle2: [2, 0, 0], middle3: [1, 0, 0],
+    ring1: [2, 0, 4], ring2: [3, 0, 0], ring3: [2, 0, 0],
+    pinky1: [3, 0, 10], pinky2: [4, 0, 0], pinky3: [2, 0, 0],
   },
   fist: {
-    thumb1: [48, 10, 4], thumb2: [38, 0, 0], thumb3: [44, 0, 0],
-    index1: [84, 0, 4], index2: [96, 0, 0], index3: [68, 0, 0],
-    middle1: [88, 0, 1], middle2: [98, 0, 0], middle3: [70, 0, 0],
-    ring1: [90, 0, -2], ring2: [98, 0, 0], ring3: [68, 0, 0],
-    pinky1: [88, 0, -5], pinky2: [94, 0, 0], pinky3: [66, 0, 0],
+    thumb1: [64, 0, 0], thumb2: [31, 0, 0], thumb3: [25, 0, 0],
+    index1: [85, 0, 1], index2: [96, 0, 0], index3: [68, 0, 0],
+    middle1: [88, 0, 0], middle2: [99, 0, 0], middle3: [71, 0, 0],
+    ring1: [91, 0, -1], ring2: [102, 0, 0], ring3: [74, 0, 0],
+    pinky1: [94, 0, -2], pinky2: [105, 0, 0], pinky3: [77, 0, 0],
   },
   point: {
-    thumb1: [50, 8, 4], thumb2: [36, 0, 0], thumb3: [40, 0, 0],
-    index1: [-3, 0, -2], index2: [0, 0, 0], index3: [0, 0, 0],
-    middle1: [88, 0, 0], middle2: [98, 0, 0], middle3: [70, 0, 0],
-    ring1: [90, 0, -2], ring2: [98, 0, 0], ring3: [68, 0, 0],
-    pinky1: [88, 0, -4], pinky2: [94, 0, 0], pinky3: [66, 0, 0],
+    thumb1: [67, -5, 0], thumb2: [35, 0, 0], thumb3: [13, 0, 0],
+    index1: [0, 0, -2], index2: [2, 0, 0], index3: [1, 0, 0],
+    middle1: [88, 0, 0], middle2: [99, 0, 0], middle3: [71, 0, 0],
+    ring1: [91, 0, -1], ring2: [102, 0, 0], ring3: [74, 0, 0],
+    pinky1: [94, 0, -2], pinky2: [105, 0, 0], pinky3: [77, 0, 0],
   },
   hold_pen: {
-    thumb1: [40, 14, -8], thumb2: [26, 0, 0], thumb3: [22, 0, 0],
-    index1: [42, 0, -2], index2: [46, 0, 0], index3: [28, 0, 0],
-    middle1: [52, 0, 2], middle2: [56, 0, 0], middle3: [34, 0, 0],
-    ring1: [76, 0, -2], ring2: [86, 0, 0], ring3: [58, 0, 0],
-    pinky1: [82, 0, -4], pinky2: [90, 0, 0], pinky3: [62, 0, 0],
+    thumb1: [49, 19, -3], thumb2: [12, 0, 0], thumb3: [18, 0, 0],
+    index1: [49, 0, -2], index2: [55, 0, 0], index3: [22, 0, 0],
+    middle1: [52, 0, 1], middle2: [57, 0, 0], middle3: [34, 0, 0],
+    ring1: [74, 0, -1], ring2: [84, 0, 0], ring3: [56, 0, 0],
+    pinky1: [81, 0, -2], pinky2: [91, 0, 0], pinky3: [63, 0, 0],
   },
   peace: {
-    thumb1: [52, 10, 6], thumb2: [38, 0, 0], thumb3: [42, 0, 0],
-    index1: [-4, 0, -14], index2: [0, 0, 0], index3: [0, 0, 0],
-    middle1: [-4, 0, 12], middle2: [0, 0, 0], middle3: [0, 0, 0],
-    ring1: [90, 0, -2], ring2: [98, 0, 0], ring3: [68, 0, 0],
-    pinky1: [88, 0, -5], pinky2: [94, 0, 0], pinky3: [66, 0, 0],
+    thumb1: [85, 6, 4], thumb2: [17, 0, 0], thumb3: [8, 0, 0],
+    index1: [0, 0, -13], index2: [1, 0, 0], index3: [0, 0, 0],
+    middle1: [0, 0, 11], middle2: [1, 0, 0], middle3: [0, 0, 0],
+    ring1: [91, 0, -1], ring2: [102, 0, 0], ring3: [74, 0, 0],
+    pinky1: [94, 0, -2], pinky2: [105, 0, 0], pinky3: [77, 0, 0],
   },
 };
 
 /** Default fallback rest curl (degrees) when a figure asset has not been loaded yet */
 const DEFAULT_MANNEQUIN_REST_CURL: Record<string, number> = {
-  thumb1: 4, thumb2: 2, thumb3: 0,
-  index1: -6, index2: 15, index3: -4,
-  middle1: -5, middle2: 22, middle3: -5,
-  ring1: -4, ring2: 24, ring3: -1,
-  pinky1: -4, pinky2: 28, pinky3: -3,
+  thumb1: 0, thumb2: 0, thumb3: 0,
+  index1: 12, index2: 10, index3: 7,
+  middle1: 17, middle2: 13, middle3: 8,
+  ring1: 17, ring2: 17, ring3: 9,
+  pinky1: 22, pinky2: 18, pinky3: 10,
 };
 
 /**
