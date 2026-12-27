@@ -8,6 +8,8 @@ import {
   UserPayload,
 } from '@atelier/shared';
 import {
+  checkRoomAdmission,
+  isUserBannedFromCanvas,
   getCanvasById,
   getCanvasMembership,
   hasCanvasGroupAccess,
@@ -89,6 +91,9 @@ export function authorizeCanvasRoomJoin(params: {
   user: UserPayload;
   isGuest: boolean;
   password?: string;
+  currentOnlineUserIds?: Set<string>;
+  approvedUserIds?: Set<string>;
+  refreshOnline?: () => Set<string>;
 }): JoinRoomAuthResult | Promise<JoinRoomAuthResult> {
   const { canvasId, user, isGuest, password } = params;
   const canvas = typeof canvasId === 'string' ? getCanvasById(canvasId) : null;
@@ -99,6 +104,10 @@ export function authorizeCanvasRoomJoin(params: {
     };
   }
 
+  const privileged = user.id === canvas.ownerId || user.serverRole === 'admin';
+  if (!privileged && isUserBannedFromCanvas(canvas, user.id)) {
+    return { ok: false, error: { canvasId, code: 'ROOM_BANNED', message: '您已被此房間封鎖，無法進入' } };
+  }
   const membership = !isGuest ? getCanvasMembership(canvasId, user.id) : null;
   const groupAccess = !isGuest && hasCanvasGroupAccess(canvas.group?.id, user.id);
 
@@ -113,6 +122,16 @@ export function authorizeCanvasRoomJoin(params: {
       error: { canvasId, code: 'WHITELIST_REQUIRED', message: '此畫布僅限白名單成員進入' },
     };
   }
+
+  const admit = (): JoinRoomAuthResult | Promise<JoinRoomAuthResult> => {
+    const denied = !privileged && checkRoomAdmission(canvas, user.id,
+      params.refreshOnline?.() ?? params.currentOnlineUserIds, params.approvedUserIds);
+    if (denied) return { ok: false, error: { canvasId, code: denied.code, message: denied.message } };
+    if (groupAccess && !membership) {
+      return joinCanvas(canvasId, user.id).then(member => ({ ok: true, canvas, membership: member, groupAccess }));
+    }
+    return { ok: true, canvas, membership, groupAccess };
+  };
 
   if (
     canvas.roomPassHash &&
@@ -138,20 +157,14 @@ export function authorizeCanvasRoomJoin(params: {
           error: { canvasId, code: 'PASSWORD_INVALID', message: '畫布房間密碼錯誤' },
         };
       }
-      return { ok: true, canvas, membership, groupAccess };
+      const latest = getCanvasById(canvasId);
+      if (!latest || latest.updatedAt !== canvas.updatedAt || latest.roomPassHash !== canvas.roomPassHash ||
+          isUserBannedFromCanvas(latest, user.id)) return authorizeCanvasRoomJoin(params);
+      return admit();
     });
   }
 
-  if (groupAccess && !membership) {
-    return joinCanvas(canvasId, user.id).then(() => ({
-      ok: true,
-      canvas,
-      membership,
-      groupAccess,
-    }));
-  }
-
-  return { ok: true, canvas, membership, groupAccess };
+  return admit();
 }
 
 export function isUserCanvasAdmin(canvasId: string, user: UserPayload): boolean {

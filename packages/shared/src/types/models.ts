@@ -265,7 +265,54 @@ export interface UserModel {
   updatedAt: number;
 }
 
+export type RoomVisibility = 'public' | 'unlisted' | 'whitelist';
+export type RoomDefaultGuestRole = 'editor' | 'viewer';
+export const PUBLIC_ROOM_TAGS = ['free_draw', 'draw_tea', 'anim_relay', 'practice', 'spectate'] as const;
+export type PublicRoomTagId = (typeof PUBLIC_ROOM_TAGS)[number];
+
+export interface PublicRoomSummary {
+  id: string;
+  mode: 'server' | 'p2p';
+  title: string;
+  ownerId?: string;
+  ownerName: string;
+  width: number;
+  height: number;
+  onlineCount: number;
+  maxMembers: number;
+  tags: string[];
+  hasPassword: boolean;
+  requireApproval: boolean;
+  defaultGuestRole: RoomDefaultGuestRole;
+  inviteCode?: string | null;
+  roomCode?: string;
+  signalingUrl?: string;
+  updatedAt: number;
+}
+
+export interface RoomKnockRequest {
+  canvasId: string;
+  userId: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  isGuest: boolean;
+  requestedAt: number;
+}
+
+export interface RoomBannedUserInfo {
+  userId: string;
+  displayName?: string;
+  bannedAt: number;
+  bannedBy?: string;
+}
+
 export interface CanvasModel {
+  visibility?: RoomVisibility;
+  tags?: string[];
+  maxMembers?: number;
+  defaultGuestRole?: RoomDefaultGuestRole;
+  requireApproval?: boolean;
+  bannedUsers?: RoomBannedUserInfo[];
   id: string;
   ownerId: string;
   title: string;

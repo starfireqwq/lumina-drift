@@ -7,6 +7,10 @@ import { db, sqlite } from '../db';
 import { config } from '../config';
 import { canvases, canvasGroups, canvasGroupMembers, canvasMembers, layers, canvasOps, canvasSnapshots, users } from '../db/schema';
 import {
+  AccessMode,
+  PublicRoomSummary,
+  RoomBannedUserInfo,
+  RoomVisibility,
   AssignableCanvasRole,
   CanvasMemberInfo,
   CanvasMemberModel,
@@ -26,7 +30,7 @@ import {
 } from '@atelier/shared';
 import { hashPassword, verifyPassword } from './auth.service';
 import { foldLayerTiles, loadLatestBundle } from './checkpoint-fold';
-import { getLayersByCanvasId } from './layer.service';
+import { createLayer, getLayersByCanvasId } from './layer.service';
 import { saveSnapshot } from './snapshot.service';
 import {
   listSnapshotRowsDesc,
@@ -34,6 +38,35 @@ import {
   shiftLegacyOpsSince,
   moveLayersMeta,
 } from './canvas-resize';
+
+export function sanitizeRoomTags(raw: unknown): string[] {
+  const tags = new Set<string>();
+  if (Array.isArray(raw)) for (const value of raw) {
+    if (typeof value !== 'string') continue;
+    const tag = Array.from(value.replace(/\p{Cc}/gu, '').trim()).slice(0, 20).join('').trim();
+    if (tag) tags.add(tag);
+    if (tags.size === 5) break;
+  }
+  return [...tags];
+}
+
+export function clampMaxMembers(value: unknown, fallback = 6): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.min(32, Math.max(2, Math.trunc(n)));
+}
+
+export function resolveVisibility(visibility: unknown, accessMode: AccessMode): RoomVisibility {
+  if (visibility === 'public' || visibility === 'unlisted' || visibility === 'whitelist') return visibility;
+  return accessMode === 'whitelist' ? 'whitelist' : 'unlisted';
+}
+
+function readArray(raw: string): unknown[] {
+  try {
+    const value = JSON.parse(raw);
+    if (Array.isArray(value)) return value;
+  } catch { /* Legacy or malformed metadata. */ }
+  return [];
+}
 
 const selectCanvases = () => db.select({ canvas: canvases, group: canvasGroups }).from(canvases)
   .leftJoin(canvasGroups, eq(canvases.groupId, canvasGroups.id));
@@ -43,13 +76,94 @@ const toCanvasModel = ({ canvas, group }: {
   group: typeof canvasGroups.$inferSelect | null;
 }): CanvasModel => {
   const { groupId: _groupId, ...record } = canvas;
+  const visibility = canvas.accessMode === 'whitelist' ? 'whitelist' : resolveVisibility(canvas.visibility, 'invite');
+  const roomPassHash = group ? group.roomPassHash : canvas.roomPassHash;
   return {
     ...record,
-    accessMode: canvas.accessMode as CanvasModel['accessMode'],
-    roomPassHash: group ? group.roomPassHash : canvas.roomPassHash,
+    visibility,
+    accessMode: visibility === 'whitelist' ? 'whitelist' : roomPassHash ? 'password' : 'invite',
+    roomPassHash,
+    tags: sanitizeRoomTags(readArray(canvas.tags)),
+    maxMembers: clampMaxMembers(canvas.maxMembers),
+    defaultGuestRole: canvas.defaultGuestRole === 'viewer' ? 'viewer' : 'editor',
+    requireApproval: canvas.requireApproval === 1,
+    bannedUsers: readArray(canvas.bannedUsers).filter((entry): entry is RoomBannedUserInfo =>
+      !!entry && typeof entry === 'object' && 'userId' in entry && typeof entry.userId === 'string' &&
+      'bannedAt' in entry && typeof entry.bannedAt === 'number'),
     ...(group ? { group: { id: group.id, title: group.title, ownerId: group.ownerId } } : {}),
   };
 };
+
+export function listPublicRooms(onlineCountByCanvas: ReadonlyMap<string, number>, filters: {
+  query?: string; tag?: string; availableOnly?: boolean; noPasswordOnly?: boolean;
+} = {}): PublicRoomSummary[] {
+  const rows = db.select({ canvas: canvases, group: canvasGroups, ownerName: users.displayName })
+    .from(canvases).innerJoin(users, eq(users.id, canvases.ownerId))
+    .leftJoin(canvasGroups, eq(canvases.groupId, canvasGroups.id))
+    .where(eq(canvases.visibility, 'public')).all();
+  const query = filters.query?.trim().toLowerCase();
+  const rooms: PublicRoomSummary[] = [];
+  for (const row of rows) {
+    const canvas = toCanvasModel(row);
+    if (canvas.visibility !== 'public') continue;
+    const { id, title, ownerId, width, height, tags = [], maxMembers = 6, updatedAt, inviteCode } = canvas;
+    const onlineCount = onlineCountByCanvas.get(id) ?? 0;
+    const hasPassword = Boolean(canvas.roomPassHash);
+    const ownerName = row.ownerName;
+    if (filters.availableOnly && onlineCount >= maxMembers || filters.noPasswordOnly && hasPassword) continue;
+    if (filters.tag && !tags.includes(filters.tag)) continue;
+    if (query && ![title, ownerName, ...tags].some(v => v.toLowerCase().includes(query))) continue;
+    rooms.push({ id, mode: 'server', title, ownerId, ownerName, width, height, tags, maxMembers,
+      onlineCount, hasPassword, updatedAt, inviteCode, requireApproval: !!canvas.requireApproval,
+      defaultGuestRole: canvas.defaultGuestRole ?? 'editor' });
+  }
+  return rooms.sort((a, b) => b.onlineCount - a.onlineCount || b.updatedAt - a.updatedAt);
+}
+
+export function isUserBannedFromCanvas(canvas: CanvasModel, userId: string): boolean {
+  return userId !== canvas.ownerId && !!canvas.bannedUsers?.some(entry => entry.userId === userId);
+}
+
+function changeBan(canvasId: string, userId: string, ban?: RoomBannedUserInfo): CanvasModel {
+  return sqlite.transaction(() => {
+    const canvas = getCanvasById(canvasId);
+    if (!canvas || canvas.ownerId === userId) throw new Error('無法對房主執行此操作');
+    const entries = (canvas.bannedUsers ?? []).filter(entry => entry.userId !== userId);
+    if (ban) {
+      removeCanvasMember(canvasId, userId);
+      entries.push(ban);
+    }
+    db.update(canvases).set({ bannedUsers: JSON.stringify(entries), updatedAt: Date.now() })
+      .where(eq(canvases.id, canvasId)).run();
+    return getCanvasById(canvasId)!;
+  })();
+}
+
+export function banCanvasUser(canvasId: string, targetUserId: string, actorUserId: string, targetDisplayName?: string) {
+  return changeBan(canvasId, targetUserId, { userId: targetUserId, displayName: targetDisplayName,
+    bannedAt: Date.now(), bannedBy: actorUserId });
+}
+
+export function unbanCanvasUser(canvasId: string, targetUserId: string) {
+  return changeBan(canvasId, targetUserId);
+}
+
+export function purgeCanvasMemberLayers(canvasId: string, targetUserId: string): string[] {
+  return sqlite.transaction(() => {
+    const canvas = getCanvasById(canvasId);
+    if (!canvas || targetUserId === canvas.ownerId) throw new Error('不可清除房主圖層');
+    return db.delete(layers).where(and(eq(layers.canvasId, canvasId), eq(layers.ownerId, targetUserId)))
+      .returning({ id: layers.id }).all().map(row => row.id);
+  })();
+}
+
+export function ensureMemberPersonalLayer(canvasId: string, userId: string, displayName: string) {
+  const canvas = getCanvasById(canvasId);
+  if (canvas?.visibility !== 'public' || canvas.defaultGuestRole !== 'editor' ||
+      getCanvasMembership(canvasId, userId)?.role !== 'editor') return;
+  if (db.select({ id: layers.id }).from(layers).where(and(eq(layers.canvasId, canvasId), eq(layers.ownerId, userId))).get()) return;
+  return createLayer(canvasId, userId, { name: displayName, aclMode: 'owner_only' });
+}
 
 export function listCanvases(): CanvasModel[] {
   return selectCanvases().orderBy(canvases.createdAt).all().map(toCanvasModel);
@@ -105,7 +219,9 @@ export async function createCanvas(userId: string, dto: CreateCanvasDto): Promis
   if (dto.roomPassword && dto.roomPassword.trim()) {
     roomPassHash = await hashPassword(dto.roomPassword.trim());
   }
-  const resolvedAccessMode = dto.accessMode ?? (roomPassHash ? 'password' : 'invite');
+  const visibility = resolveVisibility(dto.visibility, dto.accessMode ?? 'invite');
+  const resolvedAccessMode = visibility === 'whitelist' ? 'whitelist'
+    : roomPassHash || dto.accessMode === 'password' ? 'password' : 'invite';
   if (resolvedAccessMode === 'password' && !roomPassHash && !dto.groupId) {
     throw new Error('密碼房間必須設定房間密碼');
   }
@@ -132,6 +248,11 @@ export async function createCanvas(userId: string, dto: CreateCanvasDto): Promis
       dpi: clampDpi(dto.dpi),
       bgColor: dto.bgColor || '#FFFFFF',
       accessMode: resolvedAccessMode,
+      visibility,
+      tags: JSON.stringify(sanitizeRoomTags(dto.tags)),
+      maxMembers: clampMaxMembers(dto.maxMembers),
+      defaultGuestRole: dto.defaultGuestRole === 'viewer' ? 'viewer' : 'editor',
+      requireApproval: dto.requireApproval === true ? 1 : 0,
       inviteCode,
       roomPassHash: groupId ? null : (resolvedAccessMode === 'password' ? roomPassHash : null),
       groupId,
@@ -225,26 +346,32 @@ export async function updateCanvas(
     throw new Error('組內畫布共用畫布組的密碼');
   }
 
-  let nextMode = current.accessMode;
-  if (dto.accessMode !== undefined) {
-    nextMode = dto.accessMode;
-  } else if (typeof trimmedPass === 'string' && trimmedPass.length > 0) {
-    nextMode = 'password';
-  } else if ((trimmedPass === null || trimmedPass === '') && current.accessMode === 'password') {
-    nextMode = 'invite';
+  if (dto.tags !== undefined) updates.tags = JSON.stringify(sanitizeRoomTags(dto.tags));
+  if (dto.maxMembers !== undefined) updates.maxMembers = clampMaxMembers(dto.maxMembers, current.maxMembers);
+  if (dto.defaultGuestRole !== undefined) {
+    if (dto.defaultGuestRole !== 'viewer' && dto.defaultGuestRole !== 'editor') throw new Error('無效的訪客權限');
+    updates.defaultGuestRole = dto.defaultGuestRole;
   }
-
-  if (dto.accessMode !== undefined || hasPasswordInput) {
-    updates.accessMode = nextMode;
-    if (nextMode === 'password') {
-      if (typeof trimmedPass === 'string' && trimmedPass.length > 0) {
-        updates.roomPassHash = await hashPassword(trimmedPass);
-      } else if (!current.roomPassHash) {
+  if (dto.requireApproval !== undefined) {
+    if (typeof dto.requireApproval !== 'boolean') throw new Error('無效的核准設定');
+    updates.requireApproval = Number(dto.requireApproval);
+  }
+  if (dto.visibility !== undefined || dto.accessMode !== undefined || hasPasswordInput) {
+    const legacyVisibility = dto.accessMode === 'whitelist' ? 'whitelist'
+      : current.visibility === 'whitelist' && (dto.accessMode || trimmedPass) ? 'unlisted' : current.visibility;
+    const visibility = resolveVisibility(dto.visibility ?? legacyVisibility, dto.accessMode ?? current.accessMode);
+    let hash = current.roomPassHash;
+    if (!current.group) {
+      if (visibility === 'whitelist') hash = null;
+      else if (trimmedPass) hash = await hashPassword(trimmedPass);
+      else if (hasPasswordInput || dto.accessMode === 'invite') hash = null;
+      if (visibility !== 'whitelist' && dto.accessMode === 'password' && !hash) {
         throw new Error('切換為密碼房間時請設定房間密碼');
       }
-    } else if (!current.group) {
-      updates.roomPassHash = null;
+      updates.roomPassHash = hash;
     }
+    updates.visibility = visibility;
+    updates.accessMode = visibility === 'whitelist' ? 'whitelist' : hash ? 'password' : 'invite';
   }
 
   db.update(canvases).set(updates).where(eq(canvases.id, canvasId)).run();
@@ -279,20 +406,43 @@ export class WhitelistRequiredError extends Error {
   }
 }
 
+export class RoomAdmissionError extends Error {
+  constructor(public code: string, message: string) { super(message); }
+}
+
+export function checkRoomAdmission(canvas: CanvasModel, userId: string, online?: Set<string>, approved?: Set<string>) {
+  if (online && !online.has(userId) && online.size >= (canvas.maxMembers ?? 6)) {
+    return new RoomAdmissionError('ROOM_FULL', '此房間人數已達上限');
+  }
+  if (canvas.requireApproval && !approved?.has(userId) && !getCanvasMembership(canvas.id, userId) &&
+      !hasCanvasGroupAccess(canvas.group?.id, userId)) {
+    return new RoomAdmissionError('APPROVAL_REQUIRED', '此房間需要房主核准才能進入，已送出敲門請求');
+  }
+}
+
 export async function joinCanvas(
   canvasId: string,
   userId: string,
-  password?: string
+  password?: string,
+  online?: () => Set<string>
 ): Promise<CanvasMemberModel> {
   const canvas = getCanvasById(canvasId);
   if (!canvas) throw new Error('畫布不存在');
 
   const existingMember = getCanvasMembership(canvasId, userId);
-  if (existingMember) return existingMember;
+
 
   const joiningUser = db.select({ serverRole: users.serverRole }).from(users).where(eq(users.id, userId)).get();
   const canBypassLock = userId === canvas.ownerId || joiningUser?.serverRole === 'admin';
 
+  if (!canBypassLock && isUserBannedFromCanvas(canvas, userId)) {
+    throw new RoomAdmissionError('ROOM_BANNED', '您已被此房間封鎖，無法進入');
+  }
+  if (existingMember) {
+    const denied = !canBypassLock && checkRoomAdmission(canvas, userId, online?.());
+    if (denied) throw denied;
+    return existingMember;
+  }
   if (canvas.accessMode === 'whitelist' && !canBypassLock) {
     throw new WhitelistRequiredError();
   }
@@ -303,8 +453,17 @@ export async function joinCanvas(
     }
     const valid = await verifyPassword(password, canvas.roomPassHash);
     if (!valid) throw new InvalidRoomPasswordError();
+    const latest = getCanvasById(canvasId);
+    if (!latest || latest.roomPassHash !== canvas.roomPassHash || latest.updatedAt !== canvas.updatedAt) {
+      return joinCanvas(canvasId, userId, password, online);
+    }
   }
 
+  const denied = !canBypassLock && checkRoomAdmission(canvas, userId, online?.());
+  if (denied) throw denied;
+  const role = canvas.visibility === 'public' && !canBypassLock
+    ? joiningUser?.serverRole === 'guest' ? 'viewer' : canvas.defaultGuestRole ?? 'editor'
+    : 'editor';
   const now = Date.now();
   sqlite.transaction(() => {
     if (canvas.group && canvas.roomPassHash) {
@@ -313,8 +472,8 @@ export async function joinCanvas(
     db.insert(canvasMembers).values({
       canvasId,
       userId,
-      role: 'editor',
-      canCreateLayer: 1,
+      role,
+      canCreateLayer: role === 'editor' ? 1 : 0,
       canDeleteOtherLayer: 0,
       canExport: 1,
       canManageMembers: 0,

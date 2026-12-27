@@ -16,6 +16,12 @@ import {
   UserPayload,
 } from '@atelier/shared';
 import {
+  banCanvasUser,
+  isUserBannedFromCanvas,
+  listPublicRooms,
+  purgeCanvasMemberLayers,
+  RoomAdmissionError,
+  unbanCanvasUser,
   createCanvas,
   deleteCanvas,
   getCanvasById,
@@ -41,10 +47,12 @@ import {
   getOpsSince,
   saveSnapshot,
 } from '../services/snapshot.service';
+import { SlidingWindowRateLimiter } from '../utils/rate-limiter';
 import { getClientIp, sendRateLimit } from '../utils/http-rate-limit';
 
 // Clients only need to know a room is locked, never the password hash itself
-const toPublic = (c: CanvasModel) => ({ ...c, roomPassHash: null, hasPassword: Boolean(c.roomPassHash) });
+const toPublic = ({ bannedUsers, ...c }: CanvasModel) => ({ ...c, roomPassHash: null, hasPassword: Boolean(c.roomPassHash) });
+const ROOM_BANNED = { code: 'ROOM_BANNED', error: '您已被此房間封鎖，無法進入' };
 const ROOM_LOCKED = { error: '此畫布已設有房間密碼，請先輸入密碼', code: 'PASSWORD_REQUIRED' };
 const ROOM_WHITELIST = { error: '此畫布僅限白名單成員進入', code: 'WHITELIST_REQUIRED' };
 
@@ -58,7 +66,7 @@ export async function canReadCanvas(
 ): Promise<boolean> {
   const isWhitelist = canvas.accessMode === 'whitelist';
   const hasPasswordLock = Boolean(canvas.roomPassHash) || canvas.accessMode === 'password';
-  if (!isWhitelist && !hasPasswordLock) return true;
+  if (!isWhitelist && !hasPasswordLock && !canvas.requireApproval) return true;
   const auth = request.headers.authorization;
   if (auth) {
     try {
@@ -72,6 +80,10 @@ export async function canReadCanvas(
     } catch {
       // bad token: fall through to the password header
     }
+  }
+  if (canvas.requireApproval && !isWhitelist) {
+    if (!allowMetadata) reply.code(403).send({ code: 'APPROVAL_REQUIRED', error: '此房間需要房主核准才能進入' });
+    return false;
   }
   if (isWhitelist) {
     if (!allowMetadata) reply.code(403).send(ROOM_WHITELIST);
@@ -112,7 +124,97 @@ export async function canReadCanvas(
   return false;
 }
 
-export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
+// Register the lobby alongside the existing prefixed canvas routes, including the
+// shared access guard for sibling layer endpoints registered by the application.
+export const canvasRoutes: FastifyPluginAsync<{ prefix?: string }> = async (app, options) => {
+  const limiter = new SlidingWindowRateLimiter({ windowMs: 60_000, max: 60 });
+  app.get('/api/rooms/public', async (request, reply) => {
+    const limit = limiter.consume(getClientIp(request));
+    if (!limit.allowed) return sendRateLimit(reply, limit.retryAfterSeconds);
+    const { q, tag, availableOnly, noPasswordOnly } = request.query as Record<string, unknown>;
+    return { rooms: listPublicRooms(app.roomManager.getOnlineUserCountByCanvas(), {
+      query: typeof q === 'string' ? q : undefined, tag: typeof tag === 'string' ? tag : undefined,
+      availableOnly: availableOnly === 'true' || availableOnly === '1',
+      noPasswordOnly: noPasswordOnly === 'true' || noPasswordOnly === '1',
+    }) };
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    const route = request.routeOptions.url;
+    if (!route?.startsWith('/api/canvases/:id') || !request.headers.authorization) return;
+    const { id } = request.params as { id: string };
+    let payload: UserPayload;
+    try {
+      payload = app.jwt.verify<UserPayload>(request.headers.authorization.replace(/^Bearer\s+/i, ''));
+    } catch { return; }
+    const canvas = getCanvasById(id);
+    if (!canvas || payload.id === canvas.ownerId) return;
+    const layerWrite = route.includes('/:id/layers') && request.method !== 'GET';
+    const banned = isUserBannedFromCanvas(canvas, payload.id);
+    if (!banned && !layerWrite) return;
+    if (findUserById(payload.id)?.serverRole === 'admin') return;
+    if (banned) return reply.code(403).send(ROOM_BANNED);
+    const member = getCanvasMembership(id, payload.id);
+    if (member?.role === 'viewer' || (!member && (canvas.visibility === 'public' || canvas.requireApproval))) {
+      return reply.code(403).send({ error: '請先取得畫布編輯權限' });
+    }
+  });
+  await app.register(canvasEndpoints, { prefix: options.prefix });
+};
+Object.defineProperty(canvasRoutes, Symbol.for('skip-override'), { value: true });
+
+const canvasEndpoints: FastifyPluginAsync = async (fastify) => {
+  type Target = { id: string; userId: string };
+  const governance = {
+    preHandler: [fastify.authenticate, async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id } = request.params as { id: string };
+      const actor = request.user as UserPayload;
+      const canvas = getCanvasById(id);
+      if (!canvas) return reply.code(404).send({ error: '畫布不存在' });
+      if (actor.id !== canvas.ownerId && actor.serverRole !== 'admin') {
+        return reply.code(403).send({ error: '僅房主或伺服器管理員可執行此操作' });
+      }
+    }],
+  };
+
+  fastify.post<{ Params: { id: string }; Body: { userId: string; displayName?: string } }>(
+    '/:id/ban', governance, async (request, reply) => {
+      const { id } = request.params;
+      const { userId, displayName } = request.body ?? {};
+      if (typeof userId !== 'string' || !userId.trim()) return reply.code(400).send({ error: '請指定成員' });
+      const target = findUserById(userId);
+      if (userId === getCanvasById(id)?.ownerId || target?.serverRole === 'admin') {
+        return reply.code(403).send({ error: '不可封鎖房主或伺服器管理員' });
+      }
+      const updated = banCanvasUser(id, userId, (request.user as UserPayload).id,
+        target?.displayName ?? (typeof displayName === 'string' ? displayName.slice(0, 80) : undefined));
+      fastify.roomManager.kickAndDisconnectUserFromCanvas(id, userId, ROOM_BANNED.code, ROOM_BANNED.error);
+      return { success: true, bannedUsers: updated.bannedUsers };
+    });
+
+  fastify.delete<{ Params: Target }>('/:id/ban/:userId', governance, async (request, reply) => {
+    const { id, userId } = request.params;
+    if (userId === getCanvasById(id)?.ownerId) return reply.code(403).send({ error: '不可對房主操作' });
+    return { success: true, bannedUsers: unbanCanvasUser(id, userId).bannedUsers };
+  });
+
+  fastify.post<{ Params: Target }>('/:id/members/:userId/purge-layers', governance, async (request, reply) => {
+    const { id, userId } = request.params;
+    if (userId === getCanvasById(id)?.ownerId) return reply.code(403).send({ error: '不可清除房主圖層' });
+    const deletedLayerIds = purgeCanvasMemberLayers(id, userId);
+    fastify.roomManager.broadcastLayersPurged(id, deletedLayerIds, userId);
+    return { deletedLayerIds };
+  });
+
+  fastify.get<{ Params: { id: string } }>('/:id/knocks', governance, async request =>
+    ({ knocks: fastify.roomManager.listPendingKnocks(request.params.id) }));
+  fastify.post<{ Params: Target; Body: { approve: boolean } }>('/:id/knocks/:userId/resolve', governance,
+    async (request, reply) => {
+      if (typeof request.body?.approve !== 'boolean') return reply.code(400).send({ error: '請指定是否核准' });
+      return fastify.roomManager.resolveKnock(request.params.id, request.params.userId, request.body.approve);
+    });
+
+
   // GET /api/canvases - List all canvases (accessible by everyone or guests)
   fastify.get('/', async () => {
     return { canvases: listCanvases().map(toPublic) };
@@ -190,7 +292,7 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     return reply.send({
-      canvas: toPublic(canvas),
+      canvas: { ...toPublic(canvas), ...(myMembership?.role === 'owner' ? { bannedUsers: canvas.bannedUsers } : {}) },
       layers,
       myMembership,
       hasGroupAccess,
@@ -212,7 +314,9 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         user.serverRole === 'admin' ||
         canvas.ownerId === user.id ||
         (membership && membership.role === 'owner');
-      const modifiesPrivacy = body.accessMode !== undefined || body.roomPassword !== undefined;
+      const modifiesPrivacy = body.accessMode !== undefined || body.roomPassword !== undefined ||
+        body.visibility !== undefined || body.tags !== undefined || body.requireApproval !== undefined ||
+        body.maxMembers !== undefined || body.defaultGuestRole !== undefined;
       const isAllowed = modifiesPrivacy
         ? isOwnerOrServerAdmin
         : (isOwnerOrServerAdmin || (membership && membership.role === 'admin'));
@@ -228,8 +332,8 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       try {
         const updated = await updateCanvas(id, body);
         const publicUpdated = toPublic(updated);
-        fastify.roomManager.broadcastCanvasUpdated(publicUpdated, user.id);
-        if (updated.accessMode === 'whitelist' || updated.accessMode === 'password' || Boolean(updated.roomPassHash)) {
+        fastify.roomManager.broadcastCanvasUpdated(publicUpdated, user.id, modifiesPrivacy);
+        if (updated.accessMode !== canvas.accessMode || updated.roomPassHash !== canvas.roomPassHash) {
           fastify.roomManager.enforceRoomAccess(updated);
         }
         return reply.send({ canvas: publicUpdated });
@@ -287,6 +391,9 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       const target = getCanvasById(targetCanvasId);
+      if (target && user.serverRole !== 'admin' && isUserBannedFromCanvas(target, user.id)) {
+        return reply.code(403).send(ROOM_BANNED);
+      }
       const checksPassword = target?.roomPassHash && !getCanvasMembership(target.id, user.id) &&
         !hasCanvasGroupAccess(target.group?.id, user.id);
       const key = `${getClientIp(request)}:${targetCanvasId}`;
@@ -295,12 +402,17 @@ export const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       if (attempt && !attempt.allowed) return sendRateLimit(reply, attempt.retryAfterSeconds);
 
       try {
-        const member = await joinCanvas(targetCanvasId, user.id, roomPassword);
+        const member = await joinCanvas(targetCanvasId, user.id, roomPassword,
+          () => fastify.roomManager.getOnlineUserIds(targetCanvasId));
         if (attempt) limiter.clear(key);
         const canvas = getCanvasById(targetCanvasId)!;
         const layers = getLayersByCanvasId(targetCanvasId);
         return reply.send({ canvas: toPublic(canvas), layers, myMembership: member });
       } catch (err: any) {
+        if (err instanceof RoomAdmissionError) {
+          if (err.code === 'APPROVAL_REQUIRED') fastify.roomManager.recordKnock(targetCanvasId, user, false);
+          return reply.code(403).send({ error: err.message, code: err.code });
+        }
         if (err instanceof WhitelistRequiredError) {
           return reply.code(403).send({ error: err.message, code: 'WHITELIST_REQUIRED' });
         }

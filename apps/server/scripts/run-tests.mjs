@@ -28,6 +28,7 @@ const tests = [
   'tile-merge.check',
   'auth-error-codes.check',
   'layer-attachments.check',
+  'test-r1-public-lobby',
 ];
 
 for (const test of tests) {

@@ -52,6 +52,7 @@ import {
   RoomCollabActorRole,
   RoomCollabStateSnapshot,
   RoomMemberInfo,
+  RoomKnockRequest,
   RoomPollClosePayload,
   RoomPollCreatePayload,
   RoomPollState,
@@ -73,7 +74,10 @@ import {
   CHAT_TEXT_MAX,
 } from '@atelier/shared';
 import { answerRoom3D, readRoomScene3D, saveRoomScene3D } from '../services/room-3d.service';
-import { getCanvasById, getCanvasMembership, incrementCanvasSeq } from '../services/canvas.service';
+import {
+  ensureMemberPersonalLayer, getCanvasById, getCanvasMembership, incrementCanvasSeq,
+  isUserBannedFromCanvas, updateCanvasMemberRole,
+} from '../services/canvas.service';
 import {
   claimLayer,
   getAclLayer,
@@ -184,6 +188,9 @@ export class RealtimeRoomManager {
     nextBinaryWarningAt: number;
   }>();
   // canvasId -> Map<socketId, RoomMemberInfo>
+  private pendingKnocks = new Map<string, Map<string, RoomKnockRequest>>();
+  private knockSockets = new Map<RoomKnockRequest, Set<string>>();
+  private approvedKnockUsers = new Map<string, Set<string>>();
   private roomMembers = new Map<string, Map<string, RoomMemberInfo>>();
   // canvasId -> the room's shared 3D reference scene (objects, camera, light; never model files)
   // canvasId -> Map<stickerId, CanvasSticker>
@@ -727,13 +734,34 @@ export class RealtimeRoomManager {
     }
     const user = socket.data.user as UserPayload;
     const isGuest = Boolean(socket.data.isGuest);
-    const authMaybe = authorizeCanvasRoomJoin({ canvasId, user, isGuest, password });
+    const authMaybe = authorizeCanvasRoomJoin({
+      canvasId, user, isGuest, password, currentOnlineUserIds: this.getOnlineUserIds(canvasId),
+      approvedUserIds: this.approvedKnockUsers.get(canvasId),
+      refreshOnline: password ? () => this.getOnlineUserIds(canvasId) : undefined,
+    });
     const authResult = authMaybe instanceof Promise ? await authMaybe : authMaybe;
+    if (!socket.connected) return;
     if (!authResult.ok) {
+      if (authResult.error.code === 'APPROVAL_REQUIRED') {
+        this.recordKnock(canvasId, user, isGuest, socket);
+      }
       socket.emit('error', authResult.error);
       return;
     }
-    const { canvas, membership } = authResult;
+    const { canvas } = authResult;
+    let { membership } = authResult;
+    if (canvas.visibility === 'public' && !isGuest && user.id !== canvas.ownerId && user.serverRole !== 'admin') {
+      membership ??= updateCanvasMemberRole(canvasId, user.id,
+        user.serverRole === 'guest' ? 'viewer' : canvas.defaultGuestRole ?? 'editor');
+      if (membership.role === 'editor' && user.serverRole !== 'guest') {
+        const layer = ensureMemberPersonalLayer(canvasId, user.id, user.displayName);
+        if (layer) {
+          this.io.to(`canvas_${canvasId}`).emit('layer_created', { canvasId, layer });
+          this.broadcastLayers(canvasId);
+          socket.emit('layer_created', { canvasId, layer });
+        }
+      }
+    }
     const roomName = `canvas_${canvasId}`;
     socket.join(roomName);
 
@@ -755,7 +783,8 @@ export class RealtimeRoomManager {
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
       serverRole: isGuest ? 'guest' : user.serverRole,
-      canvasRole: membership?.role || (canvas.ownerId === user.id ? 'owner' : undefined),
+      canvasRole: isGuest && canvas.visibility === 'public' ? 'viewer'
+        : membership?.role || (canvas.ownerId === user.id ? 'owner' : undefined),
       isGuest,
       color: socket.data.color,
       joinedAt: Date.now(),
@@ -1555,6 +1584,19 @@ export class RealtimeRoomManager {
   }
 
   private handleDisconnect(socket: Socket) {
+    const userId = socket.data.user.id;
+    for (const [canvasId, pending] of this.pendingKnocks) {
+      const knock = pending.get(userId);
+      if (!knock) continue;
+      const sockets = this.knockSockets.get(knock);
+      if (sockets?.delete(socket.id) && !sockets.size) this.clearKnock(knock);
+    }
+    if (socket.data.isGuest) {
+      for (const [id, approved] of this.approvedKnockUsers) {
+        approved.delete(userId);
+        if (!approved.size) this.approvedKnockUsers.delete(id);
+      }
+    }
     if (socket.data.joinedCanvases) {
       for (const canvasId of (socket.data.joinedCanvases as Set<string>)) {
         this.handleLeaveCanvas(socket, canvasId);
@@ -1720,6 +1762,89 @@ export class RealtimeRoomManager {
     }
   }
 
+  public getOnlineUserCountByCanvas(): Map<string, number> {
+    const result = new Map<string, number>();
+    for (const id of this.roomMembers.keys()) result.set(id, this.getOnlineUserIds(id).size);
+    return result;
+  }
+
+  private notifyModerators(canvasId: string, event: string, data: unknown) {
+    const ownerId = getCanvasById(canvasId)?.ownerId;
+    for (const [id, member] of this.roomMembers.get(canvasId) ?? []) {
+      if (member.userId === ownerId || member.serverRole === 'admin') this.io.to(id).emit(event, data);
+    }
+  }
+
+  public recordKnock(canvasId: string, user: UserPayload, isGuest: boolean, socket?: Socket) {
+    const pending = this.pendingKnocks.get(canvasId) ?? new Map<string, RoomKnockRequest>();
+    const existing = pending.get(user.id);
+    const knock = existing ?? { canvasId, userId: user.id, displayName: user.displayName,
+      avatarUrl: user.avatarUrl, isGuest, requestedAt: Date.now() };
+    pending.set(user.id, knock);
+    this.pendingKnocks.set(canvasId, pending);
+    if (socket) {
+      const waiting = this.knockSockets.get(knock) ?? new Set<string>();
+      waiting.add(socket.id);
+      this.knockSockets.set(knock, waiting);
+      socket.emit('room_knock_pending', knock);
+    }
+    if (!existing) this.notifyModerators(canvasId, 'room_knock_request', knock);
+  }
+
+  public listPendingKnocks(canvasId: string): RoomKnockRequest[] {
+    return Array.from(this.pendingKnocks.get(canvasId)?.values() ?? []);
+  }
+
+  private clearKnock(knock: RoomKnockRequest) {
+    const { canvasId, userId } = knock;
+    this.knockSockets.delete(knock);
+    const pending = this.pendingKnocks.get(canvasId);
+    pending?.delete(userId);
+    if (!pending?.size) this.pendingKnocks.delete(canvasId);
+    this.notifyModerators(canvasId, 'room_knocks_updated', { canvasId, knocks: this.listPendingKnocks(canvasId) });
+  }
+
+  public resolveKnock(canvasId: string, targetUserId: string, approve: boolean): { resolved: boolean; role?: CanvasRole } {
+    const knock = this.pendingKnocks.get(canvasId)?.get(targetUserId);
+    const canvas = getCanvasById(canvasId);
+    if (!knock || !canvas) return { resolved: false };
+    let role: CanvasRole | undefined;
+    if (approve && !isUserBannedFromCanvas(canvas, targetUserId)) {
+      if (!knock.isGuest) {
+        role = (getCanvasMembership(canvasId, targetUserId) ??
+          updateCanvasMemberRole(canvasId, targetUserId, canvas.defaultGuestRole ?? 'editor')).role;
+      }
+      const approved = this.approvedKnockUsers.get(canvasId) ?? new Set<string>();
+      approved.add(targetUserId);
+      this.approvedKnockUsers.set(canvasId, approved);
+    } else approve = false;
+    for (const id of this.knockSockets.get(knock) ?? []) {
+      this.io.to(id).emit('room_knock_resolved', { canvasId, approved: approve });
+    }
+    this.clearKnock(knock);
+    return { resolved: true, role };
+  }
+
+  public kickAndDisconnectUserFromCanvas(canvasId: string, targetUserId: string, reasonCode: string, message: string) {
+    this.approvedKnockUsers.get(canvasId)?.delete(targetUserId);
+    this.resolveKnock(canvasId, targetUserId, false);
+    for (const [id, member] of this.roomMembers.get(canvasId) ?? []) {
+      if (member.userId !== targetUserId || member.serverRole === 'admin') continue;
+      const socket = this.io.sockets.sockets.get(id);
+      if (!socket) continue;
+      socket.emit('room_kicked', { canvasId, code: reasonCode, message });
+      this.handleLeaveCanvas(socket, canvasId);
+    }
+  }
+
+  public broadcastLayersPurged(canvasId: string, layerIds: string[], targetUserId: string) {
+    for (const layerId of layerIds) {
+      this.tileMerger.forgetLayer(layerId);
+      this.io.to(`canvas_${canvasId}`).emit('layer_deleted', { canvasId, layerId, targetUserId });
+    }
+    this.broadcastLayers(canvasId);
+  }
+
   public getOnlineUserIds(canvasId: string): Set<string> {
     const ids = new Set<string>();
     const membersMap = this.roomMembers.get(canvasId);
@@ -1768,10 +1893,12 @@ export class RealtimeRoomManager {
   }
 
   public broadcastCanvasUpdated(
-    canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt'>,
-    byUser: string
+    canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt' |
+      'visibility' | 'tags' | 'maxMembers' | 'defaultGuestRole' | 'requireApproval'>,
+    byUser: string,
+    includeRoomSettings = false
   ) {
-    broadcastCanvasUpdatedEvent(this.io, canvas, byUser);
+    broadcastCanvasUpdatedEvent(this.io, canvas, byUser, includeRoomSettings);
   }
 
   public enforceRoomAccess(canvas: CanvasModel) {
@@ -1794,6 +1921,9 @@ export class RealtimeRoomManager {
 
   /** Drops all realtime state of a deleted canvas */
   public closeRoom(canvasId: string) {
+    for (const knock of this.listPendingKnocks(canvasId)) this.knockSockets.delete(knock);
+    this.pendingKnocks.delete(canvasId);
+    this.approvedKnockUsers.delete(canvasId);
     this.io.emit('canvas_deleted', { canvasId });
     this.io.in(`canvas_${canvasId}`).socketsLeave(`canvas_${canvasId}`);
     this.roomMembers.delete(canvasId);

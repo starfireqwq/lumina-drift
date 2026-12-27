@@ -1,5 +1,7 @@
 import {
   AccessMode,
+  RoomVisibility,
+  RoomDefaultGuestRole,
   BlendMode,
   CanvasMemberModel,
   CanvasModel,
@@ -14,6 +16,11 @@ import {
 import type { CanvasUnit } from '../canvas/canvas-units';
 
 export interface CreateCanvasDto {
+  visibility?: RoomVisibility;
+  tags?: string[];
+  maxMembers?: number;
+  defaultGuestRole?: RoomDefaultGuestRole;
+  requireApproval?: boolean;
   title: string;
   width?: number;
   height?: number;
@@ -27,6 +34,11 @@ export interface CreateCanvasDto {
 }
 
 export interface UpdateCanvasDto {
+  visibility?: RoomVisibility;
+  tags?: string[];
+  maxMembers?: number;
+  defaultGuestRole?: RoomDefaultGuestRole;
+  requireApproval?: boolean;
   title?: string;
   bgColor?: string;
   accessMode?: AccessMode;

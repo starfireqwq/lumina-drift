@@ -143,14 +143,23 @@ export function broadcastCanvasCreatedEvent(
 
 export function broadcastCanvasUpdatedEvent(
   io: SocketIOServer,
-  canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt'>,
+  canvas: Pick<CanvasModel, 'id' | 'title' | 'bgColor' | 'accessMode' | 'updatedAt' |
+      'visibility' | 'tags' | 'maxMembers' | 'defaultGuestRole' | 'requireApproval'>,
   byUser: string,
+  includeRoomSettings = false,
 ): void {
   io.emit('canvas_updated', {
     canvasId: canvas.id,
     title: canvas.title,
     bgColor: canvas.bgColor,
     accessMode: canvas.accessMode,
+    ...(includeRoomSettings ? {
+      visibility: canvas.visibility,
+      tags: canvas.tags,
+      maxMembers: canvas.maxMembers,
+      defaultGuestRole: canvas.defaultGuestRole,
+      requireApproval: canvas.requireApproval,
+    } : {}),
     updatedAt: canvas.updatedAt,
     byUser,
   });

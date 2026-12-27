@@ -45,6 +45,12 @@ export const canvases = sqliteTable('canvases', {
   height: integer('height').notNull().default(2048),
   dpi: integer('dpi').notNull().default(300),
   bgColor: text('bg_color').notNull().default('#FFFFFF'),
+  visibility: text('visibility').notNull().default('unlisted'),
+  tags: text('tags').notNull().default('[]'),
+  maxMembers: integer('max_members').notNull().default(6),
+  defaultGuestRole: text('default_guest_role').notNull().default('editor'),
+  requireApproval: integer('require_approval').notNull().default(0),
+  bannedUsers: text('banned_users').notNull().default('[]'),
   accessMode: text('access_mode').notNull().default('invite'), // 'invite' | 'password' | 'whitelist'
   inviteCode: text('invite_code').unique(),
   roomPassHash: text('room_pass_hash'),

@@ -54,6 +54,12 @@ export function initDatabase() {
       height          INTEGER NOT NULL DEFAULT 2048,
       dpi             INTEGER NOT NULL DEFAULT 300,
       bg_color        TEXT NOT NULL DEFAULT '#FFFFFF',
+      visibility TEXT NOT NULL DEFAULT 'unlisted',
+      tags TEXT NOT NULL DEFAULT '[]',
+      max_members INTEGER NOT NULL DEFAULT 6,
+      default_guest_role TEXT NOT NULL DEFAULT 'editor',
+      require_approval INTEGER NOT NULL DEFAULT 0,
+      banned_users TEXT NOT NULL DEFAULT '[]',
       access_mode     TEXT NOT NULL DEFAULT 'invite',
       invite_code     TEXT UNIQUE,
       room_pass_hash  TEXT,
@@ -136,6 +142,20 @@ export function initDatabase() {
   }
 
   const canvasColumns = sqlite.pragma('table_info(canvases)') as Array<{ name: string }>;
+  // Never infer public visibility from legacy invite access.
+  for (const definition of [
+    "visibility TEXT NOT NULL DEFAULT 'unlisted'",
+    "tags TEXT NOT NULL DEFAULT '[]'",
+    "max_members INTEGER NOT NULL DEFAULT 6",
+    "default_guest_role TEXT NOT NULL DEFAULT 'editor'",
+    "require_approval INTEGER NOT NULL DEFAULT 0",
+    "banned_users TEXT NOT NULL DEFAULT '[]'",
+  ]) {
+    const column = definition.split(' ')[0];
+    if (!canvasColumns.some(({ name }) => name === column)) {
+      sqlite.exec(`ALTER TABLE canvases ADD COLUMN ${definition}`);
+    }
+  }
   if (!canvasColumns.some(({ name }) => name === 'group_id')) {
     sqlite.exec('ALTER TABLE canvases ADD COLUMN group_id TEXT REFERENCES canvas_groups(id);');
   }
