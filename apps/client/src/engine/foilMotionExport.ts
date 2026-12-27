@@ -1,10 +1,40 @@
 import { foilGifStep, foilMotionAt, type FoilMotion } from '@atelier/shared';
 import type { LayerManager } from './LayerManager';
 import { FoilCard } from './foilCard';
-import { computeVideoExportDimensions, getVideoLimitsForResolution, type VideoExportResolution } from './videoExport';
+import { computeVideoExportDimensions, getVideoLimitsForResolution, isSafariWebKit, isVideoContainerLikelySupported, type VideoSupportEnvironment, type VideoExportResolution } from './videoExport';
 
 export const FOIL_EXPORT_FORMATS = ['mp4', 'webm', 'gif', 'apng'] as const;
 export type FoilExportFormat = typeof FOIL_EXPORT_FORMATS[number];
+export function getFoilExportFormatAvailability(env?: VideoSupportEnvironment) {
+  const video = (format: 'mp4' | 'webm') => {
+    const supported = isVideoContainerLikelySupported(format, env);
+    const safariWebm = format === 'webm' && isSafariWebKit(env?.userAgent, env?.vendor);
+    return { supported, reason: supported ? null : safariWebm ? 'safari-no-webm' : 'no-encoder' };
+  };
+  return {
+    mp4: video('mp4'), webm: video('webm'),
+    gif: { supported: true, reason: null }, apng: { supported: true, reason: null },
+  };
+}
+
+export function resolveDefaultFoilExportFormat(preferred: FoilExportFormat, availability: ReturnType<typeof getFoilExportFormatAvailability>): FoilExportFormat {
+  return availability[preferred].supported ? preferred : FOIL_EXPORT_FORMATS.find((id) => availability[id].supported) ?? 'gif';
+}
+
+export interface ReadyFoilExport {
+  url: string;
+  filename: string;
+  blob: Blob;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export function replaceReadyFoilExport(previous: ReadyFoilExport | null, next: { blob: Blob; filename: string } | null): ReadyFoilExport | null {
+  const ready = next && { ...next, url: URL.createObjectURL(next.blob), mimeType: next.blob.type.split(';')[0], sizeBytes: next.blob.size };
+  if (previous) URL.revokeObjectURL(previous.url);
+  return ready;
+}
+
 export const holdsTransparency = (format: FoilExportFormat): boolean => format === 'gif' || format === 'apng';
 export type FoilExportSize = '480p' | '720p' | VideoExportResolution;
 /** GIF and APNG hold every picture nearly whole: a few seconds in 4K would be hundreds of megabytes */
@@ -34,16 +64,24 @@ export async function exportFoilMotion({ layerManager, motion, format, width, he
   onProgress: (done: number, total: number) => void;
 }): Promise<Blob> {
   const stop = () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError'); };
+  stop();
+  if (!holdsTransparency(format)) {
+    width = Math.max(2, Math.floor(width / 2) * 2);
+    height = Math.max(2, Math.floor(height / 2) * 2);
+  }
   if (foilExportTooLong(format, motion)) throw new Error(`${format} stops at ${FOIL_PICTURES_SECONDS} seconds`);
   const { ExportEngine } = await import('./ExportEngine');
   const view = await layerManager.openFoilView(Math.min(Math.max(width, height), layerManager.foilViewLimit()), () => !signal.aborted);
-  stop();
-  if (!view) throw new Error('The picture could not be read');
+  if (!view) {
+    stop();
+    throw new Error('The picture could not be read');
+  }
   const out = document.createElement('canvas');
   out.width = width;
   out.height = height;
   let card: FoilCard | null = null;
   try {
+    stop();
     const turning = card = new FoilCard();
     const step = format === 'gif' ? foilGifStep(motion.fps) : 1, fps = motion.fps / step, total = Math.ceil(motion.length / step);
     const background = holdsTransparency(format) ? motion.background : motion.background ?? '#ffffff';
@@ -52,8 +90,11 @@ export async function exportFoilMotion({ layerManager, motion, format, width, he
       stop();
       const pose = foilMotionAt(motion, index * step), picture = view.draw(pose.x, pose.y);
       if (!picture) throw new Error('The picture could not be drawn');
-      turning.draw(picture, { ...pose, shineOnly: motion.shineOnly, background }, out);
-      picture.width = picture.height = 0;
+      try {
+        turning.draw(picture, { ...pose, shineOnly: motion.shineOnly, background }, out);
+      } finally {
+        picture.width = picture.height = 0;
+      }
       onProgress(index + 1, total);
       return out;
     };
@@ -65,7 +106,7 @@ export async function exportFoilMotion({ layerManager, motion, format, width, he
       const at = async (i: number) => ({ rgba: (await frame(i)).getContext('2d')!.getImageData(0, 0, width, height).data, delayMs: 1000 / fps });
       blob = new Blob([await encodeApng({ length: total, at }, width, height) as BlobPart], { type: 'image/apng' });
     } else {
-      blob = await ExportEngine.exportVideoAnimation(async (i) => ({ canvas: await frame(i), hold: 1 }), total, width, height, fps, format, '4k', { signal, includeAudio: false });
+      blob = await ExportEngine.exportVideoAnimation(async (i) => ({ canvas: await frame(i), hold: 1 }), total, width, height, fps, format, '4k', { signal, includeAudio: false, disableWebmFallback: isSafariWebKit() });
     }
     stop();
     return blob;

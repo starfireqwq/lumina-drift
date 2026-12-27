@@ -44,14 +44,29 @@ const FRAGMENT = 'precision mediump float; varying vec2 uv; uniform sampler2D ca
 /** Draws a picture as a card in perspective. The preview and the export both go through here, so they show the same */
 export class FoilCard {
   private readonly surface = document.createElement('canvas');
-  private readonly gl: WebGLRenderingContext;
-  private readonly points: WebGLBuffer;
-  private readonly maxSize: number;
+  private gl: WebGLRenderingContext | null = null;
+  private maxSize = 0;
+  private scaled: HTMLCanvasElement | null = null;
 
   constructor() {
-    const gl = this.surface.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true, depth: false });
-    if (!gl) throw new Error('no 3D context for the card');
-    this.gl = gl;
+    const options = { alpha: true, antialias: true, premultipliedAlpha: true, depth: false, preserveDrawingBuffer: true };
+    for (const kind of ['webgl', 'webgl2'] as const) {
+      try {
+        this.gl = this.surface.getContext(kind, options) as WebGLRenderingContext | null;
+        if (this.gl) {
+          this.setup(this.gl);
+          return;
+        }
+      } catch {
+        if (this.gl) {
+          this.close();
+          return;
+        }
+      }
+    }
+  }
+
+  private setup(gl: WebGLRenderingContext): void {
     const program = gl.createProgram()!;
     for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
       const shader = gl.createShader(type)!;
@@ -62,8 +77,7 @@ export class FoilCard {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || 'card shader');
     gl.useProgram(program);
-    this.points = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.points);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     for (const [name, size, offset] of [['at', 2, 0], ['to', 3, 8]] as const) {
       const place = gl.getAttribLocation(program, name);
       gl.enableVertexAttribArray(place);
@@ -88,22 +102,63 @@ export class FoilCard {
     paint.imageSmoothingQuality = 'high';
     if (look.shineOnly) paint.drawImage(picture, 0, 0, width, height);
     else {
-      this.turn(picture, look, width, height);
       if (look.background) {
         const side = Math.max(width, height);
         paint.shadowColor = 'rgba(0, 0, 0, 0.45)';
         paint.shadowBlur = side * 0.04;
         paint.shadowOffsetY = side * 0.012;
       }
-      paint.drawImage(this.surface, 0, 0, width, height);
+      let drawn = false;
+      if (this.gl) {
+        try {
+          if (this.turn(this.gl, picture, look, width, height)) {
+            paint.drawImage(this.surface, 0, 0, width, height);
+            drawn = true;
+          }
+        } catch {
+          // A failed upload or lost context must not discard this frame.
+        }
+        if (!drawn) this.close();
+      }
+      if (!drawn) this.drawAffine(paint, picture, look, width, height);
     }
     paint.restore();
   }
 
-  private turn(picture: HTMLCanvasElement, { x, y }: CardLook, width: number, height: number): void {
-    const { gl, surface } = this;
-    if (gl.isContextLost()) throw new Error('the card lost its 3D context');
-    if (Math.max(width, height, picture.width, picture.height) > this.maxSize) throw new Error('the picture is too large for the card');
+  // Average opposite projected edges to approximate perspective without seams.
+  private drawAffine(paint: CanvasRenderingContext2D, picture: HTMLCanvasElement, { x, y }: CardLook, w: number, h: number): void {
+    const project = (u: number, v: number) => {
+      const [px, py, depth] = cardCorner(u, v, x, y, w, h);
+      return { x: (1 + px / depth) * w / 2, y: (1 - py / depth) * h / 2 };
+    };
+    const a = project(-1, -1), b = project(1, -1), c = project(-1, 1), d = project(1, 1);
+    paint.transform(
+      (b.x + d.x - a.x - c.x) / (2 * w), (b.y + d.y - a.y - c.y) / (2 * w),
+      (c.x + d.x - a.x - b.x) / (2 * h), (c.y + d.y - a.y - b.y) / (2 * h),
+      (a.x + b.x + c.x + d.x) / 4, (a.y + b.y + c.y + d.y) / 4,
+    );
+    paint.drawImage(picture, -w / 2, -h / 2, w, h);
+  }
+
+  private turn(gl: WebGLRenderingContext, picture: HTMLCanvasElement, { x, y }: CardLook, width: number, height: number): boolean {
+    const { surface, maxSize } = this;
+    if (gl.isContextLost() || !maxSize) return false;
+    const scale = Math.min(1, maxSize / Math.max(width, height));
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+    const textureScale = maxSize / Math.max(picture.width, picture.height);
+    if (textureScale < 1) {
+      const scaled = this.scaled ??= document.createElement('canvas');
+      const w = Math.max(1, Math.round(picture.width * textureScale));
+      const h = Math.max(1, Math.round(picture.height * textureScale));
+      if (scaled.width !== w) scaled.width = w;
+      if (scaled.height !== h) scaled.height = h;
+      const ctx = scaled.getContext('2d');
+      if (!ctx) return false;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(picture, 0, 0, w, h);
+      picture = scaled;
+    }
     if (surface.width !== width || surface.height !== height) {
       surface.width = width;
       surface.height = height;
@@ -115,10 +170,15 @@ export class FoilCard {
     const corners = ([[-1, -1], [1, -1], [-1, 1], [1, 1]] as const).flatMap(([u, v]) => [(u + 1) / 2, (v + 1) / 2, ...cardCorner(u, v, x, y, width, height)]);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(corners), gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.flush();
+    return !gl.isContextLost() && gl.getError() === gl.NO_ERROR;
   }
 
   close(): void {
-    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    try { this.gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* Already lost. */ }
+    this.gl = null;
+    if (this.scaled) this.scaled.width = this.scaled.height = 0;
+    this.scaled = null;
     this.surface.width = this.surface.height = 0;
   }
 }

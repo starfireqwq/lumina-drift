@@ -1,4 +1,4 @@
-import React, { useRef, useState, type RefObject } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Copy, Diamond, Download, Repeat, Trash2 } from 'lucide-react';
 import {
   closeFoilLoop, easeFoilKey, FOIL_MOTION_PRESETS, FOIL_MOTION_RATES, FOIL_MOTION_SECONDS, foilGifStep, foilMotionLoops, moveFoilKey, presetFoilMotion, removeFoilKey,
@@ -6,9 +6,11 @@ import {
 } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
 import { sanitizeFileNameSegment } from '../../engine/animationExport';
-import { exportFoilMotion, FOIL_EXPORT_FORMATS, foilExportSize, foilExportSizes, foilExportTooLong, FOIL_PICTURES_SECONDS, holdsTransparency, type FoilExportFormat, type FoilExportSize } from '../../engine/foilMotionExport';
+import {
+  getFoilExportFormatAvailability, resolveDefaultFoilExportFormat, replaceReadyFoilExport, type ReadyFoilExport,
+  exportFoilMotion, FOIL_EXPORT_FORMATS, foilExportSize, foilExportSizes, foilExportTooLong, FOIL_PICTURES_SECONDS, holdsTransparency, type FoilExportFormat, type FoilExportSize } from '../../engine/foilMotionExport';
 import type { LayerManager } from '../../engine/LayerManager';
-import { getVideoExtensionFromBlob, unwrapMediaRecorderError } from '../../engine/videoExport';
+import { isSafariWebKit, getVideoExtensionFromBlob, unwrapMediaRecorderError } from '../../engine/videoExport';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { KeyframeCurveEditor } from '../KeyframeCurveEditor';
 import { FoilMotionTimeline } from './FoilMotionTimeline';
@@ -59,7 +61,25 @@ export const FoilMotionPanel: React.FC<{
   const { t } = useI18n();
   const c = t.layers.foilMotion;
   const { motion, change } = work;
-  const [choice, setChoice] = useState(loadChoice);
+  const [availability] = useState(() => getFoilExportFormatAvailability());
+  const [choice, setChoice] = useState(() => {
+    const saved = loadChoice();
+    return { ...saved, format: resolveDefaultFoilExportFormat(saved.format, availability) };
+  });
+  const active = useRef<AbortController | null>(null);
+  const readyRef = useRef<ReadyFoilExport | null>(null);
+  const [readyExport, setReadyExport] = useState<ReadyFoilExport | null>(null);
+  useEffect(() => () => {
+    active.current?.abort();
+    readyRef.current = replaceReadyFoilExport(readyRef.current, null);
+  }, []);
+  const shareFile = useMemo(() => {
+    if (!readyExport || typeof navigator.share !== 'function') return null;
+    try {
+      const file = new File([readyExport.blob], readyExport.filename, { type: readyExport.mimeType });
+      return navigator.canShare?.({ files: [file] }) ? file : null;
+    } catch { return null; }
+  }, [readyExport]);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState<string | null>(null);
@@ -98,39 +118,62 @@ export const FoilMotionPanel: React.FC<{
 
   const save = async () => {
     const lm = layerManagerRef.current;
-    if (!lm || busy) return;
+    if (!lm || busy || active.current) return;
+    readyRef.current = replaceReadyFoilExport(readyRef.current, null);
+    setReadyExport(null);
     onStop();
     setNote(null);
     setBusy(true);
     const stop = new AbortController();
-    const lock = canvasBusyLock.acquire({ reason: 'export-critical', messageKey: 'exportAnimation', progress: 0, timeoutMs: 600_000, onCancel: () => stop.abort() });
-    let blob: Blob | null = null;
+    active.current = stop;
     try {
-      blob = await exportFoilMotion({
-        layerManager: lm, motion, format: choice.format, ...size, signal: stop.signal,
-        onProgress: (done, total) => lock.update({ progress: Math.round((done / total) * 100), detail: `${done}/${total}` }),
-      });
+      const lock = canvasBusyLock.acquire({ reason: 'export-critical', messageKey: 'exportAnimation', progress: 0, timeoutMs: 600_000, onCancel: () => stop.abort() });
+      let blob: Blob;
+      try {
+        blob = await exportFoilMotion({
+          layerManager: lm, motion, format: choice.format, ...size, signal: stop.signal,
+          onProgress: (done, total) => lock.update({ progress: Math.round((done / total) * 100), detail: `${done}/${total}` }),
+        });
+      } finally {
+        lock.release();
+      }
+      const { ExportEngine, getDesktopExportFileBridge } = await import('../../engine/ExportEngine');
+      if (stop.signal.aborted) return;
+      const video = !holdsTransparency(choice.format), extension = choice.format === 'gif' ? 'gif' : choice.format === 'apng' ? 'png' : getVideoExtensionFromBlob(blob, choice.format as 'mp4' | 'webm');
+      const name = `${sanitizeFileNameSegment(title) || 'lumina'}_foil.${extension}`;
+      // On WebKit the original click has expired. Wait for a fresh gesture.
+      const result = isSafariWebKit() && !getDesktopExportFileBridge()
+        ? null
+        : await ExportEngine.saveExportBlob(blob, name, { extension, filterName: extension === 'png' ? 'APNG' : extension.toUpperCase(), title: c.export });
+      if (stop.signal.aborted) return;
+      if (!result || result.fallbackDownload) {
+        readyRef.current = replaceReadyFoilExport(readyRef.current, { blob, filename: name });
+        setReadyExport(readyRef.current);
+      } else if (!result.saved) setNote({ text: c.cancelled });
+      else setNote({ text: `${say(c.saved, { name: result.filePath?.split(/[\\/]/).pop() || name })}${video && extension !== choice.format ? ` ${say(c.otherFormat, { format: extension.toUpperCase() })}` : ''}` });
     } catch (err) {
       if (stop.signal.aborted) setNote({ text: c.cancelled });
       else setNote({ text: say(c.failed, { reason: unwrapMediaRecorderError(err).message }), bad: true });
     } finally {
-      lock.release();
+      active.current = null;
       setBusy(false);
     }
-    if (!blob) return;
+  };
+
+  const share = async () => {
+    if (!shareFile || !readyExport) return;
     try {
-      const { ExportEngine } = await import('../../engine/ExportEngine');
-      const video = !holdsTransparency(choice.format), extension = choice.format === 'gif' ? 'gif' : choice.format === 'apng' ? 'png' : getVideoExtensionFromBlob(blob, choice.format as 'mp4' | 'webm');
-      const name = `${sanitizeFileNameSegment(title) || 'lumina'}_foil.${extension}`;
-      const result = await ExportEngine.saveExportBlob(blob, name, { extension, filterName: extension === 'png' ? 'APNG' : extension.toUpperCase(), title: c.export });
-      if (!result.saved) setNote({ text: c.cancelled });
-      else setNote({ text: `${say(c.saved, { name: result.filePath?.split(/[\\/]/).pop() || name })}${video && extension !== choice.format ? ` ${say(c.otherFormat, { format: extension.toUpperCase() })}` : ''}` });
+      await navigator.share({ files: [shareFile], title: readyExport.filename });
     } catch (err) {
-      setNote({ text: say(c.failed, { reason: err instanceof Error ? err.message : String(err) }), bad: true });
+      if ((err as Error)?.name !== 'AbortError' && readyRef.current === readyExport) {
+        setNote({ text: say(c.failed, { reason: unwrapMediaRecorderError(err).message }), bad: true });
+      }
     }
   };
 
   const hints = [
+    !availability.mp4.supported && availability.webm.supported && c.mp4UnsupportedHint,
+    !availability.webm.supported && (availability.mp4.supported ? c.webmUnsupportedHint : c.videoUnsupportedHint),
     work.others && say(c.othersMotion, { name: work.others.ownerDisplayName || '?' }),
     !work.saved && foils.length > 0 && c.onlyHere,
     !motion.background && !holdsTransparency(choice.format) && say(c.noAlpha, { format: LABELS[choice.format] }),
@@ -188,7 +231,7 @@ export const FoilMotionPanel: React.FC<{
       </div>
       <div className="flex flex-wrap items-center gap-1.5 border-t border-neutral-800 pt-2">
         <select data-testid="foil-export-format" aria-label={c.format} title={c.format} value={choice.format} disabled={busy} onChange={(e) => choose({ format: e.target.value as FoilExportFormat })} className={`${field} h-8`}>
-          {FOIL_EXPORT_FORMATS.map((id) => <option key={id} value={id}>{LABELS[id]}</option>)}</select>
+          {FOIL_EXPORT_FORMATS.map((id) => <option key={id} value={id} disabled={!availability[id].supported}>{LABELS[id]}{!availability[id].supported && (' · ' + c.formatUnsupported)}</option>)}</select>
         <select data-testid="foil-export-size" aria-label={c.size} title={c.size} value={chosen} disabled={busy} onChange={(e) => choose({ [pictures ? 'pictures' : 'video']: e.target.value as FoilExportSize })} className={`${field} h-8 flex-1`}>
           {foilExportSizes(choice.format).map((s) => { const { width, height } = foilExportSize(canvasWidth, canvasHeight, s); return <option key={s} value={s}>{SIZE_NAMES[s]} ({width} × {height})</option>; })}</select>
         <button type="button" data-testid="foil-export" disabled={busy || locked || tooLong || !motion.keys.length} title={!motion.keys.length ? c.noKeys : tooLong ? say(c.tooLong, { format: LABELS[choice.format], seconds: FOIL_PICTURES_SECONDS }) : c.export} onClick={() => void save()}
@@ -196,6 +239,14 @@ export const FoilMotionPanel: React.FC<{
       </div>
       {tooLong && <p role="alert" data-testid="foil-export-too-long" className="text-amber-200">{say(c.tooLong, { format: LABELS[choice.format], seconds: FOIL_PICTURES_SECONDS })}</p>}
       {hints.map((hint) => <p key={hint} className="text-[10px] text-neutral-300">{hint}</p>)}
+      {readyExport && <div className="space-y-1 rounded-lg bg-neutral-800 p-2">
+        <p role="status" className="break-all text-emerald-300">{c.readyTitle} · {readyExport.filename}</p>
+        <p className="text-neutral-300">{c.safariDownloadHint}</p>
+        <div className="flex flex-wrap gap-3">
+          <a data-testid="foil-export-ready-download" className="py-2 text-amber-300 underline" href={readyExport.url} download={readyExport.filename} rel="noopener">{c.readyDownload}</a>
+          {shareFile && <button type="button" data-testid="foil-export-ready-share" className="py-2 text-amber-300" onClick={() => void share()}>{c.readyShare}</button>}
+        </div>
+      </div>}
       {note && <p role="status" data-testid="foil-export-note" className={note.bad ? 'text-red-300' : 'text-emerald-300'}>{note.text}</p>}
       </div>
     </div>

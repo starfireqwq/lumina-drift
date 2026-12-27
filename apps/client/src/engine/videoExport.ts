@@ -277,7 +277,7 @@ export function buildVideoRecorderCandidates(
   const supports =
     supportFn ??
     ((mimeType: string) =>
-      typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mimeType));
+      typeof MediaRecorder !== 'undefined' && Boolean(MediaRecorder.isTypeSupported?.(mimeType)));
 
   const primaryDims = computeVideoExportDimensionsForResolution(srcWidth, srcHeight, resolution);
   const tierChain: Array<{ width: number; height: number }> = [primaryDims];
@@ -296,7 +296,9 @@ export function buildVideoRecorderCandidates(
     dims: { width: number; height: number },
     requireSupportCheck = true
   ) => {
-    if (requireSupportCheck && !supports(mimeType)) return;
+    if (requireSupportCheck) {
+      try { if (!supports(mimeType)) return; } catch { return; }
+    }
     const key = `${mimeType}@${dims.width}x${dims.height}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -321,12 +323,11 @@ export function buildVideoRecorderCandidates(
     }
   } else if (format === 'mp4') {
     for (const dims of tierChain) {
-      for (const mime of ['video/mp4;codecs=avc1', 'video/mp4;codecs=avc1.42E01E']) {
+      for (const mime of MP4_RECORDER_TYPES) {
         addIfSupported(mime, 'mp4', dims);
       }
     }
     addIfSupported('video/mp4;codecs=vp9', 'mp4', primaryDims);
-    addIfSupported('video/mp4', 'mp4', primaryDims);
     for (const mime of ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']) {
       addIfSupported(mime, 'webm', primaryDims);
     }
@@ -495,13 +496,41 @@ export function computeFrameDurationUs(
   return Math.max(1, end - start);
 }
 
+const MP4_RECORDER_TYPES = ['video/mp4;codecs=avc1', 'video/mp4;codecs=avc1.42E01E', 'video/mp4'];
+
+export interface VideoSupportEnvironment {
+  userAgent?: string;
+  vendor?: string;
+  webCodecs?: boolean;
+  isTypeSupported?: (mime: string) => boolean;
+}
+
+export function isSafariWebKit(userAgent = globalThis.navigator?.userAgent ?? '', vendor = globalThis.navigator?.vendor ?? ''): boolean {
+  if (!/AppleWebKit/i.test(userAgent)) return false;
+  if (/iPhone|iPad|iPod|Macintosh.*Mobile/i.test(userAgent)) return true;
+  return /Safari/i.test(userAgent) && (!vendor || /Apple/i.test(vendor))
+    && !/Chrome|Chromium|Edg|Firefox|OPR|Android/i.test(userAgent);
+}
+
+export function isVideoContainerLikelySupported(format: 'mp4' | 'webm', env?: VideoSupportEnvironment): boolean {
+  if (format === 'webm' && isSafariWebKit(env?.userAgent, env?.vendor)) return false;
+  if (env ? env.webCodecs : isWebCodecsVideoEncoderAvailable()) return true;
+  const supports = env ? env.isTypeSupported : globalThis.MediaRecorder?.isTypeSupported?.bind(MediaRecorder);
+  if (!supports) return false;
+  const types = format === 'mp4' ? [...MP4_RECORDER_TYPES, 'video/mp4;codecs=vp9']
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  return types.some((mime) => {
+    try { return supports(mime); } catch { return false; }
+  });
+}
+
 function avcCodecsForDimensions(width: number, height: number): string[] {
   const pixels = width * height;
   if (pixels > 2_097_152) {
     // > 1080p requires H.264 Level 5.1 (0x33) or higher
-    return ['avc1.640033', 'avc1.4d0033', 'avc1.420033'];
+    return ['avc1.640033', 'avc1.4d4033', 'avc1.4d0033', 'avc1.420033'];
   }
-  return ['avc1.640028', 'avc1.4d002a', 'avc1.420028'];
+  return ['avc1.640028', 'avc1.64002a', 'avc1.4d4028', 'avc1.4d002a', 'avc1.42E028', 'avc1.420028', 'avc1.42E01F'];
 }
 
 /**

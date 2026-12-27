@@ -155,6 +155,8 @@ export interface AnimationVideoExportOptions {
     backend: 'webcodecs' | 'mediarecorder' | 'mov-png' | 'ffmpeg';
   }) => void;
   forceBackend?: 'auto' | 'mediarecorder';
+  /** Respect a container restriction established by the export panel. */
+  disableWebmFallback?: boolean;
   /** A4.1: Preserve RGBA transparency (WebM alpha, MOV PNG-RGBA, ProRes 4444) */
   transparent?: boolean;
   /** A4.1: Bitrate tier preset (standard / high / master / custom) */
@@ -448,12 +450,16 @@ export class ExportEngine {
   public static downloadBlob(blob: Blob, filename: string) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    try {
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+    } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
   }
 
   /**
@@ -792,6 +798,7 @@ export class ExportEngine {
         alpha: wantsAlphaWebm,
       });
       for (const candidate of webCodecsCandidates) {
+        if (options?.disableWebmFallback && candidate.container === 'webm') continue;
         if (options?.signal?.aborted) throw createAbortError();
         try {
           const blob = wantsAlphaWebm
@@ -811,7 +818,8 @@ export class ExportEngine {
       }
     }
 
-    const candidates = buildVideoRecorderCandidates(region.width, region.height, format, resolution);
+    const candidates = buildVideoRecorderCandidates(region.width, region.height, format, resolution)
+      .filter((candidate) => !options?.disableWebmFallback || !candidate.mimeType.startsWith('video/webm'));
     let lastError: Error | null = null;
 
     for (let i = 0; i < candidates.length; i++) {
@@ -851,21 +859,26 @@ export class ExportEngine {
       height: candidate.height,
       bitrate: candidate.bitrate,
       framerate: safeFps,
-      ...(candidate.muxerCodec === 'avc' ? { avc: { format: 'avc' as const } } : {}),
     };
 
     let selectedConfig: VideoEncoderConfig | null = null;
-    for (const hw of ['no-preference', 'prefer-software'] as const) {
-      const probe: VideoEncoderConfig = { ...baseConfig, hardwareAcceleration: hw };
-      try {
-        const res = await VideoEncoder.isConfigSupported(probe);
-        if (res.supported) {
-          selectedConfig = res.config ?? probe;
-          break;
+    // Older WebKit versions may reject the explicit AVC option.
+    for (const explicitAvc of candidate.muxerCodec === 'avc' ? [true, false] : [false]) {
+      for (const hw of ['no-preference', 'prefer-hardware', 'prefer-software'] as const) {
+        if (options?.signal?.aborted) throw createAbortError();
+        const probe: VideoEncoderConfig = { ...baseConfig, hardwareAcceleration: hw };
+        if (explicitAvc) probe.avc = { format: 'avc' };
+        try {
+          const res = await VideoEncoder.isConfigSupported(probe);
+          if (res.supported) {
+            selectedConfig = res.config ?? probe;
+            break;
+          }
+        } catch {
+          // Try the next acceleration hint or AVC variant.
         }
-      } catch {
-        // Ignore unsupported acceleration hint
       }
+      if (selectedConfig) break;
     }
     if (!selectedConfig) return null;
 
@@ -975,11 +988,13 @@ export class ExportEngine {
       };
     }
 
+    let hasVideoChunk = false;
     let encoderError: Error | null = null;
     const encoder = new VideoEncoder({
       output: (chunk, meta) => {
         try {
           addVideoChunk(chunk, meta);
+          if (chunk.byteLength) hasVideoChunk = true;
         } catch (err) {
           encoderError = unwrapMediaRecorderError(err);
         }
@@ -1066,6 +1081,7 @@ export class ExportEngine {
       if (options?.signal?.aborted) throw createAbortError();
       await encoder.flush();
       if (encoderError) throw encoderError;
+      if (!hasVideoChunk) throw new Error('No video frames encoded');
 
       // Phase 6.1: Encode and mux stereo audio track when supported; degrade gracefully on error
       if (probedAudio && addAudioChunk && rawAudioMix && hasMixedAudio) {
@@ -1748,6 +1764,10 @@ export class ExportEngine {
     ctx.imageSmoothingQuality = 'high';
 
     const stream = animCanvas.captureStream(fps);
+    const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+    const requestFrame = () => {
+      try { track?.requestFrame?.(); } catch { /* Automatic capture remains active. */ }
+    };
     let audioCtxForRecord: AudioContext | null = null;
     let audioSourceForRecord: AudioBufferSourceNode | null = null;
     const wantsAudio = options?.includeAudio !== false;
@@ -1834,7 +1854,8 @@ export class ExportEngine {
         if (settled) return;
         settled = true;
         cleanupSurface();
-        const blobType = recorder.mimeType || candidate.mimeType || 'video/webm';
+        const blobType = recordedChunks.find((chunk) => chunk.type.startsWith('video/'))?.type
+          || recorder.mimeType || candidate.mimeType || ('video/' + candidate.extension);
         const blob = new Blob(recordedChunks, { type: blobType });
         if (blob.size === 0) {
           reject(new Error(`Video recorder produced empty output (${blobType})`));
@@ -1866,6 +1887,7 @@ export class ExportEngine {
           drawCroppedToContext(ctx, first.canvas, region, candidate.width, candidate.height, '#FFFFFF');
           options?.onProgress?.({ currentFrame: 1, totalFrames: frameCount, backend: 'mediarecorder' });
           recorder.start(200);
+          requestFrame();
           if (audioSourceForRecord && audioCtxForRecord) {
             try {
               if (audioCtxForRecord.state === 'suspended') await audioCtxForRecord.resume();
@@ -1883,6 +1905,7 @@ export class ExportEngine {
             const { canvas, hold } = await nextFrame(i);
             if (aborted) break;
             drawCroppedToContext(ctx, canvas, region, candidate.width, candidate.height, '#FFFFFF');
+            requestFrame();
             options?.onProgress?.({ currentFrame: i + 1, totalFrames: frameCount, backend: 'mediarecorder' });
             logicalFrames += Math.max(1, hold);
             const targetTime = startTime + logicalFrames * frameDelay;
@@ -1898,10 +1921,10 @@ export class ExportEngine {
         } catch (err) {
           aborted = true;
           options?.signal?.removeEventListener('abort', onAbort);
-          stopMediaStream(stream);
-          try { if (recorder.state === 'recording') recorder.stop(); } catch {}
           if (!settled) {
             settled = true;
+            try { if (recorder.state === 'recording') recorder.stop(); } catch {}
+            cleanupSurface();
             reject(unwrapMediaRecorderError(err));
           }
         }
