@@ -61,7 +61,7 @@ function CaptureSession({
     if (spec) apply(spec, 'custom');
     else setInvalid(true);
   };
-  const confirm = () => {
+  const confirmCapture = () => {
     if (busy) return;
     setBusy(true);
     if (activeSpec.mode !== 'canvas') recordStoryboardAspectHistory(activeSpec);
@@ -76,7 +76,7 @@ function CaptureSession({
       if (busy || e.repeat) return;
       if (e.key === 'Escape') onCancel();
       else if (e.target instanceof HTMLInputElement && e.target.dataset.testid === 'storyboard-capture-custom-input') { applyCustom(); e.target.blur(); }
-      else confirm();
+      else confirmCapture();
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
@@ -161,7 +161,7 @@ function CaptureSession({
         <button type="button" className="mr-auto px-1 text-sm font-semibold" aria-expanded={!collapsed}
           onClick={() => setCollapsed(!collapsed)}>{a.captureTitle} {collapsed ? '▴' : '▾'}</button>
         <button type="button" data-testid="storyboard-capture-cancel" className={control} onClick={onCancel}>{a.cancelCapture}</button>
-        <button type="button" data-testid="storyboard-capture-confirm" className={control + ' !bg-indigo-600'} onClick={confirm}>{a.confirmCapture}</button>
+        <button type="button" data-testid="storyboard-capture-confirm" className={control + ' !bg-indigo-600'} onClick={confirmCapture}>{a.confirmCapture}</button>
         {!collapsed && <>
           <div className="flex w-full flex-wrap gap-2">
             <select aria-label={a.buttonLabel} data-testid="storyboard-capture-aspect-select"
