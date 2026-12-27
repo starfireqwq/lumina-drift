@@ -1,87 +1,78 @@
-import React, { useRef, useState } from 'react';
-import { GripVertical, PanelTop, RotateCcw } from 'lucide-react';
+import React, { useState } from 'react';
 import { useI18n } from '../../context/I18nContext';
-import { findCategory, getLocalizedCategoryLabel, type ToolCategoryId } from './toolCatalog';
-import { setToolStripTop, useToolStripTop } from './touchCanvasPrefs';
+import { setToolStripTop } from './touchCanvasPrefs';
+import { resetTouchToolOrder } from './touchToolOrder';
 import {
-  getTouchToolOrder, moveTouchTool, resetTouchToolOrder, setTouchToolOrder, toggleTouchTool, useTouchToolOrder,
-} from './touchToolOrder';
+  addTouchFloatingBar, barItems, edges, modes, moveTouchFloatingBarItem, removeTouchFloatingBar,
+  resetTouchFloatingBars, toggleTouchFloatingBarItem, updateTouchFloatingBar, useTouchFloatingBars,
+  type TouchFloatingBarConfig,
+} from './touchFloatingBars';
 
-/** Settings → Touch: 觸控工具列 (above or below the canvas, which tools it shows, in what order) */
-export const TouchToolStripSection: React.FC = () => {
+export const TouchToolStripSection: React.FC<{ initialId?: string }> = ({ initialId }) => {
   const { t } = useI18n();
-  const s = t.touchUi;
-  const onTop = useToolStripTop();
-  const { order, hidden } = useTouchToolOrder();
-  const listRef = useRef<HTMLUListElement>(null);
-  const [dragging, setDragging] = useState<ToolCategoryId | null>(null);
-
-  const dragTo = (id: ToolCategoryId, x: number, y: number) => {
-    const over = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-strip-tool]');
-    if (!over || !listRef.current?.contains(over) || over.dataset.stripTool === id) return;
-    const state = getTouchToolOrder();
-    setTouchToolOrder(moveTouchTool(state, id, state.order.indexOf(over.dataset.stripTool as ToolCategoryId)));
-  };
-
+  const s = t.touchUi.floatingBars;
+  const bars = useTouchFloatingBars();
+  const [selected, select] = useState(initialId ?? 'primary');
+  const bar = bars.find(b => b.id === selected) ?? bars[0];
+  const patch = (changes: Partial<TouchFloatingBarConfig>) => updateTouchFloatingBar(bar.id, changes);
+  const fallback = (b: TouchFloatingBarConfig) => b.builtin === 'primary' ? s.primary :
+    b.builtin === 'simple' ? s.simpleBar : s.bar + ' ' + b.id.split('-').pop();
+  const button = 'min-h-9 rounded-lg bg-white/5 px-2 hover:bg-white/10 disabled:opacity-30 aria-pressed:bg-sky-600';
+  const input = 'min-h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-neutral-900 px-2';
   return (
-    <section className="flex flex-col gap-2.5 rounded-xl border border-neutral-800 p-3 text-xs" aria-label={s.toolStripTitle}>
-      <div className="flex items-start justify-between gap-2">
-        <h4 className="flex items-center gap-1.5 font-bold text-white">
-          <PanelTop className="h-3.5 w-3.5 text-indigo-400" aria-hidden />
-          {s.toolStripTitle}
-        </h4>
-        <button type="button" data-testid="tool-strip-reset" onClick={resetTouchToolOrder}
-          className="flex shrink-0 items-center gap-1 rounded-lg border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800">
-          <RotateCcw className="h-3 w-3" aria-hidden />
-          {t.common.reset}
-        </button>
+    <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-white/10 p-3 text-xs text-neutral-100" aria-label={s.title}>
+      <h3 className="font-semibold">{s.title}</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-label={s.edit} className={input} value={bar.id} onChange={e => select(e.target.value)}>
+          {bars.map(b => <option key={b.id} value={b.id}>{b.name || fallback(b)} · {s[b.mode]}</option>)}
+        </select>
+        <button type="button" className={button} disabled={bars.length >= 6}
+          onClick={() => select(addTouchFloatingBar() ?? bar.id)}>{s.add} ({bars.length}/6)</button>
       </div>
-      <label className="flex cursor-pointer items-start justify-between gap-3">
-        <span className="flex flex-col gap-0.5">
-          <span className="font-medium text-neutral-100">{s.toolStripTop}</span>
-          <span className="text-[11px] text-neutral-400">{s.toolStripTopDesc}</span>
-        </span>
-        <input type="checkbox" data-setting="touch-tool-strip-top" checked={onTop}
-          onChange={(e) => setToolStripTop(e.target.checked)} className="mt-0.5 shrink-0" />
+      <div className="flex items-center gap-2">
+        <input className={input} aria-label={s.name} placeholder={fallback(bar)} maxLength={40}
+          value={bar.name} onChange={e => patch({ name: e.target.value })} />
+        <label className="flex items-center gap-1 py-2"><input type="checkbox" checked={bar.visible}
+          onChange={e => patch({ visible: e.target.checked })} />{s.visible}</label>
+        {!bar.builtin && <button type="button" className={button} onClick={() => {
+          removeTouchFloatingBar(bar.id);
+          select('primary');
+        }}>{s.remove}</button>}
+      </div>
+      <div className="flex flex-wrap gap-1">
+        {edges.map(edge => <button type="button" className={button} key={edge}
+          aria-pressed={bar.edge === edge && !!bar.customEdge} onClick={() => patch({ edge })}>{s[edge]}</button>)}
+        {bar.builtin && <button type="button" className={button} aria-pressed={!bar.customEdge}
+          onClick={() => patch({ edge: 'left', customEdge: false })}>{s.follow}</button>}
+      </div>
+      <label className="flex items-center gap-2">{s.position}
+        <input className="min-w-0 flex-1" type="range" min={8} max={92} value={Math.round(bar.offsetPct)}
+          onChange={e => patch({ offsetPct: Number(e.target.value) })} />{Math.round(bar.offsetPct)}%
       </label>
-      <div className="flex flex-col gap-0.5">
-        <span className="font-medium text-neutral-100">{s.toolStripPick}</span>
-        <span className="text-[11px] text-neutral-400">{s.toolStripPickDesc}</span>
+      <div className="flex flex-wrap gap-1">
+        {modes.map(mode => <button type="button" className={button} key={mode}
+          aria-pressed={bar.mode === mode} onClick={() => patch({ mode })}>{s[mode]}</button>)}
       </div>
-      <ul ref={listRef} className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-        {order.map((id, index) => {
-          const Icon = findCategory(id)?.icon;
-          const label = getLocalizedCategoryLabel(id, t);
-          const shown = !hidden.includes(id);
-          return (
-            <li key={id} data-strip-tool={id}
-              className={`flex min-w-0 items-center rounded-lg border ${dragging === id ? 'border-indigo-400 bg-indigo-500/20' : 'border-neutral-700 bg-neutral-900/60'}`}>
-              <button type="button" aria-label={`${s.toolStripMove}: ${label}`} title={s.toolStripMove}
-                className="flex h-10 w-8 shrink-0 cursor-grab touch-none items-center justify-center text-neutral-400 hover:text-white active:cursor-grabbing"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  setDragging(id);
-                }}
-                onPointerMove={(e) => { if (dragging === id) dragTo(id, e.clientX, e.clientY); }}
-                onPointerUp={() => setDragging(null)}
-                onPointerCancel={() => setDragging(null)}
-                onKeyDown={(e) => {
-                  const step = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : 0;
-                  if (!step) return;
-                  e.preventDefault();
-                  setTouchToolOrder(moveTouchTool(getTouchToolOrder(), id, index + step));
-                }}>
-                <GripVertical className="h-4 w-4" aria-hidden />
-              </button>
-              <label className={`flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-2.5 ${shown ? 'text-neutral-100' : 'text-neutral-500'}`}>
-                {Icon && <Icon className="h-4 w-4 shrink-0" />}
-                <span className="min-w-0 flex-1 truncate">{label}</span>
-                <input type="checkbox" checked={shown} disabled={shown && hidden.length + 1 >= order.length}
-                  onChange={() => setTouchToolOrder(toggleTouchTool(getTouchToolOrder(), id))} className="shrink-0" />
-              </label>
-            </li>
-          );
+      <button type="button" className={button} data-testid="tool-strip-reset" onClick={() => {
+        resetTouchToolOrder();
+        setToolStripTop(false);
+        resetTouchFloatingBars();
+        select('primary');
+      }}>{s.reset}</button>
+      <ul className="divide-y divide-white/5">
+        {[...bar.items, ...barItems.filter(item => !bar.items.includes(item))].map((item, index) => {
+          const checked = index < bar.items.length;
+          const locked = item === 'simpleMode' && bar.builtin === 'simple' && bar.mode !== 'standard' && bar.visible;
+          return <li className="flex items-center gap-1" key={item}>
+            <label className="flex min-h-10 flex-1 items-center gap-2">
+              <input type="checkbox" checked={checked} disabled={locked} onChange={() => toggleTouchFloatingBarItem(bar.id, item)} />
+              {item === 'simpleMode' && bar.mode === 'simple' ? t.simpleMode.exit : s[item]}
+            </label>
+            {checked && [-1, 1].map(delta => <button type="button" key={delta} className={button}
+              aria-label={s[item] + (delta < 0 ? ' ↑' : ' ↓')}
+              disabled={index + delta < 0 || index + delta >= bar.items.length}
+              onClick={() => moveTouchFloatingBarItem(bar.id, item, index + delta)}>{delta < 0 ? '↑' : '↓'}</button>)}
+          </li>;
         })}
       </ul>
     </section>

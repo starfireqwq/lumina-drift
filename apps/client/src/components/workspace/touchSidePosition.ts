@@ -23,7 +23,7 @@ const Y_KEY = 'atelier_touch_side_y_pct';
 const COLLAPSED_KEY = 'atelier_touch_side_collapsed';
 export const SIDE_MARGIN = 8;
 const SNAP_PX = 28;
-const DEFAULT_Y = 48;
+const DEFAULT_Y = 72;
 
 /** The strip as one column, and the least a track may shrink to */
 const COLUMN_REST = 254;
@@ -119,7 +119,7 @@ export const useShortLandscape = () =>
   useMediaQuery('(orientation: landscape) and (max-height: 499px) and (min-width: 560px)');
 
 /** Drag and placement of a strip inside its positioned parent. */
-export function useSidePosition(side: SideEdge, keep: { top?: number; bottom?: number } = {}, extra = 0) {
+export function useSidePosition(side: SideEdge, keep: { top?: number; bottom?: number } = {}, extra = 0, compact = false) {
   const pos = useSyncExternalStore(subscribeSidePosition, getSidePosition, getSidePosition);
   const short = useShortLandscape();
   // State, not a ref: the strip and its folded tab are different elements
@@ -154,9 +154,14 @@ export function useSidePosition(side: SideEdge, keep: { top?: number; bottom?: n
   }, [host]);
 
   // At an edge of a short screen the bars leave room beside the strip instead of above or below it
-  const kept = short && isAtEdge(pos.x) ? {} : keep;
+  const kept = !compact && short && isAtEdge(pos.x) ? {} : keep;
   const place = placeSide(pos, side, area, box, kept);
-  const layout = sideLayout(area.height - (kept.top ?? 0) - (kept.bottom ?? 0), extra);
+  const available = area.height - (kept.top ?? 0) - (kept.bottom ?? 0);
+  // Keep the upper part of a portrait canvas available for the tool bar.
+  const layout = !compact ? sideLayout(available, extra)
+    : available >= 452 + extra
+      ? { columns: 1, track: Math.min(152, Math.max(76, Math.floor((available - 522 - extra) / 2))) }
+      : { columns: 2, track: Math.max(40, Math.min(138, available - 134)) };
 
   const end = (e: React.PointerEvent, snap: boolean) => {
     if (drag.current?.id !== e.pointerId) return;

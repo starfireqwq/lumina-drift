@@ -135,7 +135,7 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
         aria-valuetext={valueText}
         title={`${label}: ${valueText}`}
         style={{ touchAction: 'none', height: length }}
-        className="relative w-6 cursor-ns-resize overflow-hidden rounded-full border border-white/20 bg-neutral-950/60 shadow-inner outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        className="relative w-7 cursor-ns-resize overflow-hidden rounded-full border border-white/20 bg-neutral-950/60 shadow-inner outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
         onPointerDown={(e) => {
           e.stopPropagation();
           try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
@@ -164,9 +164,11 @@ const FloatingVerticalTrack: React.FC<FloatingTrackProps> = ({
           {...(trackColor && { 'data-opacity-track': trackColor })}
         />
         <div
-          className="absolute left-1/2 h-2.5 w-4 -translate-x-1/2 translate-y-1/2 rounded-full border border-white/90 bg-white shadow"
-          style={{ bottom: `${Math.max(4, Math.min(96, position * 100))}%` }}
-        />
+          data-slider-badge={trackColor ? 'O' : 'S'}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 grid h-6 w-6 -translate-x-1/2 translate-y-1/2 place-items-center rounded-full border-2 border-white/80 bg-neutral-800/90 text-xs font-semibold text-white shadow"
+          style={{ bottom: `clamp(12px, ${position * 100}%, 100% - 12px)` }}
+        >{trackColor ? 'O' : 'S'}</div>
       </div>
       {bookmarks?.map((mark) => (
         // Siblings above the track (not children): a tap on a notch never starts a drag
@@ -193,6 +195,7 @@ export interface TouchSideIslandProps {
   /** Room other bars take at the top / bottom of the canvas */
   keepTop?: number;
   keepBottom?: number;
+  compact?: boolean;
   size: number;
   opacity: number;
   color: string;
@@ -218,6 +221,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
   side = 'left',
   keepTop = 0,
   keepBottom = 0,
+  compact = false,
   size,
   opacity,
   color,
@@ -250,7 +254,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
 
   const toggleCollapsed = () => setSideCollapsed(!collapsed);
 
-  const { hostRef, place, edge, layout, grip, measured } = useSidePosition(side, { top: keepTop, bottom: keepBottom }, stylusOnlyActive ? 26 : 0);
+  const { hostRef, place, edge, layout, grip, measured } = useSidePosition(side, { top: keepTop, bottom: keepBottom }, stylusOnlyActive ? 26 : 0, compact);
   const isRight = edge === 'right';
   const twoColumns = layout.columns === 2;
   const CollapseIcon = isRight
@@ -426,7 +430,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
             <div className="flex w-8 flex-col items-center gap-1">{sizeValue}{sizeTrack}</div>
             <div className="flex w-8 flex-col items-center gap-1">{opacityValue}{opacityTrack}</div>
           </div>
-          <div className="flex gap-1.5">{undoButton}{redoButton}</div>
+          {!compact && <div className="flex gap-1.5">{undoButton}{redoButton}</div>}
         </>
       ) : (
         <>
@@ -437,9 +441,11 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
           {eyedropperButton}
           {opacityTrack}
           {opacityValue}
-          <div className="my-0.5 h-px w-6 bg-white/15" />
-          {undoButton}
-          {redoButton}
+          {!compact && <>
+            <div className="my-0.5 h-px w-6 bg-white/15" />
+            {undoButton}
+            {redoButton}
+          </>}
         </>
       )}
     </div>
