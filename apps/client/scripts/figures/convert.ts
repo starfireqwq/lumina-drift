@@ -265,7 +265,7 @@ export async function convertFigure(bytes: ArrayBuffer, opts: { atlas: number; d
 
 export interface Raw { pos: number[]; nor: number[]; uv: number[]; ji: number[]; jw: number[]; tri: number[] }
 
-export async function encode(raw: Raw, canvas: HTMLCanvasElement | null, quality: number, extra: Record<string, unknown>) {
+export async function encode(raw: Raw, canvas: HTMLCanvasElement | null, quality: number, extra: Record<string, unknown>, pbrCanvas?: HTMLCanvasElement | null) {
   const { pos, nor, uv, ji, jw, tri } = raw;
   const n = pos.length / 3;
   if (n > 65535) throw new Error('too many vertices');
@@ -273,7 +273,9 @@ export async function encode(raw: Raw, canvas: HTMLCanvasElement | null, quality
   for (let i = 0; i < n; i++) { top = Math.max(top, pos[i * 3 + 1]); for (let k = 0; k < 3; k++) reach = Math.max(reach, Math.abs(pos[i * 3 + k])); }
   const scale = reach / 32767;
   const image = canvas ? new Uint8Array(await (await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/webp', quality))).arrayBuffer()) : new Uint8Array(0);
-  let head = JSON.stringify({ v: 1, verts: n, tris: tri.length / 3, scale, height: top, image: image.length, joints: [], details: [], ...extra });
+  const pbrBytes = pbrCanvas ? new Uint8Array(await (await new Promise<Blob>((resolve, reject) =>
+    pbrCanvas.toBlob(b => b ? resolve(b) : reject(new Error('PBR encoding failed')), 'image/webp', .85))).arrayBuffer()) : null;
+  let head = JSON.stringify({ v: 1, verts: n, tris: tri.length / 3, scale, height: top, image: image.length, joints: [], details: [], ...extra, ...(pbrBytes ? { pbrImage: pbrBytes.length } : {}) });
   while ((head.length + 4) % 4) head += ' ';
   const parts: Uint8Array[] = [new Uint8Array(new Uint32Array([head.length]).buffer), new TextEncoder().encode(head)];
   const P16 = new Int16Array(n * 4), N8 = new Int8Array(n * 4), U16 = new Uint16Array(n * 2);
@@ -285,6 +287,7 @@ export async function encode(raw: Raw, canvas: HTMLCanvasElement | null, quality
   T16.set(tri);
   for (const a of [P16, N8, U16, new Uint8Array(ji), new Uint8Array(jw), T16]) parts.push(new Uint8Array(a.buffer));
   parts.push(image);
+  if (pbrBytes) parts.push(pbrBytes);
   return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
 }
 

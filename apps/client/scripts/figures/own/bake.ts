@@ -150,9 +150,40 @@ function pack(islands: Island[], pieces: Piece[], size: number) {
   return { density: lo, spot: spot! };
 }
 
+function atlas(sum: Float32Array, S: number, rounds: number, linear = false) {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d')!, img = ctx.createImageData(S, S);
+  const rgb = new Uint8ClampedArray(S * S * 3); let known = new Uint8Array(S * S);
+  for (let i = 0; i < S * S; i++) {
+    const count = Math.abs(sum[i * 4 + 3]);
+    if (!count) continue;
+    known[i] = 1;
+    for (let q = 0; q < 3; q++) {
+      const value = sum[i * 4 + q] / count;
+      rgb[i * 3 + q] = linear ? Math.round(value * 255) : value;
+    }
+  }
+  // Colours run on past the edges of the islands, so nothing shows at the seams when it is seen from afar
+  for (let r = 0; r < rounds; r++) {
+    const next = known.slice();
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const i = y * S + x; if (known[i]) continue;
+      let c = 0, a = 0, b = 0, g = 0;
+      for (const o of [x ? i - 1 : -1, x < S - 1 ? i + 1 : -1, y ? i - S : -1, y < S - 1 ? i + S : -1]) if (o >= 0 && known[o]) { c++; a += rgb[o * 3]; b += rgb[o * 3 + 1]; g += rgb[o * 3 + 2]; }
+      if (c) { rgb[i * 3] = a / c; rgb[i * 3 + 1] = b / c; rgb[i * 3 + 2] = g / c; next[i] = 1; }
+    }
+    known = next;
+  }
+  for (let i = 0; i < S * S; i++) { for (let q = 0; q < 3; q++) img.data[i * 4 + q] = known[i] ? rgb[i * 3 + q] : linear ? 0 : 200; img.data[i * 4 + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
 export async function finish(pieces: Piece[], opts: { size: number; field?: Field; shade?: number; reach?: number; parts?: unknown[]; fade?: number; quality?: number }) {
   const islands = pieces.flatMap((p, i) => (p.uv ? given(p, i) : cut(p, i)));
   const { density, spot } = pack(islands, pieces, opts.size);
+  const PS = Math.min(768, opts.size);
+  const pbrSum = pieces.some(p => p.surface) ? new Float32Array(PS * PS * 4) : null;
   const S = opts.size, sum = new Float32Array(S * S * 4), hit = new Uint8Array(S * S);
   const raw: Raw = { pos: [], nor: [], uv: [], ji: [], jw: [], tri: [] };
   const boxes: Array<[number, number, number, number]> = [];
@@ -182,6 +213,18 @@ export async function finish(pieces: Piece[], opts: { size: number; field?: Fiel
           let n = [0, 1, 2].map((q) => piece.nor[vs[0] * 3 + q] * a + piece.nor[vs[1] * 3 + q] * b + piece.nor[vs[2] * 3 + q] * g) as P3;
           const l = Math.hypot(...n) || 1; n = [n[0] / l, n[1] / l, n[2] / l];
           const c = piece.colour(at, n);
+          if (pbrSum) {
+            const j = (Math.floor(y * PS / S) * PS + Math.floor(x * PS / S)) * 4;
+            // Negative count marks edge padding. Actual coverage replaces it.
+            if (on || !pbrSum[j + 3]) {
+              if (pbrSum[j + 3] < 0) pbrSum.fill(0, j, j + 4);
+              const [roughness, metalness, emissive] = piece.surface?.(at, n) ?? [.68, .04, 0];
+              pbrSum[j] += emissive;
+              pbrSum[j + 1] += roughness;
+              pbrSum[j + 2] += metalness;
+              pbrSum[j + 3] += on ? 1 : -1;
+            }
+          }
           let dark = 1;
           if (opts.field && opts.shade) {
             const R = opts.reach ?? 0.05; let o2 = 0;
@@ -196,24 +239,9 @@ export async function finish(pieces: Piece[], opts: { size: number; field?: Fiel
     }
     if (x1 > x0) boxes.push([x0, y0, x1 - x0 + 1, y1 - y0 + 1]);
   });
-  const canvas = document.createElement('canvas'); canvas.width = canvas.height = S;
-  const ctx = canvas.getContext('2d')!, img = ctx.createImageData(S, S);
-  const rgb = new Uint8ClampedArray(S * S * 3); let known = new Uint8Array(S * S);
-  for (let i = 0; i < S * S; i++) if (sum[i * 4 + 3]) { known[i] = 1; for (let q = 0; q < 3; q++) rgb[i * 3 + q] = sum[i * 4 + q] / sum[i * 4 + 3]; }
-  // Colours run on past the edges of the islands, so nothing shows at the seams when it is seen from afar
-  for (let r = 0; r < 24; r++) {
-    const next = known.slice();
-    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-      const i = y * S + x; if (known[i]) continue;
-      let c = 0, a = 0, b = 0, g = 0;
-      for (const o of [x ? i - 1 : -1, x < S - 1 ? i + 1 : -1, y ? i - S : -1, y < S - 1 ? i + S : -1]) if (o >= 0 && known[o]) { c++; a += rgb[o * 3]; b += rgb[o * 3 + 1]; g += rgb[o * 3 + 2]; }
-      if (c) { rgb[i * 3] = a / c; rgb[i * 3 + 1] = b / c; rgb[i * 3 + 2] = g / c; next[i] = 1; }
-    }
-    known = next;
-  }
-  for (let i = 0; i < S * S; i++) { for (let q = 0; q < 3; q++) img.data[i * 4 + q] = known[i] ? rgb[i * 3 + q] : 200; img.data[i * 4 + 3] = 255; }
-  ctx.putImageData(img, 0, 0);
-  const out = await encode(raw, canvas, opts.quality ?? 0.86, { fade: opts.fade ?? 0.9, details: boxes, soft: true, ...(opts.parts ? { parts: opts.parts } : {}) });
+  const canvas = atlas(sum, S, 24);
+  const pbrCanvas = pbrSum ? atlas(pbrSum, PS, 16, true) : null;
+  const out = await encode(raw, canvas, opts.quality ?? 0.86, { fade: opts.fade ?? 0.9, details: boxes, soft: true, ...(opts.parts ? { parts: opts.parts } : {}) }, pbrCanvas);
   const reach = [0, 1, 2].map((k) => { let a = Infinity, b = -Infinity; for (let i = k; i < raw.pos.length; i += 3) { a = Math.min(a, raw.pos[i]); b = Math.max(b, raw.pos[i]); } return [+a.toFixed(3), +b.toFixed(3)]; });
   return { out, map: canvas.toDataURL('image/png'), info: { tris: raw.tri.length / 3, n: raw.pos.length / 3, islands: islands.length, used: +(hit.reduce((a, b) => a + (b === 1 ? 1 : 0), 0) / (S * S)).toFixed(2), mmPerPixel: +(1000 / density).toFixed(2), bytes: out.length, reach } };
 }

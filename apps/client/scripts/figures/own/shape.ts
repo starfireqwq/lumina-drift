@@ -94,6 +94,8 @@ export interface Piece {
   detail?: number;
   /** Colour of a point on it, 0–255; a fourth number marks a drawn detail (a face) to keep in the clay look */
   colour: (p: P3, n: P3) => number[];
+  /** Linear channels in [0, 1]. */
+  surface?: (p: P3, n: P3) => [roughness: number, metalness: number, emissive: number];
   /** Joints that move a point: [joint, weight] */
   weights?: (p: P3) => Array<[number, number]>;
 }
