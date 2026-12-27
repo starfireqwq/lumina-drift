@@ -17,6 +17,7 @@ export interface PerformanceSettings {
   showPerformanceInInfo: boolean;
   /** Opt-in (default OFF): uses fast mipmap cache during rapid pan/zoom on 4K+ canvases, snapping back to 1:1 on release. Never reduces quality while drawing. */
   navigationDraftPreview: boolean;
+  animateSelectionAnts: boolean;
 }
 
 export interface MemoryPressureEventDetail {
@@ -58,6 +59,7 @@ export const DEFAULT_PERFORMANCE_SETTINGS: PerformanceSettings = Object.freeze({
   showPerformanceStatusBar: false,
   showPerformanceInInfo: true,
   navigationDraftPreview: false,
+  animateSelectionAnts: true,
 });
 
 const settingsListeners = new Set<() => void>();
@@ -88,7 +90,10 @@ export function normalizePerformanceSettings(raw: unknown): PerformanceSettings 
     typeof obj.navigationDraftPreview === 'boolean'
       ? obj.navigationDraftPreview
       : DEFAULT_PERFORMANCE_SETTINGS.navigationDraftPreview;
-  return { undoMemoryBudgetMode, undoMemoryBudgetMb, showPerformanceStatusBar, showPerformanceInInfo, navigationDraftPreview };
+  const animateSelectionAnts = typeof obj.animateSelectionAnts === 'boolean'
+    ? obj.animateSelectionAnts
+    : DEFAULT_PERFORMANCE_SETTINGS.animateSelectionAnts;
+  return { undoMemoryBudgetMode, undoMemoryBudgetMb, showPerformanceStatusBar, showPerformanceInInfo, navigationDraftPreview, animateSelectionAnts };
 }
 
 function readStorageRaw(): string | null {

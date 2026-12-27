@@ -1,4 +1,9 @@
 import { BufferImageSource, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
+import {
+  buildSelectionMaskBuffer, computeAntsDashPx, computeSelectionMaskWindow, resolveAntsStepIntervalMs,
+  SelectionAntsFilter, shouldAnimateSelectionAnts, shouldRebuildSelectionWindow,
+  type SelectionBounds, type SelectionMaskWindow,
+} from './selectionAntsFilter';
 import { smoothMaskBuffer } from './selectionAdvanced';
 import {
   getEffectiveLassoRopeRadius,
@@ -48,7 +53,7 @@ export class SelectionEngine {
   public rootContainer: Container;
   private selectionGraphic: Graphics;
   private selectionOverlaySprite: Sprite;
-  private marchingAntsGraphic: Graphics;
+  private antsFilter: SelectionAntsFilter | null = null;
   private maskGraphic: Graphics;
 
   private activeSelection: SelectionArea | null = null;
@@ -95,9 +100,23 @@ export class SelectionEngine {
 
   // Animated marching ants state
   private animFrameId: number | null = null;
-  private antOffset: number = 0;
-  private maskEdges: Array<[number, number, number, number]> = [];
+  private antPhase = 0;
   private lastAntFrame = 0;
+  private displayResolution = 1;
+  private viewportBounds: SelectionBounds | null = null;
+  private cachedWindow: SelectionMaskWindow | null = null;
+  private antsEnabled = true;
+  private interactionTimer: ReturnType<typeof setTimeout> | null = null;
+  private windowFocused = typeof document === 'undefined' || (document.hasFocus?.() ?? true);
+  private readonly motionQuery = typeof window === 'undefined' ? null : window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  private readonly onFocus = () => {
+    this.windowFocused = true;
+    this.syncAntsAnimation();
+  };
+  private readonly onBlur = () => {
+    this.windowFocused = false;
+    this.syncAntsAnimation();
+  };
   private onStageChange: (() => void) | null = null;
 
   private canvasWidth: number = 2048;
@@ -111,13 +130,18 @@ export class SelectionEngine {
     this.selectionGraphic = new Graphics();
     this.selectionOverlaySprite = new Sprite(Texture.EMPTY);
     this.selectionOverlaySprite.visible = false;
-    this.marchingAntsGraphic = new Graphics();
     this.maskGraphic = new Graphics();
     this.maskGraphic.containsPoint = (point: { x: number; y: number }) => this.isPointSelected(point.x, point.y);
 
     this.rootContainer.addChild(this.selectionOverlaySprite);
     this.rootContainer.addChild(this.selectionGraphic);
-    this.rootContainer.addChild(this.marchingAntsGraphic);
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', this.syncAntsAnimation);
+    if (typeof window !== 'undefined') {
+      window.addEventListener?.('focus', this.onFocus);
+      window.addEventListener?.('blur', this.onBlur);
+    }
+    if (this.motionQuery?.addEventListener) this.motionQuery.addEventListener('change', this.syncAntsAnimation);
+    else this.motionQuery?.addListener?.(this.syncAntsAnimation);
   }
 
   public setOnStageChange(cb: (() => void) | null) {
@@ -198,6 +222,7 @@ export class SelectionEngine {
   /** Temporarily hide/show the selection overlay (e.g. while TransformOverlay renders the live Quick Mask preview). */
   public setOverlayHidden(hidden: boolean) {
     this.rootContainer.visible = !hidden;
+    this.syncAntsAnimation();
     this.onStageChange?.();
   }
 
@@ -883,7 +908,7 @@ export class SelectionEngine {
   }
 
   private ensureQuickMaskSurface(): boolean {
-    if (typeof document === 'undefined') return false;
+    if (typeof document === 'undefined' || !document.createElement) return false;
     const stride = Math.max(1, Math.ceil(Math.max(this.canvasWidth, this.canvasHeight) / 1536));
     const ovW = Math.max(1, Math.ceil(this.canvasWidth / stride));
     const ovH = Math.max(1, Math.ceil(this.canvasHeight / stride));
@@ -1181,7 +1206,8 @@ export class SelectionEngine {
 
   public clearSelection() {
     this.activeSelection = null;
-    this.maskEdges = [];
+    this.cachedWindow = null;
+    this.selectionOverlaySprite.filters = null;
     this.activeMaskData = null;
     this.isSelecting = false;
     this.currentPoints = [];
@@ -1189,7 +1215,6 @@ export class SelectionEngine {
     this.polygonPoints = [];
     this.polygonHover = null;
     this.selectionGraphic.clear();
-    this.marchingAntsGraphic.clear();
     this.maskGraphic.clear();
     // The quick mask's own texture is kept: the next stroke paints on it again
     if (this.selectionOverlaySprite.texture !== Texture.EMPTY) {
@@ -1223,10 +1248,23 @@ export class SelectionEngine {
     const s = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
     if (Math.abs(s - this.viewScale) < 1e-6) return;
     this.viewScale = s;
+    this.refreshDraft();
+  }
+
+  public setDisplayResolution(resolution: number) {
+    this.displayResolution = Number.isFinite(resolution) && resolution > 0 ? resolution : 1;
+    this.antsFilter?.setDashPx(computeAntsDashPx(this.displayResolution));
+    this.refreshDraft();
+  }
+
+  private get draftWidth() {
+    return 1 / (this.viewScale * this.displayResolution);
+  }
+
+  private refreshDraft() {
     if (this.isSelecting) this.renderDraftLasso();
     if (this.marquee) this.renderDraftMarquee();
     if (this.isPolygonLassoActive()) this.renderDraftPolygon();
-    this.renderMarchingAnts();
   }
 
   private renderDraftMarquee() {
@@ -1265,7 +1303,7 @@ export class SelectionEngine {
         start = end;
       }
     }
-    g.stroke({ color: 0x93c5fd, width: 1.5 / this.viewScale });
+    g.stroke({ color: 0x93c5fd, width: this.draftWidth });
     this.onStageChange?.();
   }
 
@@ -1280,16 +1318,16 @@ export class SelectionEngine {
     if (points.length > 1) {
       g.moveTo(first.x, first.y);
       for (const point of points.slice(1)) g.lineTo(point.x, point.y);
-      g.stroke({ color, width: 1.5 * unit, join: 'round' });
+      g.stroke({ color, width: this.draftWidth, join: 'round' });
     }
     if (hover) {
       const last = points[points.length - 1];
       const end = nearFirst ? first : hover;
-      g.moveTo(last.x, last.y).lineTo(end.x, end.y).stroke({ color, width: 1.5 * unit, alpha: 0.65 });
+      g.moveTo(last.x, last.y).lineTo(end.x, end.y).stroke({ color, width: this.draftWidth, alpha: 0.65 });
     }
     for (const point of points) g.circle(point.x, point.y, 2.5 * unit);
     g.fill(color);
-    if (nearFirst) g.circle(first.x, first.y, 6 * unit).stroke({ color, width: 1.5 * unit });
+    if (nearFirst) g.circle(first.x, first.y, 6 * unit).stroke({ color, width: this.draftWidth });
     this.onStageChange?.();
   }
 
@@ -1300,9 +1338,8 @@ export class SelectionEngine {
       return;
     }
 
-    // A dark halo under a light line: readable on light and dark paint alike, 1.5 screen px wide
-    const w = (this.thinLassoDraft ? 1 : 1.5) / this.viewScale;
-    const halo = (this.thinLassoDraft ? 0.75 : 2) / this.viewScale;
+    const w = this.draftWidth;
+    const halo = (this.thinLassoDraft ? 0.75 : 2) * w;
     for (const [width, color, alpha] of [[w + halo, 0x0b1020, 0.55], [w, 0x93c5fd, 1]] as const) {
       this.selectionGraphic.beginPath();
       this.selectionGraphic.moveTo(this.currentPoints[0].x, this.currentPoints[0].y);
@@ -1316,7 +1353,7 @@ export class SelectionEngine {
     const ropeR = getEffectiveLassoRopeRadius(this.lassoStabilizerConfig);
     if (ropeR > 0.5 && this.lassoCursor) {
       const tip = this.currentPoints[this.currentPoints.length - 1];
-      const ringW = 1.25 / this.viewScale;
+      const ringW = this.draftWidth;
       this.selectionGraphic.circle(tip.x, tip.y, ropeR);
       this.selectionGraphic.stroke({ width: ringW, color: 0x38bdf8, alpha: 0.75 });
       this.selectionGraphic.beginPath();
@@ -1329,12 +1366,14 @@ export class SelectionEngine {
 
   public updateMaskGraphic() {
     this.maskGraphic.clear();
-    this.maskEdges = [];
+    this.cachedWindow = null;
+    this.selectionOverlaySprite.filters = null;
     if (this.selectionOverlaySprite.texture !== Texture.EMPTY && this.selectionOverlaySprite.texture !== this.qmTexture) {
       this.selectionOverlaySprite.texture.destroy(true);
       this.selectionOverlaySprite.texture = Texture.EMPTY;
     }
     this.selectionOverlaySprite.visible = false;
+    this.syncAntsAnimation();
 
     const mask = this.activeMaskData;
     if (!mask || !mask.activePixelCount) return;
@@ -1349,187 +1388,106 @@ export class SelectionEngine {
       return;
     }
 
-    const { width, height, data, bounds } = mask;
-    const minX = Math.max(0, bounds.minX);
-    const minY = Math.max(0, bounds.minY);
-    const maxX = Math.min(width - 1, bounds.maxX);
-    const maxY = Math.min(height - 1, bounds.maxY);
-    const bw = maxX - minX + 1;
-    const bh = maxY - minY + 1;
-    if (bw <= 0 || bh <= 0) return;
-
-    // 1. Visual highlight overlay using a single Sprite (avoids thousands of Pixi Graphics.rect polygons)
-    const stride = Math.max(1, Math.ceil(Math.max(bw, bh) / 2048));
-    const ovW = Math.max(1, Math.ceil(bw / stride));
-    const ovH = Math.max(1, Math.ceil(bh / stride));
-    const rgba = new Uint8Array(ovW * ovH * 4);
-    for (let oy = 0; oy < ovH; oy++) {
-      const sy = Math.min(maxY, minY + oy * stride);
-      const srcRow = sy * width;
-      const dstRow = oy * ovW * 4;
-      for (let ox = 0; ox < ovW; ox++) {
-        const sx = Math.min(maxX, minX + ox * stride);
-        const cov = data[srcRow + sx];
-        if (cov > 0) {
-          const k = dstRow + ox * 4;
-          if (this.quickMaskMode) {
-            // Ruby red translucent film (0xef4444 @ up to 0.48 alpha, scaled by mask coverage)
-            const a = Math.max(1, Math.round((cov / 255) * 122));
-            rgba[k] = Math.round((239 * a) / 255);
-            rgba[k + 1] = Math.round((68 * a) / 255);
-            rgba[k + 2] = Math.round((68 * a) / 255);
-            rgba[k + 3] = a;
-          } else {
-            // Faint premultiplied tint (0x3b82f6 @ alpha 0.06 => 15/255): the colours under the
-            // selection stay readable; the marching ants carry the outline
-            rgba[k] = 3;
-            rgba[k + 1] = 8;
-            rgba[k + 2] = 14;
-            rgba[k + 3] = 15;
-          }
-        }
-      }
-    }
+    const win = computeSelectionMaskWindow(mask.bounds, this.quickMaskMode ? null : this.viewportBounds);
+    if (!win) return;
+    const buffer = buildSelectionMaskBuffer(mask.data, mask.width, win, this.quickMaskMode);
     this.selectionOverlaySprite.texture = new Texture({
       source: new BufferImageSource({
-        resource: rgba,
-        width: ovW,
-        height: ovH,
+        ...buffer,
         format: 'rgba8unorm',
-        alphaMode: 'premultiplied-alpha',
+        scaleMode: 'nearest',
+        alphaMode: this.quickMaskMode ? 'premultiplied-alpha' : 'no-premultiply-alpha',
       }),
     });
-    this.selectionOverlaySprite.position.set(minX, minY);
-    this.selectionOverlaySprite.scale.set(stride);
+    this.selectionOverlaySprite.position.set(win.minX, win.minY);
+    this.selectionOverlaySprite.scale.set(win.stride);
     this.selectionOverlaySprite.visible = true;
-
-    // In Quick Mask mode, show pure ruby red film without marching ants
     if (this.quickMaskMode) return;
-
-    // 2. Run-length merge horizontal and vertical boundary segments for fast marching ants.
-    //    One row-major pass (vertical runs are tracked per column), so large masks stay fast.
-    const edges = this.maskEdges;
-    const leftStart = new Int32Array(bw + 2).fill(-1);
-    const rightStart = new Int32Array(bw + 2).fill(-1);
-    for (let y = minY; y <= maxY + 1; y++) {
-      const row = y * width;
-      const rowIn = y <= maxY;
-      const hasUp = y > 0;
-      const hasDown = y < height - 1;
-      let topStart = -1;
-      let botStart = -1;
-      for (let x = minX; x <= maxX + 1; x++) {
-        const cur = rowIn && x <= maxX && data[row + x] > 0;
-        if (rowIn) {
-          const needTop = cur && !(hasUp && data[row - width + x] > 0);
-          const needBot = cur && !(hasDown && data[row + width + x] > 0);
-          if (needTop) {
-            if (topStart < 0) topStart = x;
-          } else if (topStart >= 0) {
-            edges.push([topStart, y, x, y]);
-            topStart = -1;
-          }
-          if (needBot) {
-            if (botStart < 0) botStart = x;
-          } else if (botStart >= 0) {
-            edges.push([botStart, y + 1, x, y + 1]);
-            botStart = -1;
-          }
-        }
-        if (x > maxX) continue;
-        const c = x - minX;
-        const needLeft = cur && !(x > 0 && data[row + x - 1] > 0);
-        const needRight = cur && !(x < width - 1 && data[row + x + 1] > 0);
-        if (needLeft) {
-          if (leftStart[c] < 0) leftStart[c] = y;
-        } else if (leftStart[c] >= 0) {
-          edges.push([x, leftStart[c], x, y]);
-          leftStart[c] = -1;
-        }
-        if (needRight) {
-          if (rightStart[c] < 0) rightStart[c] = y;
-        } else if (rightStart[c] >= 0) {
-          edges.push([x + 1, rightStart[c], x + 1, y]);
-          rightStart[c] = -1;
-        }
-      }
+    this.cachedWindow = win;
+    // GlProgram probes browser canvas capabilities. Headless mask operations need no GL context.
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      this.antsFilter ??= new SelectionAntsFilter();
+      this.antsFilter.setDashPx(computeAntsDashPx(this.displayResolution));
+      this.selectionOverlaySprite.filters = [this.antsFilter];
     }
+    this.syncAntsAnimation();
   }
 
   private renderActiveSelection() {
     if (!this.marquee && !this.isPolygonLassoActive()) this.selectionGraphic.clear();
     this.updateMaskGraphic();
-    this.renderMarchingAnts();
-    this.syncAntsAnimation();
     this.onStageChange?.();
   }
 
-  private syncAntsAnimation() {
-    if (!this.maskEdges.length) {
-      if (this.animFrameId !== null) {
-        cancelAnimationFrame(this.animFrameId);
-        this.animFrameId = null;
-      }
-      return;
-    }
-    if (this.animFrameId !== null) return;
-    const animate = (time: number) => {
-      if (!this.maskEdges.length) {
-        this.animFrameId = null;
-        return;
-      }
-      // Very long outlines re-tessellate slowly: march them less often so the canvas stays responsive.
-      const interval = Math.min(600, 95 * Math.max(1, this.maskEdges.length / 6000));
-      if (time - this.lastAntFrame >= interval) {
-        this.antOffset = (this.antOffset + 1) % 12;
-        this.lastAntFrame = time;
-        this.renderMarchingAnts();
-      }
-      this.animFrameId = requestAnimationFrame(animate);
-    };
-    this.animFrameId = requestAnimationFrame(animate);
+  public setViewportBounds(bounds: SelectionBounds | null) {
+    this.viewportBounds = bounds;
+    if (this.interactionTimer === null) this.refreshMaskWindow();
   }
 
-  private renderMarchingAnts() {
-    this.marchingAntsGraphic.clear();
-    if (!this.maskEdges.length) {
+  private refreshMaskWindow() {
+    const mask = this.activeMaskData;
+    if (!this.quickMaskMode && mask?.activePixelCount
+      && shouldRebuildSelectionWindow(this.cachedWindow, mask.bounds, this.viewportBounds)) {
+      this.updateMaskGraphic();
       this.onStageChange?.();
-      return;
     }
-    // 1 screen px wide, dashes 6 screen px long, whatever the zoom
-    const s = this.viewScale;
-    const dashCanvas = 6 / s;
-    const phaseCanvas = this.antOffset / s;
-    for (let color = 0; color < 2; color++) {
-      this.marchingAntsGraphic.beginPath();
-      for (const [x1, y1, x2, y2] of this.maskEdges) {
-        const isHoriz = y1 === y2;
-        const len = isHoriz ? x2 - x1 : y2 - y1;
-        if (len <= 0) continue;
-        // Phase along x+y matches original pixel marching parity cleanly
-        let pos = 0;
-        const baseCoord = x1 + y1 + phaseCanvas;
-        while (pos < len) {
-          const phase = (baseCoord + pos) / dashCanvas;
-          const bucket = Math.floor(phase);
-          const stepToBoundary = (bucket + 1) * dashCanvas - (baseCoord + pos);
-          const segLen = Math.min(len - pos, Math.max(0.25 / s, stepToBoundary));
-          if (((bucket % 2) + 2) % 2 === color) {
-            if (isHoriz) {
-              this.marchingAntsGraphic.moveTo(x1 + pos, y1).lineTo(x1 + pos + segLen, y1);
-            } else {
-              this.marchingAntsGraphic.moveTo(x1, y1 + pos).lineTo(x1, y1 + pos + segLen);
-            }
-          }
-          pos += segLen;
-        }
-      }
-      this.marchingAntsGraphic.stroke({ width: 1 / s, color: color ? 0xffffff : 0x111111 });
-    }
-    this.onStageChange?.();
   }
+
+  public setAntsAnimationEnabled(enabled: boolean) {
+    this.antsEnabled = enabled;
+    this.syncAntsAnimation();
+  }
+
+  public markInteractive(holdMs = 240) {
+    if (this.interactionTimer !== null) clearTimeout(this.interactionTimer);
+    this.interactionTimer = setTimeout(() => {
+      this.interactionTimer = null;
+      this.refreshMaskWindow();
+      this.syncAntsAnimation();
+    }, holdMs);
+    if (this.animFrameId !== null) this.syncAntsAnimation();
+  }
+
+  private readonly syncAntsAnimation = () => {
+    const animate = shouldAnimateSelectionAnts({
+      hasSelection: this.hasSelection() && this.selectionOverlaySprite.visible && this.rootContainer.visible,
+      quickMaskMode: this.quickMaskMode,
+      enabled: this.antsEnabled && !!this.antsFilter,
+      documentHidden: typeof document !== 'undefined' && document.hidden,
+      windowFocused: this.windowFocused,
+      interacting: this.interactionTimer !== null,
+      reducedMotion: this.motionQuery?.matches ?? false,
+    });
+    if (!animate || typeof requestAnimationFrame === 'undefined') {
+      if (this.animFrameId !== null) cancelAnimationFrame(this.animFrameId);
+      this.animFrameId = null;
+    } else if (this.animFrameId === null) {
+      this.lastAntFrame = performance.now();
+      this.animFrameId = requestAnimationFrame(this.stepAnts);
+    }
+  };
+
+  private readonly stepAnts = (time: number) => {
+    this.animFrameId = requestAnimationFrame(this.stepAnts);
+    if (time - this.lastAntFrame < resolveAntsStepIntervalMs()) return;
+    this.lastAntFrame = time;
+    this.antPhase = (this.antPhase + 1) % (2 * computeAntsDashPx(this.displayResolution));
+    this.antsFilter?.setPhase(this.antPhase);
+    this.onStageChange?.();
+  };
 
   public destroy() {
+    if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', this.syncAntsAnimation);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener?.('focus', this.onFocus);
+      window.removeEventListener?.('blur', this.onBlur);
+    }
+    if (this.motionQuery?.removeEventListener) this.motionQuery.removeEventListener('change', this.syncAntsAnimation);
+    else this.motionQuery?.removeListener?.(this.syncAntsAnimation);
+    if (this.interactionTimer !== null) clearTimeout(this.interactionTimer);
+    this.interactionTimer = null;
+    this.selectionOverlaySprite.filters = null;
+    this.antsFilter?.destroy();
     if (this.animFrameId !== null) {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
@@ -1540,7 +1498,6 @@ export class SelectionEngine {
     }
     this.selectionOverlaySprite.destroy();
     this.selectionGraphic.destroy();
-    this.marchingAntsGraphic.destroy();
     this.maskGraphic.destroy();
     this.rootContainer.destroy({ children: true });
   }
