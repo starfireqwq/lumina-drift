@@ -1,5 +1,101 @@
 import type { TimelineLabel } from '../types/models';
 
+export const STORYBOARD_MIN_ASPECT = 0.25;
+export const STORYBOARD_MAX_ASPECT = 4.5;
+export type StoryboardAspectMode = 'canvas' | 'preset' | 'ratio' | 'pixels';
+export type StoryboardPdfImageFitMode = 'uniform' | 'perCut';
+
+export interface StoryboardAspectSpec {
+  mode: StoryboardAspectMode;
+  width: number;
+  height: number;
+  presetId?: string;
+  label?: string;
+}
+
+export interface StoryboardAspectPreset {
+  id: string;
+  width: number;
+  height: number;
+  mode: 'canvas' | 'preset';
+}
+
+export const STORYBOARD_ASPECT_PRESETS: readonly StoryboardAspectPreset[] = [
+  { id: 'canvas', width: 16, height: 9, mode: 'canvas' },
+  { id: '16:9', width: 16, height: 9, mode: 'preset' },
+  { id: '21:9', width: 21, height: 9, mode: 'preset' },
+  { id: '9:16', width: 9, height: 16, mode: 'preset' },
+  { id: '4:3', width: 4, height: 3, mode: 'preset' },
+  { id: '2.39:1', width: 2.39, height: 1, mode: 'preset' },
+  { id: '2.35:1', width: 2.35, height: 1, mode: 'preset' },
+  { id: '1.85:1', width: 1.85, height: 1, mode: 'preset' },
+  { id: '1.66:1', width: 1.66, height: 1, mode: 'preset' },
+  { id: '1:1', width: 1, height: 1, mode: 'preset' },
+  { id: '4:5', width: 4, height: 5, mode: 'preset' },
+];
+
+function positive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function validAspect(value: unknown): value is number {
+  return positive(value) && value >= STORYBOARD_MIN_ASPECT && value <= STORYBOARD_MAX_ASPECT;
+}
+
+export function clampStoryboardAspect(ratio: unknown, fallback = 16 / 9): number {
+  const value = positive(ratio) ? ratio : positive(fallback) ? fallback : 16 / 9;
+  return Math.max(STORYBOARD_MIN_ASPECT, Math.min(STORYBOARD_MAX_ASPECT, value));
+}
+
+export function normalizeStoryboardAspectSpec(raw: unknown): StoryboardAspectSpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { mode, width, height, presetId, label } = raw as Record<string, unknown>;
+  if (mode !== 'canvas' && mode !== 'preset' && mode !== 'ratio' && mode !== 'pixels') return undefined;
+  if (!positive(width) || !positive(height) || !validAspect(width / height)) return undefined;
+  const dimension = (n: number) => mode === 'pixels' ? Math.max(1, Math.min(32768, Math.round(n))) : n;
+  const w = dimension(width), h = dimension(height);
+  if (!validAspect(w / h)) return undefined;
+  return {
+    mode, width: w, height: h,
+    ...(typeof presetId === 'string' && presetId.trim() ? { presetId: presetId.trim() } : {}),
+    ...(typeof label === 'string' && label.trim() ? { label: label.trim() } : {}),
+  };
+}
+
+export function resolveStoryboardAspect(
+  spec: StoryboardAspectSpec | null | undefined, canvasWidth?: number, canvasHeight?: number,
+): number {
+  if ((!spec || spec.mode === 'canvas') && positive(canvasWidth) && positive(canvasHeight)) {
+    return clampStoryboardAspect(canvasWidth / canvasHeight);
+  }
+  return clampStoryboardAspect(spec ? spec.width / spec.height : undefined);
+}
+
+export function formatStoryboardAspectLabel(spec: StoryboardAspectSpec, canvasLabel = 'Canvas'): string {
+  const { mode, width, height } = spec;
+  if (mode === 'canvas') return canvasLabel;
+  if (mode === 'preset' && spec.presetId) return spec.presetId;
+  if (mode === 'pixels') {
+    return `${Math.round(width)}×${Math.round(height)} (${(width / height).toFixed(2).replace(/\.00$/, '')}:1)`;
+  }
+  return `${width}:${height}`;
+}
+
+export function storyboardAspectKey(spec: StoryboardAspectSpec): string {
+  if (spec.mode === 'canvas') return 'canvas';
+  if (spec.mode === 'pixels') return `pixels:${Math.round(spec.width)}x${Math.round(spec.height)}`;
+  return `${spec.mode}:${formatStoryboardAspectLabel(spec)}`;
+}
+
+export function parseStoryboardAspectInput(input: string, preferredMode?: 'ratio' | 'pixels'): StoryboardAspectSpec | null {
+  const match = /^(\d*\.?\d+)(?:\s*([:/xX×*])\s*(\d*\.?\d+))?$/.exec(input.trim());
+  if (!match) return null;
+  const [, w, separator, h] = match;
+  const mode = separator && /[xX×*]/.test(separator) ? 'pixels'
+    : !separator && !w.includes('.') ? preferredMode ?? 'ratio' : 'ratio';
+  return normalizeStoryboardAspectSpec({ mode, width: Number(w), height: Number(h ?? 1) }) ?? null;
+}
+
 export const STORYBOARD_CAMERA_HINTS = [
   'FIX',
   'PAN',
@@ -34,6 +130,7 @@ export interface StoryboardCut {
   title: string;
   /** Thumbnail or mini-sketch data URL (PNG/JPEG/WebP) */
   thumbnailDataUrl?: string | null;
+  captureAspect?: number;
   /** Duration in timeline frames (positive integer, clamped 1..6000) */
   durationFrames: number;
   /** Visual action & staging direction */
@@ -58,6 +155,8 @@ export interface StoryboardCut {
 }
 
 export interface StoryboardDocument {
+  aspectSpec?: StoryboardAspectSpec;
+  pdfImageFitMode?: StoryboardPdfImageFitMode;
   version: 1;
   fps: number;
   title?: string;
@@ -212,6 +311,7 @@ export function createStoryboardCut(
         : 'S01',
     title: typeof partial.title === 'string' ? partial.title.slice(0, 120) : '',
     thumbnailDataUrl: sanitizeStoryboardDataUrl(partial.thumbnailDataUrl),
+    ...(validAspect(partial.captureAspect) ? { captureAspect: partial.captureAspect } : {}),
     durationFrames: clampStoryboardDuration(partial.durationFrames, safeFps * 2),
     actionNotes: typeof partial.actionNotes === 'string' ? partial.actionNotes.slice(0, 1000) : '',
     dialogue: typeof partial.dialogue === 'string' ? partial.dialogue.slice(0, 1000) : '',
@@ -255,6 +355,7 @@ export function normalizeStoryboardDocument(
   if (!Array.isArray(obj.cuts)) return null;
 
   const fps = clampStoryboardFps(obj.fps, fallbackFps);
+  const aspectSpec = normalizeStoryboardAspectSpec(obj.aspectSpec);
   const seenIds = new Set<string>();
   const cuts: StoryboardCut[] = [];
   for (let i = 0; i < obj.cuts.length; i++) {
@@ -272,6 +373,9 @@ export function normalizeStoryboardDocument(
     version: 1,
     fps,
     ...(typeof obj.title === 'string' && obj.title.trim() ? { title: obj.title.trim().slice(0, 120) } : {}),
+    ...(aspectSpec ? { aspectSpec } : {}),
+    ...(obj.pdfImageFitMode === 'uniform' || obj.pdfImageFitMode === 'perCut'
+      ? { pdfImageFitMode: obj.pdfImageFitMode } : {}),
     cuts,
     updatedAt:
       typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),

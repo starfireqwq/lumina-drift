@@ -24,6 +24,8 @@ import {
 import {
   STORYBOARD_CAMERA_HINTS,
   STORYBOARD_COLOR_TAGS,
+  STORYBOARD_ASPECT_PRESETS, formatStoryboardAspectLabel, parseStoryboardAspectInput,
+  resolveStoryboardAspect, storyboardAspectKey, type StoryboardAspectSpec,
   type StoryboardCameraHint,
   type StoryboardCut,
   type StoryboardDocument,
@@ -53,7 +55,10 @@ import {
   renderStoryboardPngSheets,
   triggerBlobDownload,
 } from '../engine/storyboardExport';
-import { renderStoryboardPdf } from '../engine/storyboardPdf';
+import { createPortal } from 'react-dom';
+import type { StoryboardCropRect } from '../engine/storyboardCapture';
+import { loadStoryboardAspectHistory, recordStoryboardAspectHistory, removeStoryboardAspectHistory } from '../services/storyboardAspectHistory';
+import { computeStoryboardPdfLayout, renderStoryboardPdf } from '../engine/storyboardPdf';
 import { sanitizeFileNameSegment } from '../engine/animationExport';
 import { useStoryboardPictures, type StoryboardPictureSource } from './workspace/useStoryboardPictures';
 import {
@@ -72,7 +77,10 @@ export interface StoryboardPanelProps {
   onChange: (next: StoryboardDocument) => void;
   onClose: () => void;
   canvasTitle?: string;
-  onCaptureCanvas?: () => Promise<string | null>;
+  canvasWidth?: number;
+  canvasHeight?: number;
+  onStartInteractiveCapture?: (cutId: string, cutLabel: string, aspectSpec?: StoryboardAspectSpec) => void;
+  onCaptureCanvas?: (cropRect?: StoryboardCropRect) => Promise<string | null>;
   /** Where a cut without a picture of its own gets one: its shot, or the canvas */
   pictureSource?: StoryboardPictureSource | null;
   onApplyToTimeline?: (doc: StoryboardDocument, options: StoryboardApplyOptions) => Promise<void> | void;
@@ -92,12 +100,154 @@ const NO_LINKS: Record<string, string> = {};
 type ViewMode = 'grid' | 'sheet';
 type DockMode = 'float' | 'docked';
 
+const aspectControl = 'min-h-9 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1 text-sm hover:border-indigo-400 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-950';
+
+function StoryboardPdfModal({ doc, onChange, activeSpec, resolvedAspect, onClose, onExport, exporting }: {
+  doc: StoryboardDocument;
+  onChange: StoryboardPanelProps['onChange'];
+  activeSpec: StoryboardAspectSpec;
+  resolvedAspect: number;
+  onClose: () => void;
+  onExport: () => void;
+  exporting: boolean;
+}) {
+  const a = useI18n().t.storyboard.aspect;
+  const [history, setHistory] = useState(() => loadStoryboardAspectHistory());
+  const [mode, setMode] = useState<'ratio' | 'pixels'>(activeSpec.mode === 'pixels' ? 'pixels' : 'ratio');
+  const [width, setWidth] = useState(String(activeSpec.width));
+  const [height, setHeight] = useState(String(activeSpec.height));
+  const custom = parseStoryboardAspectInput(width + (mode === 'pixels' ? 'x' : ':') + height);
+  const layout = computeStoryboardPdfLayout(resolvedAspect);
+  const apply = (spec: StoryboardAspectSpec) => {
+    if (spec.mode === 'pixels' || spec.mode === 'ratio') {
+      setHistory(recordStoryboardAspectHistory(spec));
+      setMode(spec.mode);
+    } else setMode('ratio');
+    setWidth(String(spec.width));
+    setHeight(String(spec.height));
+    if (storyboardAspectKey(activeSpec) !== storyboardAspectKey(spec)) {
+      onChange({ ...doc, aspectSpec: spec, updatedAt: Date.now() });
+    }
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [onClose]);
+  return createPortal(
+    <div data-testid="storyboard-pdf-modal" role="dialog" aria-modal="true" aria-label={a.modalTitle}
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/70 p-3 text-sm text-neutral-100"
+      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="flex max-h-[94dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-neutral-700 bg-neutral-950 shadow-2xl">
+        <h2 className="border-b border-neutral-800 p-4 text-base font-semibold">{a.modalTitle}</h2>
+        <div className="grid min-h-0 gap-5 overflow-y-auto p-4 md:grid-cols-[minmax(0,1fr)_14rem]">
+          <div className="min-w-0 space-y-5">
+            <section>
+              <h3 className="mb-2 font-semibold">{a.presetsTitle}</h3>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {STORYBOARD_ASPECT_PRESETS.map(p => (
+                  <button key={p.id} type="button" data-testid={'storyboard-aspect-preset-' + p.id}
+                    className={aspectControl + (p.mode === 'canvas' ? ' col-span-2' : '')}
+                    aria-pressed={p.mode === 'canvas' ? activeSpec.mode === 'canvas' : activeSpec.presetId === p.id}
+                    onClick={() => apply({ mode: p.mode, width: p.width, height: p.height, presetId: p.id })}>
+                    {p.mode === 'canvas' ? a.canvasDefault : p.id}
+                  </button>
+                ))}
+              </div>
+            </section>
+            <section>
+              <h3 className="mb-2 font-semibold">{a.customTitle}</h3>
+              <div className="flex flex-wrap gap-2">
+                {(['ratio', 'pixels'] as const).map(m => (
+                  <button type="button" key={m} className={aspectControl} aria-pressed={mode === m}
+                    data-testid={'storyboard-aspect-mode-' + m} onClick={() => setMode(m)}>
+                    {m === 'pixels' ? a.modePixels : a.modeRatio}
+                  </button>
+                ))}
+              </div>
+              <form className="my-2 flex items-end gap-2" onSubmit={e => { e.preventDefault(); if (custom) apply(custom); }}>
+                <label className="min-w-0 flex-1">{a.widthLabel}
+                  <input type="number" step="any" inputMode="decimal" data-testid="storyboard-aspect-w"
+                    className={aspectControl + ' block w-full'} value={width} onChange={e => setWidth(e.target.value)} />
+                </label>
+                <span className="py-2">{mode === 'ratio' ? ':' : '×'}</span>
+                <label className="min-w-0 flex-1">{a.heightLabel}
+                  <input type="number" step="any" inputMode="decimal" data-testid="storyboard-aspect-h"
+                    className={aspectControl + ' block w-full'} value={height} onChange={e => setHeight(e.target.value)} />
+                </label>
+                <button type="submit" data-testid="storyboard-aspect-apply" disabled={!custom}
+                  className={aspectControl + ' shrink-0 disabled:opacity-50'}>{a.applyBtn}</button>
+              </form>
+              <p aria-live="polite" className={custom ? 'break-all text-indigo-300' : 'text-rose-300'}>
+                {custom ? `${custom.width} ${mode === 'ratio' ? ':' : '×'} ${custom.height} → ${Number((custom.width / custom.height).toFixed(2))}:1` : a.invalidRange}
+              </p>
+            </section>
+            <section>
+              <h3 className="mb-2 font-semibold">{a.recentTitle}</h3>
+              <div className="flex flex-wrap gap-2">
+                {!history.length && <span className="text-neutral-400">{a.recentEmpty}</span>}
+                {history.map(spec => {
+                  const key = storyboardAspectKey(spec);
+                  return <div key={key} className="flex max-w-full rounded-lg bg-neutral-800">
+                    <button type="button" className="min-w-0 break-all px-3" onClick={() => apply(spec)}>{formatStoryboardAspectLabel(spec)}</button>
+                    <button type="button" className="h-9 w-9 shrink-0 text-lg hover:text-rose-300" aria-label={a.removeRecent}
+                      onClick={() => setHistory(removeStoryboardAspectHistory(key))}>×</button>
+                  </div>;
+                })}
+              </div>
+            </section>
+            <fieldset className="space-y-2">
+              <legend className="font-semibold">{a.fitModeTitle}</legend>
+              {(['uniform', 'perCut'] as const).map(fit => (
+                <label key={fit} className="flex items-center gap-2">
+                  <input type="radio" name="storyboard-fit" value={fit} checked={(doc.pdfImageFitMode ?? 'uniform') === fit}
+                    onChange={() => onChange({ ...doc, pdfImageFitMode: fit, updatedAt: Date.now() })} />
+                  {fit === 'uniform' ? a.fitUniform : a.fitPerCut}
+                </label>
+              ))}
+            </fieldset>
+          </div>
+          <figure className="text-center">
+            <h3 className="mb-3 font-semibold">{a.previewTitle}</h3>
+            <svg className="mx-auto w-full max-w-56 rounded bg-white" viewBox={`0 0 ${layout.pageWidth} ${layout.pageHeight}`}>
+              {layout.columns.map(col => (
+                <g key={col.key} stroke="#64748b" strokeWidth="4">
+                  <rect x={col.x} y={layout.tableTop} width={col.width} height={layout.headRowH} fill="#334155" />
+                  {Array.from({ length: layout.rowsPerPage }, (_, i) => (
+                    <rect key={i} x={col.x} y={layout.tableTop + layout.headRowH + i * layout.rowH}
+                      width={col.width} height={layout.rowH} fill={col.key === 'picture' ? '#a5b4fc' : '#f8fafc'} />
+                  ))}
+                </g>
+              ))}
+            </svg>
+            <figcaption className="mt-3 text-xs text-neutral-300">
+              {a.previewMeta.replace('{rows}', String(layout.rowsPerPage)).replace('{ratio}', Number(resolvedAspect.toFixed(2)) + ':1')}
+            </figcaption>
+          </figure>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2 border-t border-neutral-800 p-3">
+          <button type="button" className={aspectControl} onClick={onClose}>{a.saveOnly}</button>
+          <button type="button" data-testid="storyboard-pdf-confirm-export" disabled={exporting}
+            className={aspectControl + ' !bg-indigo-600'} onClick={onExport}>{a.exportPdfNow}</button>
+        </div>
+      </div>
+    </div>, document.body,
+  );
+}
+
 export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   open,
   doc,
   onChange,
   onClose,
   canvasTitle,
+  canvasWidth, canvasHeight, onStartInteractiveCapture,
   onCaptureCanvas,
   pictureSource = null,
   onApplyToTimeline,
@@ -111,6 +261,15 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
 }) => {
   const { t } = useI18n();
   const sb = t.storyboard;
+  const [pdfOpen, setPdfOpen] = useState(false);
+  const activeSpec = doc.aspectSpec ?? STORYBOARD_ASPECT_PRESETS[0];
+  const resolvedAspect = resolveStoryboardAspect(activeSpec, canvasWidth ?? pictureSource?.width, canvasHeight ?? pictureSource?.height);
+  const aspectLabel = formatStoryboardAspectLabel(activeSpec, sb.aspect.canvasDefault);
+  const thumbnailStyle = (cut: StoryboardCut) => {
+    const ratio = cut.captureAspect && doc.pdfImageFitMode === 'perCut' ? cut.captureAspect : resolvedAspect;
+    return { aspectRatio: String(ratio), maxWidth: 260 * ratio };
+  };
+  const imageClass = 'h-full w-full bg-white ' + (doc.pdfImageFitMode === 'perCut' ? 'object-contain' : 'object-cover');
 
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [dockMode, setDockMode] = useState<DockMode>('float');
@@ -229,9 +388,14 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   };
 
   const handleCaptureForCut = async (cutId: string) => {
+    if (onStartInteractiveCapture) {
+      const cut = doc.cuts.find(c => c.id === cutId);
+      if (cut) onStartInteractiveCapture(cutId, cut.cutNumber, activeSpec);
+      return;
+    }
     if (!onCaptureCanvas) return;
     const dataUrl = await onCaptureCanvas();
-    if (dataUrl) handlePatchCut(cutId, { thumbnailDataUrl: dataUrl });
+    if (dataUrl) handlePatchCut(cutId, { thumbnailDataUrl: dataUrl, captureAspect: undefined });
   };
 
   const exportLabels = {
@@ -286,7 +450,9 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     try {
       const blob = await renderStoryboardPdf(illustrated(await settle()), {
         labels: exportLabels,
-        aspect: pictureSource ? pictureSource.width / pictureSource.height : undefined,
+        aspect: resolvedAspect,
+        aspectLabel,
+        fitMode: doc.pdfImageFitMode ?? 'uniform',
       });
       triggerBlobDownload(blob, `${sanitizeFileNameSegment(canvasTitle || doc.title || 'storyboard')}-storyboard.pdf`);
       onNotify?.(sb.exportMenu.exportedPdf);
@@ -402,6 +568,9 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
         if (dockMode === 'float' && e.target === e.currentTarget) onClose();
       }}
     >
+      {pdfOpen && <StoryboardPdfModal doc={doc} onChange={onChange} activeSpec={activeSpec}
+        resolvedAspect={resolvedAspect} exporting={exporting} onClose={() => setPdfOpen(false)}
+        onExport={() => { setPdfOpen(false); void handleExportPdf(); }} />}
       <div className={panelClass}>
         {/* Header Toolbar */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800 bg-neutral-900/80 px-4 py-2.5">
@@ -432,6 +601,11 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                 </option>
               ))}
             </select>
+
+            <button type="button" data-testid="storyboard-aspect-btn" title={sb.aspect.buttonLabel}
+              aria-label={sb.aspect.buttonLabel + ' · ' + aspectLabel}
+              className="max-w-full break-words rounded-full border border-indigo-500/50 bg-indigo-950 px-3 py-1.5 text-xs text-indigo-100"
+              onClick={() => setPdfOpen(true)}>{aspectLabel}</button>
 
             {/* View Toggle */}
             <div className="inline-flex overflow-hidden rounded-lg border border-neutral-800 bg-neutral-950">
@@ -549,7 +723,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                   <button
                     type="button"
                     data-testid="storyboard-export-pdf"
-                    onClick={() => void handleExportPdf()}
+                    onClick={() => { setExportMenuOpen(false); setPdfOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
                   >
                     {sb.exportMenu.pdf}
@@ -787,22 +961,24 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                     </div>
 
                     {/* Thumbnail preview & sketch actions */}
-                    <div className="group relative aspect-video w-full overflow-hidden rounded-lg border border-neutral-800 bg-neutral-950">
-                      {pictureOf(cut) ? (
-                        <img
-                          src={pictureOf(cut)!}
-                          alt={cut.cutNumber}
-                          data-testid={`storyboard-picture-${cut.cutNumber}`}
-                          data-auto={cut.thumbnailDataUrl ? undefined : 'true'}
-                          title={cut.thumbnailDataUrl ? undefined : sb.autoPicture}
-                          className="h-full w-full object-contain bg-white"
-                        />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-xs text-neutral-500">
-                          {sb.noSketch}
-                        </div>
-                      )}
-                      <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-end gap-1 opacity-95">
+                    <div>
+                      <div style={thumbnailStyle(cut)} className="mx-auto max-h-[260px] w-full overflow-hidden rounded-lg border border-neutral-800 bg-neutral-950">
+                        {pictureOf(cut) ? (
+                          <img
+                            src={pictureOf(cut)!}
+                            alt={cut.cutNumber}
+                            data-testid={`storyboard-picture-${cut.cutNumber}`}
+                            data-auto={cut.thumbnailDataUrl ? undefined : 'true'}
+                            title={cut.thumbnailDataUrl ? undefined : sb.autoPicture}
+                            className={imageClass}
+                          />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-xs text-neutral-500">
+                            {sb.noSketch}
+                          </div>
+                        )}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
                         {shotLinks?.[cut.id] && onJumpToShot && (
                           <button
                             type="button"
@@ -813,7 +989,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                             <Clapperboard className="h-3 w-3" /> {t.shots.gotoShot}
                           </button>
                         )}
-                        {onCaptureCanvas && (
+                        {(onCaptureCanvas || onStartInteractiveCapture) && (
                           <button
                             type="button"
                             data-testid={`storyboard-capture-${cut.cutNumber}`}
@@ -834,7 +1010,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                         {cut.thumbnailDataUrl && (
                           <button
                             type="button"
-                            onClick={() => handlePatchCut(cut.id, { thumbnailDataUrl: null })}
+                            onClick={() => handlePatchCut(cut.id, { thumbnailDataUrl: null, captureAspect: undefined })}
                             title={sb.clearThumbnail}
                             className="inline-flex items-center rounded bg-black/75 p-1 text-neutral-300 hover:bg-rose-600 hover:text-white"
                           >
@@ -1060,13 +1236,13 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                         </td>
                         <td className="border-r border-neutral-800 p-2">
                           <div className="space-y-1.5">
-                            <div className="aspect-video w-full overflow-hidden rounded border border-neutral-800 bg-neutral-900">
+                            <div style={thumbnailStyle(cut)} className="mx-auto max-h-[260px] w-full overflow-hidden rounded border border-neutral-800 bg-neutral-900">
                               {pictureOf(cut) ? (
                                 <img
                                   src={pictureOf(cut)!}
                                   alt={cut.cutNumber}
                                   title={cut.thumbnailDataUrl ? undefined : sb.autoPicture}
-                                  className="h-full w-full object-contain bg-white"
+                                  className={imageClass}
                                 />
                               ) : (
                                 <div className="flex h-full items-center justify-center text-[11px] text-neutral-500">
@@ -1075,7 +1251,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
                               )}
                             </div>
                             <div className="flex items-center gap-1">
-                              {onCaptureCanvas && (
+                              {(onCaptureCanvas || onStartInteractiveCapture) && (
                                 <button
                                   type="button"
                                   onClick={() => void handleCaptureForCut(cut.id)}
@@ -1190,7 +1366,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
         <StoryboardMiniSketchModal
           cut={sketchCut}
           onCaptureCanvas={onCaptureCanvas}
-          onSave={(dataUrl) => handlePatchCut(sketchCut.id, { thumbnailDataUrl: dataUrl })}
+          onSave={(dataUrl) => handlePatchCut(sketchCut.id, { thumbnailDataUrl: dataUrl, captureAspect: undefined })}
           onClose={() => setSketchCutId(null)}
         />
       )}

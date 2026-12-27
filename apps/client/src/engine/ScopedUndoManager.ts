@@ -90,6 +90,7 @@ export function estimateScopedUndoOpBytes(op: ScopedUndoOp): number {
   if (op.sceneAfter !== undefined) total += (JSON.stringify(op.sceneBefore ?? null).length + JSON.stringify(op.sceneAfter).length) * 2;
   if (op.paint3d) total += op.paint3d.bytes;
   if (op.ruler) total += (JSON.stringify(op.ruler.before).length + JSON.stringify(op.ruler.after).length) * 2;
+  if (op.storyboard) total += (JSON.stringify(op.storyboard.before).length + JSON.stringify(op.storyboard.after).length) * 2;
   if (op.savedSelections) {
     // The two lists share all but what changed
     const { before, after } = op.savedSelections;

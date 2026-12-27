@@ -5,6 +5,7 @@ import {
   planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip,
   planTrimTrackClip, shownEntries, type AnimationEngine,
 } from '../../engine/AnimationEngine';
+import { cropImageDataUrl, type StoryboardCropRect } from '../../engine/storyboardCapture';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { TileEngine } from '../../engine/TileEngine';
 import type { Translations } from '../../locales';
@@ -440,16 +441,21 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       onUpdateLayerProps?.(layer.id, { meta: nextMeta });
     }
   };
-  /** Capture a 480px PNG preview of the current canvas for a storyboard cut thumbnail */
-  const captureCanvasForStoryboard = useCallback(async (): Promise<string | null> => {
+  const captureCanvasForStoryboard = useCallback(async (cropRect?: StoryboardCropRect): Promise<string | null> => {
     const lm = layerManagerRef.current;
     if (!lm) return null;
     try {
-      return await lm.getCanvasThumbnailAsync(480, { mimeType: 'image/png' });
+      if (!cropRect) return await lm.getCanvasThumbnailAsync(720, { mimeType: 'image/png' });
+      if (!canvas) return null;
+      const { width, height } = canvas;
+      const sourceMaxSide = Math.min(1600, Math.max(width, height, 720));
+      const fullUrl = await lm.getCanvasThumbnailAsync(sourceMaxSide, { mimeType: 'image/png' });
+      if (!fullUrl) return null;
+      return await cropImageDataUrl(fullUrl, width, height, cropRect, { maxSide: 720, mimeType: 'image/png' });
     } catch {
       return null;
     }
-  }, [layerManagerRef]);
+  }, [layerManagerRef, canvas?.width, canvas?.height]);
   /** One-click apply Storyboard cuts to Timeline (Shot Markers + Animation Folder clips + optional rough sketches) */
   const applyStoryboardToTimeline = asOneStep(async (
     doc: StoryboardDocument,

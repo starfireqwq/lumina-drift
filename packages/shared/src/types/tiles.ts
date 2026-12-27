@@ -113,6 +113,8 @@ export interface ScopedUndoOp {
   paint3d?: { objId: string; tiles: Map<number, any>; foil?: unknown; blank: boolean; bytes: number };
   /** Client only: the canvas's own ruler before and after (layerId is empty) */
   ruler?: { before: any; after: any };
+  /** Client only: storyboard document before and after */
+  storyboard?: { before: any; after: any };
   /** The paper colour of the canvas (layerId is empty) */
   paperBefore?: string;
   paperAfter?: string;

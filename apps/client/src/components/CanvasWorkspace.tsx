@@ -420,6 +420,8 @@ import {
   createEmptyStoryboard,
   isPaperTextureVisible,
   normalizeStoryboardDocument,
+  updateStoryboardCut,
+  type StoryboardAspectSpec,
   type StoryboardDocument,
 } from '@atelier/shared';
 import { StoryboardStore } from '../services/storyboardStore';
@@ -612,6 +614,7 @@ const PuppetWarpOverlay = lazy(() => import('./PuppetWarpOverlay').then((m) => (
 const TextCanvasEditor = lazy(() => import('./TextCanvasEditor').then((m) => ({ default: m.TextCanvasEditor })));
 const ComicStudioOverlay = lazy(() => import('./ComicStudioOverlay').then((m) => ({ default: m.ComicStudioOverlay })));
 const AnimationTimelineBar = lazy(() => import('./AnimationTimelineBar').then((m) => ({ default: m.AnimationTimelineBar })));
+const StoryboardCaptureOverlay = lazy(() => import('./StoryboardCaptureOverlay').then((m) => ({ default: m.StoryboardCaptureOverlay })));
 const StoryboardPanel = lazy(() => import('./StoryboardPanel').then((m) => ({ default: m.StoryboardPanel })));
 const XSheetDrawer = lazy(() => import('./XSheetDrawer').then((m) => ({ default: m.XSheetDrawer })));
 const CameraFrameOverlay = lazy(() => import('./CameraFrameOverlay').then((m) => ({ default: m.CameraFrameOverlay })));
@@ -1359,7 +1362,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [storyboardDoc, setStoryboardDoc] = useState<StoryboardDocument>(() =>
     createEmptyStoryboard(24, canvas?.title || ''),
   );
+  const storyboardDocRef = useRef(storyboardDoc);
+  storyboardDocRef.current = storyboardDoc;
+  const [storyboardCaptureTarget, setStoryboardCaptureTarget] = useState<{
+    cutId: string; cutLabel: string; aspectSpec?: StoryboardAspectSpec;
+  } | null>(null);
   useEffect(() => {
+    setStoryboardCaptureTarget(null);
     const activeCanvasId = canvas?.id;
     const activeCanvasTitle = canvas?.title || '';
     if (!activeCanvasId) return;
@@ -1385,13 +1394,33 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       unsub();
     };
   }, [canvas?.id, canvas?.title]);
-  const updateStoryboardDoc = useCallback(
+  const applyStoryboardDocLocally = useCallback(
     (next: StoryboardDocument) => {
+      storyboardDocRef.current = next;
       setStoryboardDoc(next);
       if (canvas?.id) void StoryboardStore.save(canvas.id, next);
     },
     [canvas?.id],
   );
+  const updateStoryboardDoc = (next: StoryboardDocument) => {
+    const prev = storyboardDocRef.current;
+    // Avoid serializing thumbnail data on every keystroke. Ignore timestamp-only edits.
+    if (prev === next || (prev.title === next.title && prev.fps === next.fps &&
+      prev.pdfImageFitMode === next.pdfImageFitMode && JSON.stringify(prev.aspectSpec) === JSON.stringify(next.aspectSpec) &&
+      prev.cuts.length === next.cuts.length && prev.cuts.every((cut, index) => {
+        const after = next.cuts[index];
+        return cut === after || (Object.keys({ ...cut, ...after }) as (keyof typeof cut)[])
+          .every(key => key === 'updatedAt' || cut[key] === after[key]);
+      }))) return;
+    applyStoryboardDocLocally(next);
+    scopedUndoRef.current.push({
+      opId: `sb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      userId: userRef.current?.id || user?.id || 'guest',
+      layerId: '', opType: 'STORYBOARD', storyboard: { before: prev, after: next },
+      beforeTiles: [], afterTiles: [], timestamp: Date.now(), desc: 'Storyboard',
+    });
+    updateUndoRedoState();
+  };
   const [audioScrubEnabled, setAudioScrubEnabled] = useState(true);
   const audioScrubEnabledRef = useRef(true);
   audioScrubEnabledRef.current = audioScrubEnabled;
@@ -6586,7 +6615,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.undoGroup(effectiveUserId, (layerId, candidate, group) => {
       if (candidate?.layoutBefore) return !isGuest && !isCanvasViewer;
-      if (candidate?.savedSelections || candidate?.swatches) return true;
+      if (candidate?.savedSelections || candidate?.swatches || candidate?.storyboard) return true;
       if (candidate?.paperBefore !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D' || candidate?.opType === 'RULER')) return true;
       if (
@@ -6617,6 +6646,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (op.layoutBefore) return applyLayerLayout(layoutDeps, op.layoutBefore);
+      if (op.storyboard) { applyStoryboardDocLocally(op.storyboard.before); return; }
       if (op.savedSelections) return void (canvas && await savedSelections.replace(canvas.id, op.savedSelections.before));
       if (op.swatches) return applySwatchChange(op.swatches, 'undo');
       if (op.paperBefore !== undefined) return void await onUpdateCanvasBgColor?.(op.paperBefore);
@@ -6758,7 +6788,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const effectiveUserId = userRef.current?.id || user?.id || 'guest';
     const ops = scopedUndoRef.current.redoGroup(effectiveUserId, (layerId, candidate) => {
       if (candidate?.layoutAfter) return !isGuest && !isCanvasViewer;
-      if (candidate?.savedSelections || candidate?.swatches) return true;
+      if (candidate?.savedSelections || candidate?.swatches || candidate?.storyboard) return true;
       if (candidate?.paperAfter !== undefined || candidate?.canvasSize) return isOffline || isAdmin;
       if (!layerId && (candidate?.opType === 'SCENE3D' || candidate?.opType === 'PAINT3D' || candidate?.opType === 'RULER')) return true;
       if (undoneLayerIdsRef.current.has(layerId)) return true; // a layer undo took away
@@ -6789,6 +6819,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (op.layoutAfter) return applyLayerLayout(layoutDeps, op.layoutAfter);
+      if (op.storyboard) { applyStoryboardDocLocally(op.storyboard.after); return; }
       if (op.savedSelections) return void (canvas && await savedSelections.replace(canvas.id, op.savedSelections.after));
       if (op.swatches) return applySwatchChange(op.swatches, 'redo');
       if (op.paperAfter !== undefined) return void await onUpdateCanvasBgColor?.(op.paperAfter);
@@ -14313,8 +14344,41 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           )}
           {storyboardOpen && (
             <Suspense fallback={null}>
+              {storyboardCaptureTarget && (
+                <StoryboardCaptureOverlay
+                  open
+                  cutLabel={storyboardCaptureTarget.cutLabel}
+                  canvasWidth={canvas.width}
+                  canvasHeight={canvas.height}
+                  storyboardAspectSpec={storyboardCaptureTarget.aspectSpec}
+                  cameraRect={cameraLayer?.meta?.camera ? (() => {
+                    const { corners } = evaluateCameraFrame(cameraLayer.meta.camera, cameraLayer.meta.keyframes,
+                      animEngineRef.current?.getTime() ?? 0, canvas.width, canvas.height);
+                    const xs = corners.map(p => p.x), ys = corners.map(p => p.y);
+                    const x = Math.min(...xs), y = Math.min(...ys);
+                    return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+                  })() : null}
+                  canvasToScreen={(x, y) => {
+                    const p = viewportRef.current?.canvasToScreen(x, y) ?? { x, y };
+                    const bounds = pixiAppRef.current?.canvas.getBoundingClientRect();
+                    return { x: p.x + (bounds?.left ?? 0), y: p.y + (bounds?.top ?? 0) };
+                  }}
+                  screenToCanvas={(x, y) => viewportRef.current?.screenToCanvas(x, y) ?? { x, y }}
+                  onCancel={() => setStoryboardCaptureTarget(null)}
+                  onConfirm={async ({ cropRect, aspect }) => {
+                    const dataUrl = await captureCanvasForStoryboard(cropRect);
+                    if (canvasMetaRef.current?.id !== canvas.id) return;
+                    if (dataUrl) updateStoryboardDoc(updateStoryboardCut(storyboardDocRef.current,
+                      storyboardCaptureTarget.cutId, { thumbnailDataUrl: dataUrl, captureAspect: aspect }));
+                    setStoryboardCaptureTarget(null);
+                  }}
+                />
+              )}
               <StoryboardPanel
-                open={storyboardOpen}
+                open={storyboardOpen && !storyboardCaptureTarget}
+                canvasWidth={canvas.width}
+                canvasHeight={canvas.height}
+                onStartInteractiveCapture={(cutId, cutLabel, aspectSpec) => setStoryboardCaptureTarget({ cutId, cutLabel, aspectSpec })}
                 doc={storyboardDoc}
                 onChange={updateStoryboardDoc}
                 onClose={() => setStoryboardOpen(false)}

@@ -5540,6 +5540,36 @@ export interface Translations {
   };
 
   storyboard: {
+    aspect: {
+      buttonLabel: string;
+      modalTitle: string;
+      canvasDefault: string;
+      presetsTitle: string;
+      customTitle: string;
+      modeRatio: string;
+      modePixels: string;
+      widthLabel: string;
+      heightLabel: string;
+      applyBtn: string;
+      invalidRange: string;
+      recentTitle: string;
+      recentEmpty: string;
+      removeRecent: string;
+      fitModeTitle: string;
+      fitUniform: string;
+      fitPerCut: string;
+      previewTitle: string;
+      previewMeta: string;
+      saveOnly: string;
+      exportPdfNow: string;
+      captureTitle: string;
+      followStoryboard: string;
+      fullCanvas: string;
+      alignCamera: string;
+      confirmCapture: string;
+      cancelCapture: string;
+      captureHint: string;
+    };
     title: string;
     openPanel: string;
     gridView: string;

@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildStoryboardCsv, buildStoryboardPrintableHtml, computeStoryboardTiming, createStoryboardCut, filterStoryboardCuts, normalizeStoryboardDocument, type LayerModel, type StoryboardDocument } from '@atelier/shared';
 import { buildImagePdf } from '../src/engine/imagePdf';
-import { planStoryboardSheets, STORYBOARD_SHEET_ROWS } from '../src/engine/storyboardPdf';
+import {
+  STORYBOARD_ASPECT_PRESETS, clampStoryboardAspect, formatStoryboardAspectLabel, normalizeStoryboardAspectSpec,
+  parseStoryboardAspectInput, resolveStoryboardAspect, storyboardAspectKey,
+} from '@atelier/shared';
+import { computeStoryboardPdfLayout, planStoryboardSheets, STORYBOARD_SHEET_ROWS } from '../src/engine/storyboardPdf';
+import { createInitialCropRect, moveCropRect, resizeCropRectFromCorner } from '../src/engine/storyboardCapture';
+import { estimateScopedUndoOpBytes, ScopedUndoManager } from '../src/engine/ScopedUndoManager';
+import {
+  clearStoryboardAspectHistory, loadStoryboardAspectHistory, recordStoryboardAspectHistory,
+  removeStoryboardAspectHistory, STORYBOARD_ASPECT_HISTORY_KEY, type StorageLike,
+} from '../src/services/storyboardAspectHistory';
 import { layerToPaintIn } from '../src/engine/shotEntry';
 import { planStoryboardPictures } from '../src/components/workspace/useStoryboardPictures';
 
@@ -18,6 +28,130 @@ const cel = (id: string, parentId: string, sortOrder: number, hold: number, extr
   layer(id, parentId, sortOrder, { meta: { cel: { hold } } as LayerModel['meta'], ...extra });
 const plan = (doc: StoryboardDocument, layers: LayerModel[], drawn: string[], links: Record<string, string> = {}) =>
   planStoryboardPictures(layers, computeStoryboardTiming(doc.cuts, doc.fps).entries, links, (id) => drawn.includes(id));
+
+test('aspect presets, parsing, bounds, labels and stable keys', () => {
+  assert.deepEqual(STORYBOARD_ASPECT_PRESETS.map(p => p.id),
+    ['canvas', '16:9', '21:9', '9:16', '4:3', '2.39:1', '2.35:1', '1.85:1', '1.66:1', '1:1', '4:5']);
+  const [canvas, wide] = STORYBOARD_ASPECT_PRESETS;
+  assert.equal(formatStoryboardAspectLabel(canvas, '畫布'), '畫布');
+  assert.equal(storyboardAspectKey(canvas), 'canvas');
+  assert.equal(storyboardAspectKey(wide), 'preset:16:9');
+  assert.equal(resolveStoryboardAspect(canvas, 400, 500), 0.8);
+  assert.equal(resolveStoryboardAspect(wide, 400, 500), 16 / 9);
+  assert.equal(resolveStoryboardAspect(undefined, 900, 100), 4.5);
+  assert.equal(clampStoryboardAspect(NaN, 1), 1);
+  assert.equal(clampStoryboardAspect(0.1), 0.25);
+  for (const [input, mode, width, height] of [
+    ['16:9', 'ratio', 16, 9], ['7:3', 'ratio', 7, 3], ['7 / 3', 'ratio', 7, 3],
+    ['2.39:1', 'ratio', 2.39, 1], ['2.39', 'ratio', 2.39, 1], ['.25', 'ratio', 0.25, 1],
+    ['4.5:1', 'ratio', 4.5, 1], ['1920x1080', 'pixels', 1920, 1080],
+    ['2048×858', 'pixels', 2048, 858], ['1080*1920', 'pixels', 1080, 1920],
+    ['1920 X 1080', 'pixels', 1920, 1080],
+  ] as const) assert.deepEqual(parseStoryboardAspectInput(input), { mode, width, height });
+  for (const input of ['', '0:1', '1:0', '1:5', '4.51', '-1:2', '16:9abc', '800x100']) {
+    assert.equal(parseStoryboardAspectInput(input), null);
+  }
+  assert.deepEqual(normalizeStoryboardAspectSpec({ mode: 'pixels', width: 33000, height: 16000.6 }),
+    { mode: 'pixels', width: 32768, height: 16001 });
+  for (const raw of [null, { mode: 'other', width: 1, height: 1 }, { mode: 'ratio', width: Infinity, height: 1 },
+    { mode: 'pixels', width: 1, height: 0 }]) assert.equal(normalizeStoryboardAspectSpec(raw), undefined);
+  const pixels = parseStoryboardAspectInput('2048×858')!;
+  assert.equal(formatStoryboardAspectLabel(pixels), '2048×858 (2.39:1)');
+  assert.equal(storyboardAspectKey(pixels), 'pixels:2048x858');
+  assert.equal(storyboardAspectKey(parseStoryboardAspectInput('2.390:1')!), 'ratio:2.39:1');
+});
+
+test('legacy documents omit new fields and capture settings survive serialization', () => {
+  const legacy = normalizeStoryboardDocument(docOf(24))!;
+  assert.ok(!('aspectSpec' in legacy) && !('pdfImageFitMode' in legacy) && !('captureAspect' in legacy.cuts[0]));
+  const aspectSpec = { ...parseStoryboardAspectInput('7:3')!, label: 'Wide' };
+  const doc = { ...legacy, aspectSpec, pdfImageFitMode: 'perCut', cuts: [{ ...legacy.cuts[0], captureAspect: 0.8 }] };
+  assert.deepEqual(normalizeStoryboardDocument(JSON.parse(JSON.stringify(doc))), doc);
+  assert.ok(!('captureAspect' in createStoryboardCut({ captureAspect: 9 })));
+});
+
+test('history persists newest first, deduplicates, trims, removes and handles storage failures', () => {
+  const data = new Map<string, string>();
+  const storage: StorageLike = {
+    getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k),
+  };
+  const record = (s: string) => recordStoryboardAspectHistory(parseStoryboardAspectInput(s)!, storage);
+  record('7:3');
+  record('2048x858');
+  record('7.0:3');
+  recordStoryboardAspectHistory(STORYBOARD_ASPECT_PRESETS[0], storage);
+  assert.deepEqual(loadStoryboardAspectHistory(storage).map(storyboardAspectKey), ['ratio:7:3', 'pixels:2048x858']);
+  for (let i = 1; i <= 13; i++) record(`${100 + i}x100`);
+  const list = loadStoryboardAspectHistory(storage);
+  assert.equal(list.length, 12);
+  assert.equal(list[11].width, 102);
+  assert.equal(removeStoryboardAspectHistory('pixels:113x100', storage)[0].width, 112);
+  clearStoryboardAspectHistory(storage);
+  assert.ok(!data.has(STORYBOARD_ASPECT_HISTORY_KEY));
+  data.set(STORYBOARD_ASPECT_HISTORY_KEY, '{');
+  assert.deepEqual(loadStoryboardAspectHistory(storage), []);
+  const fail = (): never => { throw new Error('disabled'); };
+  const blocked = { getItem: fail, setItem: fail, removeItem: fail };
+  assert.equal(recordStoryboardAspectHistory(STORYBOARD_ASPECT_PRESETS[1], blocked).length, 1);
+  clearStoryboardAspectHistory(blocked);
+});
+
+test('picture occupies the exact first cell and pagination fits above the footer', () => {
+  for (const [aspect, rows] of [[16 / 9, 5], [2.39, 6], [1, 5], [9 / 16, 3], [7 / 3, 6],
+    [2048 / 858, 6], [0.25, 2], [0.3, 2], [0.8, 4], [4.5, 7]]) {
+    const layout = computeStoryboardPdfLayout(aspect);
+    assert.deepEqual(layout.columns.map(c => c.key), ['picture', 'cut', 'action', 'dialogue', 'specialTech', 'audio', 'time']);
+    assert.equal(layout.pictureColIndex, 0);
+    assert.equal(layout.columns[0].x, layout.margin);
+    assert.equal(layout.columns[0].width, layout.pictureWidth);
+    assert.equal(layout.pictureHeight, layout.rowH);
+    assert.equal(layout.rowsPerPage, rows);
+    assert.equal(layout.aspect, aspect);
+    assert.ok(Math.abs(layout.pictureWidth / layout.pictureHeight - aspect) / aspect < 0.001);
+    assert.ok(Math.abs(layout.pictureWidth - layout.rowH * aspect) < 0.5);
+    assert.equal(layout.columns.reduce((sum, c) => sum + c.width, 0), layout.pageWidth - 2 * layout.margin);
+    assert.ok(layout.columns.every(c => c.width > 0));
+    assert.ok(layout.tableBottom <= layout.pageHeight - layout.margin - 44);
+    assert.deepEqual(planStoryboardSheets(docOf(...Array(rows + 1).fill(1)), rows).map(p => p.entries.length), [rows, 1]);
+  }
+});
+
+test('crop fits the canvas or clipped camera and moves without changing size', () => {
+  assert.deepEqual(createInitialCropRect(1600, 900, 16 / 9), { x: 0, y: 0, width: 1600, height: 900 });
+  const rect = createInitialCropRect(800, 600, 2, { x: -20, y: 100, width: 420, height: 400 });
+  assert.deepEqual(rect, { x: 0, y: 200, width: 400, height: 200 });
+  assert.deepEqual(moveCropRect(rect, 999, -999, 800, 600), { ...rect, x: 400, y: 0 });
+  assert.deepEqual(moveCropRect(rect, -999, 999, 800, 600), { ...rect, x: 0, y: 400 });
+});
+
+test('corner drags preserve the opposite anchor, ratio, minimum size and canvas bounds', () => {
+  const rect = { x: 200, y: 200, width: 400, height: 200 };
+  for (const corner of ['nw', 'ne', 'sw', 'se'] as const) {
+    const west = corner.endsWith('w'), north = corner.startsWith('n');
+    const ax = west ? 600 : 200, ay = north ? 400 : 200;
+    for (const d of [1, 150, 2000]) {
+      const r = resizeCropRectFromCorner(rect, corner, ax + (west ? -d : d), ay + (north ? -d : d), 2.39, 800, 600);
+      assert.ok(Math.abs(r.width / r.height - 2.39) < 1e-10);
+      assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= 800 && r.y + r.height <= 600);
+      assert.ok(Math.min(r.width, r.height) >= 32);
+      assert.equal(r.x + (west ? r.width : 0), ax);
+      assert.equal(r.y + (north ? r.height : 0), ay);
+    }
+  }
+});
+
+test('one storyboard operation accounts for both snapshots and undoes and redoes once', () => {
+  const manager = new ScopedUndoManager(10, 1024 * 1024);
+  const before = docOf(10), after = docOf(20);
+  const base = { opId: 'sb', userId: 'local', opType: 'storyboard', layerId: '', timestamp: 1, beforeTiles: [], afterTiles: [] };
+  const op = { ...base, storyboard: { before, after } };
+  assert.equal(estimateScopedUndoOpBytes(op) - estimateScopedUndoOpBytes(base),
+    (JSON.stringify(before).length + JSON.stringify(after).length) * 2);
+  manager.push(op);
+  assert.deepEqual(manager.undo()?.storyboard?.before, before);
+  assert.equal(manager.undo(), null);
+  assert.deepEqual(manager.redo()?.storyboard?.after, after);
+});
 
 test('the PDF holds every page and its table points at every object', () => {
   const jpeg = new Uint8Array([0xff, 0xd8, 0x0a, 0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a, 0xff, 0xd9]);

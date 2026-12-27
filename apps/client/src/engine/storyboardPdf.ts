@@ -1,8 +1,12 @@
-import { computeStoryboardTiming, formatSecondsPlusFrames, sanitizeStoryboardDataUrl, type StoryboardCutTiming, type StoryboardDocument } from '@atelier/shared';
+import {
+  clampStoryboardAspect, computeStoryboardTiming, formatSecondsPlusFrames, resolveStoryboardAspect,
+  sanitizeStoryboardDataUrl, type StoryboardCutTiming, type StoryboardDocument, type StoryboardPdfImageFitMode,
+} from '@atelier/shared';
+import { createInitialCropRect } from './storyboardCapture';
 import { A4_POINTS, StreamingImagePdfWriter } from './imagePdf';
 import { drawWrappedText, loadImageElement, type StoryboardExportSheetLabels } from './storyboardExport';
 
-/** The usual animation storyboard sheet: A4 upright, five cuts, columns for cut, picture, action, dialogue, special tech, audio and time */
+/** Default pagination for callers without a target aspect. */
 export const STORYBOARD_SHEET_ROWS = 5;
 const PAGE_W = 1240;
 const PAGE_H = 1754;
@@ -23,13 +27,70 @@ export interface StoryboardSheetPage {
   framesSoFar: number;
 }
 
-/** Five cuts to a page; an empty storyboard still gives one blank sheet */
-export function planStoryboardSheets(doc: StoryboardDocument): StoryboardSheetPage[] {
+export type StoryboardPdfColKey = 'picture' | 'cut' | 'action' | 'dialogue' | 'specialTech' | 'audio' | 'time';
+export interface StoryboardPdfColumn { key: StoryboardPdfColKey; x: number; width: number }
+export interface StoryboardPdfLayout {
+  aspect: number;
+  pageWidth: number;
+  pageHeight: number;
+  margin: number;
+  tableTop: number;
+  tableBottom: number;
+  headRowH: number;
+  rowsPerPage: number;
+  rowH: number;
+  columns: StoryboardPdfColumn[];
+  pictureColIndex: number;
+  pictureX: number;
+  pictureWidth: number;
+  pictureHeight: number;
+}
+
+export function computeStoryboardPdfLayout(aspectInput: number): StoryboardPdfLayout {
+  const aspect = clampStoryboardAspect(aspectInput);
+  const innerW = PAGE_W - MARGIN * 2;
+  const tableTop = MARGIN + HEADER_H - 20;
+  const maxBodyH = PAGE_H - MARGIN - FOOTER_H - tableTop - HEAD_ROW_H;
+  const minPicW = 160, maxPicW = Math.round(innerW * 0.46);
+  let rowsPerPage = aspect <= 0.65 ? 3 : aspect < 0.85 ? 4 : STORYBOARD_SHEET_ROWS;
+  let rowH = maxBodyH / rowsPerPage;
+  let pictureWidth = rowH * aspect;
+  if (pictureWidth > maxPicW) {
+    pictureWidth = maxPicW;
+    rowH = pictureWidth / aspect;
+    rowsPerPage = Math.max(4, Math.min(7, Math.floor(maxBodyH / rowH)));
+  } else if (pictureWidth < minPicW) {
+    // Even at the minimum aspect, two full-height rows give 187.5 units of width.
+    rowsPerPage = maxBodyH / 3 * aspect >= minPicW ? 3 : 2;
+    rowH = maxBodyH / rowsPerPage;
+    pictureWidth = rowH * aspect;
+  }
+  const columns: StoryboardPdfColumn[] = [{ key: 'picture', x: MARGIN, width: pictureWidth }];
+  const restW = innerW - pictureWidth;
+  let used = pictureWidth;
+  for (const [key, fraction] of [
+    ['cut', 0.10], ['action', 0.27], ['dialogue', 0.19], ['specialTech', 0.17], ['audio', 0.16],
+  ] as const) {
+    const width = restW * fraction;
+    columns.push({ key, x: MARGIN + used, width });
+    used += width;
+  }
+  columns.push({ key: 'time', x: MARGIN + used, width: innerW - used });
+  return {
+    aspect, pageWidth: PAGE_W, pageHeight: PAGE_H, margin: MARGIN, tableTop,
+    tableBottom: tableTop + HEAD_ROW_H + rowsPerPage * rowH, headRowH: HEAD_ROW_H,
+    rowsPerPage, rowH, columns, pictureColIndex: 0, pictureX: MARGIN, pictureWidth, pictureHeight: rowH,
+  };
+}
+
+/** An empty storyboard still gives one blank sheet. */
+export function planStoryboardSheets(doc: StoryboardDocument, rowsPerPage = STORYBOARD_SHEET_ROWS): StoryboardSheetPage[] {
+  if (!Number.isSafeInteger(rowsPerPage) || rowsPerPage < 1) rowsPerPage = STORYBOARD_SHEET_ROWS;
   const { entries } = computeStoryboardTiming(doc.cuts, doc.fps);
   const pages: StoryboardSheetPage[] = [];
   let soFar = 0;
-  for (let at = 0; at < Math.max(1, entries.length); at += STORYBOARD_SHEET_ROWS) {
-    const rows = entries.slice(at, at + STORYBOARD_SHEET_ROWS);
+  for (let at = 0; at < Math.max(1, entries.length); at += rowsPerPage) {
+    const rows = entries.slice(at, at + rowsPerPage);
     const frames = rows.reduce((sum, entry) => sum + (entry.endFrame - entry.startFrame), 0);
     soFar += frames;
     pages.push({ entries: rows, frames, framesSoFar: soFar });
@@ -39,7 +100,8 @@ export function planStoryboardSheets(doc: StoryboardDocument): StoryboardSheetPa
 
 async function drawSheet(
   ctx: CanvasRenderingContext2D, page: StoryboardSheetPage, index: number, total: number,
-  doc: StoryboardDocument, labels: StoryboardExportSheetLabels, aspect: number,
+  doc: StoryboardDocument, labels: StoryboardExportSheetLabels, layout: StoryboardPdfLayout,
+  fitMode: StoryboardPdfImageFitMode, aspectLabel?: string,
 ) {
   const fps = Math.max(1, Math.round(doc.fps));
   const innerW = PAGE_W - MARGIN * 2;
@@ -50,11 +112,12 @@ async function drawSheet(
     ctx.lineTo(x1, y1);
     ctx.stroke();
   };
-  const text = (value: string, x: number, y: number, font: string, color = INK, align: CanvasTextAlign = 'left') => {
+  const text = (value: string, x: number, y: number, font: string, color = INK, align: CanvasTextAlign = 'left', maxWidth?: number) => {
     ctx.font = `${font} ${FONT}`;
     ctx.fillStyle = color;
     ctx.textAlign = align;
-    ctx.fillText(value, x, y);
+    if (maxWidth === undefined) ctx.fillText(value, x, y);
+    else ctx.fillText(value, x, y, maxWidth);
     ctx.textAlign = 'left';
   };
   ctx.fillStyle = '#FFFFFF';
@@ -67,18 +130,15 @@ async function drawSheet(
   while (title.length > 1 && ctx.measureText(title).width > innerW - 260) title = `${title.replace(/…$/, '').slice(0, -1)}…`;
   text(title, MARGIN, MARGIN + 38, '700 34px');
   text(`${labels.pageLabel || 'PAGE'}  ${index + 1} / ${total}`, PAGE_W - MARGIN, MARGIN + 30, '600 20px', INK, 'right');
-  text(`${fps} fps`, PAGE_W - MARGIN, MARGIN + 58, '400 17px', SOFT, 'right');
+  text(`${fps} fps${aspectLabel ? ' · ' + aspectLabel : ''}`, PAGE_W - MARGIN, MARGIN + 58, '400 17px', SOFT, 'right');
 
-  const widths = [0.07, 0.29, 0.18, 0.13, 0.13, 0.125].map((part) => Math.round(innerW * part));
-  widths.push(innerW - widths.reduce((sum, w) => sum + w, 0));
-  const xs = widths.map((_, i) => MARGIN + widths.slice(0, i).reduce((sum, w) => sum + w, 0));
-  const top = MARGIN + HEADER_H - 20;
-  const bottom = PAGE_H - MARGIN - FOOTER_H;
-  const rowH = (bottom - top - HEAD_ROW_H) / STORYBOARD_SHEET_ROWS;
+  const { tableTop: top, tableBottom: bottom, rowH, aspect, pictureX, pictureWidth } = layout;
+  const widths = layout.columns.map(col => col.width);
+  const xs = layout.columns.map(col => col.x);
 
   const heads = [
-    labels.cutCol || 'CUT',
     labels.pictureCol || 'PICTURE',
+    labels.cutCol || 'CUT',
     labels.actionCol || 'ACTION',
     labels.dialogueCol || 'DIALOGUE',
     labels.specialTechCol || 'SPECIAL TECH',
@@ -93,29 +153,39 @@ async function drawSheet(
     text(head, xs[i] + widths[i] / 2, top + 25, `600 ${size}px`, INK, 'center');
   });
 
-  for (let r = 0; r < STORYBOARD_SHEET_ROWS; r++) {
+  for (let r = 0; r < layout.rowsPerPage; r++) {
     const y = top + HEAD_ROW_H + r * rowH;
-    // The frame has the shape of the canvas, also on a row that is still empty
-    const frameW = Math.min(widths[1] - 16, (rowH - 16) * aspect);
-    const frameH = frameW / aspect;
-    const fx = xs[1] + (widths[1] - frameW) / 2;
-    const fy = y + (rowH - frameH) / 2;
     const entry = page.entries[r];
     if (entry) {
       const { cut } = entry;
       if (cut.colorTag) {
         ctx.fillStyle = cut.colorTag;
-        ctx.fillRect(MARGIN, y, 8, rowH);
+        ctx.fillRect(xs[1], y, 6, rowH);
       }
-      text(cut.cutNumber, xs[0] + widths[0] / 2 + 3, y + 40, '700 23px', INK, 'center');
-      text(cut.sceneNumber, xs[0] + widths[0] / 2 + 3, y + 68, '500 17px', SOFT, 'center');
+      text(cut.cutNumber, xs[1] + widths[1] / 2 + 3, y + 40, '700 23px', INK, 'center', widths[1] - 12);
+      text(cut.sceneNumber, xs[1] + widths[1] / 2 + 3, y + 68, '500 17px', SOFT, 'center', widths[1] - 12);
 
       const src = sanitizeStoryboardDataUrl(cut.thumbnailDataUrl);
       const img = src ? await loadImageElement(src) : null;
+      const capture = cut.captureAspect;
+      const inset = fitMode === 'perCut' && capture !== undefined && clampStoryboardAspect(capture) === capture
+        && Math.abs(capture - aspect) / aspect > 0.01
+        ? createInitialCropRect(pictureWidth, rowH, capture) : null;
+      const fx = pictureX + (inset?.x ?? 0), fy = y + (inset?.y ?? 0);
+      const frameW = inset?.width ?? pictureWidth, frameH = inset?.height ?? rowH;
       if (img?.naturalWidth && img.naturalHeight) {
-        const fit = Math.min(frameW / img.naturalWidth, frameH / img.naturalHeight);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(fx, fy, frameW, frameH);
+        ctx.clip();
+        const fit = Math.max(frameW / img.naturalWidth, frameH / img.naturalHeight);
         const w = img.naturalWidth * fit, h = img.naturalHeight * fit;
         ctx.drawImage(img, fx + (frameW - w) / 2, fy + (frameH - h) / 2, w, h);
+        ctx.restore();
+      }
+      if (inset) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(fx, fy, frameW, frameH);
       }
 
       const pad = 10;
@@ -163,13 +233,12 @@ async function drawSheet(
       }
 
       // Col 6: Time
-      text(entry.secondsPlusFrames, xs[6] + widths[6] / 2, y + rowH / 2 + 8, '700 22px', INK, 'center');
+      text(entry.secondsPlusFrames, xs[6] + widths[6] / 2, y + rowH / 2 + 8, '700 22px', INK, 'center', widths[6] - 8);
       text(`${entry.endFrame - entry.startFrame} f`, xs[6] + widths[6] / 2, y + rowH / 2 + 32, '400 14px', SOFT, 'center');
     }
-    ctx.strokeStyle = entry ? INK : '#999999';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(fx, fy, frameW, frameH);
-    ctx.strokeStyle = INK;
+  }
+  for (let r = 0; r < layout.rowsPerPage; r++) {
+    const y = top + HEAD_ROW_H + r * rowH;
     line(MARGIN, y, MARGIN + innerW, y);
   }
   for (let i = 1; i < xs.length; i++) line(xs[i], top, xs[i], bottom);
@@ -186,14 +255,17 @@ export async function renderStoryboardPdf(
   options: {
     labels?: StoryboardExportSheetLabels;
     aspect?: number;
+    fitMode?: StoryboardPdfImageFitMode;
+    aspectLabel?: string;
     includePageNumbers?: boolean;
     onProgress?: (done: number, total: number) => void;
     signal?: AbortSignal;
   } = {},
 ): Promise<Blob> {
   const labels = options.labels ?? {};
-  const aspect = Math.max(0.3, Math.min(4, options.aspect && Number.isFinite(options.aspect) ? options.aspect : 16 / 9));
-  const plans = planStoryboardSheets(doc);
+  const layout = computeStoryboardPdfLayout(options.aspect ?? resolveStoryboardAspect(doc.aspectSpec));
+  const fitMode = options.fitMode ?? doc.pdfImageFitMode ?? 'uniform';
+  const plans = planStoryboardSheets(doc, layout.rowsPerPage);
   const writer = new StreamingImagePdfWriter({ title: labels.documentTitle || doc.title || '' });
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(PAGE_W * SCALE);
@@ -205,7 +277,7 @@ export async function renderStoryboardPdf(
     ctx.imageSmoothingQuality = 'high';
     for (let i = 0; i < plans.length; i++) {
       options.signal?.throwIfAborted();
-      await drawSheet(ctx, plans[i], i, plans.length, doc, labels, aspect);
+      await drawSheet(ctx, plans[i], i, plans.length, doc, labels, layout, fitMode, options.aspectLabel);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
       if (!blob) throw new Error('Failed to encode a storyboard sheet');
       writer.addPage({
