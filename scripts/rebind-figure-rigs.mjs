@@ -219,18 +219,26 @@ function calibrateJoints(positions, si, sw, origJoints) {
   const joints = origJoints.map((j) => [...j]);
   const pos = (i) => [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
 
+  const arm = Math.abs(joints[7][0] - joints[6][0]) / 0.22;
+  const leg = dist(joints[13], joints[14]) / 0.38;
   const sampleSlice = (center, axis, band, maxRad, allowedBones, sideSign = 0) => {
     const pts = [];
     for (let i = 0; i < n; i++) {
       const maj = si[i * 4];
-      if (!allowedBones.includes(maj) || sw[i * 4] < 140) continue;
+      if (!allowedBones.includes(maj) || sw[i * 4] < 85) continue;
       const p = pos(i);
       if (sideSign > 0 && p[0] < 0.012) continue;
       if (sideSign < 0 && p[0] > -0.012) continue;
       const dAxis = axis === 'x' ? Math.abs(p[0] - center[0]) : Math.abs(p[1] - center[1]);
       if (dAxis <= band && dist(p, center) <= maxRad) pts.push(p);
     }
-    return trimmedCenter(pts);
+    if (pts.length < 8) return trimmedCenter(pts);
+    // Opposite surface quantiles give equal influence to both sides even on dense seams.
+    return center.map((_, k) => {
+      const values = pts.map(p => p[k]).sort((a, b) => a - b);
+      const trim = Math.floor(values.length * 0.08);
+      return (values[trim] + values[values.length - 1 - trim]) / 2;
+    });
   };
 
   // Calibrate left-side joints, then mirror cleanly to right-side joints (average with right-side slice too!)
@@ -245,15 +253,24 @@ function calibrateJoints(positions, si, sw, origJoints) {
 
   const report = {};
   for (const spec of pairs) {
-    const cL = sampleSlice(joints[spec.l], spec.axis, spec.band, spec.rad, spec.bonesL, 1);
-    const cR = sampleSlice(joints[spec.r], spec.axis, spec.band, spec.rad, spec.bonesR, -1);
-    if (!cL || !cR) continue;
+    const scale = spec.axis === 'x' ? arm : leg;
+    const longArm = spec.l === IDX.forearmL || spec.l === IDX.upperArmL;
+    const radius = scale * (longArm ? 0.145 : spec.rad * 1.2);
+    const band = spec.band * scale * 1.3;
+    const cL = sampleSlice(joints[spec.l], spec.axis, band, radius, spec.bonesL, 1);
+    const cR = sampleSlice(joints[spec.r], spec.axis, band, radius, spec.bonesR, -1);
+    if (!cL || !cR) {
+      const [x, y, z] = joints[spec.l];
+      joints[spec.r] = [-x, y, z];
+      continue;
+    }
     // Symmetrize L and R target centers
     const symX = (Math.abs(cL[0]) + Math.abs(cR[0])) * 0.5;
     const symY = (cL[1] + cR[1]) * 0.5;
     const symZ = (cL[2] + cR[2]) * 0.5;
     const before = [...joints[spec.l]];
-    const clampDelta = (cur, target) => cur + Math.max(-spec.clampShift, Math.min(spec.clampShift, target - cur));
+    const limit = longArm ? radius * 0.6 : spec.clampShift * scale;
+    const clampDelta = (cur, target) => cur + Math.max(-limit, Math.min(limit, target - cur));
     if (spec.axis === 'x') {
       // Arms extend along X: center Y & Z to cross-section center
       const ny = clampDelta(joints[spec.l][1], symY);
@@ -273,10 +290,17 @@ function calibrateJoints(positions, si, sw, origJoints) {
       shiftMm: +(dist(before, joints[spec.l]) * 1000).toFixed(1),
     };
   }
+  // Suppress isolated elbow offsets (partial slices, cuffs) while retaining slight bent arms.
+  for (const axis of [1, 2]) {
+    const mid = (joints[6][axis] + joints[8][axis]) / 2;
+    const slack = arm * 0.026;
+    joints[7][axis] = joints[11][axis] = Math.max(mid - slack, Math.min(mid + slack, joints[7][axis]));
+  }
+  report.forearmL = { shiftMm: +(dist(origJoints[7], joints[7]) * 1000).toFixed(1) };
   // Keep shoulderL/R strictly symmetric and smoothly bridging chest -> upperArm
   const shX = (Math.abs(joints[IDX.shoulderL][0]) + Math.abs(joints[IDX.shoulderR][0])) * 0.5;
   const shY = (joints[IDX.shoulderL][1] + joints[IDX.shoulderR][1]) * 0.5;
-  const shZ = (joints[IDX.shoulderL][2] + joints[IDX.shoulderR][2]) * 0.5;
+  const shZ = joints[IDX.chest][2] * 0.55 + joints[IDX.upperArmL][2] * 0.45;
   joints[IDX.shoulderL] = [shX, shY, shZ];
   joints[IDX.shoulderR] = [-shX, shY, shZ];
   // Centerline joints strictly X = 0
@@ -422,15 +446,17 @@ function redistributeBodyWeights(positions, si, sw, joints, graph) {
 
   // Step 2: Compute joint-proximity mask for gentle Laplacian smoothing at key bend joints
   // (shoulder/armpit, elbow, wrist, groin/hip, knee, ankle)
-  const smoothJoints = [
-    { pos: joints[IDX.shoulderL], r: 0.11 }, { pos: joints[IDX.shoulderR], r: 0.11 },
-    { pos: joints[IDX.upperArmL], r: 0.10 }, { pos: joints[IDX.upperArmR], r: 0.10 },
-    { pos: joints[IDX.forearmL],  r: 0.085 }, { pos: joints[IDX.forearmR],  r: 0.085 },
-    { pos: joints[IDX.handL],     r: 0.045 }, { pos: joints[IDX.handR],     r: 0.045 },
-    { pos: joints[IDX.thighL],    r: 0.13 }, { pos: joints[IDX.thighR],    r: 0.13 },
-    { pos: joints[IDX.shinL],     r: 0.10 }, { pos: joints[IDX.shinR],     r: 0.10 },
-    { pos: joints[IDX.footL],     r: 0.07 }, { pos: joints[IDX.footR],     r: 0.07 },
-  ];
+  const smoothJoints = [];
+  for (const side of ['L', 'R']) {
+    const joint = name => joints[IDX[name + side]];
+    const arm = dist(joint('upperArm'), joint('forearm'));
+    const leg = dist(joint('thigh'), joint('shin'));
+    const shoulder = arm * 0.34 + Math.abs(joint('upperArm')[0]) * 0.38;
+    for (const [name, r] of [
+      ['shoulder', shoulder], ['upperArm', shoulder], ['forearm', arm * 0.45],
+      ['hand', arm * 0.21], ['thigh', leg * 0.41], ['shin', leg * 0.31], ['foot', leg * 0.19],
+    ]) smoothJoints.push({ pos: joint(name), r });
+  }
   const smoothFactor = new Float32Array(W);
   for (let w = 0; w < W; w++) {
     // Do not smooth vertices beyond the wrist (fingers get their own precise weighting!)
@@ -451,8 +477,8 @@ function redistributeBodyWeights(positions, si, sw, joints, graph) {
     smoothFactor[w] = best;
   }
 
-  // Run 4 iterations of adjacency-constrained Laplacian smoothing
-  for (let iter = 0; iter < 4; iter++) {
+  // Run 6 iterations of adjacency-constrained Laplacian smoothing
+  for (let iter = 0; iter < 6; iter++) {
     const nextMaps = new Array(W);
     for (let w = 0; w < W; w++) {
       const alpha = smoothFactor[w];
@@ -588,30 +614,60 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
     return seq;
   });
 
-  // Compute palm center & palm normal (pointing toward palm underside, roughly -Y)
-  const indexTip = tips[1].pos;
-  const pinkyTip = tips[4].pos;
-  const middleTip = tips[2].pos;
-  const handSpan = dist(wristL, middleTip);
-  const acrossHand = norm(sub(pinkyTip, indexTip)); // index->pinky (~ -Z)
-  const alongHand = norm(sub(middleTip, wristL));   // wrist->middle (~ +X)
-  // For left hand: acrossHand (~ -Z) x alongHand (~ +X) = (0, -1, 0) palm underside!
-  let palmDirL = norm(cross(acrossHand, alongHand));
-  if (palmDirL[1] > 0) palmDirL = mul(palmDirL, -1); // ensure palm faces downward (-Y) in T-pose
-  // Flat palm plane forward axis (orthogonal to palmDirL)
-  const flatAlongL = norm(sub(alongHand, mul(palmDirL, dot(alongHand, palmDirL))));
-
-  // Estimate each finger's 3 joint positions (f1=MCP/CMC, f2=PIP/MCP, f3=DIP/IP) along the mesh centerline
-  const leftFingerData = []; // { fingerName, isThumb, p: [p1,p2,p3], tip, quats: [q1,q2,q3], bases, restCurls }
+  // A geodesic maximum may land on the nail. Fit the end cap on the same
+  // digit before measuring length; otherwise the distal lever is too long.
+  const capRadius = dist(wristL, tips[2].pos) * 0.13;
+  for (const tip of tips) {
+    const cap = handLNodes.filter(w => dist(wPos[w], tip.pos) < capRadius &&
+      tips.every(other => other === tip || dist(wPos[w], tip.pos) <= dist(wPos[w], other.pos)))
+      .map(w => wPos[w]).sort((a, b) => dist(b, wristL) - dist(a, wristL));
+    tip.pos = trimmedCenter(cap.slice(0, 3)) ?? tip.pos;
+  }
+  const handSpan = dist(wristL, tips[2].pos);
+  const reach = tips[2].pos[0] - wristL[0];
+  // First find knuckles from transverse slices. A shortest path can hug the
+  // dorsal surface or run through a neighbouring web instead of the bone.
+  const roots = tips.map(({ pos: tip }, f) => {
+    const offset = sub(tip, wristL);
+    if (!f) return [...wristL]; // CMC is fitted after the palm plane is known.
+    const x = wristL[0] + reach * [0, 0.52, 0.53, 0.51, 0.46][f];
+    const z = wristL[2] + offset[2] * 0.89;
+    const ys = handLNodes.map(w => wPos[w]).filter(p =>
+      Math.abs(p[0] - x) < reach * 0.065 && Math.abs(p[2] - z) < reach * 0.055
+    ).map(p => p[1]).sort((a, b) => a - b);
+    const trim = Math.floor(ys.length * 0.08);
+    const y = ys.length ? (ys[trim] + ys[ys.length - 1 - trim]) / 2 : wristL[1];
+    return [x, y, z];
+  });
+  const centerY = trimmedCenter(roots.slice(1))[1];
+  for (const p of roots.slice(1)) p[1] = centerY + (p[1] - centerY) * 0.3;
+  const alongHand = norm(sub(roots[2], wristL));
+  let palmDirL = norm(cross(sub(roots[4], roots[1]), alongHand));
+  if (palmDirL[1] > 0) palmDirL = mul(palmDirL, -1);
+  const acrossHand = norm(cross(alongHand, palmDirL));
+  // Place CMC inside the thenar pad. Wider abducted thumbs have a more
+  // lateral base. Use palm coordinates so a dropped wrist cannot tilt the arc.
+  const contact = add(roots[2], mul(add(mul(alongHand, -0.10), mul(palmDirL, 0.31)), reach));
+  // Solve for the palm-width fraction where folded thumb reach matches contact.
+  // Segment fractions .46/.28/.26 with MCP/IP flexion 31/25 degrees.
+  const radians = Math.PI / 180;
+  const dx = 0.46 + 0.28 * Math.cos(31 * radians) + 0.26 * Math.cos(56 * radians);
+  const dy = 0.28 * Math.sin(31 * radians) + 0.26 * Math.sin(56 * radians);
+  const foldedReach = Math.hypot(dx, dy);
+  const foldedAngle = Math.atan2(dy, dx) / radians;
+  let lo = 0.17, hi = 0.34;
+  for (let i = 0; i < 12; i++) {
+    const width = (lo + hi) / 2;
+    roots[0] = add(wristL, mul(add(mul(alongHand, 0.19),
+      add(mul(acrossHand, -width), mul(palmDirL, 0.095))), reach));
+    if (dist(roots[0], tips[0].pos) * foldedReach > dist(roots[0], contact)) lo = width;
+    else hi = width;
+  }
+  const leftFingerData = [];
   for (let f = 0; f < 5; f++) {
     const isThumb = f === 0;
     const tipPos = tips[f].pos;
     const pathNodes = paths[f];
-    // Anatomical knuckle positions:
-    // - 4 fingers: MCP knuckle right at palm-finger boundary (50%), PIP at 71%, DIP at 86%
-    // - Thumb: CMC/MCP/IP at [0.46, 0.68, 0.83] along wrist->tip geodesic path so thumb pivot sits
-    //   right at the actual thumb base (never back at the wrist!) and never leaves orphan purlicue vertices!
-    const fracs = isThumb ? [0.46, 0.68, 0.83] : [0.50, 0.71, 0.86];
     const totalD = geoDist[tips[f].w];
 
     const sampleCenterAt = (frac) => {
@@ -632,58 +688,48 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       return pts.length >= 3 ? trimmedCenter(pts) : [...p0];
     };
 
-    const p1 = sampleCenterAt(fracs[0]);
-    const p2Raw = sampleCenterAt(fracs[1]);
-    const p3Raw = sampleCenterAt(fracs[2]);
-    // Slightly smooth centerline while preserving natural rest curvature
-    const segDir = norm(sub(tipPos, p1));
-    const p2 = add(mul(p2Raw, 0.75), mul(add(p1, mul(segDir, dist(p1, tipPos) * (isThumb ? 0.44 : 0.43))), 0.25));
-    const p3 = add(mul(p3Raw, 0.75), mul(add(p1, mul(segDir, dist(p1, tipPos) * (isThumb ? 0.72 : 0.72))), 0.25));
-
-    // Per-segment bone vectors for accurate curl measurement and orthonormal frames
-    const v1 = norm(sub(p2, p1));
-    const v2 = norm(sub(p3, p2));
-    const v3 = norm(sub(tipPos, p3));
-    const segVecs = [v1, v2, v3];
-
-    // Measure natural rest curl (degrees) of each segment toward palmDirL relative to flat palm plane / parent bone
-    const restCurls = [0, 0, 0];
-    if (!isThumb) {
-      const a1 = Math.atan2(dot(v1, palmDirL), Math.max(1e-5, dot(v1, flatAlongL))) * (180 / Math.PI);
-      const a2 = Math.atan2(dot(v2, palmDirL), Math.max(1e-5, dot(v2, flatAlongL))) * (180 / Math.PI);
-      const a3 = Math.atan2(dot(v3, palmDirL), Math.max(1e-5, dot(v3, flatAlongL))) * (180 / Math.PI);
-      restCurls[0] = Math.max(-15, Math.min(55, +a1.toFixed(1)));
-      restCurls[1] = Math.max(-15, Math.min(55, +(a2 - a1).toFixed(1)));
-      restCurls[2] = Math.max(-15, Math.min(55, +(a3 - a2).toFixed(1)));
-    } else {
-      // Thumb CMC (seg 0) opposition angle is authored directly around its calibrated cross-palm axis (restCurl = 0),
-      // while thumb MCP/IP (seg 1,2) measure natural inward bend relative to previous segment.
-      const b12 = Math.acos(Math.max(-1, Math.min(1, dot(v1, v2)))) * (180 / Math.PI);
-      const b23 = Math.acos(Math.max(-1, Math.min(1, dot(v2, v3)))) * (180 / Math.PI);
-      restCurls[0] = 0;
-      restCurls[1] = Math.max(0, Math.min(25, +(b12 * 0.6).toFixed(1)));
-      restCurls[2] = Math.max(0, Math.min(25, +(b23 * 0.6).toFixed(1)));
+    const p1 = roots[f];
+    const chord = sub(tipPos, p1);
+    const forward = norm(sub(chord, mul(palmDirL, dot(chord, palmDirL))));
+    // Fit a shallow planar arc to both samples. Averaging the sag rejects
+    // zigzags from alternating sides of sparsely tessellated fingers.
+    const sag = [0.71, 0.86].map(t => {
+      const v = sub(sampleCenterAt(t), p1);
+      return dot(chord, palmDirL) * dot(v, forward) / dot(chord, forward) - dot(v, palmDirL);
+    });
+    const depth = Math.max(0, dot(chord, palmDirL));
+    const bow = isThumb ? 0 : Math.min(len(chord) * 0.12,
+      Math.max(depth * 0.18, depth * 0.22 + (sag[0] + sag[1]) * 0.2));
+    const at = t => sub(add(p1, mul(chord, t)), mul(palmDirL, bow * 4 * t * (1 - t)));
+    // Space pivots by bone length along the arc, not chord parameter.
+    // On a steeply curled pinky the latter overestimates distal length.
+    const arc = Array.from({ length: 25 }, (_, i) => at(i / 24));
+    const lengths = [0];
+    for (let i = 1; i < arc.length; i++) lengths.push(lengths[i - 1] + dist(arc[i - 1], arc[i]));
+    const pivotAt = fraction => {
+      const target = fraction * lengths.at(-1);
+      const i = lengths.findIndex(d => d >= target);
+      return at((i - 1 + (target - lengths[i - 1]) / (lengths[i] - lengths[i - 1])) / 24);
+    };
+    const p2 = pivotAt(isThumb ? 0.46 : 0.495);
+    const p3 = pivotAt(isThumb ? 0.74 : 0.785);
+    const segVecs = [norm(sub(p2, p1)), norm(sub(p3, p2)), norm(sub(tipPos, p3))];
+    const angles = segVecs.map(v => Math.atan2(dot(v, palmDirL), dot(v, forward)) * 180 / Math.PI);
+    const restCurls = angles.map((a, i) => +(a - (angles[i - 1] ?? 0)).toFixed(2));
+    // Aim the opposition arc at the outside of the folded middle phalanx.
+    // Account for the MCP/IP contribution to the angle of the whole thumb.
+    let opposition;
+    if (isThumb) {
+      opposition = norm(sub(contact, p1));
+      const sweep = Math.acos(Math.max(-1, Math.min(1, dot(segVecs[0], opposition)))) * 180 / Math.PI;
+      restCurls[0] = +(64 + foldedAngle - sweep).toFixed(2);
+      restCurls[1] = restCurls[2] = 0;
     }
-
     const quats = [];
     const bases = [];
     for (let seg = 0; seg < 3; seg++) {
       const yAxis = segVecs[seg];
-      let zHint;
-      if (isThumb) {
-        if (seg === 0) {
-          // Thumb CMC (base): +X rotation swings thumb diagonally FORWARD & ACROSS palm onto curled index/middle fingers!
-          // Balanced vector: 52% acrossHand (toward middle/ring), 56% into palmDirL, 64% forward along flatAlongL
-          // so thumb wraps neatly over the curled index/middle phalanges instead of poking past the pinky!
-          zHint = norm(add(add(mul(acrossHand, 0.52), mul(palmDirL, 0.56)), mul(flatAlongL, 0.64)));
-        } else {
-          // Thumb MCP & IP joints: flex cleanly inward toward the index/middle finger pads
-          zHint = norm(add(add(mul(acrossHand, 0.62), mul(palmDirL, 0.68)), mul(flatAlongL, 0.38)));
-        }
-      } else {
-        // 4 fingers: +Z strictly toward palm underside so +X rotation curls purely into the palm
-        zHint = palmDirL;
-      }
+      const zHint = isThumb ? opposition : palmDirL;
       const zAxis = norm(sub(zHint, mul(yAxis, dot(zHint, yAxis))));
       const xAxis = norm(cross(yAxis, zAxis));
       quats.push(basisToQuat(xAxis, yAxis, zAxis));
@@ -738,7 +784,7 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
           name: `${fd.fingerName}${seg + 1}${suf}`,
           parent: parentGlobal,
           pos: fd.p[seg].map((v) => +v.toFixed(5)),
-          quat: fd.quats[seg].map((v) => +v.toFixed(5)),
+          quat: fd.quats[seg].map((v) => +v.toFixed(8)),
           restCurl: fd.restCurls[seg],
         });
       }
@@ -820,6 +866,45 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       }
     }
 
+    // In the bind pose fingers extend along +/-X. Only trust a distal mesh
+    // component if it contains exactly one fingertip, away from the web.
+    const reachX = w => Math.abs(wPos[w][0]);
+    const rootLimits = dataList.map(({ p }) => Math.abs(p[0][0] + 0.4 * (p[1][0] - p[0][0])));
+    const cut = Math.max(...rootLimits.slice(1));
+    const tipNodes = tips.map(({ w }) => {
+      if (!side) return w;
+      const target = mirrorPt(wPos[w]);
+      return sideNodes.reduce((a, b) => dist(wPos[a], target) < dist(wPos[b], target) ? a : b);
+    });
+    for (const [f, tip] of tipNodes.entries()) {
+      if (reachX(tip) < cut) continue;
+      const branch = new Set([tip]);
+      for (const w of branch) {
+        for (const nb of adj[w]) if (inSide[nb] && reachX(nb) >= cut) branch.add(nb);
+      }
+      if (tipNodes.some(other => other !== tip && branch.has(other))) continue;
+      for (const w of branch) fingerOwner[w] = f;
+    }
+
+    // Strict majority flips decrease the number of disagreeing edges.
+    let changed;
+    do {
+      changed = false;
+      for (const w of sideNodes) {
+        const f = fingerOwner[w];
+        if (f < 1 || reachX(w) < cut) continue;
+        const votes = [0, 0, 0, 0, 0];
+        for (const nb of adj[w]) {
+          const nf = fingerOwner[nb];
+          if (nf >= 1 && nf !== f && ++votes[nf] > adj[w].size / 2) {
+            fingerOwner[w] = nf;
+            changed = true;
+            break;
+          }
+        }
+      }
+    } while (changed);
+
     // Compute webbing-safe finger boundary ONLY between the 4 adjacent fingers (f=1..4, excluding thumb),
     // and then run topology-aware Laplacian smoothing purely between `handIdx <-> single finger`
     // so low-poly anime hands transition seamlessly from palm to thumb/fingers with ZERO spikes or membranes!
@@ -858,11 +943,11 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       const d3 = dot(sub(fd.p[2], fd.p[0]), dir);
       const s = dot(sub(pt, fd.p[0]), dir);
 
-      const b0 = Math.max(0.005, (d2 - d1) * (f === 0 ? 0.55 : 0.40));
-      const b1 = Math.max(0.004, (d2 - d1) * 0.34);
-      const b2 = Math.max(0.0035, (d3 - d2) * 0.34);
+      const b0 = Math.max(0.005, (d2 - d1) * (f === 0 ? 0.65 : 0.54));
+      const b1 = Math.max(0.004, (d2 - d1) * 0.43);
+      const b2 = Math.max(0.0035, (d3 - d2) * 0.43);
 
-      let tPalmTo1 = smooth(d1 - b0 * (f === 0 ? 0.45 : 0.10), d1 + b0 * 1.15, s);
+      let tPalmTo1 = smooth(d1 - b0 * (f === 0 ? 0.65 : 0.48), d1 + b0 * 0.88, s);
       if (isFourFingerWeb[w] && s < d2 * 0.45) tPalmTo1 *= 0.15;
       fingerFactor[w] = tPalmTo1;
 
@@ -871,8 +956,8 @@ function rigHandsAndFingers(positions, joints, graph, maps, primaryBone) {
       phalanxSplit[w] = [1 - t1To2, t1To2 * (1 - t2To3), t1To2 * t2To3];
     }
 
-    // Run 3 iterations of pure palm<->finger Laplacian smoothing along mesh edges (NEVER mixes two different fingers!)
-    for (let iter = 0; iter < 3; iter++) {
+    // Run 4 iterations of pure palm<->finger Laplacian smoothing along mesh edges (NEVER mixes two different fingers!)
+    for (let iter = 0; iter < 4; iter++) {
       const nextF = new Float32Array(fingerFactor);
       for (const w of sideNodes) {
         const f = fingerOwner[w];
@@ -978,6 +1063,21 @@ function verifyWeights(n, si, sw) {
   return { badSum, legCross, armCross, fingerCross, fingerVertsL, fingerVertsR, palmOnlyL, perFingerL };
 }
 
+function crossingFingers(tris, si, sw) {
+  const strong = new Int8Array(si.length / 4).fill(-1);
+  for (let i = 0; i < si.length; i++) {
+    if (si[i] >= 19 && sw[i] >= 80) strong[i >> 2] = Math.floor((si[i] - 19) / 3);
+  }
+  const affected = new Set();
+  for (let i = 0; i < tris.length; i += 3) {
+    const a = strong[tris[i]], b = strong[tris[i + 1]], c = strong[tris[i + 2]];
+    if ((a >= 0 && b >= 0 && a !== b) || (b >= 0 && c >= 0 && b !== c) || (c >= 0 && a >= 0 && c !== a)) {
+      for (const f of [a, b, c]) if (f >= 0) affected.add(f);
+    }
+  }
+  return affected;
+}
+
 const doWrite = process.argv.includes('--write');
 console.log(`Mode: ${doWrite ? 'WRITE' : 'CHECK (dry-run)'}`);
 
@@ -986,28 +1086,39 @@ for (const name of FIGURE_FILES) {
   const parsed = readBin(fp);
   const n = parsed.head.verts;
   const beforeStats = verifyWeights(n, parsed.si, parsed.sw);
-  const { joints, report } = calibrateJoints(parsed.positions, parsed.si, parsed.sw, parsed.head.joints);
+  // Recalibrating and smoothing an already bound body accumulates drift.
+  // On a valid X2 rig keep the bind frames and only repair affected digits.
+  const repair = parsed.head.fingers?.length === 30 && !beforeStats.badSum &&
+    !beforeStats.legCross && !beforeStats.armCross && !beforeStats.fingerCross;
+  const affected = crossingFingers(parsed.tris, parsed.si, parsed.sw);
+  const { joints, report } = repair ? { joints: parsed.head.joints, report: {} }
+    : calibrateJoints(parsed.positions, parsed.si, parsed.sw, parsed.head.joints);
   const graph = buildWeldedGraph(parsed.positions, parsed.tris);
   const { maps, primaryBone } = redistributeBodyWeights(parsed.positions, parsed.si, parsed.sw, joints, graph);
   const fingers = rigHandsAndFingers(parsed.positions, joints, graph, maps, primaryBone);
 
-  const nextSi = new Uint8Array(n * 4);
-  const nextSw = new Uint8Array(n * 4);
+  const nextSi = parsed.si.slice();
+  const nextSw = parsed.sw.slice();
+  const needsRepair = b => b >= 19 && affected.has(Math.floor((b - 19) / 3));
   for (let i = 0; i < n; i++) {
     const w = graph.vToW[i];
     const { idx, wt } = packTop4(maps[w], primaryBone[w]);
+    if (repair && !idx.some(needsRepair) && !parsed.si.subarray(i * 4, i * 4 + 4).some(needsRepair)) continue;
     for (let s = 0; s < 4; s++) {
       nextSi[i * 4 + s] = idx[s];
       nextSw[i * 4 + s] = wt[s];
     }
   }
   const afterStats = verifyWeights(n, nextSi, nextSw);
+  if (crossingFingers(parsed.tris, nextSi, nextSw).size) {
+    throw new Error(`Cross-finger triangles remain for ${name}`);
+  }
   if (afterStats.badSum !== 0 || afterStats.legCross !== 0 || afterStats.armCross !== 0 || afterStats.fingerCross !== 0) {
     throw new Error(`Invariant failed for ${name}: ${JSON.stringify(afterStats)}`);
   }
   let sizeInfo = '';
   if (doWrite) {
-    const nextHead = {
+    const nextHead = repair ? parsed.head : {
       ...parsed.head,
       joints: joints.map((j) => j.map((v) => +v.toFixed(5))),
       fingers,
@@ -1017,7 +1128,7 @@ for (const name of FIGURE_FILES) {
   }
   console.log(
     `${name.padEnd(9)} legCross:${beforeStats.legCross}->${afterStats.legCross}`
-    + ` palmL:${afterStats.palmOnlyL} perFingerL:${JSON.stringify(afterStats.perFingerL)} fR:${afterStats.fingerVertsR}`
+    + ` badSum:${afterStats.badSum} armCross:${afterStats.armCross} fingerCross:${afterStats.fingerCross} palmL:${afterStats.palmOnlyL} perFingerL:${JSON.stringify(afterStats.perFingerL)} fR:${afterStats.fingerVertsR}`
     + ` shifts(mm):${JSON.stringify(Object.fromEntries(Object.entries(report).map(([k, v]) => [k, v.shiftMm])))}`
     + sizeInfo,
   );

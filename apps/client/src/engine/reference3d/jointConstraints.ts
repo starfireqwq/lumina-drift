@@ -40,6 +40,9 @@ export const MANNEQUIN_JOINT_LIMITS: Record<MannequinJoint, JointLimits> = {
 
 /** Anatomical limits for 15-joint articulated hand (with or without L/R mannequin suffix) & posable cat sub-joints */
 export function getSubJointLimits(jointId: string): JointLimits {
+  if (jointId === 'steerFL' || jointId === 'steerFR') return { x: [0, 0], y: [-38, 38], z: [0, 0] };
+  if (jointId === 'handlebar') return { x: [0, 0], y: [-42, 42], z: [0, 0] };
+  if (/^wheel[FR][LR]?$/.test(jointId)) return { x: [-360, 360], y: [0, 0], z: [0, 0] };
   const isMannequinFinger = /[LR]$/.test(jointId);
   const base = jointId.replace(/[LR]$/, '');
   if (/^(index|middle|ring|pinky)1$/.test(base)) {
@@ -49,7 +52,7 @@ export function getSubJointLimits(jointId: string): JointLimits {
     return { x: [isMannequinFinger ? -45 : -5, isMannequinFinger ? 115 : 105], y: [-5, 5], z: [-5, 5] };
   }
   if (/^thumb[123]$/.test(base)) {
-    return { x: [isMannequinFinger ? -35 : -25, isMannequinFinger ? 95 : 85], y: [-60, isMannequinFinger ? 60 : 45], z: [isMannequinFinger ? -50 : -45, isMannequinFinger ? 50 : 45] };
+    return { x: [isMannequinFinger ? -45 : -25, isMannequinFinger ? 95 : 85], y: [-60, isMannequinFinger ? 60 : 45], z: [isMannequinFinger ? -50 : -45, isMannequinFinger ? 50 : 45] };
   }
   if (jointId.startsWith('catTail')) {
     return { x: [-75, 75], y: [-75, 75], z: [-45, 45] };
@@ -85,10 +88,11 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
 
 export function clampJointRotation(jointId: string, rot: Vec3, enforceLimits: boolean): Vec3 {
   if (!enforceLimits) {
+    const max = /^wheel/.test(jointId) ? 360 : 180;
     return [
-      round1(clamp(rot[0], -180, 180)),
-      round1(clamp(rot[1], -180, 180)),
-      round1(clamp(rot[2], -180, 180)),
+      round1(clamp(rot[0], -max, max)),
+      round1(clamp(rot[1], -max, max)),
+      round1(clamp(rot[2], -max, max)),
     ];
   }
   const lim = (MANNEQUIN_JOINT_LIMITS as Record<string, JointLimits | undefined>)[jointId] ?? getSubJointLimits(jointId);
@@ -120,6 +124,10 @@ export function applyJointDragDelta(
     ry += dxPx * sens;
   } else if (opts.axisLock === 'z') {
     rz += dxPx * sens;
+  } else if (jointId === 'steerFL' || jointId === 'steerFR' || jointId === 'handlebar') {
+    ry += dxPx * sens;
+  } else if (/^wheel/.test(jointId)) {
+    rx += (dxPx - dyPx) * sens;
   } else {
     // Free ergonomic mapping: vertical drag pitches (X), horizontal drag swings/rolls (Z for limbs, Y for spine/head)
     const isCenterAxis = jointId === 'hips' || jointId === 'spine' || jointId === 'chest' || jointId === 'neck' || jointId === 'head' || jointId.startsWith('cat');
