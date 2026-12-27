@@ -80,6 +80,7 @@ import { pickGatewaySaveTarget, waitUntil } from './utils/gatewayCloseSave';
 import { OverlayPresence } from './components/OverlayPresence';
 import { getNextCanvasTitle } from './utils/canvasName';
 import { findOpenCanvasByFilePath, projectFileChangedElsewhere, projectFileFingerprint } from './utils/projectOpenGuard';
+import { OnboardingTourOverlay } from './components/onboarding/OnboardingTourOverlay';
 import { sharedRoomFromLocation } from './utils/serverLinks';
 import { recordRecentVisit } from './utils/recentVisits';
 import {
@@ -329,6 +330,8 @@ const AppContent: React.FC = () => {
   };
 
   // Connection & Host Mode Gateway Portal
+  const [enteredWithInvite] = useState(() => Boolean(sharedRoomFromLocation() ||
+    parseP2PShareParams(window.location.search) || /[?&](room|canvas|canvasId|invite|p2p)=/.test(window.location.search)));
   const [showGateway, setShowGateway] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     if (parseP2PShareParams(window.location.search)) return true;
@@ -3113,6 +3116,16 @@ const AppContent: React.FC = () => {
   if (showGateway) {
     return (
       <>
+        <OnboardingTourOverlay />
+        {!enteredWithInvite && !isSettingsModalOpen && !isAuthModalOpen && (
+          <button type="button" className="fixed bottom-3 left-3 z-[61] rounded-xl border border-indigo-400/40 bg-slate-900 px-3 py-2 text-xs text-indigo-100"
+            onClick={() => { setSettingsTab('onboarding'); setIsSettingsModalOpen(true); }}>
+            {t.settings.tabOnboarding}
+          </button>
+        )}
+        {isSettingsModalOpen && <Suspense fallback={null}>
+          <SettingsModal isOpen initialTab={settingsTab} onClose={() => setIsSettingsModalOpen(false)} />
+        </Suspense>}
         <P2PRoomStatusBanner
         p2pRoom={p2pRoom}
         onSaveLumina={() => void handleSaveLuminaProject(true)}
@@ -3348,7 +3361,10 @@ const AppContent: React.FC = () => {
               layers={layers}
               layersLoaded={settledLayerListId === currentCanvas?.id}
               onCanvasResized={handleCanvasResized}
-              onOpenSettings={() => { setSettingsTab(undefined); setIsSettingsModalOpen(true); }}
+              onOpenSettings={(tab?: string) => { setSettingsTab(tab); setIsSettingsModalOpen(true); }}
+              hasInviteLink={enteredWithInvite || p2pRoom.active || Boolean(sharedRoomFromLocation())}
+              onboardingModalOpen={isSettingsModalOpen || isServerModalOpen || isCreateModalOpen || isReplayModalOpen ||
+                isExportModalOpen || isAuthModalOpen || isAutoSaveRestoreOpen || isHelpOpen || commandPaletteOpen}
               onCanvasThumbnail={handleCanvasThumbnail}
               onCanvasDirty={markCanvasDirty}
               resizeRequest={resizeRequest}
@@ -3676,6 +3692,7 @@ const AppContent: React.FC = () => {
           );
         });
       })()}
+      {(!currentCanvas || roomLocked) && <OnboardingTourOverlay />}
       <OverlayPresence open={isSettingsModalOpen}>
         <Suspense fallback={null}>
           <SettingsModal

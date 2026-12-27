@@ -132,6 +132,8 @@ import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, 
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import { OnboardingInviteBanner, OnboardingTourOverlay } from './onboarding/OnboardingTourOverlay';
+import { onboardingEvents } from './onboarding/onboardingEngine';
 import { useI18n, type Translations } from '../context/I18nContext';
 import { CanvasViewport, ViewportState } from '../engine/Viewport';
 import { LayerManager, type CroppedLayerPixels, type LayerContextRecoverySnapshot, type Rect, type TileConcurrencyContext } from '../engine/LayerManager';
@@ -275,7 +277,9 @@ import {
 } from './workspace/dockStore';
 import { getPanelDisplayTitle, renderPanelIcon } from './workspace/panelIcons';
 import { brushPresetFromProps, brushPropsFromPreset, brushToolForPreset, offerStartBrush } from '../utils/brushPresetSnapshot';
-import { ColorDropOverlay, SimpleModePill, TouchSelectionBar, TouchSideIsland, TouchToolIsland } from './workspace/TouchCanvasChrome';
+import { ColorDropOverlay, TouchSelectionBar, TouchSideIsland } from './workspace/TouchCanvasChrome';
+import { TouchFloatingBarsOverlay } from './workspace/TouchFloatingBarsOverlay';
+import { updateTouchFloatingBar, useTouchFloatingBars, visibleTouchFloatingBars } from './workspace/touchFloatingBars';
 import { QuickCapsuleBar } from './workspace/QuickCapsuleBar';
 import { PocketChrome } from './workspace/PocketChrome';
 import {
@@ -295,7 +299,9 @@ import {
   setSimpleMode,
   setLandscapeBars,
   subscribeLandscapeBars,
-  useToolStripTop,
+  getToolStripTop,
+  setToolStripTop,
+  subscribeToolStripTop,
   subscribeSimpleMode,
   subscribeSliderSideFlip,
 } from './workspace/touchCanvasPrefs';
@@ -746,7 +752,9 @@ interface CanvasWorkspaceProps {
   onClipVideosDone?: () => void;
   /** Small composite preview of the canvas, for the canvas switcher */
   onCanvasThumbnail?: (canvasId: string, dataUrl: string) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: string) => void;
+  hasInviteLink?: boolean;
+  onboardingModalOpen?: boolean;
   /** Called whenever a local edit modifies pixels/vectors on this canvas */
   onCanvasDirty?: (canvasId: string) => void;
   /** Bumped by the parent to request "open the canvas resize dialog" (menu item) */
@@ -805,6 +813,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onClipVideosDone,
   onCanvasThumbnail,
   onOpenSettings,
+  hasInviteLink = false,
+  onboardingModalOpen = false,
   onCanvasDirty,
   resizeRequest = 0,
   importImagesRequest = null,
@@ -2203,7 +2213,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // v1.6.0 Phase 2.3: Simple Mode (touch canvas only) and the left/right-hand flip of the side sliders
   const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
   const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
-  const toolStripTop = useToolStripTop();
+  const floatingBars = useTouchFloatingBars();
+  const [touchHeader, setTouchHeader] = useState<HTMLDivElement | null>(null);
+  const sliderSide = resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip);
+  // Keep the existing Window menu shortcut in sync with the primary bar.
+  useEffect(() => {
+    setToolStripTop(floatingBars[0].edge === 'top');
+    return subscribeToolStripTop(() => {
+      const top = getToolStripTop();
+      if (top !== (floatingBars[0].edge === 'top')) {
+        updateTouchFloatingBar('primary', { edge: top ? 'top' : 'left', offsetPct: top ? 50 : 24, customEdge: top });
+      }
+    });
+  }, [floatingBars]);
   const workspaceModeState = useWorkspaceModeState();
   const simpleModeActive = simpleModePref && isTouchCanvasMode && workspaceModeState.mode === 'professional' && !canvasFullscreen;
   const shortLandscape = useShortLandscape() && isPhone;
@@ -2471,6 +2493,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         mgr.setMaxByteBudget(budgetBytes);
       }
       layerManagerRef.current?.setNavigationDraftEnabled(perf.navigationDraftPreview);
+      selectionEngineRef.current?.setAntsAnimationEnabled(perf.animateSelectionAnts);
       const effectiveUserId = userRef.current?.id || user?.id || 'guest';
       setCanUndoState(scopedUndoRef.current.canUndo(effectiveUserId));
       setCanRedoState(scopedUndoRef.current.canRedo(effectiveUserId));
@@ -3497,6 +3520,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const resolution = reduced ? Math.min(editingResolution, Math.max(0.75, editingResolution * 0.75)) : editingResolution;
         if (renderBlocked() || Math.abs(resolution - app.renderer.resolution) <= 1e-4) return;
         app.renderer.resize(viewWidth, viewHeight, resolution);
+        selectionEngineRef.current?.setDisplayResolution(resolution);
         scheduleRender();
       };
       mount.replaceChildren(glCanvas);
@@ -3560,7 +3584,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (renderBlocked()) return;
         const w = app.screen.width || viewWidth;
         const h = app.screen.height || viewHeight;
-        layerManager.setViewportBounds(computeViewportBounds(viewport, w, h));
+        const bounds = computeViewportBounds(viewport, w, h);
+        layerManager.setViewportBounds(bounds);
+        selectionEngineRef.current?.setViewportBounds(bounds ? {
+          minX: bounds.x0, minY: bounds.y0, maxX: bounds.x1, maxY: bounds.y1,
+        } : null);
       };
       let pendingVpState: ViewportState | null = null;
       let vpBoundsDirty = false;
@@ -3596,6 +3624,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       viewport.setOnChange((st) => {
         if (renderBlocked()) return;
         layerManager.markInteractive();
+        if (selectionEngineRef.current?.hasSelection()) selectionEngineRef.current.markInteractive();
         layerManager.pulseNavigationDraft();
         pendingVpState = st;
         vpBoundsDirty = true;
@@ -3649,6 +3678,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const selectionEngine = new SelectionEngine(canvas.width, canvas.height);
       selectionEngine.setOnStageChange(scheduleRender);
       selectionEngineRef.current = selectionEngine;
+      selectionEngine.setDisplayResolution(app.renderer.resolution);
+      selectionEngine.setViewScale(viewport.getState().zoom);
+      selectionEngine.setAntsAnimationEnabled(getPerformanceSettings().animateSelectionAnts);
+      syncViewportBounds();
       viewport.canvasContainer.addChild(selectionEngine.rootContainer);
 
       // 3.5. Shape & Vector Preview Overlay
@@ -3801,6 +3834,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
         const targetRendererRes = playbackReduced ? Math.min(editingResolution, Math.max(0.75, editingResolution * 0.75)) : editingResolution;
         app.renderer.resize(viewWidth, viewHeight, targetRendererRes);
+        selectionEngineRef.current?.setDisplayResolution(targetRendererRes);
         if (resChanged) {
           viewport.setDisplayScale(editingResolution);
         }
@@ -11613,6 +11647,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
   const { handlePointerDown, handlePointerMove, handlePointerUp } = pointer;
   const finishCanvasPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.type === 'pointerup') onboardingEvents.dispatchEvent(new Event('canvas-pointer-up'));
     autoActionPointersRef.current.delete(event.pointerId);
     if (!autoActionBusyRef.current && !webglRecoveryCanvasIdRef.current && !canvasBusyLock.isLocked()) handlePointerUp(event);
   };
@@ -12682,33 +12717,34 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const brushInHand = selectedBrushId && isBrushTool(currentTool) ? libraryBrushes.find((brush) => brush.id === selectedBrushId) : undefined;
   const activeBrushName = brushInHand && brushDisplayName(brushInHand, t);
-  // Touch layouts can keep the tools in the row above the canvas (視窗 > 工具列放在畫布上方).
-  // A phone held sideways has no height to spare for that, so its tools stay in the dock.
-  const toolsInTopRow = toolStripTop && !shortLandscape && chrome.showLegacyTouchChrome && chrome.showToolOptionsBar;
-  const renderTouchTools = (placement: 'top' | 'bottom') => (
-    <TouchToolIsland
-      placement={placement}
-      sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
-      barsShown={landscapeBars}
-      onToggleBars={shortLandscape ? () => setLandscapeBars(!landscapeBars) : undefined}
-      onPickBrush={toggleBrushPicker}
-      brushName={activeBrushName}
-      isTablet={isTouchTablet}
-      currentTool={currentTool}
-      color={brushProps.color}
-      activeSheet={mobileSheet}
-      showMembers={!OfflineSessionStore.isOfflineCanvas(canvas.id)}
-      onSelectTool={handleSelectTool}
-      activeCategoryId={subToolState.activeCategoryId}
-      activeSubToolId={subToolState.activeSubToolId}
-      onSelectCategory={handleSelectCategory}
-      onSelectSubTool={handleSelectSubTool}
-      onOpenSheet={openMobileSheet}
-      onOpenBrushToolset={openBrushToolset}
-      onToggleMembers={() => dockActions.toggle('members')}
-      onToggleSimpleMode={() => setSimpleMode(true)}
-    />
-  );
+  const visibleBars = visibleTouchFloatingBars(floatingBars, simpleModeActive, sliderSide);
+  const toolsInTopRow = chrome.showLegacyTouchChrome && visibleBars.some(b => b.edge === 'top');
+  const touchKeepTop = (isTransformActive || (!simpleModeActive && hasSelectionState) ? 48 : 0)
+    + (celScopeShown ? 46 : 0);
+  const touchKeepBottom = visibleBars.some(b => b.edge === 'bottom') ? 60 : 0;
+  const closeTouchCanvas = () => {
+    if (simpleModeActive) return setSimpleMode(false);
+    // Delegate to the tab's normal close path, including unsaved-work prompts.
+    const closeTab = () => {
+      const id = CSS.escape(canvas.id);
+      const selector = `[data-close-offline-canvas="${id}"], [data-close-online-canvas="${id}"]`;
+      const tab = document.querySelector<HTMLButtonElement>(selector);
+      if (tab) tab.click();
+      else if (canvas.group) {
+        const toggle = document.querySelector<HTMLButtonElement>(
+          `[data-canvas-group-toggle="${CSS.escape(canvas.group.id)}"][aria-expanded="false"]`,
+        );
+        if (toggle) {
+          toggle.click();
+          requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(selector)?.click());
+        }
+      }
+    };
+    if (shortLandscape && !landscapeBars) {
+      setLandscapeBars(true);
+      requestAnimationFrame(closeTab);
+    } else closeTab();
+  };
   const renderToolOptions = (inPanel = false) => (
       <ToolOptionsBar
         currentTool={currentTool}
@@ -12721,7 +12757,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         activeSubToolId={subToolState.activeSubToolId}
         compact={isTouchCanvasMode}
         inPanel={inPanel}
-        toolStrip={!inPanel && toolsInTopRow ? renderTouchTools('top') : undefined}
         onOpenOptions={isTouchCanvasMode && !inPanel ? () => openMobileSheet('toolProps') : undefined}
         brushProps={brushProps}
         onBrushProps={handleBrushPropsChange}
@@ -12952,6 +12987,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       data-spring-motion={workspaceModeState.springMotion ? 'on' : 'off'}
       className={`atelier-workspace relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none ${chrome.edgeToEdgeCanvas ? 'atelier-workspace--edge-to-edge' : ''}`}
     >
+      {canvas && <OnboardingTourOverlay />}
+      <OnboardingInviteBanner isOfflineCanvas={Boolean(canvas && isCanvasPresented && isOffline && !isP2PRoomActive)}
+        hasInviteLink={hasInviteLink} isModalOpen={onboardingModalOpen || isBrushSettingsOpen || isRulerModalOpen}
+        onTopics={() => onOpenSettings?.('onboarding')} />
       <VpLockedToast />
       {permissionWarning && (
         <div role="status" className={`pointer-events-none fixed left-1/2 ${toolsInTopRow ? 'top-44' : 'top-24'} z-[80] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-500/70 bg-amber-950/95 px-4 py-2 text-xs text-amber-100 shadow-2xl`}>
@@ -12982,8 +13021,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {fill.fillBusy.progress !== null && <span className="tabular-nums text-neutral-400">{Math.round(fill.fillBusy.progress * 100)}%</span>}
         </div>
       )}
-      {chrome.showToolOptionsBar && renderToolOptions()}
-      {toolsInTopRow && <div ref={setRoomBarSlot} className="atelier-chrome shrink-0 empty:hidden" />}
+      {chrome.showToolOptionsBar && !chrome.showLegacyTouchChrome && renderToolOptions()}
+      {chrome.showLegacyTouchChrome && <>
+        <div ref={setRoomBarSlot} className="atelier-chrome shrink-0 empty:hidden" />
+        <div ref={setTouchHeader} className="shrink-0" />
+      </>}
       <div className="flex min-h-0 min-w-0 flex-1" data-dock-root="">
         {/* The tool rail sits on the left, or on the right for left-handed painters */}
         {(chrome.showLeftToolRail || chrome.showSideSliders) && (
@@ -13107,11 +13149,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 }
                 autoActionPointersRef.current.add(event.pointerId);
                 wheelZoomRef.current?.cancel();
+                if (selectionEngineRef.current?.hasSelection()) selectionEngineRef.current.markInteractive();
                 handlePointerDown(event);
               }}
               onPointerMove={(event) => {
                 if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
                 lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
+                if (event.buttons && selectionEngineRef.current?.hasSelection()) selectionEngineRef.current.markInteractive();
                 handlePointerMove(event);
               }}
               onPointerUp={finishCanvasPointer}
@@ -13929,8 +13973,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <TouchSideIsland
-                  keepBottom={toolsInTopRow ? 0 : 60}
-                  side={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
+                  compact
+                  keepTop={touchKeepTop}
+                  keepBottom={touchKeepBottom}
+                  side={sliderSide}
                   size={sizeValue}
                   opacity={brushProps.opacity}
                   color={brushProps.color}
@@ -13945,15 +13991,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onUndo={handleScopedUndo}
                   onRedo={handleScopedRedo}
                 />
-                {simpleModeActive ? (
-                  <SimpleModePill
-                    color={brushProps.color}
-                    currentTool={currentTool}
-                    onSelectTool={handleSelectTool}
-                    onOpenColor={() => openMobileSheet('color')}
-                    onExit={() => setSimpleMode(false)}
-                  />
-                ) : !toolsInTopRow && renderTouchTools('bottom')}
+                <TouchFloatingBarsOverlay
+                  header={touchHeader}
+                  bars={visibleBars}
+                  simpleModeActive={simpleModeActive}
+                  keepTop={touchKeepTop}
+                  currentTool={currentTool}
+                  color={brushProps.color}
+                  canUndo={canUndoState}
+                  canRedo={canRedoState}
+                  onSelectTool={handleSelectTool}
+                  onPickBrush={toggleBrushPicker}
+                  onClose={closeTouchCanvas}
+                  onOpenOptions={() => openMobileSheet('toolProps')}
+                  barsShown={shortLandscape ? landscapeBars : undefined}
+                  onToggleBars={shortLandscape && !simpleModeActive ? () => setLandscapeBars(!landscapeBars) : undefined}
+                  actions={{
+                    color: () => openMobileSheet('color'),
+                    brushes: openBrushToolset,
+                    toolPicker: () => openMobileSheet('toolPicker'),
+                    layers: () => openMobileSheet('layers'),
+                    undo: handleScopedUndo,
+                    redo: handleScopedRedo,
+                    mirrorX: () => viewportRef.current?.toggleMirrorX(),
+                    grayscale: toggleGrayscaleView,
+                    timeline: () => {
+                      if (simpleModeActive) setSimpleMode(false);
+                      setIsAnimationTimelineOpen(v => simpleModeActive || !v);
+                    },
+                    reference3d: () => openPanelOrDrawer('reference3d'),
+                    settings: () => onOpenSettings?.(),
+                    simpleMode: () => setSimpleMode(!simpleModeActive),
+                  }}
+                />
               </>
             )}
             {chrome.showTabletMinimalChrome && (
@@ -14651,7 +14721,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             />
           )}
 
-          {chrome.showStatusBar && (
+          {chrome.showStatusBar && !chrome.showLegacyTouchChrome && (
             <ViewportConsumer subscribe={subscribeViewportZoom} getSnapshot={getViewportZoomSnapshot}>
               {(viewportState) => (
                 <ViewportToolbar
@@ -14722,6 +14792,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }}
         quickTabs={[
           { id: 'toolPicker', label: t.navbar.tools, icon: <Grid2x2 /> },
+          ...(!OfflineSessionStore.isOfflineCanvas(canvas.id) && chrome.showLegacyTouchChrome
+            ? [{ id: 'members' as const, label: getPanelDisplayTitle('members', t), icon: renderPanelIcon('members') }] : []),
           { id: 'navigator', label: getPanelDisplayTitle('navigator', t), icon: <Compass /> },
           { id: 'color', label: getPanelDisplayTitle('color', t), icon: <Palette /> },
           { id: 'subView', label: t.subView.title, icon: <ImageIcon /> },

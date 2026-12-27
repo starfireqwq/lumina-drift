@@ -32,6 +32,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  GraduationCap,
   Server,
   Sliders,
   Sparkles,
@@ -192,6 +193,8 @@ import {
   setWebPortalUrl,
 } from '../utils/serverLinks';
 
+import { OnboardingSettingsSection } from './onboarding/OnboardingSettingsSection';
+
 const SETTINGS_TAB_ICONS = {
   general: Sun,
   workspace: LayoutPanelLeft,
@@ -202,6 +205,7 @@ const SETTINGS_TAB_ICONS = {
   backup: HardDrive,
   performance: Activity,
   server: Server,
+  onboarding: GraduationCap,
 } satisfies Record<SettingsTab, typeof Sun>;
 
 /**
@@ -1049,6 +1053,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 aria-controls={`${settingsId}-panel`}
                 tabIndex={selected ? 0 : -1}
                 data-settings-tab={tab}
+                data-testid={tab === 'onboarding' ? 'settings-tab-onboarding' : undefined}
                 onClick={() => selectTab(tab)}
                 onKeyDown={(event) => handleTabKeys(event, index)}
                 className={`flex shrink-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left font-medium transition ${selected
@@ -2613,6 +2618,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </label>
 
+                <label data-settings-section="selection-ants" className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-bold text-white">{settings.perfAnimateSelectionAntsToggle}</span>
+                    <span className="text-[11px] text-neutral-400">{settings.perfAnimateSelectionAntsDesc}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="perf-selection-ants-toggle"
+                    checked={perfSettings.animateSelectionAnts}
+                    onChange={(e) => setPerformanceSettings({ animateSelectionAnts: e.target.checked })}
+                  />
+                </label>
+
                 <section data-settings-section="diagnostics" className="flex flex-col gap-2.5 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5 text-xs">
                   <div>
                     <h4 className="font-bold text-white">{settings.diagnosticsTitle}</h4>
@@ -2633,6 +2651,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             );
           })()}
+
+          {activeTab === 'onboarding' && (
+            <div data-settings-section="onboarding-guide">
+              <OnboardingSettingsSection onClose={onClose} />
+            </div>
+          )}
 
           {activeTab === 'server' && (
             <div className="flex flex-col gap-3">

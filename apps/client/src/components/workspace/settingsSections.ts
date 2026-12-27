@@ -10,6 +10,7 @@ export const SETTINGS_TAB_LABELS = {
   backup: 'tabBackup',
   performance: 'tabPerformance',
   server: 'tabServer',
+  onboarding: 'tabOnboarding',
 } as const satisfies Record<string, keyof Translations['settings']>;
 
 export type SettingsTab = keyof typeof SETTINGS_TAB_LABELS;
@@ -66,8 +67,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
         touch.quickPinchToFit, touch.fourFingerFullscreen, touch.rapidUndoRedoHold, touch.threeFingerCopyPaste,
         touch.longPressAction, touch.longPressDelay, touch.singleFingerMode, touch.palmRejection,
         touch.predictedStroke, t.simpleMode.setting, t.simpleMode.handFlip] },
-    { id: 'touch-tool-strip', tab: 'touch', title: t.touchUi.toolStripTitle, description: t.touchUi.toolStripPickDesc,
-      keywords: ['toolbar', 'tool strip', 'tool order', 'hide tools', '工具列', '工具栏', 'ツールバー', t.touchUi.toolStripTop, t.touchUi.toolStripPick] },
+    { id: 'touch-tool-strip', tab: 'touch', title: t.touchUi.floatingBars.title, description: t.touchUi.floatingBars.edit,
+      keywords: ['懸浮條', '多懸浮條', '簡單模式編輯', '四周移動', '悬浮条', 'floating bars', 'simple mode', 'フローティングバー', 'toolbar', 'tool strip', 'tool order', 'hide tools', '工具列', '工具栏', 'ツールバー', t.touchUi.toolStripTop, t.touchUi.toolStripPick] },
     { id: 'shortcuts', tab: 'shortcuts', title: s.shortcutCustomTitle, description: s.shortcutCustomDesc,
       keywords: ['shortcuts', 'hotkeys', 'keybindings', '快捷鍵', '快捷键', 'ショートカット', s.shortcutSearch,
         s.shortcutCatToolCategories, s.shortcutCatSubTools, s.shortcutCatLayers, s.shortcutCatFilterTransform,
@@ -92,8 +93,14 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
       keywords: ['status bar', 'performance overlay', '狀態列', '状态栏', 'ステータスバー'] },
     { id: 'navigation-preview', tab: 'performance', title: s.perfNavigationDraftToggle, description: s.perfNavigationDraftDesc,
       keywords: ['navigation preview', 'mipmap', 'large canvas', '大畫布', '大画布', '大きなキャンバス', 'プレビュー'] },
+    { id: 'selection-ants', tab: 'performance', title: s.perfAnimateSelectionAntsToggle, description: s.perfAnimateSelectionAntsDesc,
+      keywords: ['selection ants', 'marching ants', '選取螞蟻線', '选区蚂蚁线', '選択範囲の点線'] },
     { id: 'diagnostics', tab: 'performance', title: s.diagnosticsTitle, description: s.diagnosticsDesc,
       keywords: ['diagnostics', 'bug report', 'log', '回報問題', '反馈问题', '錯誤紀錄', '错误记录', '不具合', 'ログ'] },
+    { id: 'onboarding-guide', tab: 'onboarding', title: s.tabOnboarding, description: t.onboarding.modules.quickStart.name,
+      keywords: ['新手教學', '快速上手', '教學', '動畫', '自動上色', '自動中割', '燙金', '圖層效果',
+        '新手教学', '动画', '自动上色', '自动中割', '烫金', '图层效果', 'tutorial', 'onboarding', 'quick start',
+        'animation', 'auto-color', 'in-between', 'foil', 'layer effects', 'チュートリアル', 'アニメ', '自動彩色', '中割り', '箔押し', 'レイヤー効果'] },
     { id: 'server-url', tab: 'server', title: s.serverConfig, description: s.serverRemoteDesc,
       keywords: ['server URL', 'API endpoint', '伺服器位址', '服务器地址', 'サーバーのアドレス', s.serverUrl] },
     { id: 'web-portal', tab: 'server', title: s.webPortalLabel, description: s.webPortalDesc,

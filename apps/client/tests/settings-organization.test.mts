@@ -21,11 +21,12 @@ const expectedSections = {
   touch: ['touch-gestures', 'touch-tool-strip'],
   shortcuts: ['shortcuts', 'spring-tool-keys', 'tourbox', 'tablet-express-keys', 'gamepad'],
   backup: ['autosave', 'software-updates'],
-  performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview', 'diagnostics'],
+  performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview', 'selection-ants', 'diagnostics'],
   server: ['server-url', 'web-portal', 'turn'],
+  onboarding: ['onboarding-guide'],
 };
 
-test('the nine settings tabs have unique, localized search destinations', () => {
+test('the ten settings tabs have unique, localized search destinations', () => {
   assert.deepEqual(SETTINGS_TAB_IDS, Object.keys(expectedSections));
   const modal = readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8');
   const anchors = Array.from(modal.matchAll(/data-settings-section="([a-z0-9-]+)"/g), ([, id]) => id);
@@ -68,7 +69,7 @@ test('global search ranks the intended setting first for Chinese and English que
   }
 });
 
-test('initial tab accepts all nine IDs and sends unknown and legacy values to general', () => {
+test('initial tab accepts all ten IDs and sends unknown and legacy values to general', () => {
   for (const tab of SETTINGS_TAB_IDS) assert.equal(resolveInitialSettingsTab(tab), tab);
   for (const tab of [undefined, null, '', 'guide', 'unknown', 'constructor', '__proto__']) {
     assert.equal(resolveInitialSettingsTab(tab), 'general');
