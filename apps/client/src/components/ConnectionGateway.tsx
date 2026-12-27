@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check, ChevronDown, ChevronRight, Cloud, Copy, DoorOpen, Eye, EyeOff, Folder, FolderOpen, Globe, Lock, LogIn, Network, Palette, Plus, QrCode as QrIcon, RefreshCw, Search, X,
 } from 'lucide-react';
-import type { CanvasModel } from '@atelier/shared';
+import { useSocket } from '../context/SocketContext';
+import { getP2PNetworkSettings } from '../engine/p2p/p2pSettings';
+import { tunnelLobbyPublisher } from '../services/tunnelLobbyPublisher';
+import { RoomSettingsFields, roomSettings } from './RoomAccessModal';
+import type { CanvasModel, RoomVisibility, RoomDefaultGuestRole } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { GalleryStacksSection } from './GalleryStacksSection';
 import { OfflineSessionStore } from '../services/offlineStore';
@@ -11,7 +15,7 @@ import { isFixedWebApp } from '../utils/webApp';
 import { parseP2PShareParams } from '../engine/p2p/p2pSignalingClient';
 import { useAuth } from '../context/AuthContext';
 import { PRESETS, getPresetLabel } from './ResizeCanvasModal';
-import { formatLocalArtistDisplayName, isDefaultLocalArtistName } from '../utils/roomJoinGuard';
+import { formatLocalArtistDisplayName, isDefaultLocalArtistName, isLocalArtistUser } from '../utils/roomJoinGuard';
 import { useI18n } from '../context/I18nContext';
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
 import {
@@ -32,6 +36,7 @@ import { PrimaryAccountDialog } from './PrimaryAccountDialog';
 import { OverlayPresence } from './OverlayPresence';
 import { tunnelFailureMessage } from '../utils/tunnelFailure';
 const ConnectGuideModal = React.lazy(() => import('./ConnectGuideModal'));
+const PublicRoomsLobbyModal = React.lazy(() => import('./PublicRoomsLobbyModal').then(m => ({ default: m.PublicRoomsLobbyModal })));
 const P2PRoomPanel = React.lazy(() => import('./P2PRoomPanel').then((m) => ({ default: m.P2PRoomPanel })));
 import {
   buildCanvasGroupEntries,
@@ -48,6 +53,11 @@ export interface NetworkAddressItem {
 
 /** What the visitor chose on the gateway: a room to open, or a new room to create */
 export interface InitialCanvasOptions {
+  visibility?: RoomVisibility;
+  tags?: string[];
+  maxMembers?: number;
+  defaultGuestRole?: RoomDefaultGuestRole;
+  requireApproval?: boolean;
   canvasId?: string;
   title?: string;
   newGroupTitle?: string;
@@ -60,6 +70,7 @@ export interface InitialCanvasOptions {
 }
 
 interface ConnectionGatewayProps {
+  initialPublicLobby?: boolean;
   thumbnails?: Record<string, string>;
   onResolve: (targetServerUrl: string, nickname?: string, canvasOptions?: InitialCanvasOptions) => void;
   initialServerUrl?: string;
@@ -74,7 +85,7 @@ type Where = 'here' | 'lan' | 'internet';
  * The first page: pick a room to join or create a new one. Where the server is (this one, the
  * LAN, the internet) is an advanced setting most people never touch.
  */
-export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve, initialServerUrl = '', onOpenLuminaProject, onOpenAuth, focusOnOpen, thumbnails }) => {
+export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve, initialPublicLobby = false, initialServerUrl = '', onOpenLuminaProject, onOpenAuth, focusOnOpen, thumbnails }) => {
   const { t, language } = useI18n();
   const { user, isGuest, setGuestDisplayName } = useAuth();
   const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : null;
@@ -99,9 +110,12 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const hasP2PShareInvite = typeof window !== 'undefined' && Boolean(parseP2PShareParams(window.location.search));
   // Open in the mode last used, so a regular of an online room lands on its room list
   const [gatewayMode, setGatewayMode] = useState<'offline' | 'online'>(() =>
-    hasP2PShareInvite ? 'online' : supportsOfflineMode && lastVisit?.mode !== 'online' ? 'offline' : 'online'
+    initialPublicLobby || hasP2PShareInvite ? 'online' : supportsOfflineMode && lastVisit?.mode !== 'online' ? 'offline' : 'online'
   );
+  const { p2pStarSession } = useSocket();
+  const [settings, setSettings] = useState(() => roomSettings());
   const [tab, setTab] = useState<'join' | 'create' | 'create-group'>('join');
+  const [publicLobbyOpen, setPublicLobbyOpen] = useState(initialPublicLobby);
   // Primary account: solo mode paints as it, other servers get its name and avatar.
   const [primary, setPrimary] = useState(getPrimaryAccount);
   const [primaryDialogOpen, setPrimaryDialogOpen] = useState(false);
@@ -166,7 +180,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   // Web only: this site turned out to be static hosting (no /api), so "this server" was swapped for the Internet box
   const [noServerHere, setNoServerHere] = useState(false);
   const leftHereRef = useRef(false);
-  const userChoseTabRef = useRef(false);
+  const userChoseTabRef = useRef(initialPublicLobby);
   const [ping, setPing] = useState<{ testing: boolean; ok: boolean | null; ms?: number; error?: string }>({ testing: false, ok: null });
   const pingRequest = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -333,9 +347,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
           setIsLocalTunnel(false);
         }
         window.dispatchEvent(new Event('atelier:session-retry'));
-        if (invitedRoom) setTab('join');
-        else if (data.canvases.length === 0) setTab('create');
-        else if (!userChoseTabRef.current) setTab('join');
+        if (!userChoseTabRef.current) setTab(invitedRoom || data.canvases.length ? 'join' : 'create');
         setPickedRoom((current) => {
           if (invitedRoom) return data.canvases.some((c) => c.id === invitedRoom) ? invitedRoom : null;
           if (data.canvases.some((c) => c.id === current)) return current;
@@ -448,7 +460,10 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     setTunnelError(null);
     try {
       if (tunnelUrl) {
-        if (await tunnelBridge.stopTunnel()) setTunnelUrl(null);
+        if (await tunnelBridge.stopTunnel()) {
+          void tunnelLobbyPublisher.unpublishAll();
+          setTunnelUrl(null);
+        }
         else setTunnelError(t.gateway.tunnelStopFailed);
       } else {
         const result = await tunnelBridge.startTunnel();
@@ -545,6 +560,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     }
   };
 
+  const lobbyGuest = !user || isGuest || isLocalArtistUser(user);
   const enter = (options: InitialCanvasOptions) => {
     if (!target || connectionError) return;
     persistRemember();
@@ -553,7 +569,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     } else if (where === 'here') {
       localStorage.removeItem('atelier_public_share_url');
     }
-    if (isGuest && nickname.trim() && nickname.trim() !== user?.displayName) setGuestDisplayName(nickname.trim());
+    if ((isGuest || (publicLobbyOpen && lobbyGuest)) && nickname.trim()) setGuestDisplayName(nickname.trim());
     onResolve(isLocalTunnel ? here : target, nickname.trim() || undefined, options);
   };
 
@@ -644,7 +660,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
       startSoloOffline();
       return;
     }
-    if (!ready) return;
+    if (!ready || publicLobbyOpen) return;
     if (tab === 'join' && picked) enter({ canvasId: picked.id });
     else if (tab === 'create-group' && canCreate) {
       const gName = groupTitle.trim();
@@ -656,7 +672,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         password: usePassword ? password.trim() : undefined,
       });
     } else if (tab === 'create' && canCreate) {
-      enter({ title: title.trim(), width: size.w, height: size.h, password: usePassword ? password.trim() : undefined });
+      enter({ ...settings, title: title.trim(), width: size.w, height: size.h, password: usePassword ? password.trim() : undefined });
     }
   };
 
@@ -668,7 +684,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     setRoomsRefresh((n) => n + 1);
   };
 
-  const tabBtn = (id: 'join' | 'create' | 'create-group', icon: React.ReactNode, label: string, hint: string) => (
+  const tabBtn = (id: typeof tab, icon: React.ReactNode, label: string, hint: string) => (
     <button
       type="button"
       role="tab"
@@ -714,6 +730,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const resumeNote = resume.status === 'checking' ? t.gateway.resumeChecking
     : resume.status === 'gone' ? t.gateway.resumeGone
       : resume.status === 'unreachable' ? t.gateway.resumeUnreachable : '';
+  const effectiveNickname = (lobbyGuest ? nickname.trim() : user?.displayName) || user?.displayName || nickname.trim();
   const resumeDimmed = resume.status === 'gone' || resume.status === 'unreachable';
 
   return (
@@ -1010,6 +1027,15 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
           </section>
         ) : (
           <>
+            <button type="button" data-open-public-lobby-btn="" aria-haspopup="dialog"
+              onClick={() => setPublicLobbyOpen(true)}
+              className="flex items-center gap-3 rounded-2xl border border-cyan-400/50 bg-cyan-950/40 p-4 text-left hover:bg-cyan-900/50">
+              <Globe className="h-6 w-6 shrink-0 text-cyan-300" />
+              <span className="min-w-0">
+                <strong className="block text-sm text-cyan-100">{t.publicLobby.openLobbyWindowBtn}</strong>
+                <span className="block text-xs text-neutral-300">{t.publicLobby.openLobbyWindowDesc}</span>
+              </span>
+            </button>
             {/* Phase 2.5.1: Pure-mobile serverless WebRTC P2P quick room entry */}
             <section className="atelier-gateway-card space-y-2 rounded-2xl border border-cyan-500/35 bg-cyan-950/15 p-3">
               <button
@@ -1203,7 +1229,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
             </section>
 
             {/* What to do */}
-            <div role="tablist" aria-label={t.gateway.tabActionAria} className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div role="tablist" aria-label={t.gateway.tabActionAria} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {tabBtn('join', <DoorOpen className="h-5 w-5" />, t.gateway.joinRoom, t.gateway.joinTabDesc)}
               {tabBtn('create', <Plus className="h-5 w-5" />, t.gateway.createRoom, t.gateway.createTabDesc)}
               {tabBtn('create-group', <Folder className="h-5 w-5" />, t.gateway.createGroupRoom, t.gateway.createGroupTabDesc)}
@@ -1378,6 +1404,9 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
                     className="atelier-field h-9 w-full px-3 text-sm disabled:opacity-50" />
                 </label>
                 {canvasSizes(t.gateway.canvasSizeHint, 'border-indigo-400 bg-indigo-600 text-white')}
+                <fieldset disabled={!canCreate} className="min-w-0">
+                  <RoomSettingsFields creating value={settings} onChange={setSettings} />
+                </fieldset>
                 <div className="space-y-1">
                   <label className="flex items-center gap-2 text-xs text-neutral-200">
                     <input type="checkbox" checked={usePassword} disabled={!canCreate} onChange={(e) => setUsePassword(e.target.checked)} aria-label={t.gateway.password} />
@@ -1429,6 +1458,41 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         </footer>
       </form>
       </div>
+      {publicLobbyOpen && (
+        <React.Suspense fallback={null}>
+          <PublicRoomsLobbyModal isOpen={publicLobbyOpen} onClose={() => setPublicLobbyOpen(false)}
+            serverUrl={target || undefined} signalingUrl={getP2PNetworkSettings().signalingUrl}
+            currentNickname={lobbyGuest ? nickname : effectiveNickname} isLoggedIn={!lobbyGuest}
+            onNicknameChange={name => {
+              setNickname(name);
+              if (lobbyGuest && name.trim()) setGuestDisplayName(name.trim());
+            }}
+            onJoinServerRoom={(room, password) => {
+              if (room.mode === 'tunnel') {
+                if (!room.serverUrl) throw new Error(t.publicLobby.loadFailed);
+                setPublicLobbyOpen(false);
+                onResolve(room.serverUrl, effectiveNickname, { canvasId: room.id, password });
+                return;
+              }
+              if (!target || connectionError) throw new Error(t.publicLobby.loadFailed);
+              setPublicLobbyOpen(false);
+              enter({ canvasId: room.id, password });
+            }}
+            onJoinP2PRoom={async (room, password) => {
+              if (!room.roomCode) throw new Error(t.publicLobby.p2pUnavailableHint);
+              if (lobbyGuest && effectiveNickname) setGuestDisplayName(effectiveNickname);
+              await p2pStarSession.joinRoomByCode({
+                roomCode: room.roomCode, userId: user?.id || 'local-artist', displayName: effectiveNickname,
+                signalingUrl: room.signalingUrl || getP2PNetworkSettings().signalingUrl,
+                roomPassword: password,
+              });
+              // Signaling connects before the host authenticates and sends the canvas.
+              setP2PGatewayOpen(true);
+              setPublicLobbyOpen(false);
+            }}
+          />
+        </React.Suspense>
+      )}
       {/* Outside the gateway form: the dialog is a form of its own */}
       {primaryDialogOpen && <PrimaryAccountDialog onClose={() => setPrimaryDialogOpen(false)} />}
       <OverlayPresence open={connectGuideOpen}>

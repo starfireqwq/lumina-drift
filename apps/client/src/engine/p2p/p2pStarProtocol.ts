@@ -34,6 +34,7 @@ export const P2P_STAR_PROTOCOL_VERSION = 1;
 export const MAX_P2P_STAR_MEMBERS = 6; // 房主 1 人 + 最多 5 名成員
 
 export interface P2PMemberInfo {
+  permission?: 'editor' | 'viewer';
   peerId: string;
   userId: string;
   displayName: string;
@@ -199,7 +200,20 @@ export type P2PRoomStatePacket =
 
 export type P2PStarPacket =
   | {
+      type: 'MEMBER_PERMISSION_UPDATE';
+      peerId: string;
+      userId: string;
+      permission: 'editor' | 'viewer';
+      members: P2PMemberInfo[];
+    }
+  | {
+      type: 'HOST_KICKED';
+      reason: 'kicked' | 'banned' | 'password_invalid';
+      message: string;
+    }
+  | {
       type: 'HELLO';
+      roomPassword?: string;
       protocolVersion: number;
       peerId: string;
       userId: string;
@@ -207,6 +221,9 @@ export type P2PStarPacket =
     }
   | {
       type: 'WELCOME_MANIFEST';
+      roomTitle?: string;
+      hasPassword?: boolean;
+      defaultGuestRole?: 'editor' | 'viewer';
       protocolVersion: number;
       roomCode: string;
       hostPeerId: string;
@@ -383,6 +400,7 @@ export class HostAuthoritySequencer {
       userId: params.hostUserId,
       displayName: params.hostDisplayName,
       role: 'host',
+      permission: 'editor',
       joinedAt: Date.now(),
       connected: true,
     });
@@ -423,9 +441,21 @@ export class HostAuthoritySequencer {
     }
     this.members.set(member.peerId, {
       ...member,
+      permission: member.role === 'host' ? 'editor' : member.permission ?? 'editor',
       joinedAt: this.members.get(member.peerId)?.joinedAt ?? Date.now(),
     });
     return { ok: true };
+  }
+
+  public setMemberPermission(peerId: string, permission: 'editor' | 'viewer'): boolean {
+    const member = this.members.get(peerId);
+    if (!member || member.role === 'host') return false;
+    member.permission = permission;
+    return true;
+  }
+
+  public getMemberPermission(peerId: string): 'editor' | 'viewer' {
+    return this.members.get(peerId)?.permission ?? 'editor';
   }
 
   public markMemberConnected(peerId: string, connected: boolean): void {

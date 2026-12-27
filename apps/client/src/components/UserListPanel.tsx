@@ -1,3 +1,4 @@
+import { atelierAlert, atelierConfirm } from './atelierDialogStore';
 import React, { useEffect, useState } from 'react';
 import {
   AssignableCanvasRole,
@@ -196,7 +197,7 @@ export const UserListPanel: React.FC<UserListPanelProps> = React.memo(({
   const { t } = useI18n();
   const { user, isGuest } = useAuth();
   const { totalCanvasStrokes: telemetryTotal, memberStats } = useSocketTelemetry();
-  const { offlineMembers, followingUserId, followersByTarget, setFollowTarget } = useSocket();
+  const { pendingKnocks, refreshPendingKnocks, offlineMembers, followingUserId, followersByTarget, setFollowTarget } = useSocket();
   const totalCanvasStrokes = propTotalCanvasStrokes ?? telemetryTotal;
 
   // "12 分鐘前" has to move on by itself
@@ -220,6 +221,37 @@ export const UserListPanel: React.FC<UserListPanelProps> = React.memo(({
   const offline = offlineMembers.filter((member) => !connectedIds.has(member.userId));
 
   const isOfflineMode = !canvasId || OfflineSessionStore.isOfflineCanvas(canvasId);
+  const p = t.publicLobby;
+  const isRoomModerator = Boolean(user && !isGuest && !isOfflineMode && (user.id === canvasOwnerId || user.serverRole === 'admin'));
+  useEffect(() => {
+    if (isRoomModerator && canvasId) void refreshPendingKnocks(canvasId);
+  }, [isRoomModerator, canvasId, refreshPendingKnocks]);
+
+  const resolveKnock = async (userId: string, approve: boolean) => {
+    if (!canvasId || !isRoomModerator) return;
+    try {
+      const result = await ApiService.resolveCanvasKnock(canvasId, userId, approve);
+      if (!result.resolved) setRoleError(p.knockResolveFailed);
+      await refreshPendingKnocks(canvasId);
+    } catch { setRoleError(p.knockResolveFailed); }
+  };
+
+  const moderate = async (m: RoomMemberInfo, action: 'ban' | 'purge') => {
+    if (!canvasId || !isRoomModerator || pendingUserId) return;
+    const prompt = action === 'ban' ? p.kickBanConfirm : p.purgeLayersConfirm;
+    if (!await atelierConfirm(prompt.replace('{name}', () => m.displayName), { tone: 'danger' })) return;
+    setPendingUserId(m.userId);
+    setRoleError(null);
+    try {
+      if (action === 'ban') await ApiService.banCanvasMember(canvasId, m.userId, m.displayName);
+      else {
+        const deleted = await ApiService.purgeCanvasMemberLayers(canvasId, m.userId);
+        void atelierAlert(p.purgeLayersDone.replace('{count}', String(deleted.length)));
+      }
+    } catch { setRoleError(p.actionFailed); }
+    finally { setPendingUserId(null); }
+  };
+  const button = 'min-w-0 max-w-full rounded border border-neutral-700 px-1.5 py-1 text-[11px] whitespace-normal [overflow-wrap:anywhere] hover:bg-neutral-800 disabled:opacity-50';
   const selfOnline = user ? members.find((m) => m.userId === user.id) : undefined;
   const actorCtx: RoleActorContext | null =
     user && !isGuest
@@ -279,6 +311,19 @@ export const UserListPanel: React.FC<UserListPanelProps> = React.memo(({
       )}
 
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
+        {isRoomModerator && canvasId && pendingKnocks.length > 0 && (
+          <section data-knock-banner="" className="min-w-0 space-y-2 rounded-lg border border-amber-700 bg-amber-950/40 p-2">
+            <h3 aria-live="polite" className="text-amber-200">{p.knockBannerTitle.replace('{count}', String(pendingKnocks.length))}</h3>
+            {pendingKnocks.map(k => (
+              <div key={k.userId} className="flex min-w-0 flex-wrap items-center gap-1">
+                <span className="min-w-0 max-w-full truncate">{k.displayName}</span>
+                {k.isGuest && <span className="rounded bg-neutral-700 px-1">{p.knockGuestTag}</span>}
+                <button type="button" className={button} data-knock-approve={k.userId} onClick={() => resolveKnock(k.userId, true)}>{p.approveBtn}</button>
+                <button type="button" className={button} data-knock-reject={k.userId} onClick={() => resolveKnock(k.userId, false)}>{p.rejectBtn}</button>
+              </div>
+            ))}
+          </section>
+        )}
         <section aria-label={t.collab.onlineMembers} className="space-y-1.5">
           <SectionTitle label={t.collab.onlineMembers} count={online.length} />
           {online.length === 0 ? (
@@ -433,6 +478,21 @@ export const UserListPanel: React.FC<UserListPanelProps> = React.memo(({
                     >
                       {formatDrawTime(drawTimeMs, t)}
                     </div>
+                  )}
+                  {isRoomModerator && canvasId && m.userId !== user?.id && m.userId !== canvasOwnerId &&
+                    m.canvasRole !== 'owner' && m.serverRole !== 'admin' && (
+                    <fieldset disabled={!!pendingUserId} className="flex min-w-0 flex-wrap gap-1">
+                      {!m.isGuest && m.serverRole !== 'guest' && (
+                        <button type="button" className={button} data-member-toggle-readonly={m.userId}
+                          onClick={() => handleChangeRole(m.userId, badgeRole === 'viewer' ? 'editor' : 'viewer')}>
+                          {badgeRole === 'viewer' ? p.restoreEditorBtn : p.setReadOnlyBtn}
+                        </button>
+                      )}
+                      <button type="button" className={button} data-member-purge-layers={m.userId}
+                        onClick={() => moderate(m, 'purge')}>{p.purgeLayersBtn}</button>
+                      <button type="button" className={button + ' text-rose-300'} data-member-kick-ban={m.userId}
+                        onClick={() => moderate(m, 'ban')}>{p.kickBanBtn}</button>
+                    </fieldset>
                   )}
                 </div>
               );

@@ -272,7 +272,8 @@ export type PublicRoomTagId = (typeof PUBLIC_ROOM_TAGS)[number];
 
 export interface PublicRoomSummary {
   id: string;
-  mode: 'server' | 'p2p';
+  mode: 'server' | 'p2p' | 'tunnel';
+  serverUrl?: string;
   title: string;
   ownerId?: string;
   ownerName: string;

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, KeyRound, LayoutGrid, Lock, LogIn } from 'lucide-react';
+import { Eye, EyeOff, Loader2, KeyRound, LayoutGrid, Lock, LogIn } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 
 interface RoomPasswordModalProps {
@@ -8,13 +8,14 @@ interface RoomPasswordModalProps {
   error: string | null;
   isGuest: boolean;
   isWhitelistOnly?: boolean;
+  gateMode?: 'password' | 'whitelist' | 'approval_pending' | 'approval_rejected' | 'room_full' | 'room_banned';
   onSubmit: (password: string) => Promise<void>;
   onChooseAnother: () => void;
   onLogin: () => void;
 }
 
 /** Shown over a locked canvas (password or whitelist) until unlocked or another room is chosen. */
-export const RoomPasswordModal: React.FC<RoomPasswordModalProps> = ({ canvasTitle, error, isGuest, isWhitelistOnly = false, onSubmit, onChooseAnother, onLogin }) => {
+export const RoomPasswordModal: React.FC<RoomPasswordModalProps> = ({ canvasTitle, error, isGuest, isWhitelistOnly: whitelist = false, gateMode = whitelist ? 'whitelist' : 'password', onSubmit, onChooseAnother, onLogin }) => {
   const { t } = useI18n();
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
@@ -35,7 +36,32 @@ export const RoomPasswordModal: React.FC<RoomPasswordModalProps> = ({ canvasTitl
     }
   };
 
+  const isWhitelistOnly = gateMode === 'whitelist';
   const message = localError || error;
+  const p = t.publicLobby;
+  if (gateMode !== 'password' && gateMode !== 'whitelist') {
+    const [title, description] = {
+      approval_pending: [p.knockWaitingTitle, p.knockWaitingDesc],
+      approval_rejected: [p.knockRejectedTitle, p.knockRejectedDesc],
+      room_full: [p.roomFullTitle, p.roomFullDesc],
+      room_banned: [p.roomBannedTitle, p.roomBannedDesc],
+    }[gateMode];
+    return (
+      <div className="atelier-modal-backdrop fixed inset-0 z-[70] flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="room-gate-title">
+        <div className="atelier-modal max-h-full w-full max-w-sm space-y-3 overflow-y-auto p-5 text-center">
+          {gateMode === 'approval_pending'
+            ? <Loader2 className="mx-auto animate-spin text-cyan-300" />
+            : <Lock className="mx-auto text-rose-300" />}
+          <h2 id="room-gate-title" className="font-bold text-white">{title}</h2>
+          <p className="truncate text-xs text-neutral-400">{canvasTitle}</p>
+          <p role="status" className="text-sm text-neutral-200">{description}</p>
+          <button type="button" autoFocus onClick={onChooseAnother} className="w-full rounded-lg bg-indigo-600 p-2 text-sm text-white">
+            {p.backToLobbyBtn}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="atelier-modal-backdrop fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="room-password-title">

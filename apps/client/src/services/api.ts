@@ -7,6 +7,8 @@ import {
   CanvasMemberModel,
   CanvasMembersResponse,
   CanvasModel,
+  PublicRoomSummary,
+  RoomKnockRequest,
   CanvasUnit,
   CreateCanvasDto,
   CreateLayerDto,
@@ -416,6 +418,71 @@ export class ApiService {
       this.canvasGroupIds = new Map(res.canvases.flatMap((canvas) => canvas.group ? [[canvas.id, canvas.group.id] as const] : []));
     }
     return res.canvases.map(applyUnitMeta);
+  }
+
+  static async getPublicRooms(filters: {
+    query?: string; tag?: string; availableOnly?: boolean; noPasswordOnly?: boolean;
+  } = {}, baseUrlOverride?: string): Promise<PublicRoomSummary[]> {
+    const base = baseUrlOverride?.trim().replace(/\/+$/, '');
+    if (!base && OfflineSessionStore.isOfflineMode()) return [];
+    const params = new URLSearchParams();
+    if (filters.query) params.set('q', filters.query);
+    if (filters.tag) params.set('tag', filters.tag);
+    if (filters.availableOnly) params.set('availableOnly', 'true');
+    if (filters.noPasswordOnly) params.set('noPasswordOnly', 'true');
+    const query = params.toString();
+    const endpoint = '/rooms/public' + (query ? '?' + query : '');
+    if (base) {
+      const response = await fetch(base + API_BASE + endpoint);
+      if (!response.ok) throw new Error(currentTranslations().server.apiBadResponse);
+      const data = await response.json();
+      return data.rooms ?? [];
+    }
+    const data = await this.request<{ rooms?: PublicRoomSummary[] }>(endpoint);
+    return data.rooms ?? [];
+  }
+
+  private static governancePath(canvasId: string): string {
+    if (OfflineSessionStore.isOfflineMode() || OfflineSessionStore.isOfflineCanvas(canvasId)) {
+      throw new Error('單機模式不支援房間成員管理');
+    }
+    return `/canvases/${encodeURIComponent(canvasId)}`;
+  }
+
+  // The ban endpoints return only the updated list. Read the canvas for the full model.
+  private static async changeBan(path: string, suffix: string, options: RequestInit): Promise<CanvasModel> {
+    const base = this.getServerUrl();
+    const result = await this.request<Pick<CanvasModel, 'bannedUsers'>>(path + suffix, options, base);
+    const { canvas } = await this.request<CanvasDetailResponse>(path, {}, base);
+    return { ...canvas, bannedUsers: result.bannedUsers };
+  }
+
+  static async banCanvasMember(canvasId: string, userId: string, displayName?: string): Promise<CanvasModel> {
+    return this.changeBan(this.governancePath(canvasId), '/ban', {
+      method: 'POST', body: JSON.stringify({ userId, displayName }),
+    });
+  }
+
+  static async unbanCanvasMember(canvasId: string, userId: string): Promise<CanvasModel> {
+    return this.changeBan(this.governancePath(canvasId), `/ban/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  }
+
+  static async purgeCanvasMemberLayers(canvasId: string, userId: string): Promise<string[]> {
+    const path = `${this.governancePath(canvasId)}/members/${encodeURIComponent(userId)}/purge-layers`;
+    const data = await this.request<{ deletedLayerIds: string[] }>(path, { method: 'POST' });
+    return data.deletedLayerIds;
+  }
+
+  static async getCanvasKnocks(canvasId: string): Promise<RoomKnockRequest[]> {
+    if (OfflineSessionStore.isOfflineMode() || OfflineSessionStore.isOfflineCanvas(canvasId)) return [];
+    const data = await this.request<{ knocks: RoomKnockRequest[] }>(`${this.governancePath(canvasId)}/knocks`);
+    return data.knocks;
+  }
+
+  static async resolveCanvasKnock(canvasId: string, userId: string, approve: boolean): Promise<{ resolved: boolean }> {
+    return this.request(`${this.governancePath(canvasId)}/knocks/${encodeURIComponent(userId)}/resolve`, {
+      method: 'POST', body: JSON.stringify({ approve }),
+    });
   }
 
   static async createCanvas(dto: CreateCanvasDto): Promise<{ canvas: CanvasModel; layers: LayerModel[] }> {

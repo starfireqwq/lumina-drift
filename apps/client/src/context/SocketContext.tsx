@@ -49,6 +49,7 @@ import {
   RoomPollState,
   RoomReferenceBoardState,
   RoomReferenceItem,
+  RoomKnockRequest,
   RoomStatePacket,
   RoomSwatch,
   RoomTimerAction,
@@ -215,7 +216,13 @@ interface SocketContextType {
   serverUrl: string;
   reconnectServer: (newServerUrl?: string) => void;
   /** Set when the server refused the active canvas for a missing / wrong room password */
-  roomAccessError: { canvasId: string; code: 'PASSWORD_REQUIRED' | 'PASSWORD_INVALID' | 'WHITELIST_REQUIRED'; message: string } | null;
+  roomAccessError: { canvasId: string; code: 'PASSWORD_REQUIRED' | 'PASSWORD_INVALID' | 'WHITELIST_REQUIRED' | 'ROOM_FULL' | 'ROOM_BANNED' | 'APPROVAL_REQUIRED'; message: string } | null;
+  pendingKnocks: RoomKnockRequest[];
+  myKnockPending: RoomKnockRequest | null;
+  myKnockRejectedCanvasId: string | null;
+  roomKickedEvent: { canvasId: string; code: string; message: string; at: number } | null;
+  clearRoomKickedEvent: () => void;
+  refreshPendingKnocks: (canvasId: string) => Promise<void>;
   /** Retries joining a password room; the password is kept for reconnects in this tab */
   unlockRoom: (canvasId: string, password: string) => void;
   // Phase 5 (Collab 2.0): Follow Camera, Tool Presence, Grid Slots, Room Swatches & Reference Board
@@ -283,6 +290,20 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const userRef = useRef(user);
   userRef.current = user;
   const [roomAccessError, setRoomAccessError] = useState<SocketContextType['roomAccessError']>(null);
+  const [pendingKnocks, setPendingKnocks] = useState<RoomKnockRequest[]>([]);
+  const [myKnockPending, setMyKnockPending] = useState<RoomKnockRequest | null>(null);
+  const [myKnockRejectedCanvasId, setMyKnockRejectedCanvasId] = useState<string | null>(null);
+  const [roomKickedEvent, setRoomKickedEvent] = useState<SocketContextType['roomKickedEvent']>(null);
+  const knockRevision = useRef(0);
+  const refreshPendingKnocks = React.useCallback(async (canvasId: string) => {
+    if (canvasId !== activeCanvasIdRef.current) return;
+    const revision = ++knockRevision.current;
+    try {
+      const knocks = await ApiService.getCanvasKnocks(canvasId);
+      if (revision === knockRevision.current && canvasId === activeCanvasIdRef.current) setPendingKnocks(knocks);
+    } catch { /* Keep the live queue on failure. */ }
+  }, []);
+  const clearRoomKickedEvent = React.useCallback(() => setRoomKickedEvent(null), []);
   const joinPayload = (canvasId: string) => {
     const password = ApiService.getRoomPassword(canvasId);
     return password ? { canvasId, password } : { canvasId };
@@ -963,8 +984,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socket.on('room_state', (state: RoomStatePacket & { totalCanvasStrokes?: number }) => {
       if (state.canvasId === activeCanvasIdRef.current) {
-        // Joined: any password prompt for this canvas is answered
-        setRoomAccessError((prev) => (prev?.canvasId === state.canvasId ? null : prev));
+        setMyKnockPending(null);
+        setMyKnockRejectedCanvasId(null);
+        setRoomAccessError(null);
         setMembers(state.members);
         setOfflineMembers(state.offlineMembers ?? []);
         // A (re)joined socket starts out online on the server: tell it if this tab is idle
@@ -1183,8 +1205,44 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       addLog('ERROR', `操作遭拒絕: ${rej.reason}`, '#EF4444');
     });
 
+    socket.on('room_knock_pending', (knock: RoomKnockRequest) => {
+      if (knock.canvasId !== activeCanvasIdRef.current) return;
+      setMyKnockPending(knock);
+      setMyKnockRejectedCanvasId(null);
+    });
+    socket.on('room_knock_resolved', ({ canvasId, approved }: { canvasId: string; approved: boolean }) => {
+      if (canvasId !== activeCanvasIdRef.current) return;
+      setMyKnockPending(null);
+      if (approved) {
+        setMyKnockRejectedCanvasId(null);
+        setRoomAccessError(null);
+        socket.emit('join_canvas', joinPayload(canvasId));
+      } else {
+        setMyKnockRejectedCanvasId(canvasId);
+        setRoomAccessError({ canvasId, code: 'APPROVAL_REQUIRED', message: currentTranslations().publicLobby.knockRejectedDesc });
+      }
+    });
+    socket.on('room_knock_request', (knock: RoomKnockRequest) => {
+      if (knock.canvasId !== activeCanvasIdRef.current) return;
+      ++knockRevision.current;
+      setPendingKnocks(prev => [...prev.filter(k => k.userId !== knock.userId), knock]);
+      addLog('MEMBER', currentTranslations().publicLobby.knocksSectionTitle + ' · ' + knock.displayName, '#6366F1');
+    });
+    socket.on('room_knocks_updated', (data: { canvasId: string; knocks: RoomKnockRequest[] }) => {
+      if (data.canvasId !== activeCanvasIdRef.current) return;
+      ++knockRevision.current;
+      setPendingKnocks(data.knocks);
+    });
+    socket.on('room_kicked', (data: { canvasId: string; code: string; message: string }) => {
+      if (data.canvasId !== activeCanvasIdRef.current) return;
+      setRoomKickedEvent({ ...data, at: Date.now() });
+      setRoomAccessError({ canvasId: data.canvasId, code: data.code === 'ROOM_BANNED' ? 'ROOM_BANNED' : 'WHITELIST_REQUIRED', message: data.message });
+      addLog('ERROR', `[${data.code}] ${data.message}`, '#EF4444');
+    });
+
     socket.on('error', (err: { canvasId?: string; code: string; message: string }) => {
-      if (err.code === 'PASSWORD_REQUIRED' || err.code === 'PASSWORD_INVALID' || err.code === 'WHITELIST_REQUIRED') {
+      if (err.code === 'PASSWORD_REQUIRED' || err.code === 'PASSWORD_INVALID' || err.code === 'WHITELIST_REQUIRED' ||
+          err.code === 'ROOM_FULL' || err.code === 'ROOM_BANNED' || err.code === 'APPROVAL_REQUIRED') {
         const canvasId = err.canvasId || activeCanvasIdRef.current;
         if (canvasId && canvasId === activeCanvasIdRef.current) {
           if (err.code === 'PASSWORD_INVALID') {
@@ -1198,6 +1256,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     return () => {
+      socket.off('room_knock_pending');
+      socket.off('room_knock_resolved');
+      socket.off('room_knock_request');
+      socket.off('room_knocks_updated');
+      socket.off('room_kicked');
+      socket.off('error');
+      socket.off('room_state');
       socket.off('canvas_created', setCanvasCreatedEvent);
       socket.off('canvas_updated', setCanvasUpdatedEvent);
       socket.off('canvas_deleted', setCanvasDeletedEvent);
@@ -1241,6 +1306,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       clearInterval(timer);
     };
   }, []);
+
+  useEffect(() => {
+    ++knockRevision.current;
+    setPendingKnocks([]);
+    setMyKnockPending(null);
+    setMyKnockRejectedCanvasId(null);
+  }, [activeCanvasId]);
 
   // When activeCanvasId changes, rejoin (or hydrate persisted offline canvas telemetry)
   useEffect(() => {
@@ -2337,6 +2409,12 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           serverUrl: currentServerUrl,
           reconnectServer,
           roomAccessError,
+          pendingKnocks,
+          myKnockPending,
+          myKnockRejectedCanvasId,
+          roomKickedEvent,
+          clearRoomKickedEvent,
+          refreshPendingKnocks,
           unlockRoom,
           followingUserId,
           followersByTarget,

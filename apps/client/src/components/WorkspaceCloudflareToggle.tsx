@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Cloud, Copy, Globe, QrCode, Share2, Wifi, X } from 'lucide-react';
+import { tunnelLobbyPublisher } from '../services/tunnelLobbyPublisher';
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
 import { useI18n } from '../context/I18nContext';
 import { ApiService } from '../services/api';
@@ -197,6 +198,7 @@ export function WorkspaceCloudflareToggle({
     try {
       if (url) {
         if (!(await bridge.stopTunnel())) throw new Error(t.gateway.tunnelStopFailed);
+        void tunnelLobbyPublisher.unpublishAll();
         setUrl(null);
         setShareOpen(false);
       } else {

@@ -6,6 +6,8 @@
  * - 顯示星狀拓撲人數（2～6 人）、連線狀態與 NAT 穿透診斷建議
  */
 
+import { RoomTags } from './RoomAccessModal';
+import { atelierConfirm } from './atelierDialogStore';
 import React, { useEffect, useState } from 'react';
 import {
   Check,
@@ -90,6 +92,31 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   const [guestOfferInput, setGuestOfferInput] = useState('');
   const [guestAnswerCode, setGuestAnswerCode] = useState('');
 
+  const [roomTitle, setRoomTitle] = useState('');
+  const [roomPassword, setRoomPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [removePassword, setRemovePassword] = useState(false);
+  const [joinPassword, setJoinPassword] = useState('');
+  const [defaultGuestRole, setDefaultGuestRole] = useState<'editor' | 'viewer'>('editor');
+  const [publishToLobby, setPublishToLobby] = useState(false);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const p = t.publicLobby;
+  const hosting = p2pRoom.active && p2pRoom.role === 'host';
+  useEffect(() => {
+    // Restore saved settings on panel reopen without overwriting edits on presence changes.
+    const current = p2pStarSession.getSnapshot();
+    setRoomPassword('');
+    setShowPassword(false);
+    setRemovePassword(false);
+    setJoinPassword('');
+    if (hosting) {
+      setRoomTitle(current.roomTitle);
+      setDefaultGuestRole(current.defaultGuestRole);
+      setSelectedTags(current.publicTags);
+    } else {
+      setPublishToLobby(false);
+    }
+  }, [hosting, p2pRoom.localPeerId, p2pStarSession]);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [probingSignaling, setProbingSignaling] = useState(false);
@@ -185,6 +212,10 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         mode: track,
         signalingUrl: customSignaling,
         initialCanvas: ensuredCanvas,
+        roomTitle: roomTitle.trim() || ensuredCanvas?.title,
+        roomPassword: roomPassword || undefined,
+        defaultGuestRole,
+        publicListing: { enabled: track === 'signaling' && publishToLobby, tags: selectedTags },
         initialLayers: ensuredLayers,
       });
       if (track === 'offline') {
@@ -221,6 +252,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       setP2PNetworkSettings({ signalingUrl: customSignaling });
       await p2pStarSession.joinRoomByCode({
         roomCode: norm,
+        roomPassword: joinPassword || undefined,
         userId,
         displayName,
         signalingUrl: customSignaling,
@@ -280,6 +312,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
     try {
       const { answerCode } = await p2pStarSession.joinOfflineByOffer({
         offerCode: guestOfferInput,
+        roomPassword: joinPassword || undefined,
         userId,
         displayName,
       });
@@ -290,6 +323,63 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       setBusy(false);
     }
   };
+
+  const saveHostSettings = async () => {
+    await p2pStarSession.updateHostRoomSettings({
+      roomTitle, defaultGuestRole, publicTags: selectedTags,
+      roomPassword: removePassword ? null : roomPassword || undefined,
+    });
+    setRoomTitle(p2pStarSession.getSnapshot().roomTitle);
+    setRoomPassword('');
+    setShowPassword(false);
+    setRemovePassword(false);
+  };
+  const hostAction = async (task: () => Promise<void>) => {
+    setLocalError(null);
+    setBusy(true);
+    try { await task(); } catch { setLocalError(p.actionFailed); }
+    finally { setBusy(false); }
+  };
+  const field = 'atelier-field min-w-0 w-full p-2 text-xs';
+  const button = 'rounded-lg border border-cyan-700 px-2 py-1.5 text-xs hover:bg-cyan-900 disabled:opacity-50';
+  const hostFields = (
+    <fieldset disabled={busy} className="min-w-0 space-y-2 text-xs">
+      <label className="block">{p.p2pRoomNameLabel}
+        <input className={field} value={roomTitle} maxLength={60} placeholder={p.p2pRoomNamePlaceholder}
+          onChange={e => setRoomTitle(e.target.value)} />
+      </label>
+      {hosting && p2pRoom.hasPassword && (
+        <label className="block"><input type="checkbox" checked={!removePassword}
+          onChange={e => setRemovePassword(!e.target.checked)} /> {p.passwordToggleLabel}</label>
+      )}
+      {!removePassword && <div>
+        <label className="block">{p.p2pPasswordLabel}
+          <input type={showPassword ? 'text' : 'password'} autoComplete="new-password" className={field}
+            value={roomPassword} onChange={e => setRoomPassword(e.target.value)}
+            placeholder={hosting && p2pRoom.hasPassword ? t.canvas.roomAccessPasswordKeepHint : p.p2pPasswordPlaceholder} />
+        </label>
+        <button type="button" className="py-1 text-cyan-200" onClick={() => setShowPassword(v => !v)}>
+          {showPassword ? t.gateway.hidePassword : t.gateway.showPassword}
+        </button>
+      </div>}
+      <fieldset className="flex min-w-0 flex-wrap gap-2">
+        <legend>{p.defaultRoleLabel}</legend>
+        {(['editor', 'viewer'] as const).map(role => (
+          <button type="button" key={role} className={button + (defaultGuestRole === role ? ' bg-cyan-800' : '')}
+            aria-pressed={defaultGuestRole === role} onClick={() => setDefaultGuestRole(role)}>
+            {role === 'editor' ? p.defaultRoleEditor : p.defaultRoleViewer}
+          </button>
+        ))}
+      </fieldset>
+      {hosting && p2pRoom.mode === 'signaling' && <RoomTags tags={selectedTags} onChange={setSelectedTags} />}
+      {hosting && <button type="button" className={button} onClick={() => void hostAction(saveHostSettings)}>{t.common.save}</button>}
+    </fieldset>
+  );
+  const joinPasswordField = (
+    <input className={field} type="password" autoComplete="current-password" value={joinPassword}
+      placeholder={p.p2pJoinPasswordPlaceholder} aria-label={p.p2pJoinPasswordPlaceholder}
+      onChange={e => setJoinPassword(e.target.value)} />
+  );
 
   const activeSignalingForShare = (p2pRoom.signalingUrl || signalingUrl.trim()).trim();
   const shareUrl = p2pRoom.roomCode
@@ -304,6 +394,12 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   return (
     <div
       data-testid="p2p-room-panel"
+      onKeyDown={e => {
+        // This panel can be embedded inside the gateway's server form.
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+        }
+      }}
       className={`flex flex-col gap-3 rounded-2xl border border-cyan-500/35 bg-cyan-950/20 ${compact ? 'p-3' : 'p-4'}`}
     >
       {/* 標題列 */}
@@ -335,7 +431,71 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         <p className="text-neutral-300">{t.p2p.quickGuideNoSameWifi}</p>
       </div>
 
+      {p2pRoom.kickedReason && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-rose-950 p-2 text-xs text-rose-100">
+          {p2pRoom.kickedReason.reason === 'password_invalid' ? p.p2pKickedPasswordError
+            : p2pRoom.kickedReason.reason === 'banned' ? p.p2pKickedBannedError : p.p2pKickedNotice}
+          <button type="button" className={button} onClick={() => p2pStarSession.clearKickedReason()}>{t.common.close}</button>
+        </div>
+      )}
+      {p2pRoom.active && (
+        <div className="space-y-2 text-xs [overflow-wrap:anywhere]">
+          <strong>{p2pRoom.roomTitle}</strong>
+          {p2pRoom.hasPassword && <span className="ml-2 rounded bg-amber-950 px-2 py-1 text-amber-200">{p.passwordBadge}</span>}
+          {p2pRoom.role === 'guest' && p2pRoom.myPermission === 'viewer' && (
+            <p role="status" className="rounded-lg bg-amber-950 p-2 text-amber-200">{p.p2pViewerNotice}</p>
+          )}
+          {hosting && <>
+            {hostFields}
+            {p2pRoom.members.filter(m => m.connected && m.role === 'guest').map(m => (
+              <div key={m.peerId} className="flex flex-wrap items-center gap-2 border-t border-neutral-700 pt-2">
+                <strong>{m.displayName}</strong>
+                <span className="rounded bg-neutral-800 px-2 py-1">{m.permission === 'viewer' ? p.viewerOnlyBadge : p.canDrawBadge}</span>
+                <button type="button" disabled={busy} className={button}
+                  onClick={() => p2pStarSession.setMemberPermission(m.peerId, m.permission === 'viewer' ? 'editor' : 'viewer')}>
+                  {m.permission === 'viewer' ? p.restoreEditorBtn : p.setReadOnlyBtn}
+                </button>
+                <button type="button" disabled={busy} className={button}
+                  onClick={() => void hostAction(() => p2pStarSession.kickMember(m.peerId, false))}>{p.p2pKickOnlyBtn}</button>
+                <button type="button" disabled={busy} className={button + ' text-rose-300'} onClick={async () => {
+                  if (await atelierConfirm(p.kickBanConfirm.replace('{name}', () => m.displayName), { tone: 'danger' })) {
+                    void hostAction(() => p2pStarSession.kickMember(m.peerId, true));
+                  }
+                }}>{p.kickBanBtn}</button>
+              </div>
+            ))}
+            {p2pRoom.bannedMembers.length > 0 && <section className="space-y-1">
+              <h5>{p.bannedSectionTitle}</h5>
+              {p2pRoom.bannedMembers.map(m => (
+                <div className="flex flex-wrap items-center justify-between gap-2" key={m.peerId}>
+                  {m.displayName}
+                  <button type="button" className={button} onClick={() => p2pStarSession.unbanMember(m.userId)}>{p.unbanBtn}</button>
+                </div>
+              ))}
+            </section>}
+          </>}
+        </div>
+      )}
       {/* 已連線狀態卡 */}
+      {p2pRoom.active && p2pRoom.role === 'host' && p2pRoom.mode === 'signaling' && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded bg-cyan-950 px-2 py-1 text-cyan-200">
+            {p2pRoom.publicListed ? p.p2pPublishedBadge : p.visibilityUnlisted}
+          </span>
+          <button type="button" disabled={busy} className="rounded border border-cyan-700 px-2 py-1.5"
+            onClick={async () => {
+              setBusy(true);
+              setLocalError(null);
+              try {
+                if (!p2pRoom.publicListed) await saveHostSettings();
+                const ok = await p2pStarSession.setPublicListing(!p2pRoom.publicListed);
+                if (!ok) setLocalError(p.p2pPublishFailed);
+              } catch { setLocalError(p.p2pPublishFailed); }
+              finally { setBusy(false); }
+            }}>{p2pRoom.publicListed ? p.p2pUnlistBtn : p.p2pPublishBtn}</button>
+          <p className="w-full text-neutral-400">{p.p2pHostLeaveHint}</p>
+        </div>
+      )}
       {p2pRoom.active && (
         <div className="space-y-2 rounded-xl border border-cyan-500/30 bg-neutral-950/70 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -534,8 +694,16 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
             </button>
           </div>
 
+          {hostFields}
           {track === 'signaling' ? (
             <div className="space-y-2.5">
+              <fieldset disabled={busy} className="min-w-0 space-y-1 text-xs">
+                <label><input type="checkbox" checked={publishToLobby} onChange={e => setPublishToLobby(e.target.checked)} /> {p.p2pPublishToggle}</label>
+                {publishToLobby && <>
+                  <p className="text-neutral-400">{p.p2pPublishHint}</p>
+                  <RoomTags tags={selectedTags} onChange={setSelectedTags} />
+                </>}
+              </fieldset>
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-neutral-300">
                   {t.p2p.signalingUrlLabel}
@@ -582,23 +750,26 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                   <span>{t.p2p.createRoomBtn}</span>
                 </button>
 
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                    placeholder={t.p2p.roomCodePlaceholder}
-                    className="min-w-0 flex-1 rounded-xl border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 font-mono text-xs uppercase tracking-widest text-white outline-none focus:border-cyan-400"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || joinCode.length !== 6}
-                    onClick={() => void handleJoinByCode()}
-                    className="shrink-0 rounded-xl border border-cyan-400/50 bg-cyan-500/20 px-3 py-1.5 text-xs font-bold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40"
-                  >
-                    {t.p2p.joinRoomBtn}
-                  </button>
+                <div className="min-w-0 space-y-2">
+                  {joinPasswordField}
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+                      placeholder={t.p2p.roomCodePlaceholder}
+                      className="min-w-0 flex-1 rounded-xl border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 font-mono text-xs uppercase tracking-widest text-white outline-none focus:border-cyan-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || joinCode.length !== 6}
+                      onClick={() => void handleJoinByCode()}
+                      className="shrink-0 rounded-xl border border-cyan-400/50 bg-cyan-500/20 px-3 py-1.5 text-xs font-bold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40"
+                    >
+                      {t.p2p.joinRoomBtn}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -619,6 +790,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
 
               <div className="space-y-1.5 rounded-xl border border-neutral-800 bg-neutral-950/50 p-2.5">
                 <span className="block text-[11px] font-semibold text-neutral-300">{t.p2p.offlineGuestStep1}</span>
+                {joinPasswordField}
                 <div className="flex gap-1.5">
                   <input
                     type="text"

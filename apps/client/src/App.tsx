@@ -309,6 +309,10 @@ const AppContent: React.FC = () => {
     reconnectServer,
     flushCanvasWrites,
     roomAccessError,
+    myKnockPending,
+    myKnockRejectedCanvasId,
+    roomKickedEvent,
+    clearRoomKickedEvent,
     unlockRoom,
     chatMessages,
     p2pStarSession,
@@ -340,6 +344,17 @@ const AppContent: React.FC = () => {
     const enteredViaPortal = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('atelier_portal_entered') === '1';
     return !resolved && !sharedRoomFromLocation() && !enteredViaPortal;
   });
+  const [returnToLobby, setReturnToLobby] = useState(false);
+  const lastKick = useRef<typeof roomKickedEvent>(null);
+  useEffect(() => {
+    if (!roomKickedEvent || lastKick.current === roomKickedEvent) return;
+    lastKick.current = roomKickedEvent;
+    void atelierAlert(roomKickedEvent.message || t.publicLobby.roomKickedDefaultDesc, {
+      title: t.publicLobby.roomKickedTitle, tone: 'danger',
+    });
+    clearRoomKickedEvent();
+  }, [roomKickedEvent, clearRoomKickedEvent, t.publicLobby]);
+
   const returningToGateway = useRef(false);
   const importingLumina = useRef(false);
   // The canvas picked on the gateway. The list fetched as the gateway closes opens it directly,
@@ -720,6 +735,8 @@ const AppContent: React.FC = () => {
       window.clearTimeout(gatewayTimerRef.current);
       gatewayTimerRef.current = null;
     }
+    setReturnToLobby(false);
+    setPromptHiddenFor(null);
     const resolveSeq = ++gatewayResolveSeqRef.current;
     fetchCanvasesSeqRef.current += 1;
     gatewayCanvasRef.current = canvasOptions?.canvasId ?? null;
@@ -828,10 +845,24 @@ const AppContent: React.FC = () => {
       try {
         if (opts?.openLogin) setIsAuthModalOpen(true);
         if (opts?.canvasId) {
+          if (opts.password) {
+            const { canvasId, password } = opts;
+            ApiService.setRoomPassword(canvasId, password);
+            setUnlockedRooms(prev => new Set(prev).add(canvasId));
+            if (user && !isGuest && !isLocalArtistUser(user)) {
+              await ApiService.joinCanvas({ canvasId, roomPassword: password }).catch(() => {});
+              if (!stillCurrent()) return;
+            }
+          }
           uncloseOnlineCanvas(opts.canvasId, requestTarget.serverOrigin);
           const rawList = await ApiService.listCanvases();
           if (!stillCurrent()) return;
           const list = filterVisibleOnlineCanvases(rawList, loadClosedOnlineCanvasIds(requestTarget.serverOrigin));
+          if (!rawList.some(c => c.id === opts.canvasId)) {
+            const detail = await ApiService.getCanvas(opts.canvasId);
+            if (!stillCurrent()) return;
+            list.push(detail.canvas);
+          }
           setCanvases(list);
           const savedCanvasId = typeof window !== 'undefined' ? localStorage.getItem('atelier_active_canvas_id') : null;
           const targetId = resolveTargetCanvasId({
@@ -855,6 +886,11 @@ const AppContent: React.FC = () => {
             width: opts.width || 2048,
             height: opts.height || 2048,
             roomPassword: opts.password,
+            visibility: opts.visibility,
+            tags: opts.tags,
+            maxMembers: opts.maxMembers,
+            defaultGuestRole: opts.defaultGuestRole,
+            requireApproval: opts.requireApproval,
             newGroupTitle: opts.newGroupTitle,
           });
           if (opts.password && res.canvas?.id) {
@@ -869,6 +905,12 @@ const AppContent: React.FC = () => {
           resolvedRoom = true;
         }
       } catch (err: any) {
+        if (opts?.canvasId && stillCurrent()) {
+          gatewayCanvasRef.current = null;
+          setShowGateway(true);
+          void atelierAlert(t.publicLobby.loadFailed, { tone: 'danger' });
+          return;
+        }
         if (opts?.title) void atelierAlert(err?.message || '建立房間失敗', { tone: 'danger' });
       } finally {
         finishResolve();
@@ -963,7 +1005,16 @@ const AppContent: React.FC = () => {
   const isWhitelistLocked = Boolean(
     currentCanvas && (currentCanvas.accessMode === 'whitelist' || (serverRefused && roomAccessError?.code === 'WHITELIST_REQUIRED'))
   );
-  const roomLocked = Boolean(currentCanvas) && (whitelistGate || passwordGate || serverRefused);
+  const refusal = serverRefused ? roomAccessError?.code : undefined;
+  const knockPending = Boolean(currentCanvas && myKnockPending?.canvasId === currentCanvas.id);
+  const knockRejected = Boolean(currentCanvas && myKnockRejectedCanvasId === currentCanvas.id);
+  // A rejected knock also carries APPROVAL_REQUIRED in SocketContext.
+  const gateMode = refusal === 'ROOM_BANNED' ? 'room_banned'
+    : refusal === 'ROOM_FULL' ? 'room_full'
+    : knockPending || (refusal === 'APPROVAL_REQUIRED' && !knockRejected) ? 'approval_pending'
+    : knockRejected ? 'approval_rejected'
+    : isWhitelistLocked ? 'whitelist' : 'password';
+  const roomLocked = Boolean(currentCanvas) && (whitelistGate || passwordGate || serverRefused || knockPending || knockRejected);
   const canCreateAdjustmentLayer = Boolean(currentCanvas && !roomLocked && !authLoading && user && !isGuest
     && !isCanvasViewerForUser({ user, isGuest, members, canvasOwnerId: currentCanvas.ownerId }));
   // Remember the canvas that actually opened, for the gateway's "continue" card and room preselection.
@@ -982,7 +1033,7 @@ const AppContent: React.FC = () => {
     const timer = window.setTimeout(() => recordRecentVisit(visit), 1500);
     return () => window.clearTimeout(timer);
   }, [showGateway, roomLocked, currentCanvas?.id, currentCanvas?.title, currentCanvas?.width, currentCanvas?.height]);
-  const checkingMembership = (passwordGate || whitelistGate) && !isGuest && memberOf[currentCanvas!.id] === undefined;
+  const checkingMembership = !serverRefused && !knockPending && !knockRejected && (passwordGate || whitelistGate) && !isGuest && memberOf[currentCanvas!.id] === undefined;
   // "Choose another canvas" hides the prompt so the canvas bar below can be used
   const [promptHiddenFor, setPromptHiddenFor] = useState<string | null>(null);
 
@@ -1232,6 +1283,7 @@ const AppContent: React.FC = () => {
         const firstVisible = created.layers.find((l) => l.layerType !== 'mask') ?? created.layers[0];
         const keepsLayer = replacesCanvasId && created.layers.some((l) => l.id === activeLayerIdRef.current);
         if (firstVisible && !keepsLayer) setActiveLayerId(firstVisible.id);
+        setReturnToLobby(false);
         setShowGateway(false);
         joinCanvas(created.canvas.id);
         // The copy at the old size; the workspace may still be putting its last stroke away
@@ -3155,6 +3207,7 @@ const AppContent: React.FC = () => {
         />
         <Suspense fallback={null}>
           <ConnectionGateway
+            initialPublicLobby={returnToLobby}
             thumbnails={canvasThumbs}
             focusOnOpen={returningToGateway.current}
             onResolve={handleGatewayResolve}
@@ -3333,11 +3386,11 @@ const AppContent: React.FC = () => {
               <span>
                 {checkingMembership
                   ? '正在確認房間權限…'
-                  : isWhitelistLocked
-                    ? t.canvas.roomWhitelistRequired
-                    : '這是密碼房，輸入密碼後即可進入'}
+                  : gateMode === 'whitelist' ? t.canvas.roomWhitelistRequired
+                  : gateMode === 'password' ? t.canvas.roomPasswordRequired
+                  : t.publicLobby.title}
               </span>
-              {!checkingMembership && !isWhitelistLocked && promptHiddenFor === currentCanvas?.id && (
+              {!checkingMembership && gateMode === 'password' && promptHiddenFor === currentCanvas?.id && (
                 <button type="button" onClick={() => setPromptHiddenFor(null)}
                   className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500">
                   輸入房間密碼
@@ -3428,13 +3481,20 @@ const AppContent: React.FC = () => {
       {currentCanvas && roomLocked && !checkingMembership && promptHiddenFor !== currentCanvas.id && (
         <Suspense fallback={null}>
           <RoomPasswordModal
-            key={currentCanvas.id}
+            key={currentCanvas.id + gateMode}
             canvasTitle={currentCanvas.title}
+            gateMode={gateMode}
             isWhitelistOnly={isWhitelistLocked}
             error={serverRefused && (roomAccessError?.code === 'PASSWORD_INVALID' || roomAccessError?.code === 'WHITELIST_REQUIRED') ? roomAccessError.message : null}
             isGuest={isGuest}
             onSubmit={handleUnlockRoom}
             onChooseAnother={() => {
+              if (gateMode !== 'password' && gateMode !== 'whitelist') {
+                setReturnToLobby(true);
+                clearActiveCanvas();
+                setShowGateway(true);
+                return;
+              }
               setPromptHiddenFor(currentCanvas.id);
               if (!tabsExpanded) toggleTabsExpanded();
             }}

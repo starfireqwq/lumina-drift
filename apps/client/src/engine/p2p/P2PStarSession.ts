@@ -59,6 +59,8 @@ import { packTileBases } from '../commitWorkers';
 import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
 import { SHARED_SCENE3D_MAX_CHARS } from '../reference3d/scene3d';
 import {
+  announceP2PPublicRoom,
+  withdrawP2PPublicRoom,
   generateRoomCode,
   isRoomMissing,
   normalizeRoomCode,
@@ -133,6 +135,15 @@ export interface P2PRoomSnapshot {
   hostPeerId: string | null;
   canvasId: string | null;
   hostSeq: number;
+  publicListed: boolean;
+  roomTitle: string;
+  hasPassword: boolean;
+  defaultGuestRole: 'editor' | 'viewer';
+  myPermission: 'editor' | 'viewer';
+  bannedMembers: Array<{ userId: string; peerId: string; displayName: string; bannedAt: number }>;
+  kickedReason: { reason: 'kicked' | 'banned' | 'password_invalid'; message: string; at: number } | null;
+  publicTitle: string;
+  publicTags: string[];
   members: P2PMemberInfo[];
   maxMembers: number;
   syncProgress: { received: number; total: number } | null;
@@ -194,6 +205,7 @@ export interface P2PCanvasBridge {
 }
 
 interface PeerLink {
+  admission: 'pending' | 'accepted' | 'rejected';
   peerId: string;
   userId: string;
   displayName: string;
@@ -230,6 +242,15 @@ const EMPTY_SNAPSHOT: P2PRoomSnapshot = {
   hostPeerId: null,
   canvasId: null,
   hostSeq: 0,
+  publicListed: false,
+  roomTitle: '',
+  hasPassword: false,
+  defaultGuestRole: 'editor',
+  myPermission: 'editor',
+  bannedMembers: [],
+  kickedReason: null,
+  publicTitle: '',
+  publicTags: [],
   members: [],
   maxMembers: MAX_P2P_STAR_MEMBERS,
   syncProgress: null,
@@ -277,6 +298,11 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2200): Promise<v
 }
 
 export class P2PStarSession {
+  private hostRoomPassword = '';
+  private guestRoomPassword?: string;
+  private publicLobbyTimer?: ReturnType<typeof setInterval>;
+  private listingRevision = 0;
+  private listingRequest: Promise<boolean> | null = null;
   private snapshot: P2PRoomSnapshot = { ...EMPTY_SNAPSHOT };
   private listeners = new Set<(snap: P2PRoomSnapshot) => void>();
   private bridge: P2PCanvasBridge | null = null;
@@ -362,10 +388,16 @@ export class P2PStarSession {
   }
 
   private emitSnapshot(patch: Partial<P2PRoomSnapshot>): void {
+    const previousMembers = this.snapshot.members;
     this.snapshot = {
       ...this.snapshot,
       ...patch,
     };
+    if (patch.members && this.snapshot.publicListed &&
+        (patch.members.length !== previousMembers.length ||
+         this.onlineCount(previousMembers) !== this.onlineCount(patch.members))) {
+      void this.renewListing();
+    }
     for (const cb of this.listeners) {
       cb(this.snapshot);
     }
@@ -402,7 +434,139 @@ export class P2PStarSession {
   /**
    * 房主建立 P2P 房間（支援 Track A 輕量信令 6 位房間碼，或 Track B 零伺服器離線保底模式）
    */
+  private onlineCount(members: P2PMemberInfo[]): number {
+    return members.filter(member => member.connected).length;
+  }
+
+  private stopPublicLobbyTimer(): void {
+    ++this.listingRevision;
+    clearInterval(this.publicLobbyTimer);
+    this.publicLobbyTimer = undefined;
+  }
+
+  // Serialize changes so an older count cannot overwrite a newer one.
+  private async queueListingRequest(send: () => Promise<boolean>): Promise<boolean> {
+    const request = (this.listingRequest ? this.listingRequest.then(send) : send()).catch(() => false);
+    this.listingRequest = request;
+    try { return await request; }
+    finally { if (this.listingRequest === request) this.listingRequest = null; }
+  }
+
+  private renewListing(): Promise<boolean> {
+    const revision = this.listingRevision;
+    return this.queueListingRequest(async () => {
+      if (revision !== this.listingRevision || !this.authority) return false;
+      const { signalingUrl, roomCode, localPeerId, roomTitle, publicTags, members, maxMembers } = this.snapshot;
+      const { width, height, title } = this.authority.getCanvas();
+      const ok = await announceP2PPublicRoom(signalingUrl, {
+        roomCode, hostPeerId: localPeerId, hostName: this.localDisplayName,
+        title: roomTitle || title, tags: publicTags, onlineCount: this.onlineCount(members),
+        maxMembers, width, height, defaultGuestRole: this.snapshot.defaultGuestRole, hasPassword: Boolean(this.hostRoomPassword), requireApproval: false,
+      });
+      return ok && revision === this.listingRevision;
+    });
+  }
+
+  public async setPublicListing(enabled: boolean, meta?: { title?: string; tags?: string[] }): Promise<boolean> {
+    const { active, role, mode, roomCode, localPeerId, signalingUrl, publicListed } = this.snapshot;
+    if (!active || role !== 'host' || mode !== 'signaling' || !roomCode || !localPeerId || !signalingUrl) return false;
+
+    this.stopPublicLobbyTimer();
+    if (!enabled) {
+      this.emitSnapshot({ publicListed: false });
+      await this.queueListingRequest(() => withdrawP2PPublicRoom(signalingUrl, roomCode, localPeerId));
+      return true;
+    }
+
+    const publicTitle = meta?.title?.trim() || this.snapshot.roomTitle || this.authority?.getCanvas().title || roomCode;
+    const publicTags = (meta?.tags ?? this.snapshot.publicTags).slice(0, 5);
+    this.emitSnapshot({ publicListed: false, publicTitle, roomTitle: publicTitle, publicTags });
+    const revision = this.listingRevision;
+    const count = this.onlineCount(this.snapshot.members);
+    const ok = await this.renewListing();
+    if (revision !== this.listingRevision) return false;
+    if (!ok) {
+      if (publicListed) void this.queueListingRequest(() => withdrawP2PPublicRoom(signalingUrl, roomCode, localPeerId));
+      return false;
+    }
+    this.publicLobbyTimer = setInterval(() => void this.renewListing(), 45_000);
+    this.emitSnapshot({ publicListed: true });
+    if (count !== this.onlineCount(this.snapshot.members)) void this.renewListing();
+    return true;
+  }
+
+  public async updateHostRoomSettings(patch: {
+    roomTitle?: string;
+    roomPassword?: string | null;
+    defaultGuestRole?: 'editor' | 'viewer';
+    publicTags?: string[];
+  }): Promise<void> {
+    if (this.snapshot.role !== 'host' || !this.authority) return;
+    if (patch.roomPassword !== undefined) this.hostRoomPassword = patch.roomPassword ?? '';
+    const roomTitle = patch.roomTitle === undefined ? this.snapshot.roomTitle
+      : patch.roomTitle.trim() || this.authority.getCanvas().title;
+    this.emitSnapshot({
+      roomTitle, publicTitle: roomTitle, hasPassword: Boolean(this.hostRoomPassword),
+      defaultGuestRole: patch.defaultGuestRole ?? this.snapshot.defaultGuestRole,
+      publicTags: patch.publicTags?.slice(0, 5) ?? this.snapshot.publicTags,
+    });
+    if (this.snapshot.publicListed) await this.renewListing();
+  }
+
+  public setMemberPermission(peerId: string, permission: 'editor' | 'viewer'): void {
+    if (this.snapshot.role !== 'host' || !this.authority?.setMemberPermission(peerId, permission)) return;
+    const members = this.authority.getMembers();
+    const member = members.find(m => m.peerId === peerId)!;
+    this.emitSnapshot({ members });
+    this.broadcastFromHost({ type: 'MEMBER_PERMISSION_UPDATE', peerId, userId: member.userId, permission, members });
+  }
+
+  private async dismissGuest(link: PeerLink, reason: NonNullable<P2PRoomSnapshot['kickedReason']>['reason']): Promise<void> {
+    link.admission = 'rejected';
+    const message = reason === 'banned' ? '你已被房主封鎖' : reason === 'kicked' ? '你已被房主移出房間' : '房間密碼錯誤';
+    const sent = this.sendPacketToLink(link, { type: 'HOST_KICKED', reason, message }).catch(() => {});
+    // Bound the wait even if an earlier canvas transfer is stalled.
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([sent, new Promise(resolve => { timeout = setTimeout(resolve, 500); })]);
+    clearTimeout(timeout);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (this.peers.get(link.peerId) === link) this.removeGuestFromHost(link.peerId);
+  }
+
+  public async kickMember(peerId: string, ban = false): Promise<void> {
+    if (this.snapshot.role !== 'host' || !this.authority) return;
+    const member = this.authority.getMembers().find(m => m.peerId === peerId && m.role === 'guest');
+    if (!member) return;
+    const link = this.peers.get(peerId);
+    if (ban) {
+      const { userId, displayName } = member;
+      this.emitSnapshot({ bannedMembers: [...this.snapshot.bannedMembers, { userId, peerId, displayName, bannedAt: Date.now() }] });
+    }
+    if (link) await this.dismissGuest(link, ban ? 'banned' : 'kicked');
+    else this.removeGuestFromHost(peerId);
+  }
+
+  public unbanMember(userId: string): void {
+    if (this.snapshot.role === 'host') {
+      this.emitSnapshot({ bannedMembers: this.snapshot.bannedMembers.filter(m => m.userId !== userId) });
+    }
+  }
+
+  public clearKickedReason(): void {
+    this.emitSnapshot({ kickedReason: null });
+  }
+
+  private ownPermission(members: P2PMemberInfo[]): 'editor' | 'viewer' {
+    const me = members.find(m => m.peerId === this.snapshot.localPeerId)
+      ?? members.find(m => m.role === 'guest' && m.userId === this.localUserId);
+    return me?.permission ?? 'editor';
+  }
+
   public async createHostRoom(params: {
+    roomTitle?: string;
+    roomPassword?: string;
+    defaultGuestRole?: 'editor' | 'viewer';
+    publicListing?: { enabled: boolean; title?: string; tags?: string[] };
     userId: string;
     displayName: string;
     mode: P2PRoomMode;
@@ -428,6 +592,7 @@ export class P2PStarSession {
     this.localUserId = p2pRoomUserId(params.userId, localPeerId);
     this.localDisplayName = params.displayName || 'Host';
     this.localCanvasId = canvas.id;
+    this.hostRoomPassword = params.roomPassword ?? '';
     this.hostCanvasId = canvas.id;
     this.tileMerger.clear();
     this.orderedEdits.clear();
@@ -450,6 +615,10 @@ export class P2PStarSession {
       signalingUrl: sigUrl,
       localPeerId,
       hostPeerId: localPeerId,
+      roomTitle: params.roomTitle?.trim() || params.publicListing?.title?.trim() || canvas.title,
+      hasPassword: Boolean(this.hostRoomPassword),
+      defaultGuestRole: params.defaultGuestRole ?? 'editor',
+      publicTags: (params.publicListing?.tags ?? []).slice(0, 5),
       canvasId: canvas.id,
       hostSeq: 0,
       members: this.authority.getMembers(),
@@ -476,7 +645,14 @@ export class P2PStarSession {
       try {
         await open();
         setPrefersInviteCode(false);
-        if (this.transport === transport) this.reopenSignaling = open;
+        if (this.transport === transport) {
+          this.reopenSignaling = open;
+          if (params.publicListing?.enabled) {
+            void this.setPublicListing(true, {
+              title: this.snapshot.roomTitle, tags: params.publicListing.tags ?? [],
+            });
+          }
+        }
       } catch (err) {
         await this.reportSignalingFailure(transport, sigUrl, 'host', err);
         throw err;
@@ -555,6 +731,7 @@ export class P2PStarSession {
    * 成員透過 6 位房間碼（Track A 輕量信令）加入 P2P 房間
    */
   public async joinRoomByCode(params: {
+    roomPassword?: string;
     roomCode: string;
     userId: string;
     displayName: string;
@@ -575,6 +752,7 @@ export class P2PStarSession {
     const sigUrl = getEffectiveSignalingUrl(params.signalingUrl);
 
     this.localUserId = p2pRoomUserId(params.userId, localPeerId);
+    this.guestRoomPassword = params.roomPassword;
     this.localDisplayName = params.displayName || 'Guest';
 
     this.emitSnapshot({
@@ -621,6 +799,7 @@ export class P2PStarSession {
    * 成員透過離線邀請碼（LD1O:...）加入房主房間，並產生回傳給房主的應答碼（LD1A:...）
    */
   public async joinOfflineByOffer(params: {
+    roomPassword?: string;
     offerCode: string;
     userId: string;
     displayName: string;
@@ -634,6 +813,7 @@ export class P2PStarSession {
 
     const localPeerId = makePeerId();
     this.localUserId = p2pRoomUserId(params.userId, localPeerId);
+    this.guestRoomPassword = params.roomPassword;
     this.localDisplayName = params.displayName || 'Guest';
 
     this.emitSnapshot({
@@ -705,6 +885,16 @@ export class P2PStarSession {
    * 離開或結束目前 P2P 房間
    */
   public async leaveRoom(opts?: { notifyPeers?: boolean; preserveBanner?: boolean }): Promise<void> {
+    this.stopPublicLobbyTimer();
+    const { role, publicListed, roomCode, localPeerId, signalingUrl } = this.snapshot;
+    if (role === 'host' && (publicListed || this.listingRequest) && roomCode && localPeerId && signalingUrl) {
+      this.emitSnapshot({ publicListed: false });
+      const withdraw = () => withdrawP2PPublicRoom(signalingUrl, roomCode, localPeerId);
+      // A pending announcement must not republish a closed room.
+      if (this.listingRequest) void this.listingRequest.then(withdraw);
+      else void withdraw();
+      this.listingRequest = null;
+    }
     const notifyPeers = opts?.notifyPeers !== false;
 
     if (notifyPeers && this.snapshot.active && this.snapshot.role === 'host') {
@@ -745,6 +935,8 @@ export class P2PStarSession {
     this.transport?.close();
     this.transport = null;
 
+    this.hostRoomPassword = '';
+    this.guestRoomPassword = undefined;
     this.authority = null;
     this.voicePeers.clear();
     this.roomTimer = null;
@@ -800,7 +992,7 @@ export class P2PStarSession {
     samplePoints?: Array<{ x: number; y: number; pressure?: number }>;
     size?: number;
   }): OwnTilePatch | null {
-    if (!this.snapshot.active || params.tiles.length === 0) return null;
+    if (!this.snapshot.active || this.snapshot.myPermission === 'viewer' || params.tiles.length === 0) return null;
     const { before, ...edit } = params;
     const packet: P2PTilePatch = {
       ...edit,
@@ -844,6 +1036,7 @@ export class P2PStarSession {
   }
 
   public sendTilePatch(patch: OwnTilePatch): void {
+    if (this.snapshot.myPermission === 'viewer') return;
     const { packet } = patch;
     if (this.snapshot.role === 'host') {
       this.emitSnapshot({ hostSeq: packet.seq });
@@ -874,6 +1067,7 @@ export class P2PStarSession {
    */
   public async requestCreateLayer(req: Omit<P2PCreateLayerRequest, 'requestId'>): Promise<LayerModel | null> {
     if (!this.snapshot.active) return null;
+    if (this.snapshot.myPermission === 'viewer') return null;
     const requestId = `lreq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const fullReq: P2PCreateLayerRequest = { ...req, requestId };
 
@@ -920,7 +1114,7 @@ export class P2PStarSession {
     layerId: string,
     opts?: { keepContents?: boolean }
   ): Promise<{ deleted: string[]; lifted: string[] } | false> {
-    if (!this.snapshot.active) return false;
+    if (!this.snapshot.active || this.snapshot.myPermission === 'viewer') return false;
 
     if (this.snapshot.role === 'host' && this.authority) {
       const res = this.authority.applyDeleteLayer(
@@ -961,6 +1155,7 @@ export class P2PStarSession {
    * 同步圖層屬性更新（可見度、不透明度、名稱、混合模式等）
    */
   public async requestUpdateLayer(req: P2PUpdateLayerRequest): Promise<void> {
+    if (this.snapshot.myPermission === 'viewer') return;
     if (!this.snapshot.active) return;
 
     if (this.snapshot.role === 'host' && this.authority) {
@@ -996,6 +1191,7 @@ export class P2PStarSession {
 
   /** The new order of the layers, bottom to top */
   public async requestReorderLayers(layerIds: string[]): Promise<void> {
+    if (this.snapshot.myPermission === 'viewer') return;
     if (!this.snapshot.active) return;
     if (this.snapshot.role === 'host' && this.authority) {
       const syncPacket = this.authority.applyReorderLayers(this.localUserId, this.localDisplayName, layerIds);
@@ -1191,6 +1387,7 @@ export class P2PStarSession {
     const settings = getP2PNetworkSettings();
     const pc = new RTCPeerConnection(buildRtcConfiguration(settings));
     const link: PeerLink = {
+      admission: role === 'host' ? 'accepted' : 'pending',
       peerId,
       userId,
       displayName,
@@ -1253,6 +1450,8 @@ export class P2PStarSession {
   }
 
   private bindDataChannel(link: PeerLink, dc: RTCDataChannel): void {
+    // A replacement guest channel must complete HELLO before receiving canvas data.
+    if (link.role === 'guest' && link.admission === 'accepted') link.admission = 'pending';
     dc.binaryType = 'arraybuffer';
     link.dc = dc;
 
@@ -1272,6 +1471,7 @@ export class P2PStarSession {
         });
         void this.sendPacketToLink(link, {
           type: 'HELLO',
+          ...(this.guestRoomPassword ? { roomPassword: this.guestRoomPassword } : {}),
           protocolVersion: P2P_STAR_PROTOCOL_VERSION,
           peerId: this.snapshot.localPeerId,
           userId: this.localUserId,
@@ -1349,6 +1549,7 @@ export class P2PStarSession {
     fromPeerId: string,
     msg: Extract<SignalingMessage, { type: 'signal' }>
   ): Promise<void> {
+    if (this.snapshot.role === 'guest' && fromPeerId !== this.snapshot.hostPeerId) return;
     let link = this.peers.get(fromPeerId);
     if (!link) {
       const remoteRole: 'host' | 'guest' = this.snapshot.role === 'host' ? 'guest' : 'host';
@@ -1404,6 +1605,25 @@ export class P2PStarSession {
       return;
     }
     if (packet.type === 'PONG') return;
+    if (link.admission === 'rejected' || typeof packet.type !== 'string') return;
+    if (this.snapshot.role === 'host' && this.authority) {
+      if (link.admission === 'pending' && packet.type !== 'HELLO') return;
+      if ((packet.type.startsWith('OP_') || packet.type === 'PREVIEW_DAB' || packet.type === 'ROOM_3D_ASK'
+        || packet.type === 'ROOM_SWATCHES_STATE' || packet.type === 'ROOM_GRID_STATE'
+        || packet.type === 'ROOM_REF_BOARD_STATE' || packet.type === 'ROOM_SCENE3D_STATE')
+        && this.authority.getMemberPermission(link.peerId) === 'viewer') {
+        if (packet.type === 'OP_TILE_PATCH' && packet.clientOpId) {
+          await this.rejectTilePatch(link, packet, 'not_allowed');
+        } else if (packet.type === 'OP_LAYER_UPDATE_REQ') {
+          this.rejectRequest(link, packet.type, packet.request.layerId, 'not_allowed');
+        } else if (packet.type === 'OP_LAYER_DELETE_REQ' || packet.type === 'OP_LAYER_ACL_REQ') {
+          this.rejectRequest(link, packet.type, packet.layerId, 'not_allowed');
+        } else if (packet.type === 'ROOM_3D_ASK') {
+          await this.sendPacketToLink(link, { type: 'ROOM_3D_ANSWER', id: packet.id, answer: { ok: false, why: 'denied' } });
+        }
+        return;
+      }
+    }
     if (packet.type === 'ROOM_3D_ASK') {
       // Not awaited: it may wait for the host's own stroke to end
       void this.answer3D(link, packet.id, packet.msg);
@@ -1425,20 +1645,35 @@ export class P2PStarSession {
     if (this.snapshot.role === 'host' && this.authority) {
       switch (packet.type) {
         case 'HELLO': {
+          if (link.admission === 'accepted') return;
+          if (typeof packet.userId !== 'string' || !packet.userId.trim() || link.peerId === this.snapshot.localPeerId) {
+            this.removeGuestFromHost(link.peerId);
+            return;
+          }
+          if (this.snapshot.bannedMembers.some(m => m.userId === packet.userId || m.peerId === link.peerId || m.peerId === packet.peerId)) {
+            return this.dismissGuest(link, 'banned');
+          }
+          if (this.hostRoomPassword && packet.roomPassword !== this.hostRoomPassword) {
+            return this.dismissGuest(link, 'password_invalid');
+          }
           link.userId = packet.userId;
           link.displayName = packet.displayName || 'Painter';
+          const existing = this.authority.getMembers().find(m => m.peerId === link.peerId);
           const added = this.authority.addMember({
             peerId: link.peerId,
             userId: link.userId,
             displayName: link.displayName,
             role: 'guest',
+            permission: existing?.permission ?? this.snapshot.defaultGuestRole,
             connected: true,
           });
           if (!added.ok) {
+            link.admission = 'rejected';
             this.cleanupPeerLink(link);
             this.peers.delete(link.peerId);
             return;
           }
+          link.admission = 'accepted';
           const members = this.authority.getMembers();
           this.emitSnapshot({ members });
           this.broadcastFromHost({ type: 'MEMBERS_UPDATE', members });
@@ -1506,7 +1741,7 @@ export class P2PStarSession {
         }
         case 'OP_LAYER_ADD_REQ': {
           const { created, syncPacket } = this.authority.applyCreateLayer(
-            packet.senderUserId,
+            link.userId,
             link.displayName,
             packet.request
           );
@@ -1774,6 +2009,12 @@ export class P2PStarSession {
     // ---- 成員側處理 ----
     if (this.snapshot.role === 'guest') {
       switch (packet.type) {
+        case 'HOST_KICKED': {
+          const kickedReason = { reason: packet.reason, message: packet.message, at: Date.now() };
+          await this.leaveRoom({ notifyPeers: false, preserveBanner: false });
+          this.emitSnapshot({ kickedReason });
+          return;
+        }
         case 'WELCOME_MANIFEST': {
           // 嚴格銜接 Phase 0 CanvasBusyLock：新成員初始畫布同步期間全程防誤觸
           this.acquireSyncBusyLock(packet.canvas.title, packet.totalTileCount);
@@ -1791,9 +2032,13 @@ export class P2PStarSession {
           this.emitSnapshot({
             status: 'syncing',
             hostPeerId: packet.hostPeerId,
+            roomTitle: packet.roomTitle ?? packet.canvas.title,
+            hasPassword: packet.hasPassword ?? false,
+            defaultGuestRole: packet.defaultGuestRole ?? 'editor',
             canvasId: this.localCanvasId,
             hostSeq: packet.hostSeq,
             members: packet.members,
+            myPermission: this.ownPermission(packet.members),
             syncProgress: { received: 0, total: packet.totalTileCount },
           });
           return;
@@ -1860,8 +2105,9 @@ export class P2PStarSession {
           }
           return;
         }
+        case 'MEMBER_PERMISSION_UPDATE':
         case 'MEMBERS_UPDATE': {
-          this.emitSnapshot({ members: packet.members });
+          this.emitSnapshot({ members: packet.members, myPermission: this.ownPermission(packet.members) });
           return;
         }
         case 'PAPER_COLOR': {
@@ -1974,6 +2220,9 @@ export class P2PStarSession {
       // 1. 先發送 WELCOME_MANIFEST（客端收到立即啟動 CanvasBusyLock）
       await this.sendPacketToLink(link, {
         type: 'WELCOME_MANIFEST',
+        roomTitle: this.snapshot.roomTitle,
+        hasPassword: this.snapshot.hasPassword,
+        defaultGuestRole: this.snapshot.defaultGuestRole,
         protocolVersion: P2P_STAR_PROTOCOL_VERSION,
         roomCode: this.snapshot.roomCode,
         hostPeerId: this.snapshot.localPeerId,
@@ -2065,6 +2314,7 @@ export class P2PStarSession {
     if (this.snapshot.role !== 'host' || !this.authority || !this.bridge || !this.localCanvasId) return;
     const links: PeerLink[] = [];
     for (const link of this.peers.values()) {
+      if (link.admission !== 'accepted') continue;
       if (link.syncing) { link.sendAgain = true; continue; }
       if (link.dc?.readyState !== 'open') continue;
       link.syncing = true; // strokes from now on wait until the new canvas is there
@@ -2482,6 +2732,7 @@ export class P2PStarSession {
 
   /** Member-side precheck before a stroke starts (the host checks again) */
   public canPaintLayer(layerId: string): P2PLayerCheck {
+    if (this.snapshot.myPermission === 'viewer') return { ok: false, reason: 'not_allowed' };
     if (!this.snapshot.active) return { ok: true };
     const layers = this.authority?.getLayers() ?? this.bridge?.getCurrentLayers() ?? [];
     return canP2PPaintLayer(layers, layerId, this.localUserId);
@@ -2540,6 +2791,7 @@ export class P2PStarSession {
 
   /** Claim / release / transfer / lock a layer. The host decides (and may force a takeover). */
   public async requestLayerAcl(layerId: string, action: P2PLayerAclAction, targetUserId?: string): Promise<P2PLayerCheck> {
+    if (this.snapshot.myPermission === 'viewer') return { ok: false, reason: 'not_allowed' };
     if (!this.snapshot.active) return { ok: false, reason: 'not_allowed' };
     if (this.snapshot.role === 'host') {
       return this.applyAclAsHost(layerId, action, this.localUserId, this.localDisplayName, true, targetUserId);
@@ -2773,7 +3025,7 @@ export class P2PStarSession {
 
   private broadcastFromHost(packet: P2PStarPacket, excludePeerId?: string): void {
     for (const [peerId, link] of this.peers) {
-      if (peerId === excludePeerId) continue;
+      if (peerId === excludePeerId || link.admission === 'pending' || link.admission === 'rejected') continue;
       if (link.syncing && (packet.type === 'OP_TILE_PATCH' || packet.type === 'LAYERS_SYNC')) {
         link.queuedDuringSync.push(packet);
         continue;
@@ -2806,6 +3058,7 @@ export class P2PStarSession {
   private async sendPacketToLink(link: PeerLink, packet: P2PStarPacket | (() => Promise<P2PStarPacket>)): Promise<void> {
     const job = link.outboundQueue.then(async () => {
       const message = typeof packet === 'function' ? await packet() : packet;
+      if (link.admission !== 'accepted' && message.type !== 'HOST_KICKED' && message.type !== 'PONG') return;
       if (!link.dc || link.dc.readyState !== 'open') return;
       const msgId = this.nextMessageId++;
       const result = await sendChunkedWithBackpressure(link.dc, msgId, message);
@@ -2837,6 +3090,7 @@ export class P2PStarSession {
   }
 
   private cleanupPeerLink(link: PeerLink): void {
+    link.admission = 'rejected';
     this.clearReconnectCountdown(link);
     link.reassembler.clear();
     if (link.dc) {

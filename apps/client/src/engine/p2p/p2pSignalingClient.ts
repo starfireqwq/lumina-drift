@@ -7,7 +7,139 @@
  * - 支援可插拔自訂 Transport（供單元測試與同機雙視窗隔離驗證）
  */
 
+import type { PublicRoomSummary, RoomDefaultGuestRole } from '@atelier/shared';
 import { DEFAULT_WEB_PORTAL_URL, getWebPortalUrl, isLoopbackServer } from '../../utils/serverLinks';
+
+export interface P2PPublicRoomAnnouncePayload {
+  roomCode: string;
+  hostPeerId: string;
+  title: string;
+  hostName: string;
+  tags: string[];
+  onlineCount: number;
+  maxMembers: number;
+  width: number;
+  height: number;
+  defaultGuestRole: RoomDefaultGuestRole;
+  hasPassword: boolean;
+  requireApproval: boolean;
+}
+
+export interface TunnelPublicRoomAnnouncePayload extends Omit<P2PPublicRoomAnnouncePayload, 'roomCode'> {
+  mode: 'tunnel';
+  canvasId: string;
+  serverUrl: string;
+}
+
+interface LobbyOptions {
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}
+
+export function signalingBaseHttpUrl(signalingUrl: string): string | null {
+  try {
+    if (!/^(?:wss?|https?):\/\/[^/\s]/i.test(signalingUrl.trim())) return null;
+    const url = new URL(signalingUrl);
+    if (url.username || url.password) return null;
+    if (url.protocol === 'wss:') url.protocol = 'https:';
+    if (url.protocol === 'ws:') url.protocol = 'http:';
+    return url.origin + url.pathname.replace(/\/room(?:\/.*)?$/i, '').replace(/\/+$/, '');
+  } catch { return null; }
+}
+
+async function lobbyRequest<T>(
+  signalingUrl: string, path: string, init: RequestInit, options: LobbyOptions,
+  fallback: T, read: (response: Response) => Promise<T>
+): Promise<T> {
+  const base = signalingBaseHttpUrl(signalingUrl);
+  if (!base) return fallback;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const controller = new AbortController();
+    const timeout = new Promise<T>(resolve => {
+      timer = setTimeout(() => {
+        resolve(fallback);
+        controller.abort();
+      }, options.timeoutMs ?? 5000);
+    });
+    const request = (options.fetchFn ?? fetch)(base + path, { ...init, signal: controller.signal })
+      .then(response => response.ok ? read(response) : fallback);
+    return await Promise.race([request, timeout]);
+  } catch { return fallback; }
+  finally { clearTimeout(timer); }
+}
+
+export async function fetchP2PPublicRooms(signalingUrl: string, options: LobbyOptions = {}): Promise<PublicRoomSummary[]> {
+  return lobbyRequest<PublicRoomSummary[]>(signalingUrl, '/lobby', { method: 'GET' }, options, [], async response => {
+    const data = await response.json();
+    if (!Array.isArray(data?.rooms)) return [];
+    const rooms: PublicRoomSummary[] = [];
+    for (const row of data.rooms) {
+      const tunnel = row?.mode === 'tunnel' && typeof row.canvasId === 'string'
+        && typeof row.serverUrl === 'string' && row.serverUrl.startsWith('https://');
+      if (!tunnel && (typeof row?.roomCode !== 'string' || !/^[A-Z0-9]{6}$/.test(row.roomCode))) continue;
+      const id = tunnel ? row.canvasId : row.roomCode;
+      const number = (value: unknown, fallback: number) =>
+        typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+      rooms.push({
+        ...(tunnel ? { mode: 'tunnel' as const, serverUrl: row.serverUrl } : { mode: 'p2p' as const, roomCode: id }),
+        id, signalingUrl,
+        title: typeof row.title === 'string' ? row.title : id,
+        ownerName: typeof row.hostName === 'string' ? row.hostName : '',
+        tags: Array.isArray(row.tags) ? row.tags.filter((t: unknown) => typeof t === 'string') : [],
+        onlineCount: number(row.onlineCount, tunnel ? 0 : 1), maxMembers: number(row.maxMembers, tunnel ? 32 : 6),
+        width: number(row.width, 1), height: number(row.height, 1), updatedAt: number(row.updatedAt, 0),
+        defaultGuestRole: row.defaultGuestRole === 'viewer' ? 'viewer' : 'editor',
+        hasPassword: row.hasPassword === true, requireApproval: row.requireApproval === true,
+      });
+    }
+    return rooms;
+  });
+}
+
+export function announceTunnelPublicRoom(
+  signalingUrl: string, payload: TunnelPublicRoomAnnouncePayload, options: LobbyOptions = {}
+): Promise<boolean> {
+  return postListing(signalingUrl, payload, options);
+}
+
+export async function withdrawTunnelPublicRoom(
+  signalingUrl: string, canvasId: string, hostPeerId: string, options: LobbyOptions = {}
+): Promise<boolean> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(canvasId) || !hostPeerId.trim()) return false;
+  const path = `/lobby/tunnel/${encodeURIComponent(canvasId)}?hostPeerId=${encodeURIComponent(hostPeerId)}`;
+  return lobbyRequest(signalingUrl, path, {
+    method: 'DELETE', keepalive: true, headers: { 'X-Host-Peer-Id': hostPeerId },
+  }, options, false, async () => true);
+}
+
+export async function announceP2PPublicRoom(
+  signalingUrl: string, payload: P2PPublicRoomAnnouncePayload, options: LobbyOptions = {}
+): Promise<boolean> {
+  return postListing(signalingUrl, payload, options);
+}
+
+async function postListing(
+  signalingUrl: string, payload: P2PPublicRoomAnnouncePayload | TunnelPublicRoomAnnouncePayload, options: LobbyOptions
+): Promise<boolean> {
+  try {
+    return await lobbyRequest(signalingUrl, '/lobby/announce', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    }, options, false, async () => true);
+  } catch { return false; }
+}
+
+export async function withdrawP2PPublicRoom(
+  signalingUrl: string, roomCode: string, hostPeerId: string, options: LobbyOptions = {}
+): Promise<boolean> {
+  const norm = normalizeRoomCode(roomCode);
+  if (norm.length !== 6 || !hostPeerId.trim()) return false;
+  try {
+    return await lobbyRequest(signalingUrl, `/lobby/${norm}?hostPeerId=${encodeURIComponent(hostPeerId)}`, {
+      method: 'DELETE', headers: { 'X-Host-Peer-Id': hostPeerId },
+    }, options, false, async () => true);
+  } catch { return false; }
+}
 
 export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 6;
