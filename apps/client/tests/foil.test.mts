@@ -45,6 +45,44 @@ test('rainbow light shows on silver, white and black; without it they stay neutr
   assert.ok(black < silver * 0.75, `black rainbow foil stays darker (${black} vs ${silver})`);
 });
 
+test('rainbow light preserves dark colours and disperses in highlights', () => {
+  // A neutral sheet under the same light identifies shadows independently of the tint.
+  const light = sheet({ baseHex: '#ffffff' });
+  for (const baseHex of ['#1b62e0', '#d9207a', '#ffffff']) {
+    const plain = sheet({ baseHex }), rainbow = sheet({ baseHex, iridescence: 1 });
+    let dark = 0, bright = 0, error = 0, dispersion = 0;
+    for (let i = 0; i < light.length; i += 4) {
+      const r = rainbow[i] - plain[i], g = rainbow[i + 1] - plain[i + 1], b = rainbow[i + 2] - plain[i + 2];
+      if (light[i] <= 125) {
+        dark++;
+        error += (Math.abs(r) + Math.abs(g) + Math.abs(b)) / 3;
+      } else if (light[i] >= 220) {
+        bright++;
+        dispersion += Math.max(r, g, b) - Math.min(r, g, b);
+      }
+    }
+    assert.ok(dark > W * H * 0.1 && bright > W * H * 0.05);
+    assert.ok(error / dark < 0.5, `${baseHex} shadow error ${error / dark}`);
+    assert.ok(dispersion / bright > 20, `${baseHex} highlight dispersion ${dispersion / bright}`);
+  }
+});
+
+test('rainbow blur smooths neighbouring chroma only when rainbow light is on', () => {
+  const gradient = (iridescenceBlur: number) => {
+    const px = sheet({ baseHex: '#ffffff', iridescence: 1, iridescenceBlur });
+    let total = 0;
+    for (let i = 4; i < px.length; i += 4) {
+      if (i % (4 * W) === 0) continue;
+      const r = px[i] - px[i - 4], g = px[i + 1] - px[i - 3], b = px[i + 2] - px[i - 2];
+      total += Math.abs(r - g) + Math.abs(g - b) + Math.abs(b - r);
+    }
+    return total;
+  };
+  const sharp = gradient(0), soft = gradient(0.9);
+  assert.ok(soft < sharp * 0.75, `chroma gradient ${sharp} to ${soft}`);
+  assert.deepEqual(sheet({ iridescence: 0, iridescenceBlur: 1 }), sheet({ iridescence: 0, iridescenceBlur: 0 }));
+});
+
 test('rough foil is frosted: soft light, no hard mirror edges, but a fine grain', () => {
   // How much light changes from one pixel to the next, against how much it changes across a wide stretch
   const steps = (px: Uint8Array) => {

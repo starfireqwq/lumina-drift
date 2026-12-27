@@ -1,6 +1,6 @@
 import { BufferImageSource, type UniformGroup } from 'pixi.js';
 import {
-  ENV_H, ENV_W, FOIL_DENT_SCALE, FOIL_RELIEF, FOIL_TAPS, getFoilEnvMap, getFoilNoiseField, layerFoilShading, NOISE_SIZE,
+  ENV_H, ENV_W, FOIL_BLUR, FOIL_DENT_SCALE, FOIL_RELIEF, FOIL_TAPS, getFoilEnvMap, getFoilNoiseField, layerFoilShading, NOISE_SIZE,
   type FoilEnvPresetId, type LayerFoilEffect,
 } from '@atelier/shared';
 
@@ -14,7 +14,7 @@ export const layerFoilGlsl = `
 uniform sampler2D uFoilNoise;
 uniform sampler2D uFoilRoom;
 uniform sampler2D uFoilHeights;
-uniform vec4 uFoilRange;   // what the crinkle field's bytes stand for
+uniform vec4 uFoilRange;   // xyz: crinkle field range, w: rainbow blur
 uniform vec4 uFoilBase;    // rgb linear, metallic
 uniform vec4 uFoilGloss;   // coat, base luminance, rainbow, blur
 uniform vec4 uFoilFrame;   // cos, sin, scale, canvas pixels per field pixel
@@ -69,9 +69,25 @@ vec3 foiled(vec3 color, vec2 slope) {
   float glow = max(0.0, lum - 1.2) * 0.16;
   float depth = 0.55 + 0.45 * min(1.0, lum);
   vec3 metal = e * base * (base + (1.0 - base) * depth) * uFoilBase.a + lum * coat + diffuse + glow;
-  vec3 hue = 0.5 + 0.5 * cos((rx * 0.8 + ry * 0.35 + (n.x + n.y) * 1.6 + vec3(0.0, 0.667, 0.333)) * 6.2831853);
-  vec3 film = (e * 0.9 + 0.03 + 0.24 * baseLum) * (0.16 + hue * 1.1) * (0.4 + 0.6 * baseLum) + diffuse * (0.55 + hue * 0.65);
-  vec3 x = mix(metal, film, uFoilGloss.z * 0.8);
+  vec3 x = metal;
+  if (uFoilGloss.z > 0.0) {
+    float roughness = clamp(uFoilGloss.w / ${f(FOIL_BLUR)}, 0.0, 1.0);
+    float iriBlur = clamp(uFoilRange.w + roughness * 0.35, 0.0, 1.0);
+    float litLow = mix(0.26, 0.14, iriBlur);
+    float litHigh = mix(1.02, 1.55, iriBlur);
+    float litMask = smoothstep(litLow, litHigh, lum);
+    float phaseScale = mix(1.0, 0.36, iriBlur);
+    float creaseScale = mix(1.0, 0.18, iriBlur);
+    float phase = (rx * 1.35 + ry * 0.6 + lum * 0.22) * phaseScale + (n.x + n.y) * 1.6 * creaseScale;
+    vec3 rawHue = 0.5 + 0.5 * cos((phase + vec3(0.0, 0.667, 0.333)) * 6.2831853);
+    vec3 hue = mix(rawHue, vec3(0.5), 0.52 * iriBlur);
+    float baseGain = 0.38 + 0.62 * baseLum;
+    vec3 foilTint = mix(vec3(baseGain), max(base, vec3(0.18)), 0.32);
+    vec3 eFilm = e / (1.0 + 0.42 * lum);
+    vec3 film = eFilm * (0.05 + hue * 1.45) * foilTint + metal * 0.12 + glow * (0.4 + hue * 0.7);
+    float mixAmt = clamp(uFoilGloss.z * litMask * 0.92, 0.0, 0.92);
+    x = mix(metal, film, mixAmt);
+  }
   x = (x * (1.0 + x / 4.5)) / (1.0 + x * 0.72) + max(0.0, lean) * ${f(FOIL_RELIEF.edge)} * (0.35 + 0.65 * base);
   x = clamp(x, 0.0, 1.0);
   return mix(color, mix(x * 12.92, 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, x)), uFoilOpacity);
@@ -125,7 +141,7 @@ export function setLayerFoilUniforms(group: UniformGroup, foil: LayerFoilEffect 
   if (!foil) return;
   const s = layerFoilShading(foil, canvasWidth, canvasHeight), set = (name: string, values: number[]) => (u[name] as Float32Array).set(values);
   layerFoilTextures(foil.env);
-  set('uFoilRange', noise!.range);
+  set('uFoilRange', [...noise!.range, s.iridescenceBlur]);
   set('uFoilBase', [...s.base, s.metallic]);
   set('uFoilGloss', [s.coat, s.baseLum, s.iridescence, s.blur]);
   set('uFoilFrame', [s.cos, s.sin, s.scale, s.texel]);

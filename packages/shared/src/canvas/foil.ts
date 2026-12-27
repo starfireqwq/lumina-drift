@@ -39,6 +39,7 @@ export interface FoilRenderParams {
   lightTilt: number;
   /** 彩光: rainbow (holographic) reflections, 0..1 */
   iridescence?: number;
+  iridescenceBlur?: number;
   /** 反光密度: how many light bands cross the canvas (1 = one wide sweep) */
   bands?: number;
 }
@@ -330,6 +331,8 @@ export interface FoilShading {
   coat: number;
   baseLum: number;
   iridescence: number;
+  iridescenceBlur: number;
+  roughness: number;
   /** Canvas pixels → light frame: x' = (x·cos − y·sin)·scale … */
   cos: number;
   sin: number;
@@ -374,7 +377,9 @@ export function foilShading(canvasWidth: number, canvasHeight: number, params: F
   return {
     base, metallic, baseLum,
     coat: 0.015 + 0.095 * (1 - baseLum) ** 6,
-    iridescence: Math.max(clamp01(params.iridescence ?? 0), params.envPreset === 'moonlit_prism' ? 0.25 : 0),
+    iridescence: clamp01(params.iridescence ?? (params.envPreset === 'moonlit_prism' ? 0.25 : 0)),
+    iridescenceBlur: clamp01(params.iridescenceBlur ?? 0),
+    roughness: 1 - smoothness,
     cos: Math.cos(az), sin: Math.sin(az),
     scale: (2 * bands) / Math.max(1, canvasWidth, canvasHeight),
     centerX: canvasWidth / 2, centerY: canvasHeight / 2,
@@ -452,17 +457,31 @@ function foilLight(
   // Where the light is strongest the leaf glows past its own colour
   const glow = Math.max(0, lum - 1.2) * 0.16;
   const depth = 0.55 + 0.45 * Math.min(1, lum);
-  const rainbow = (offset: number) => 0.5 + 0.5 * Math.cos((rx * 0.8 + ry * 0.35 + (nx + ny) * 1.6 + offset) * 6.2831853);
+  let mixAmt = 0, phase = 0, iriBlur = 0;
+  if (s.iridescence > 0) {
+    iriBlur = clamp01(s.iridescenceBlur + s.roughness * 0.35);
+    const litLow = 0.26 + (0.14 - 0.26) * iriBlur;
+    const litHigh = 1.02 + (1.55 - 1.02) * iriBlur;
+    const t = clamp01((lum - litLow) / (litHigh - litLow));
+    const litMask = t * t * (3 - 2 * t);
+    mixAmt = Math.min(0.92, s.iridescence * litMask * 0.92);
+    const phaseScale = 1 + (0.36 - 1) * iriBlur;
+    const creaseScale = 1 + (0.18 - 1) * iriBlur;
+    phase = (rx * 1.35 + ry * 0.6 + lum * 0.22) * phaseScale + (nx + ny) * 1.6 * creaseScale;
+  }
+  const baseGain = 0.38 + 0.62 * s.baseLum;
   // The gloss is a white lacquer, not the room's colour
   const gloss = lum * s.coat;
   const channel = (e: number, base: number, offset: number) => {
     // Shadows sink deeper into the foil's own colour, the way leaf does
     const metal = e * (base * (base + (1 - base) * depth) * s.metallic) + gloss + base * diffuse + glow;
-    if (s.iridescence <= 0) return metal;
-    const hue = rainbow(offset);
-    // Rainbow light: strongest in the glare, a hint of it in the half-lit parts, gone in the dark
-    const film = (e * 0.9 + 0.03 + 0.24 * s.baseLum) * (0.16 + hue * 1.1) * (0.4 + 0.6 * s.baseLum) + base * diffuse * (0.55 + hue * 0.65);
-    return metal + (film - metal) * s.iridescence * 0.8;
+    if (mixAmt === 0) return metal;
+    const rawHue = 0.5 + 0.5 * Math.cos((phase + offset) * 6.2831853);
+    const hue = rawHue + (0.5 - rawHue) * (0.52 * iriBlur);
+    const foilTint = baseGain + (Math.max(base, 0.18) - baseGain) * 0.32;
+    const eFilm = e / (1.0 + 0.42 * lum);
+    const film = eFilm * (0.05 + hue * 1.45) * foilTint + metal * 0.12 + glow * (0.4 + hue * 0.7);
+    return metal + (film - metal) * mixAmt;
   };
   return [toneFoil(channel(er, s.base[0], 0)), toneFoil(channel(eg, s.base[1], 0.667)), toneFoil(channel(eb, s.base[2], 0.333))];
 }
@@ -512,6 +531,7 @@ export interface LayerFoilEffect {
   /** How large crinkles and flecks are; at 1 they fit a picture of 2048 pixels */
   texture: number;
   iridescence: number;
+  iridescenceBlur?: number;
   /** How many light bands cross the canvas */
   bands: number;
   env: FoilEnvPresetId;
@@ -526,7 +546,7 @@ export interface LayerFoilEffect {
 
 export const DEFAULT_LAYER_FOIL_EFFECT: LayerFoilEffect = {
   enabled: false, opacity: 1, color: '#F5C542', ownColor: false, metallic: 0.97, roughness: 0.12, crinkle: 0.3, grain: 0.5, texture: 1,
-  iridescence: 0, bands: FOIL_DEFAULT_BANDS, env: 'studio_window', angle: 135, tilt: 0, relief: 'flat', reliefSize: 8, reliefDepth: 1,
+  iridescence: 0, iridescenceBlur: 0, bands: FOIL_DEFAULT_BANDS, env: 'studio_window', angle: 135, tilt: 0, relief: 'flat', reliefSize: 8, reliefDepth: 1,
 };
 
 /** How far the edge of a raised or sunken foil is rounded off */
@@ -550,6 +570,7 @@ export interface LayerFoilShading extends FoilShading {
 export function layerFoilShading(foil: LayerFoilEffect, canvasWidth: number, canvasHeight: number): LayerFoilShading {
   const s = foilShading(canvasWidth, canvasHeight, {
     baseHex: foil.color, metallic: foil.metallic, smoothness: 1 - foil.roughness, bump: foil.crinkle, foilGrain: foil.grain, iridescence: foil.iridescence,
+    iridescenceBlur: foil.iridescenceBlur,
     bands: foil.bands, envPreset: foil.env, lightAngleDeg: foil.angle - 167, lightTilt: 0,
   });
   const turn = (foil.angle * Math.PI) / 180, steep = foil.relief === 'flat' ? 0 : (foil.relief === 'up' ? 1 : -1) * foil.reliefDepth * (foil.reliefSize / 2);

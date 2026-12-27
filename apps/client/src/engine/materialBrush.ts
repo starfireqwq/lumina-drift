@@ -40,6 +40,7 @@ export interface SurfaceMaterialConfig {
   foilGrain: number;
   /** 彩光: 0 = the foil's own colour only, 1 = full rainbow reflections */
   iridescence: number;
+  iridescenceBlur: number;
   /** 反光密度: how many light bands cross the canvas */
   bands: number;
   /** Procedural HDRI studio reflection preset used by the 3D sheen */
@@ -65,6 +66,7 @@ export interface MaterialBrushPreset {
   bump: number;
   foilGrain: number;
   iridescence?: number;
+  iridescenceBlur?: number;
   glass?: number;
   surroundReflect?: number;
   /** Suggested swatch color (optional when user applies preset) */
@@ -218,6 +220,7 @@ export const DEFAULT_SURFACE_MATERIAL: SurfaceMaterialConfig = {
   bump: 0.44,
   foilGrain: 0.78,
   iridescence: 0,
+  iridescenceBlur: 0,
   bands: FOIL_DEFAULT_BANDS,
   envPreset: 'studio_window',
   parts3D: { color: true, gloss: true, metal: true, rainbow: true, relief: true, glow: true, glass: true },
@@ -236,7 +239,7 @@ export function findMaterialPreset(id: MaterialBrushPresetId): MaterialBrushPres
 export function materialFoilParams(cfg: SurfaceMaterialConfig, baseHex: string): FoilRenderParams {
   return {
     baseHex, metallic: cfg.metallic, smoothness: cfg.smoothness, bump: cfg.bump, foilGrain: cfg.foilGrain,
-    iridescence: cfg.iridescence, bands: cfg.bands,
+    iridescence: cfg.iridescence, iridescenceBlur: cfg.iridescenceBlur, bands: cfg.bands,
     envPreset: cfg.envPreset, lightAngleDeg: cfg.lightAngle, lightTilt: cfg.lightTilt,
   };
 }
@@ -245,7 +248,7 @@ export function materialFoilParams(cfg: SurfaceMaterialConfig, baseHex: string):
 export function materialLayerFoil(id: MaterialBrushPreset['id'], color?: string): Partial<LayerFoilEffect> {
   const m = findMaterialPreset(id) ?? findMaterialPreset('gold_foil')!, raised = id === 'emboss';
   return {
-    color: color ?? m.suggestedColor, metallic: m.metallic, roughness: Math.round((1 - m.smoothness) * 100) / 100, iridescence: m.iridescence ?? 0,
+    color: color ?? m.suggestedColor, metallic: m.metallic, roughness: Math.round((1 - m.smoothness) * 100) / 100, iridescence: m.iridescence ?? 0, iridescenceBlur: m.iridescenceBlur ?? 0,
     crinkle: raised ? 0.1 : Math.round(m.bump * 70) / 100, grain: Math.round(m.foilGrain * 65) / 100, relief: raised ? 'up' : 'flat',
   };
 }
@@ -319,6 +322,7 @@ export const materialBrushStore = {
       bump: preset.bump,
       foilGrain: preset.foilGrain,
       iridescence: preset.iridescence ?? 0,
+      iridescenceBlur: preset.iridescenceBlur ?? 0,
       glow: 0,
       glass: preset.glass ?? 0,
       surroundReflect: preset.surroundReflect ?? 0,

@@ -44,10 +44,10 @@ export function resolveSurroundStrength(surround: number | undefined, globalEnab
   return Math.max(0, Math.min(1, surround));
 }
 
-/** Pure helper: maps surface roughness [0..1] to cubemap mipmap LOD [0..7.5] (monotonic blur). */
+/** Match the cone sampler's mip footprint, within even a 64px face's six mip levels. */
 export function computeSurroundLod(roughness: number): number {
   const r = Math.max(0, Math.min(1, Number.isFinite(roughness) ? roughness : 0));
-  return Math.max(0, Math.min(7.5, r * 7.2));
+  return Math.log2(1 + 48 * r * r);
 }
 
 /** Pure helper: decides whether a slot must capture now vs reuse its cached cubemap. */
@@ -99,7 +99,7 @@ interface CaptureSlot {
 }
 
 function makeFloorReflectDisk(colorHex: string): THREE.Mesh {
-  const geo = new THREE.CircleGeometry(14, 48);
+  const geo = new THREE.CircleGeometry(22, 64);
   geo.rotateX(-Math.PI / 2);
   const c = new THREE.Color(colorHex || '#64748b');
   const mat = new THREE.ShaderMaterial({
@@ -121,12 +121,9 @@ function makeFloorReflectDisk(colorHex: string): THREE.Mesh {
       varying vec2 vLocal;
       void main() {
         float dist = length(vLocal);
-        float fade = 1.0 - smoothstep(2.5, 13.5, dist);
-        // Subtle procedural floor grid hint + matte ground tone
-        vec2 g = abs(fract(vLocal - 0.5) - 0.5) / max(fwidth(vLocal), vec2(0.01));
-        float line = 1.0 - min(min(g.x, g.y), 1.0);
-        vec3 col = mix(uColor * 0.72, uColor * 0.96, line * 0.22);
-        gl_FragColor = vec4(col, fade * 0.55);
+        float fade = 1.0 - smoothstep(1.0, 21.9, dist);
+        vec3 col = uColor * mix(0.94, 0.76, exp(-0.35 * dist));
+        gl_FragColor = vec4(col, fade * 0.72);
       }
     `,
   });
@@ -154,19 +151,22 @@ export class SurroundingReflectionPass {
     return this.floorDisk;
   }
 
-  private ensureSlot(index: number, size: number): CaptureSlot {
+  private ensureSlot(renderer: THREE.WebGLRenderer, index: number, size: number): CaptureSlot {
     if (this.size !== size) {
       this.disposeSlots();
       this.size = size;
     }
     let slot = this.slots[index];
     if (!slot) {
+      const hdr = renderer.capabilities.isWebGL2 &&
+        (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
       const rt = new THREE.WebGLCubeRenderTarget(size, {
         generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter,
         magFilter: THREE.LinearFilter,
         format: THREE.RGBAFormat,
-        type: THREE.UnsignedByteType,
+        type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        colorSpace: THREE.LinearSRGBColorSpace,
       });
       const camera = new THREE.CubeCamera(0.05, 160, rt);
       slot = { rt, camera, ownerId: '', signature: '', centerKey: '', captured: false };
@@ -202,7 +202,9 @@ export class SurroundingReflectionPass {
           if (m.isMesh && m.visible && !m.userData.outlineOf && !m.userData.edgeOf) box.expandByObject(m, false);
         });
         const center = box.isEmpty() ? t.root.getWorldPosition(new THREE.Vector3()) : box.getCenter(new THREE.Vector3());
-        return { target: t, center, dist: center.distanceTo(eye) };
+        const radius = box.isEmpty() ? 0 : box.getBoundingSphere(new THREE.Sphere()).radius;
+        const near = Math.max(0.06, Math.min(0.45, radius * 0.22));
+        return { target: t, center, near, dist: center.distanceTo(eye) };
       })
       .sort((a, b) => a.dist - b.dist);
 
@@ -228,7 +230,7 @@ export class SurroundingReflectionPass {
     for (const item of chosen) {
       if (assigned.has(item.target.id)) continue;
       while (usedSlots.has(nextFree)) nextFree += 1;
-      const slot = this.ensureSlot(nextFree, cubeSize);
+      const slot = this.ensureSlot(renderer, nextFree, cubeSize);
       usedSlots.add(nextFree);
       if (slot.ownerId !== item.target.id) {
         slot.ownerId = item.target.id;
@@ -243,7 +245,7 @@ export class SurroundingReflectionPass {
     for (const item of chosen) {
       const slot = assigned.get(item.target.id)!;
       const centerKey = `${item.center.x.toFixed(3)},${item.center.y.toFixed(3)},${item.center.z.toFixed(3)}`;
-      const nextSig = `${opts.sceneSignature}#${centerKey}`;
+      const nextSig = `${opts.sceneSignature}#${centerKey}#${item.near.toFixed(4)}`;
       if (shouldCaptureSurround({
         hasCached: slot.captured,
         lastSignature: slot.signature,
@@ -278,23 +280,37 @@ export class SurroundingReflectionPass {
       scene.background = null;
       renderer.setClearColor(0x000000, 0);
 
-      for (const { item, slot, nextSig } of needsCapture) {
-        const wasVisible = item.target.root.visible;
-        item.target.root.visible = false;
-        floorDisk.position.set(item.center.x, -0.003, item.center.z);
-        slot.camera.position.copy(item.center);
-        slot.camera.update(renderer, scene);
-        item.target.root.visible = wasVisible;
-        slot.signature = nextSig;
-        slot.captured = true;
+      try {
+        for (const { item, slot, nextSig } of needsCapture) {
+          floorDisk.position.set(item.center.x, -0.003, item.center.z);
+          slot.camera.position.copy(item.center);
+          for (const face of slot.camera.children) {
+            if (face instanceof THREE.PerspectiveCamera && face.near !== item.near) {
+              face.near = item.near;
+              face.updateProjectionMatrix();
+            }
+          }
+          const wasVisible = item.target.root.visible;
+          const toneMapping = renderer.toneMapping;
+          item.target.root.visible = false;
+          renderer.toneMapping = THREE.NoToneMapping;
+          try {
+            slot.camera.update(renderer, scene);
+          } finally {
+            renderer.toneMapping = toneMapping;
+            item.target.root.visible = wasVisible;
+          }
+          slot.signature = nextSig;
+          slot.captured = true;
+        }
+      } finally {
+        scene.remove(floorDisk);
+        for (const h of hiddenHelpers) h.visible = true;
+        scene.background = prevBg;
+        renderer.setRenderTarget(prevTarget);
+        renderer.setClearColor(prevClear, prevAlpha);
+        renderer.autoClear = prevAutoClear;
       }
-
-      scene.remove(floorDisk);
-      for (const h of hiddenHelpers) h.visible = true;
-      scene.background = prevBg;
-      renderer.setRenderTarget(prevTarget);
-      renderer.setClearColor(prevClear, prevAlpha);
-      renderer.autoClear = prevAutoClear;
     }
 
     // Bind captured CubeMaps to both metallic/foil and glass shaders on each chosen object

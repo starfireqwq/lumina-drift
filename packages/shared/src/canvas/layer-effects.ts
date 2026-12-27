@@ -325,9 +325,9 @@ function normalizeBevelEffect(input: unknown): LayerBevelEffect | null {
 
 function normalizeFoilEffect(input: unknown): LayerFoilEffect | null {
   const r = fieldsOf(input), def = DEFAULT_LAYER_FOIL_EFFECT;
-  const n = r && numbers(r, def, {
+  const n = r && numbers(r, { ...def, iridescenceBlur: def.iridescenceBlur ?? 0 }, {
     opacity: [0, 1, 1000], metallic: [0, 1, 1000], roughness: [0, 1, 1000], crinkle: [0, 1, 1000], grain: [0, 1, 1000], texture: [0.25, 4, 100],
-    iridescence: [0, 1, 1000], bands: [0.5, 8, 10], angle: [-180, 360, 10], tilt: [-1, 1, 1000], reliefSize: [1, 64, 10], reliefDepth: [0.05, 5, 100],
+    iridescence: [0, 1, 1000], iridescenceBlur: [0, 1, 1000], bands: [0.5, 8, 10], angle: [-180, 360, 10], tilt: [-1, 1, 1000], reliefSize: [1, 64, 10], reliefDepth: [0.05, 5, 100],
   });
   const color = normalizeHexColor(r?.color ?? def.color), env = (r?.env ?? def.env) as FoilEnvPresetId;
   if (!r || !n || !color || !FOIL_ENV_PRESETS.includes(env)) return null;

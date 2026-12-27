@@ -5,7 +5,7 @@
  * to the side see a studio with windows, which gives glass its dark and bright edges.
  */
 import * as THREE from 'three';
-import { dummyCubeTexture, extendMaterial, releaseMaterial } from './foilMaterial3d';
+import { dummyCubeTexture, extendMaterial, releaseMaterial, sharedStudioMaps, surroundConeGLSL } from './foilMaterial3d';
 
 const ROOM_W = 512, ROOM_H = 256;
 let room: THREE.DataTexture | null = null;
@@ -45,13 +45,15 @@ function roomTexture(): THREE.DataTexture {
 
 const DRAW = 0, BEHIND = 1, NO_PASS = 2;
 
-const PARS = /* glsl */`
+const PARS = (hasFoil: boolean) => /* glsl */`
 uniform sampler2D glassMap;
 uniform sampler2D glassScene;
 uniform highp sampler2D glassDepth;
 uniform highp sampler2D glassBack;
-uniform sampler2D glassRoom;
-uniform samplerCube glassSurround;
+${hasFoil ? `uniform highp sampler2DArray studioMaps;
+// Glass is inserted immediately after <common>, ahead of the foil definitions.
+vec4 foilSurroundCone(vec3 dir, float rough, vec2 grain);` : `uniform sampler2D glassRoom;
+uniform samplerCube glassSurround;`}
 uniform float glassSurroundMix;
 uniform mat4 glassView;
 uniform vec4 glassInfo; // radius, near, far, width of the textures
@@ -64,7 +66,8 @@ const float GLASS_IOR = 1.5;
 vec3 glassRoomAt(vec3 d, float rough) {
   vec3 w = fwidth(d);
   float lod = log2(1.0 + max(rough * rough * 90.0, max(w.x, max(w.y, w.z)) * ${(ROOM_W / 6.2832).toFixed(1)}));
-  return textureLod(glassRoom, vec2(atan(d.x, d.z) / 6.2831853 + 0.5 - glassTurn, asin(clamp(d.y, -1.0, 1.0)) / 3.14159265 + 0.5), lod).rgb;
+  vec2 uv = vec2(atan(d.x, d.z) / 6.2831853 + 0.5 - glassTurn, asin(clamp(d.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+  return ${hasFoil ? 'textureLod(studioMaps, vec3(uv.x, uv.y * 0.5, 1.0), lod)' : 'textureLod(glassRoom, uv, lod)'}.rgb;
 }
 vec3 glassSpot(vec3 at) { vec4 c = glassView * vec4(at, 1.0); return vec3(c.xy / c.w * 0.5 + 0.5, c.w); }
 bool glassOut(vec3 s) { return s.z < glassInfo.y || any(lessThan(s.xy, vec2(0.0))) || any(greaterThan(s.xy, vec2(1.0))); }
@@ -125,6 +128,11 @@ vec4 glassLeave(vec3 at, vec3 inside, vec3 back, vec3 view, float rough, float i
   return glassBehind(at, away, view, rough);
 }
 
+${hasFoil ? '' : surroundConeGLSL('glassSurround')}
+vec4 sampleGlassSurround(vec3 dir, float rough) {
+  return ${hasFoil ? 'foilSurroundCone' : 'glassSurroundCone'}(normalize(dir), rough, vec2(0.0));
+}
+
 /** Colour times cover, and cover. film: colour painted on; surf: rainbow, roughness; lit: light it sends back like a dull surface; shine: highlights */
 vec4 glassLook(vec3 at, vec3 n, vec3 film, vec3 surf, vec3 lit, vec3 shine, float cel) {
   float r = glassInfo.x, rough = clamp(surf.g - 0.04, 0.0, 1.0);
@@ -168,15 +176,16 @@ vec4 glassLook(vec3 at, vec3 n, vec3 film, vec3 surf, vec3 lit, vec3 shine, floa
   vec3 through = pow(tint, vec3(0.5 + 0.5 * min(1.0, deep / (r * 1.6)))) * (1.0 - bounce);
   vec3 reflDir = reflect(view, n);
   vec3 mirror = glassRoomAt(reflDir, rough);
+  vec3 inner = has > 0.5 ? glassRoomAt(reflect(inside, back), rough) * tint * tint * 0.05 : vec3(0.0);
   if (glassSurroundMix > 0.0005) {
-    vec4 sr = textureLod(glassSurround, normalize(reflDir), clamp(rough * 7.2, 0.0, 7.5));
-    float sVis = clamp(sr.a, 0.0, 1.0);
-    if (sVis > 0.001) {
-      vec3 envRgb = sr.rgb / max(sVis, 0.05);
-      mirror = mix(mirror, envRgb * 1.15, clamp(glassSurroundMix * sVis, 0.0, 0.9));
+    vec4 sr = sampleGlassSurround(reflDir, rough);
+    vec3 studioGlow = max(vec3(0.0), mirror - vec3(1.15)) * 0.65;
+    mirror = mix(mirror, sr.rgb + studioGlow, glassSurroundMix * sr.a * 0.82);
+    if (has > 0.5) {
+      vec4 rear = sampleGlassSurround(reflect(inside, back), rough);
+      inner = mix(inner, rear.rgb * tint * tint * 0.05, 0.3 * glassSurroundMix * rear.a);
     }
   }
-  vec3 inner = has > 0.5 ? glassRoomAt(reflect(inside, back), rough) * tint * tint * 0.05 : vec3(0.0);
   vec3 light = mirror * bounce + inner + shine;
   if (cel > 0.5) {
     // Flat steps: a crisp window, a darker rim
@@ -252,12 +261,20 @@ export function showGlass(materials: { smooth: THREE.MeshStandardMaterial; cel: 
   for (const material of [materials.smooth, materials.cel]) {
     const cel = material === materials.cel;
     extendMaterial(material, 'glass', (shader) => {
-      Object.assign(shader.uniforms, uniforms);
+      const hasFoil = shader.fragmentShader.includes('uniform samplerCube foilSurround;');
+      const hasFoilCel = shader.fragmentShader.includes('uniform sampler2D foilLeaf;');
+      const ownCel = cel && !hasFoilCel;
+      const paintPrefix = ownCel ? 'glass' : 'foil';
+      const { glassRoom, glassSurround, glassLeaf, glassSurf, ...common } = uniforms;
+      Object.assign(shader.uniforms, common, hasFoil
+        ? { studioMaps: { value: sharedStudioMaps(glassRoom.value) } }
+        : { glassRoom, glassSurround });
+      if (ownCel) Object.assign(shader.uniforms, { glassLeaf, glassSurf });
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>\n#define GLASS_CEL ${cel ? '1.0' : '0.0'}\n${cel ? 'uniform sampler2D glassSurf;\nuniform sampler2D glassLeaf;' : ''}${PARS}`)
-        .replace('#include <map_fragment>', hide(cel ? 'texture2D(glassLeaf, vMapUv).b' : 'texture2D(bumpMap, vBumpMapUv).b'))
+        .replace('#include <common>', `#include <common>\n#define GLASS_CEL ${cel ? '1.0' : '0.0'}\n${ownCel ? 'uniform sampler2D glassSurf;\nuniform sampler2D glassLeaf;' : ''}${PARS(hasFoil)}`)
+        .replace('#include <map_fragment>', hide(cel ? `texture2D(${paintPrefix}Leaf, vMapUv).b` : 'texture2D(bumpMap, vBumpMapUv).b'))
         .replace('#include <metalnessmap_fragment>', cel ? '' : 'float metalnessFactor = metalness * texture2D(roughnessMap, vRoughnessMapUv).b;')
-        .replace('#include <opaque_fragment>', main(cel ? 'texture2D(glassSurf, vMapUv).rgb' : 'vec3(texture2D(roughnessMap, vRoughnessMapUv).r, roughnessFactor, 0.0)'))
+        .replace('#include <opaque_fragment>', main(cel ? `texture2D(${paintPrefix}Surf, vMapUv).rgb` : 'vec3(texture2D(roughnessMap, vRoughnessMapUv).r, roughnessFactor, 0.0)'))
         .replace('#include <colorspace_fragment>', FINISH);
     });
   }

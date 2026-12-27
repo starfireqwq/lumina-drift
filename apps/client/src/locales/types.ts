@@ -6053,9 +6053,18 @@ export interface Translations {
       table: string;
       chair: string;
       bed: string;
+      book_hardcover: string;
+      book_paperback: string;
+      book_open: string;
+      desk_lamp: string;
+      drawer_cabinet: string;
       bookshelf: string;
       sofa: string;
       car: string;
+      van: string;
+      sports_car: string;
+      scooter: string;
+      sportbike: string;
       window_wall: string;
       ceiling: string;
       arch_gate: string;
@@ -6084,6 +6093,8 @@ export interface Translations {
       bar_stool: string;
     },
     poses: {
+      ride_scooter: string;
+      ride_sportbike: string;
       stand: string;
       relaxed: string;
       tpose: string;
@@ -6271,12 +6282,68 @@ export interface Translations {
       block_figure: string;
     };
     handPoses: {
+      grip: string;
       relaxed: string;
       open: string;
       fist: string;
       peace: string;
       point: string;
       hold_pen: string;
+    };
+    propParams: {
+      title: string;
+      reset: string;
+      shuffleLayout: string;
+      on: string;
+      off: string;
+      params: {
+        open: string;
+        bookDensity: string;
+        bookSeed: string;
+        openAngle: string;
+        fillLevel: string;
+        showSpoon: string;
+        screenLit: string;
+        displayDensity: string;
+        lidAngle: string;
+        doorAngle: string;
+        windowOpen: string;
+        showScabbard: string;
+        drawProgress: string;
+        chairSlide: string;
+        stepCount: string;
+        railingMode: string;
+        lowerArmAngle: string;
+        upperArmAngle: string;
+        headTilt: string;
+        drawerTop: string;
+        drawerMid: string;
+        drawerBottom: string;
+      };
+      options: {
+        none: string;
+        left: string;
+        right: string;
+        both: string;
+      };
+    };
+    vehicleControls: {
+      title: string;
+      frontSteer: string;
+      handlebarSteer: string;
+      wheelSpin: string;
+      reset: string;
+    };
+    vehicleJoints: {
+      steerFL: string;
+      steerFR: string;
+      wheelFL: string;
+      wheelFR: string;
+      wheelRL: string;
+      wheelRR: string;
+      handlebar: string;
+      wheelF: string;
+      wheelR: string;
     };
     catJoints: {
       catSpine: string;
@@ -6397,6 +6464,7 @@ export interface Translations {
     glassLabel: string;
     materialOnly: string;
     iridescenceLabel: string;
+    iridescenceBlurLabel: string;
     helpTitle: string;
     helpSummary: string;
     helpSteps: string[];

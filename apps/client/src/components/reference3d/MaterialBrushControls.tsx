@@ -43,6 +43,9 @@ interface Props {
   onSurroundReflectStart?: () => void;
   onSurroundReflectChange?: (v: number) => void;
   onSurroundReflectEnd?: (v: number) => void;
+  onIridescenceBlurStart?: () => void;
+  onIridescenceBlurChange?: (v: number) => void;
+  onIridescenceBlurEnd?: (v: number) => void;
   textureControls?: ReactNode;
 }
 
@@ -82,12 +85,21 @@ export function MaterialBrushControls({
   onSurroundReflectStart,
   onSurroundReflectChange,
   onSurroundReflectEnd,
+  onIridescenceBlurStart,
+  onIridescenceBlurChange,
+  onIridescenceBlurEnd,
   textureControls,
 }: Props) {
   const { t } = useI18n();
   const mb = t.materialBrush;
   const mat = useSurfaceMaterial();
   const scene3d = useScene3D();
+  const editingBlur = useRef(false);
+  const finishBlur = (event: React.SyntheticEvent<HTMLInputElement>) => {
+    if (!editingBlur.current) return;
+    editingBlur.current = false;
+    onIridescenceBlurEnd?.(Number(event.currentTarget.value));
+  };
   const turnOn = { enabled: true }, on = mat.enabled;
 
   const sliderRow = (label: string, value: number, onChange: (v: number) => void, testId?: string) => (
@@ -275,6 +287,23 @@ export function MaterialBrushControls({
         {sliderRow(mb.bumpLabel, mat.bump, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', bump: v }))}
         {sliderRow(mb.foilGrainLabel, mat.foilGrain, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', foilGrain: v }))}
         {sliderRow(mb.iridescenceLabel, mat.iridescence, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', iridescence: v }))}
+        <label className="flex items-center gap-2 text-[10px] text-neutral-300">
+          <span className="w-20 shrink-0 text-neutral-400">{mb.iridescenceBlurLabel}</span>
+          <input
+            type="range" data-testid="mat-iridescence-blur" min={0} max={1} step={0.01}
+            value={mat.iridescenceBlur ?? 0}
+            onChange={(event) => {
+              const v = Number(event.currentTarget.value);
+              if (!editingBlur.current) onIridescenceBlurStart?.();
+              editingBlur.current = true;
+              materialBrushStore.update({ ...turnOn, presetId: 'custom', iridescenceBlur: v });
+              onIridescenceBlurChange?.(v);
+            }}
+            onPointerUp={finishBlur} onPointerCancel={finishBlur} onKeyUp={finishBlur} onBlur={finishBlur}
+            className="min-w-0 flex-1 accent-amber-400"
+          />
+          <span className="w-8 text-right text-neutral-400">{Math.round((mat.iridescenceBlur ?? 0) * 100)}%</span>
+        </label>
         {sliderRow(mb.glowLabel, mat.glow, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glow: v }))}
         {sliderRow(mb.glassLabel, mat.glass, (v) => materialBrushStore.update({ ...turnOn, presetId: 'custom', glass: v }))}
         {on && (mat.metallic >= 0.15 || mat.glass > 0.01) && (

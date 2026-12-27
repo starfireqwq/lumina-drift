@@ -43,7 +43,7 @@ export interface SurfaceLook {
   opacity: number;
   eraser?: boolean;
   parts?: SurfaceParts;
-  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number; glass?: number; surroundReflect?: number };
+  material: Pick<SurfaceMaterialConfig, 'enabled' | 'metallic' | 'smoothness' | 'bump' | 'iridescence' | 'envPreset' | 'bands'> & { glow?: number; glass?: number; surroundReflect?: number; iridescenceBlur?: number };
 }
 
 /**
@@ -143,7 +143,12 @@ const refused = (s: PaintSurface | undefined) => {
 };
 
 const surfaces = new Map<string, PaintSurface>();
-const surroundUndoBefore = new Map<string, FoilLook | undefined>();
+const foilUndoBefore = {
+  surround: new Map<string, FoilLook | undefined>(),
+  iridescenceBlur: new Map<string, FoilLook | undefined>(),
+};
+type FoilEdit = { begin?: boolean; commit?: boolean };
+const unit = (v?: number) => typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
 const loading = new Map<string, Promise<void>>();
 const MAX_SURFACES = 6;
 const PLAIN_ROUGHNESS = 224;
@@ -367,15 +372,18 @@ function painter(s: PaintSurface, target: Pick<PaintTarget, 'seeds'>, look: Surf
   const channels = [...s.touched];
   const across = size / TILE;
   let lastId = -1, tile: Tile | undefined;
-  const surround = !look.eraser && m.enabled && typeof m.surroundReflect === 'number' && Number.isFinite(m.surroundReflect)
-    ? Math.max(0, Math.min(1, m.surroundReflect))
-    : 0;
-  if ((foil && parts.metal) || (clear > 0 && parts.glass && surround > 0)) {
-    s.textures.foil = {
-      envPreset: m.envPreset,
-      bands: m.bands,
-      ...(surround > 0 ? { surround } : {}),
-    };
+  const prev = s.textures.foil;
+  const surround = !look.eraser && m.enabled ? unit(m.surroundReflect ?? prev?.surround) : 0;
+  const paintFinish = (foil && parts.metal) || (clear > 0 && parts.glass && surround > 0);
+  const paintRainbow = parts.rainbow && rainbow > 0;
+  if (paintFinish || (paintRainbow && prev)) {
+    const next: FoilLook = paintFinish || !prev
+      ? { envPreset: m.envPreset, bands: m.bands, ...(surround > 0 ? { surround } : {}) }
+      : { ...prev };
+    const blur = unit((parts.rainbow ? m.iridescenceBlur : undefined) ?? prev?.iridescenceBlur);
+    if (blur > 0) next.iridescenceBlur = blur;
+    else delete next.iridescenceBlur;
+    s.textures.foil = next;
   }
 
   return (texel: number, coverage: number, own?: ArrayLike<number>) => {
@@ -507,6 +515,37 @@ function showStroke(s: PaintSurface) {
 const fresh = new Set<number>();
 
 let active: { s: PaintSurface; target: PaintTarget; put: ReturnType<typeof painter>; radius: number; last: V3 | null; lastUv: UVPoint | null } | null = null;
+
+function setFoilValue(objId: string, field: keyof typeof foilUndoBefore, value: number, opts?: FoilEdit) {
+  const s = surfaces.get(objId);
+  if (!s || s.blank || s.coarse) return;
+  const clamped = unit(value);
+  const undoBefore = foilUndoBefore[field];
+  if (opts?.begin && !undoBefore.has(objId)) {
+    undoBefore.set(objId, s.textures.foil ? { ...s.textures.foil } : undefined);
+  }
+  const prev = s.textures.foil;
+  const next: FoilLook = prev ? { ...prev } : { envPreset: 'studio_window', bands: 1.6 };
+  if (clamped > (field === 'surround' ? 0.0005 : 0)) next[field] = clamped;
+  else delete next[field];
+  if ((prev?.[field] ?? 0) !== (next[field] ?? 0)) {
+    s.textures.foil = next;
+    s.changes += 1;
+    s.mine = true;
+    show(s, [], []);
+  }
+  if (opts?.commit !== false) {
+    const before = undoBefore.has(objId) ? undoBefore.get(objId) : prev;
+    undoBefore.delete(objId);
+    const beforeVal = before?.[field] ?? 0;
+    const afterVal = s.textures.foil?.[field] ?? 0;
+    if (Math.abs(beforeVal - afterVal) > 1e-4) {
+      record({ objId: s.objId, size: s.size, tiles: new Map(), foil: before, blank: s.blank, bytes: 64 });
+      paintRoom.changed(s.objId, new Map());
+      scheduleSave();
+    }
+  }
+}
 
 export const surfacePaint3d = {
   hasPaint: (objId: string) => surfaces.get(objId)?.blank === false,
@@ -692,38 +731,11 @@ export const surfacePaint3d = {
     show(s, [], PAINT_CHANNELS);
   },
 
-  /** Live-updates surrounding reflection strength (0..1) on an already-painted object, with 1-step undo & room sync. */
-  setSurroundReflect(objId: string, surround: number, opts?: { begin?: boolean; commit?: boolean }) {
-    const s = surfaces.get(objId);
-    if (!s || s.blank || s.coarse) return;
-    const clamped = Math.max(0, Math.min(1, Number.isFinite(surround) ? surround : 0));
-    if (opts?.begin && !surroundUndoBefore.has(objId)) {
-      surroundUndoBefore.set(objId, s.textures.foil ? { ...s.textures.foil } : undefined);
-    }
-    const prev = s.textures.foil;
-    const next: FoilLook = {
-      envPreset: prev?.envPreset ?? 'studio_window',
-      bands: prev?.bands ?? 1.6,
-      ...(clamped > 0.0005 ? { surround: clamped } : {}),
-    };
-    const changed = (prev?.surround ?? 0) !== (next.surround ?? 0) || !prev;
-    if (changed) {
-      s.textures.foil = next;
-      s.changes += 1;
-      s.mine = true;
-      show(s, [], []);
-    }
-    if (opts?.commit !== false) {
-      const before = surroundUndoBefore.has(objId) ? surroundUndoBefore.get(objId) : prev;
-      surroundUndoBefore.delete(objId);
-      const beforeVal = before?.surround ?? 0;
-      const afterVal = s.textures.foil?.surround ?? 0;
-      if (Math.abs(beforeVal - afterVal) > 1e-4) {
-        record({ objId: s.objId, size: s.size, tiles: new Map(), foil: before, blank: s.blank, bytes: 64 });
-        paintRoom.changed(s.objId, new Map());
-        scheduleSave();
-      }
-    }
+  setSurroundReflect(objId: string, surround: number, opts?: FoilEdit) {
+    setFoilValue(objId, 'surround', surround, opts);
+  },
+  setIridescenceBlur(objId: string, blur: number, opts?: FoilEdit) {
+    setFoilValue(objId, 'iridescenceBlur', blur, opts);
   },
   /** The paint itself, for files; null when the object has none */
   async read(objId: string, savedId?: string): Promise<PaintPixels | null> {
@@ -911,8 +923,8 @@ export const surfacePaint3d = {
 const lookOf = (foil: unknown): FoilLook | undefined => {
   const f = foil as FoilLook | undefined;
   if (!f || !FOIL_ENV_PRESETS.includes(f.envPreset)) return undefined;
-  const rawS = typeof f.surround === 'number' && Number.isFinite(f.surround) ? Math.max(0, Math.min(1, f.surround)) : 0;
-  return { envPreset: f.envPreset, bands: Math.max(0.5, Math.min(8, Number(f.bands) || 1.6)), ...(rawS > 0 ? { surround: rawS } : {}) };
+  const rawS = unit(f.surround), iridescenceBlur = unit(f.iridescenceBlur);
+  return { envPreset: f.envPreset, bands: Math.max(0.5, Math.min(8, Number(f.bands) || 1.6)), ...(rawS > 0 ? { surround: rawS } : {}), ...(iridescenceBlur > 0 ? { iridescenceBlur } : {}) };
 };
 
 /** Others painted on an object: steps made before keep that paint when they are taken back or done again */

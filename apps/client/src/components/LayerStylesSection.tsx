@@ -398,8 +398,8 @@ export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCo
     );
   };
 
-  const share = (field: 'roughness' | 'crinkle' | 'grain' | 'iridescence', label: string) => (
-    <MiniSlider label={label} value={Math.round(draft.foil[field] * 100)} min={0} max={100} suffix="%" disabled={!canEdit} testId={`layer-style-foil-${field}`}
+  const share = (field: 'roughness' | 'crinkle' | 'grain' | 'iridescence' | 'iridescenceBlur', label: string) => (
+    <MiniSlider label={label} value={Math.round((draft.foil[field] ?? 0) * 100)} min={0} max={100} suffix="%" disabled={!canEdit} testId={`layer-style-foil-${field}`}
       onChange={(value) => update('foil', { [field]: value / 100 })} onRelease={onCommit} />
   );
 
@@ -429,6 +429,8 @@ export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCo
           </label>
           {pct('foil', foil.color)}
           {share('roughness', material.roughnessLabel)}
+          {share('iridescence', material.iridescenceLabel)}
+          {share('iridescenceBlur', material.iridescenceBlurLabel)}
           <Choice value={foil.relief} disabled={!canEdit} label={labels.foilRelief} testId="layer-style-foil-relief" onPick={(relief) => update('foil', { relief }, true)}
             options={[{ id: 'flat', label: labels.foilFlat }, { id: 'up', label: labels.foilUp }, { id: 'down', label: labels.foilDown }]} />
           {foil.relief !== 'flat' && <>
@@ -444,7 +446,6 @@ export function LayerStylesSection({ draft, canEdit, isGroup, t, light, targetCo
           <details data-testid="layer-style-foil-more" className="group">
             <summary className="flex cursor-pointer select-none items-center gap-1 text-[10px] text-neutral-400 hover:text-neutral-200"><ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />{labels.foilMore}</summary>
             <div className="space-y-1.5 pt-1.5">
-              {share('iridescence', material.iridescenceLabel)}
               {share('crinkle', labels.foilCrinkle)}
               {share('grain', material.foilGrainLabel)}
               <MiniSlider label={labels.foilTexture} value={Math.round(foil.texture * 100)} min={25} max={400} suffix="%" disabled={!canEdit} testId="layer-style-foil-texture" onChange={(value) => update('foil', { texture: value / 100 })} onRelease={onCommit} />
