@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private VendorStylusBridge vendorStylus;
     private final NativeGamepadBridge nativeGamepad = new NativeGamepadBridge();
     private ProjectFiles files;
+    private CloudSyncBridge cloudSync;
     private LocalBridgeServer bridge;
     private final LanSignalingServer lanSignaling = new LanSignalingServer();
     private LanDiscoveryManager lanDiscovery;
@@ -86,6 +87,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         lanDiscovery = new LanDiscoveryManager(this);
         files = new ProjectFiles(this);
+        cloudSync = new CloudSyncBridge(this);
         bridge = new LocalBridgeServer(ORIGIN, files, this::postSaveProgress, MAX_SAVE_BYTES);
         bridge.start();
         files.setPrepareListener((ticket, session, canceled, error) ->
@@ -163,7 +165,7 @@ public final class MainActivity extends Activity {
                 }
                 String path = uri.getPath();
                 if (path != null && path.startsWith(BRIDGE_PREFIX)) {
-                    return bridgeEndpoint(path.substring(BRIDGE_PREFIX.length()), uri);
+                    return bridgeEndpoint(path.substring(BRIDGE_PREFIX.length()), uri, request);
                 }
                 if (path == null || path.contains("..") || path.contains("\\")
                     || !path.startsWith("/assets/")) return missing();
@@ -311,6 +313,25 @@ public final class MainActivity extends Activity {
             });
         }
 
+        @JavascriptInterface public String cloudConfig(String token, String json) {
+            return authorized(token, () -> {
+                try { return cloudSync.saveConfig(json); }
+                catch (Exception e) { return "{\"error\":\"Invalid WebDAV settings or secure storage unavailable\"}"; }
+            });
+        }
+        @JavascriptInterface public String cloudStart(String token) {
+            return authorized(token, cloudSync::start);
+        }
+        @JavascriptInterface public String cloudAppend(String token, String id, String chunk) {
+            return authorized(token, () -> cloudSync.append(id, chunk));
+        }
+        @JavascriptInterface public String cloudChunk(String token, String id, long offset) {
+            return authorized(token, () -> cloudSync.chunk(id, offset));
+        }
+        @JavascriptInterface public String cloudDiscard(String token, String id) {
+            return authorized(token, () -> cloudSync.discard(id));
+        }
+
         @JavascriptInterface public String discard(String token, String session) {
             return authorized(token, () -> {
                 files.discard(session);
@@ -320,9 +341,18 @@ public final class MainActivity extends Activity {
     }
 
     /** Same-origin control endpoints served by the WebView itself. */
-    private WebResourceResponse bridgeEndpoint(String name, Uri uri) {
+    private WebResourceResponse bridgeEndpoint(String name, Uri uri, WebResourceRequest request) {
         try {
             switch (name) {
+                case "cloud-sync": {
+                    for (java.util.Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
+                        if ("X-Lumina-Cloud".equalsIgnoreCase(header.getKey()) &&
+                                MessageDigest.isEqual(bridge.token().getBytes(StandardCharsets.UTF_8),
+                                        header.getValue().getBytes(StandardCharsets.UTF_8)))
+                            return json(200, "{\"value\":" + cloudSync.control(uri) + "}");
+                    }
+                    return json(403, "{\"error\":\"Invalid token\"}");
+                }
                 case "lan-signaling": {
                     String action = uri.getQueryParameter("action");
                     if ("discover".equals(action)) {
@@ -1078,7 +1108,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == ProjectFiles.SAVE_DOCUMENT) files.onResult(result, data);
+        if (request == CloudSyncBridge.PICK) cloudSync.onResult(result, data);
+        else if (request == ProjectFiles.SAVE_DOCUMENT) files.onResult(result, data);
         if (request == OPEN_DOCUMENT && openFiles != null) {
             Uri[] uris = null;
             if (result == Activity.RESULT_OK && data != null) {
@@ -1148,6 +1179,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (cloudSync != null) cloudSync.close();
         synchronized (lanSignaling) {
             lanDestroyed = true;
             lanSignaling.stop();

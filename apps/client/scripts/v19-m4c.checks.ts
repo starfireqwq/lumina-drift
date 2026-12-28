@@ -74,6 +74,7 @@ import {
   const testSrc = path.join(androidDir, 'test/com/luminadrift/paint/NativeBridgeSelfTest.java');
   const jdkFiles = [
     'NetworkPolicy.java',
+    'CloudSyncWebDavClient.java',
     'NativeEvents.java',
     'PalmRejectionFilter.java',
     'StylusInputNormalizer.java',

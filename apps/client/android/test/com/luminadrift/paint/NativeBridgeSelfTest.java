@@ -40,6 +40,7 @@ public final class NativeBridgeSelfTest {
         nativeGamepadBridge();
         bridgeServer();
         testLanSignalingServer();
+        testCloudSyncWebDavClient();
         System.out.println("PASS " + checks);
     }
 
@@ -315,6 +316,87 @@ public final class NativeBridgeSelfTest {
         }
 
         public void close() throws java.io.IOException { socket.close(); }
+    }
+
+    static void testCloudSyncWebDavClient() throws Exception {
+        for (String url : new String[]{"http://169.254.169.254/", "https://169.254.1.2", "https://metadata.google.internal",
+                "http://example.com", "file:///etc/passwd", "https://a:b@example.com", "https://[::]", "http://0.0.0.0",
+                "https://[::ffff:169.254.169.254]", "http://localhost/%2e%2e"}) {
+            try { CloudSyncWebDavClient.validateEndpoint(url); throw new AssertionError(url); }
+            catch (IllegalArgumentException expected) { check(true, url); }
+        }
+        for (String url : new String[]{"http://[::1]", "http://localhost", "http://box.local", "http://100.127.1.2",
+                "http://172.31.1.2", "https://example.com"}) CloudSyncWebDavClient.validateEndpoint(url);
+        for (String name : new String[]{"../x.lumina", "sub/a.lumina", "x.exe", "x:y.lumina", "a\\b.lumina", "a\0.lumina"})
+            check(!CloudSyncWebDavClient.isSafeSyncFileName(name), name);
+        String bundlePrefix = "lumina-settings-bundle.conflict-20261228-143022-";
+        String maxDevice = String.join("", java.util.Collections.nCopies(180 - bundlePrefix.length() - ".json".length(), "a"));
+        for (String valid : new String[]{"lumina-settings-bundle.json", ".lumina-sync-index.json",
+                bundlePrefix + "Dev_1-West.json", ".lumina-sync-index.conflict-20261228-143022-Dev_1-West.json",
+                bundlePrefix + maxDevice + ".json"}) {
+            check(CloudSyncWebDavClient.isSafeSyncFileName(valid), valid);
+        }
+        for (String invalid : new String[]{"other.conflict-20261228-143022-dev.json",
+                "lumina-settings-bundle.conflict-2026128-143022-dev.json",
+                ".lumina-sync-index.conflict-20261228-14302-dev.json", ".lumina-sync-index.conflict-20261228-143022-.json",
+                bundlePrefix + "dev.JSON", bundlePrefix + "dev.json.bak", bundlePrefix + "dev.json\u2028",
+                bundlePrefix + "../dev.json", bundlePrefix + "dev\\escape.json", bundlePrefix + "dev%2fescape.json",
+                bundlePrefix + "裝置.json", bundlePrefix + maxDevice + "a.json"}) {
+            check(!CloudSyncWebDavClient.isSafeSyncFileName(invalid), invalid);
+        }
+        String name = "圖+稿.lumina";
+        String path = "/dav/a/b/%E5%9C%96%2B%E7%A8%BF.lumina";
+        byte[] payload = {0, 10, 13, -1};
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            java.util.concurrent.FutureTask<Void> mock = new java.util.concurrent.FutureTask<>(() -> {
+                String[] methods = {"PROPFIND", "MKCOL", "MKCOL", "PROPFIND", "MKCOL", "MKCOL", "PUT", "PROPFIND", "GET", "DELETE"};
+                for (int i = 0; i < methods.length; i++) try (Socket peer = server.accept()) {
+                    peer.setSoTimeout(5000);
+                    InputStream in = peer.getInputStream();
+                    StringBuilder headers = new StringBuilder();
+                    while (!headers.toString().endsWith("\r\n\r\n")) {
+                        int b = in.read();
+                        if (b < 0 || headers.length() > 8192) throw new AssertionError("Bad headers");
+                        headers.append((char)b);
+                    }
+                    String request = headers.toString();
+                    String target = i == 1 || i == 4 ? "/dav/a/" : i == 6 || i >= 8 ? path : "/dav/a/b/";
+                    if (!request.startsWith(methods[i] + " " + target + " HTTP/1.1\r\n")
+                            || !request.contains("Authorization: Basic dTpw\r\n")) throw new AssertionError("DAV request " + i);
+                    if (i == 6) for (byte b : payload) if (in.read() != (b & 255)) throw new AssertionError("PUT bytes");
+                    int status = i == 0 ? 404 : i == 4 || i == 5 ? 405 : i == 7 ? 207 : 200;
+                    String xml = "<d:multistatus xmlns:d='DAV:' xmlns:x='urn:x'><d:response><d:href>" + path
+                        + "</d:href><x:getcontentlength>4</x:getcontentlength><d:getetag>abc</d:getetag></d:response>"
+                        + "<d:response><d:href>/dav/a/b/dir.lumina</d:href><d:collection/></d:response></d:multistatus>";
+                    OutputStream out = peer.getOutputStream();
+                    String body = i == 7 ? xml : "";
+                    String framing = i == 8 ? "Transfer-Encoding: chunked\r\n\r\n2;part=1\r\n"
+                            : "Content-Length: " + body.length() + "\r\n\r\n" + body;
+                    out.write(("HTTP/1.1 " + status + " Mock\r\n" + framing).getBytes(StandardCharsets.US_ASCII));
+                    if (i == 8) {
+                        out.write(payload, 0, 2);
+                        out.write("\r\n2\r\n".getBytes(StandardCharsets.US_ASCII));
+                        out.write(payload, 2, 2);
+                        out.write("\r\n0\r\nX-End: ok\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    }
+                }
+                return null;
+            });
+            Thread worker = new Thread(mock);
+            worker.setDaemon(true);
+            worker.start();
+            CloudSyncWebDavClient client = new CloudSyncWebDavClient("http://127.0.0.1:" + server.getLocalPort() + "/dav", "a/b", "u", "p");
+            check(client.testConnection(), "DAV connect");
+            client.uploadFile(name, new java.io.ByteArrayInputStream(payload), payload.length, "application/octet-stream");
+            String list = client.listFiles();
+            check(list.contains(name) && list.contains("\"size\":4") && list.contains("abc") && !list.contains("dir.lumina"), "DAV list");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            client.downloadFile(name, out);
+            check(java.util.Arrays.equals(payload, out.toByteArray()), "DAV GET");
+            client.deleteFile(name);
+            mock.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     static void testLanSignalingServer() throws Exception {

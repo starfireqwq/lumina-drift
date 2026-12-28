@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { WinTabUpdate } from './tabletProtocol';
 import type { LanSignalingRoomMeta } from './lanSignaling';
+import type { WebDavConfig } from './cloudSync';
 
 type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
 
@@ -32,6 +33,29 @@ if (process.platform === 'win32') {
 }
 
 contextBridge.exposeInMainWorld('atelierDesktop', {
+  cloudSync: {
+    encryptedConfig: true,
+    folder: {
+      pick: () => ipcRenderer.invoke('atelier:cloud-sync-folder-pick'),
+      getStatus: () => ipcRenderer.invoke('atelier:cloud-sync-folder-status'),
+      clear: () => ipcRenderer.invoke('atelier:cloud-sync-folder-clear'),
+      test: () => ipcRenderer.invoke('atelier:cloud-sync-folder-test'),
+      list: () => ipcRenderer.invoke('atelier:cloud-sync-folder-list'),
+      read: (name: string) => ipcRenderer.invoke('atelier:cloud-sync-folder-read', name),
+      write: (name: string, data: Uint8Array | string) => ipcRenderer.invoke('atelier:cloud-sync-folder-write', name, data),
+      remove: (name: string) => ipcRenderer.invoke('atelier:cloud-sync-folder-remove', name),
+    },
+    webdav: {
+      getConfig: () => ipcRenderer.invoke('atelier:cloud-sync-webdav-get-config'),
+      saveConfig: (config: WebDavConfig) => ipcRenderer.invoke('atelier:cloud-sync-webdav-save-config', config),
+      clearConfig: () => ipcRenderer.invoke('atelier:cloud-sync-webdav-clear-config'),
+      test: () => ipcRenderer.invoke('atelier:cloud-sync-webdav-test'),
+      list: () => ipcRenderer.invoke('atelier:cloud-sync-webdav-list'),
+      download: (name: string) => ipcRenderer.invoke('atelier:cloud-sync-webdav-download', name),
+      upload: (name: string, data: Uint8Array | string, contentType?: string) => ipcRenderer.invoke('atelier:cloud-sync-webdav-upload', name, data, contentType),
+      remove: (name: string) => ipcRenderer.invoke('atelier:cloud-sync-webdav-remove', name),
+    },
+  },
   lanSignaling: {
     start: (meta: LanSignalingRoomMeta) => ipcRenderer.invoke('atelier:lan-signaling-start', meta),
     update: (meta: Partial<LanSignalingRoomMeta>) => ipcRenderer.invoke('atelier:lan-signaling-update', meta),

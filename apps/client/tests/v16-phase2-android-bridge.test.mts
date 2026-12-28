@@ -21,6 +21,7 @@ const ORIGIN = 'https://appassets.androidplatform.net';
 const pureJavaSources = [
   'LanSignalingServer.java',
   'NetworkPolicy.java',
+  'CloudSyncWebDavClient.java',
   'NativeEvents.java',
   'PalmRejectionFilter.java',
   'StylusInputNormalizer.java',
@@ -208,6 +209,60 @@ function loadBridge(options: {
   run(win, documentStub, FakeXHR, FakeProgressEvent, () => {}, FakeAnchor, win.btoa, options.timer ?? setTimeout);
   return harness;
 }
+
+test('Android cloud sync uses a JDK-only client and existing permissions', () => {
+  assert.doesNotMatch(fs.readFileSync(path.join(sourceDir, 'CloudSyncWebDavClient.java'), 'utf8'), /import\s+android\./);
+  const manifest = fs.readFileSync(path.join(androidDir, 'AndroidManifest.xml'), 'utf8');
+  assert.deepEqual([...manifest.matchAll(/<uses-permission[^>]*android:name="([^"]+)"/g)].map(m => m[1]).sort(),
+    ['ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'CHANGE_WIFI_MULTICAST_STATE', 'INTERNET', 'RECORD_AUDIO']
+      .map(name => 'android.permission.' + name));
+  const { folder, webdav } = loadBridge().window.atelierMobile.cloudSync;
+  for (const method of ['pick', 'getStatus', 'clear', 'test', 'list', 'read', 'write', 'remove'])
+    assert.equal(typeof folder[method], 'function');
+  for (const method of ['getConfig', 'saveConfig', 'clearConfig', 'test', 'list', 'download', 'upload', 'remove'])
+    assert.equal(typeof webdav[method], 'function');
+});
+
+test('Android cloud sync transfers binary chunks only through the authenticated bridge', async () => {
+  let staged = '', stored = '';
+  const token = 'local-only';
+  const h = loadBridge({ token, request(url, init) {
+    if (!url.pathname.endsWith('/cloud-sync')) return;
+    assert.equal(new Headers(init.headers).get('X-Lumina-Cloud'), token);
+    assert.ok(url.href.length < 512);
+    assert.ok(!url.href.includes(token));
+    const action = url.searchParams.get('action');
+    if (action === 'upload' || action === 'write') {
+      assert.equal(Number(url.searchParams.get('size')), staged.length);
+      stored = staged;
+      return Response.json({ value: true });
+    }
+    staged = stored;
+    return Response.json({ value: stored.length });
+  } });
+  h.window.__luminaNativeSave = {
+    cloudStart(key: string) { assert.equal(key, token); return '"id"'; },
+    cloudAppend(key: string, id: string, part: string) {
+      assert.equal(key, token);
+      assert.equal(id, 'id');
+      assert.ok(part.length <= 131072);
+      staged += part;
+      return 'true';
+    },
+    cloudChunk(key: string, id: string, offset: number) {
+      assert.equal(key, token);
+      return JSON.stringify(staged.slice(offset, offset + 131072));
+    },
+    cloudDiscard(key: string) { assert.equal(key, token); staged = ''; return 'true'; },
+  };
+  const bytes = Uint8Array.from({ length: 270001 }, (_, i) => i % 256);
+  const { folder, webdav } = h.window.atelierMobile.cloudSync;
+  await folder.write('圖.lumina', bytes);
+  assert.deepEqual(await folder.read('圖.lumina'), bytes);
+  await webdav.upload('圖.lumina', bytes);
+  assert.deepEqual(await webdav.download('圖.lumina'), bytes);
+  assert.equal(staged, '');
+});
 
 test('Android JS bridge: network policy mirrors NetworkPolicy.java and guards fetch/WebSocket', async () => {
   const h = loadBridge();

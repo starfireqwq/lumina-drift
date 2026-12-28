@@ -405,7 +405,84 @@
     return result;
   };
 
+  const cloudControl = async (action, params = {}) => {
+    const config = await loadConfig();
+    const query = new URLSearchParams({ action, ...params });
+    const response = await nativeFetch(BRIDGE + 'cloud-sync?' + query, {
+      cache: 'no-store', headers: { 'X-Lumina-Cloud': config.token },
+    });
+    const { value } = await readJson(response);
+    if (value?.error) throw new Error(value.error);
+    return value;
+  };
+  const cloudPick = async () => {
+    const { ticket } = await cloudControl('pickStart');
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const result = await cloudControl('pickPoll', { id: ticket });
+      if (!result?.pending) return result;
+    }
+  };
+  const cloudTransfer = async (action, name, data, type = 'application/octet-stream') => {
+    const config = await loadConfig();
+    const id = nativeSave(config, 'cloudStart');
+    const step = 131072;
+    const limit = 512 * 1024 * 1024;
+    try {
+      if (action === 'write' || action === 'upload') {
+        if (typeof data === 'string') {
+          if (data.length > Math.ceil(limit / 3) * 4) throw new Error('File exceeds 512 MB');
+          data = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        }
+        if (!(data instanceof Uint8Array) || data.length > limit) throw new Error('Invalid transfer size');
+        for (let offset = 0; offset < data.length; offset += step) {
+          let chunk = '';
+          for (let i = offset; i < Math.min(offset + step, data.length); i += 8192)
+            chunk += String.fromCharCode.apply(null, data.subarray(i, i + 8192));
+          nativeSave(config, 'cloudAppend', id, chunk);
+          if (offset % (step * 8) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        return await cloudControl(action, { name, id, size: data.length, type });
+      }
+      const size = await cloudControl(action, { name, id });
+      if (!Number.isSafeInteger(size) || size < 0 || size > limit) throw new Error('Invalid transfer size');
+      const bytes = new Uint8Array(size);
+      for (let offset = 0; offset < size; offset += step) {
+        const chunk = nativeSave(config, 'cloudChunk', id, offset);
+        if (chunk.length !== Math.min(step, size - offset)) throw new Error('Incomplete transfer');
+        for (let i = 0; i < chunk.length; i++) bytes[offset + i] = chunk.charCodeAt(i);
+        if (offset % (step * 8) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      return bytes;
+    } finally {
+      nativeSave(config, 'cloudDiscard', id);
+    }
+  };
+
   window.atelierMobile = {
+    cloudSync: {
+      encryptedConfig: true,
+      folder: {
+        pick: cloudPick,
+        getStatus: () => cloudControl('getStatus'),
+        clear: () => cloudControl('clear'),
+        test: () => cloudControl('test'),
+        list: () => cloudControl('list'),
+        read: name => cloudTransfer('read', name),
+        write: (name, data) => cloudTransfer('write', name, data),
+        remove: name => cloudControl('remove', { name }),
+      },
+      webdav: {
+        getConfig: () => cloudControl('getConfig'),
+        saveConfig: async config => nativeSave(await loadConfig(), 'cloudConfig', JSON.stringify(config)),
+        clearConfig: () => cloudControl('clearConfig'),
+        test: () => cloudControl('davTest'),
+        list: () => cloudControl('davList'),
+        download: name => cloudTransfer('download', name),
+        upload: (name, data, type) => cloudTransfer('upload', name, data, type),
+        remove: name => cloudControl('davRemove', { name }),
+      },
+    },
     lanSignaling: {
       start: async (meta) => lanRequest('start', meta),
       update: async (meta) => lanRequest('update', meta),

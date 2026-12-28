@@ -24,6 +24,7 @@ import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
 import { LanSignalingService, type LanSignalingRoomMeta } from './lanSignaling';
+import { CloudSyncElectronService, type WebDavConfig } from './cloudSync';
 import {
   abortAllFfmpegSessions,
   abortFfmpegSession,
@@ -780,6 +781,75 @@ ipcMain.handle('fonts:listLocal', (event, force?: unknown) => {
     return families;
   }).finally(() => { desktopFontScan = undefined; });
   return desktopFontScan;
+});
+
+const cloudSyncService = new CloudSyncElectronService(app.getPath('userData'), safeStorage);
+ipcMain.handle('atelier:cloud-sync-folder-pick', async (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] });
+  if (result.canceled || !result.filePaths[0]) return null;
+  return cloudSyncService.setFolderPath(result.filePaths[0]);
+});
+ipcMain.handle('atelier:cloud-sync-folder-status', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.getFolderStatus();
+});
+ipcMain.handle('atelier:cloud-sync-folder-clear', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.clearFolder();
+});
+ipcMain.handle('atelier:cloud-sync-folder-test', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.testFolder();
+});
+ipcMain.handle('atelier:cloud-sync-folder-list', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.listFolderFiles();
+});
+ipcMain.handle('atelier:cloud-sync-folder-read', (event, name: string) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.readFolderFile(name);
+});
+ipcMain.handle('atelier:cloud-sync-folder-write', (event, name: string, data: Uint8Array | string) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.writeFolderFile(name, data);
+});
+ipcMain.handle('atelier:cloud-sync-folder-remove', (event, name: string) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.deleteFolderFile(name);
+});
+ipcMain.handle('atelier:cloud-sync-webdav-get-config', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.getWebDavConfig();
+});
+ipcMain.handle('atelier:cloud-sync-webdav-save-config', (event, config: WebDavConfig) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.saveWebDavConfig(config);
+});
+ipcMain.handle('atelier:cloud-sync-webdav-clear-config', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.clearWebDavConfig();
+});
+ipcMain.handle('atelier:cloud-sync-webdav-test', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.testWebDav();
+});
+ipcMain.handle('atelier:cloud-sync-webdav-list', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.listWebDav();
+});
+ipcMain.handle('atelier:cloud-sync-webdav-download', (event, name: string) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.downloadWebDav(name);
+});
+ipcMain.handle('atelier:cloud-sync-webdav-upload', (event, name: string, data: Uint8Array | string, contentType?: string) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.uploadWebDav(name, data, contentType);
+});
+ipcMain.handle('atelier:cloud-sync-webdav-remove', (event, name: string) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return cloudSyncService.deleteWebDav(name);
 });
 
 const lanSignaling = new LanSignalingService();
