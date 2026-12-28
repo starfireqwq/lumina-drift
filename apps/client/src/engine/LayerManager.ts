@@ -63,7 +63,9 @@ import {
   type AdjustmentView,
   type ScopeDependencyState,
 } from './adjustmentView';
-import { normalizeTileBytes } from './TileEngine';
+import { normalizeTileBytes, readFloatRegion16, isFloatRenderTexture } from './TileEngine';
+import { bytesLEToRgba16, rgba8ToRgba16, rgba16ToBytesLE, isLTile16Data } from '@atelier/shared';
+import { detectRgba16fSupport, ditherRgba16ToRgba8, rgba16ToHalfBuffer } from './color/highColorDepth';
 import { applyMagFilter, ATLAS_MIP_LEVELS, GUTTER, PITCH, TileAtlas, type MagFilter, type Slot } from './TileAtlas';
 import { computeProportionalThumbSize } from './layerThumb';
 import { fullMipLevels, MipmapView } from './MipmapView';
@@ -123,6 +125,19 @@ export type { ColdTileSwapStats } from './ColdTileDiskSwap';
 export type RenderPipelineMode = 'local' | 'multiplayer';
 
 const decodeTile = decodePixelTile.bind(null, normalizeTileBytes);
+const HIGH_DEPTH = { bitDepth: 16 as const };
+const depthTag = (depth?: 8 | 16) => depth === 16 ? HIGH_DEPTH : undefined;
+
+function previewPixels(raw: Uint8Array, w: number, h: number) {
+  return raw.length === w * h * 8 ? ditherRgba16ToRgba8(bytesLEToRgba16(raw), w, h) : raw;
+}
+
+function snapshotCpu(t: TileData, now: number) {
+  const cpu = createSnapshotCpuTile(t, now, normalizeTileBytes);
+  if (t.bitDepth === 16 || (cpu.compression === 'ltile' && isLTile16Data(cpu.data)) ||
+      (cpu.compression === 'raw' && cpu.data.length === cpu.w * cpu.h * 8)) cpu.bitDepth = 16;
+  return cpu;
+}
 
 export interface PixiLayerItem {
   model: LayerModel;
@@ -460,8 +475,8 @@ export class LayerManager {
             const { w, h } = this.tileSize(col, row);
             const raw = this.read(item.rt, col * TS, row * TS, w, h);
             if (isEmpty(raw)) continue;
-            const padded = new Uint8Array(TS * TS * 4);
-            for (let y = 0; y < h; y++) padded.set(raw.subarray(y * w * 4, (y + 1) * w * 4), y * TS * 4);
+            const padded = new Uint8Array(TS * TS * this.pixelBytes);
+            for (let y = 0; y < h; y++) padded.set(raw.subarray(y * w * this.pixelBytes, (y + 1) * w * this.pixelBytes), y * TS * this.pixelBytes);
             cold.set(keyOf(col, row), packCpuTile(padded, TS, TS));
           }
         }
@@ -622,7 +637,33 @@ export class LayerManager {
   private readonly animCel = new AnimationCelController();
   private activeMaskIds = new Set<string>();
 
-  constructor(renderer: Renderer, width: number, height: number, bgColor: string = '#FFFFFF', solo = false, infiniteMode = false) {
+  // Imported tiles can be wider than the document, including on an 8-bit device.
+  private hasWideTiles = false;
+  readonly requestedColorDepth: 8 | 16;
+  readonly effectiveColorDepth: 8 | 16;
+  readonly is16BitDegraded: boolean;
+  private get pixelBytes(): 4 | 8 { return this.effectiveColorDepth === 16 ? 8 : 4; }
+  private get layerFormat(): 'rgba16float' | 'rgba8unorm' { return this.effectiveColorDepth === 16 ? 'rgba16float' : 'rgba8unorm'; }
+
+  public getColorDepthInfo() {
+    return { requested: this.requestedColorDepth, effective: this.effectiveColorDepth, degraded: this.is16BitDegraded };
+  }
+
+  private decodeNative(cpu: CpuTile) {
+    const raw = decodeTile(cpu);
+    return raw && this.nativePixels(raw, cpu.w, cpu.h);
+  }
+
+  private nativePixels(raw: Uint8Array, w: number, h: number) {
+    if (raw.length === w * h * this.pixelBytes) return raw;
+    return this.effectiveColorDepth === 16 ? rgba16ToBytesLE(rgba8ToRgba16(raw)) : previewPixels(raw, w, h);
+  }
+
+  constructor(renderer: Renderer, width: number, height: number, bgColor: string = '#FFFFFF', solo = false, infiniteMode = false, colorDepth: 8 | 16 = 8) {
+    this.requestedColorDepth = colorDepth;
+    this.hasWideTiles = colorDepth === 16;
+    this.is16BitDegraded = colorDepth === 16 && !detectRgba16fSupport(renderer).supported;
+    this.effectiveColorDepth = this.is16BitDegraded ? 8 : colorDepth;
     this.renderer = renderer;
     this.canvasWidth = width;
     this.canvasHeight = height;
@@ -644,7 +685,7 @@ export class LayerManager {
     this.softGpuTileLimit = constrained
       ? Math.min(SOFT_GPU_TILE_LIMIT.constrained, recBudget.maxTiles, Math.max(128, Math.min(512, Math.floor(memory * 96))))
       : memory >= 8 ? SOFT_GPU_TILE_LIMIT.desktop : SOFT_GPU_TILE_LIMIT.moderate;
-    const atlasBytes = Math.ceil(this.softGpuTileLimit / slotsPerRow ** 2) * (PITCH * slotsPerRow) ** 2 * 4;
+    const atlasBytes = Math.ceil(this.softGpuTileLimit / slotsPerRow ** 2) * (PITCH * slotsPerRow) ** 2 * this.pixelBytes;
     this.softGpuByteLimit = constrained
       ? Math.min((is8K ? 128 : 160) * 1048576, recBudget.maxBytes)
       : Math.max(recBudget.maxBytes, atlasBytes);
@@ -655,7 +696,8 @@ export class LayerManager {
       renderer,
       this.mips,
       slotsPerRow,
-      constrained ? 1 : recBudget.maxPooledAtlasPages
+      constrained ? 1 : recBudget.maxPooledAtlasPages,
+      this.effectiveColorDepth,
     );
     this.scratchIdleMs = constrained ? 3000 : SCRATCH_IDLE_MS;
     this.sandwichCache = new SandwichCacheController({
@@ -689,7 +731,10 @@ export class LayerManager {
       getLayersMap: () => this.layersMap,
       getRenderer: () => this.renderer,
       getReader: () => this.reader,
-      decodeTile: (tile, scratch) => decodeTile(tile, scratch),
+      decodeTile: (tile, scratch) => {
+        const raw = decodeTile(tile, scratch);
+        return raw && previewPixels(raw, tile.w, tile.h);
+      },
       getScratchBuffer: () => SCRATCH,
       isDestroyed: () => this.destroyed,
       isContextLost: () => this.isContextLost(),
@@ -1630,7 +1675,7 @@ export class LayerManager {
     const resolution = adjustmentScopeRenderResolution(w, h, this.maxTextureSize, this.maxScopePixels);
     if (!view.scopeRT || view.scopeRT.source.resolution !== resolution || view.scopeRT.width !== w || view.scopeRT.height !== h) {
       this.releaseAdjustmentScope(view);
-      view.scopeRT = RenderTexture.create({ width: w, height: h, resolution });
+      view.scopeRT = RenderTexture.create({ format: this.layerFormat, width: w, height: h, resolution });
       const sprite = new Sprite(view.scopeRT);
       sprite.label = 'adjustment-scope';
       sprite.renderable = false; // only sampled by the filter
@@ -2302,6 +2347,7 @@ export class LayerManager {
         await this.sandwichCache.getColdTileSwap().restoreTiles(slice.map(({ cpu }) => cpu));
       }
       if (!current()) return null;
+      if (this.hasWideTiles) return slice.map(({ cpu }) => decodeTile(cpu));
       return decodeSnapshotTiles(slice.map(({ cpu }) => cpu));
     };
 
@@ -2560,6 +2606,7 @@ export class LayerManager {
     void restoreSwapped
       .then(() => {
         if (!current()) return null;
+        if (this.hasWideTiles) return batch.map(({ cpu }) => decodeTile(cpu));
         return decodeTiles(batch.map(({ cpu }) => cpu));
       })
       .then((raws) => {
@@ -2700,7 +2747,7 @@ export class LayerManager {
     const clear = !draw || draw.ink !== ink || draw.sprite.blendMode !== blend;
     if (!draw || clear) {
       const { w, h } = this.tileSize(col, row);
-      const target = RenderTexture.create({ width: w, height: h, resolution: 1 });
+      const target = RenderTexture.create({ format: this.layerFormat, width: w, height: h, resolution: 1 });
       const sprite = new Sprite(target);
       sprite.position.set(col * TS, row * TS);
       sprite.blendMode = blend;
@@ -3350,7 +3397,7 @@ export class LayerManager {
       const cold: TileData[] = [];
       for (const { col, row, slot, cpu } of ink.values()) {
         if (!slot) {
-          if (cpu) cold.push({ col, row, width: cpu.w, height: cpu.h, data: cpu.data, compression: cpu.compression, byteLength: cpu.data.byteLength });
+          if (cpu) cold.push({ ...depthTag(cpu.bitDepth), col, row, width: cpu.w, height: cpu.h, data: cpu.data, compression: cpu.compression, byteLength: cpu.data.byteLength });
           continue;
         }
         const rt = this.atlas.texture(slot);
@@ -3364,7 +3411,7 @@ export class LayerManager {
         return group.flatMap(({ col, row, rect }, index): TileData[] => {
           const data = pixels[index];
           return data.some(Boolean)
-            ? [{ col, row, width: rect.w, height: rect.h, data, compression: 'raw', byteLength: data.byteLength }]
+            ? [{ ...depthTag(this.effectiveColorDepth), col, row, width: rect.w, height: rect.h, data, compression: 'raw', byteLength: data.byteLength }]
             : [];
         });
       }));
@@ -3379,14 +3426,21 @@ export class LayerManager {
    * with the drawing: they hold the pixels as of this call). `before` reads the pre-edit state.
    */
   public readAsync(layerId: string, rects: Rect[], which: 'after' | 'before' = 'after'): Promise<Uint8Array[]> {
+    // Legacy tools consume RGBA8. Tile persistence and GPU merges use native precision.
+    const job = this.readNativeAsync(layerId, rects, which);
+    if (this.effectiveColorDepth !== 16) return job;
+    return job.then(rows => rows.map((raw, i) => previewPixels(raw, rects[i].w, rects[i].h)));
+  }
+
+  private readNativeAsync(layerId: string, rects: Rect[], which: 'after' | 'before' = 'after'): Promise<Uint8Array[]> {
     if (this.isContextLost()) return Promise.resolve(rects.map(() => new Uint8Array(0)));
     const item = this.layersMap.get(layerId);
-    const bytes = rects.reduce((sum, r) => sum + Math.max(0, r.w * r.h * 4), 0);
+    const bytes = rects.reduce((sum, r) => sum + Math.max(0, r.w * r.h * this.pixelBytes), 0);
     if (bytes > (this.deviceProfile.isConstrained ? 64 : 512) * 1048576) {
       return Promise.reject(new RangeError('圖層讀取範圍過大，請分區讀取。'));
     }
     const reader = this.reader;
-    if (!item || !reader) return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4))));
+    if (!item || !reader) return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * this.pixelBytes))));
     if (item.rt) {
       const tex = which === 'before' ? item.pingPongTexture : item.rt;
       this.pendingReadCount++;
@@ -3398,7 +3452,7 @@ export class LayerManager {
   }
 
   private readTiles(item: LayerItem, rects: Rect[], which: 'after' | 'before', reader: RegionReader): Promise<Uint8Array[]> {
-    const out: Uint8Array[] = rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4)));
+    const out: Uint8Array[] = rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * this.pixelBytes)));
     const groups = new Map<RenderTexture, Array<{ ri: number; dx: number; dy: number; rect: Rect }>>();
     const liveSlots = new Set<Slot>();
     const diskReads: Promise<void>[] = [];
@@ -3424,6 +3478,7 @@ export class LayerManager {
             const sh = Math.min(iy1, ty + cold.h) - iy0;
             if (sw <= 0 || sh <= 0) continue;
             const copy = (src: Uint8Array) => {
+              src = this.nativePixels(src, cold.w, cold.h);
               const dst = out[ri];
               if (ix0 === tx && iy0 === ty && ix0 === r.x && iy0 === r.y &&
                   sw === r.w && sh === r.h && sw === cold.w && sh === cold.h) {
@@ -3431,8 +3486,8 @@ export class LayerManager {
                 return;
               }
               for (let y = 0; y < sh; y++) {
-                const srcOff = ((iy0 - ty + y) * cold.w + (ix0 - tx)) * 4;
-                dst.set(src.subarray(srcOff, srcOff + sw * 4), ((iy0 - r.y + y) * r.w + (ix0 - r.x)) * 4);
+                const srcOff = ((iy0 - ty + y) * cold.w + (ix0 - tx)) * this.pixelBytes;
+                dst.set(src.subarray(srcOff, srcOff + sw * this.pixelBytes), ((iy0 - r.y + y) * r.w + (ix0 - r.x)) * this.pixelBytes);
               }
             };
             if (isSwappedColdTile(cold)) {
@@ -3478,7 +3533,7 @@ export class LayerManager {
           }
           const dst = out[p.ri];
           for (let y = 0; y < p.rect.h; y++) {
-            dst.set(src.subarray(y * p.rect.w * 4, (y + 1) * p.rect.w * 4), ((p.dy + y) * rw + p.dx) * 4);
+            dst.set(src.subarray(y * p.rect.w * this.pixelBytes, (y + 1) * p.rect.w * this.pixelBytes), ((p.dy + y) * rw + p.dx) * this.pixelBytes);
           }
         });
       }
@@ -3569,11 +3624,12 @@ export class LayerManager {
         missing.push({ col, row });
       } else if (clean === null) {
         const { w, h } = this.tileSize(col, row);
-        const { data, compression } = getEmptyLz4Tile(w, h);
-        cached.set(key, { col, row, width: w, height: h, data, compression, byteLength: data.byteLength });
+        const { data, compression } = this.effectiveColorDepth === 16
+          ? packCpuTile(new Uint8Array(w * h * 8), w, h, 16) : getEmptyLz4Tile(w, h);
+        cached.set(key, { ...depthTag(this.effectiveColorDepth), col, row, width: w, height: h, data, compression, byteLength: data.byteLength });
       } else {
         const { data, compression, w, h } = clean;
-        cached.set(key, { col, row, width: w, height: h, data, compression, byteLength: data.byteLength });
+        cached.set(key, { ...depthTag(clean.bitDepth), col, row, width: w, height: h, data, compression, byteLength: data.byteLength });
       }
     }
     return { cached, missing };
@@ -3592,7 +3648,7 @@ export class LayerManager {
       const key = keyOf(t.col, t.row);
       const live = item.gpu.get(key);
       if (!live || live.w !== t.width || live.h !== t.height || item.bak?.has(key)) continue;
-      item.cleanCache.set(key, { data: normalizeTileBytes(t.data), compression: t.compression, w: t.width, h: t.height });
+      item.cleanCache.set(key, { ...depthTag(t.bitDepth), data: normalizeTileBytes(t.data), compression: t.compression, w: t.width, h: t.height });
     }
   }
 
@@ -3604,13 +3660,13 @@ export class LayerManager {
     const item = this.layersMap.get(layerId);
     const version = item?.version;
     const writingBack = which === 'after' && this.reader && item?.gpu && item.bak?.size && coords.length <= HYDRATE_BATCH_SIZE;
-    return this.readAsync(layerId, rects, which).then((pxs) => {
+    return this.readNativeAsync(layerId, rects, which).then((pxs) => {
       const tiles = coords.map((c, i) => ({
         col: c.col, row: c.row, width: sizes[i].w, height: sizes[i].h,
-        compression: 'raw' as const, data: pxs[i], byteLength: pxs[i].byteLength,
+        ...depthTag(this.effectiveColorDepth), compression: 'raw' as const, data: pxs[i], byteLength: pxs[i].byteLength,
       }));
       if (this.isContextLost()) return [];
-      if (writingBack && !this.cleanWritebackInFlight && item.version === version && !item.bak && !item.destroyed) {
+      if (!this.hasWideTiles && writingBack && !this.cleanWritebackInFlight && item.version === version && !item.bak && !item.destroyed) {
         // The caller owns the returned buffers and may transfer them to its commit worker.
         const copy = tiles.filter((t) => item.gpu?.has(keyOf(t.col, t.row)) && !item.cleanCache.has(keyOf(t.col, t.row)))
           .map((t) => ({ ...t, data: t.data.slice() }));
@@ -3644,20 +3700,24 @@ export class LayerManager {
     const key = keyOf(col, row);
     const hasBak = which === 'before' && item.bak?.has(key);
     const clean = which === 'before' ? (hasBak ? item.bakClean?.get(key) : item.cleanCache.get(key)) : undefined;
-    if (clean) return decodeTile(clean)?.slice() ?? null;
+    if (clean) {
+      const raw = decodeTile(clean);
+      return raw ? this.nativePixels(raw, clean.w, clean.h).slice() : null;
+    }
     const slot = hasBak ? item.bak!.get(key) : item.gpu?.get(key)?.slot;
     if (!slot) {
       if (hasBak) return null;
       const cold = item.coldTiles.get(key) ?? (!item.gpu ? item.cpu?.get(key) : undefined);
       if (!cold) return null;
-      const raw = decodeTile(cold);
-      if (!raw) return null;
-      if (cold.w === w && cold.h === h) return raw.slice(0, w * h * 4);
-      const out = new Uint8Array(w * h * 4);
-      const copyBytes = Math.min(cold.w, w) * 4;
+      const decoded = decodeTile(cold);
+      if (!decoded) return null;
+      const raw = this.nativePixels(decoded, cold.w, cold.h);
+      if (cold.w === w && cold.h === h) return raw.slice(0, w * h * this.pixelBytes);
+      const out = new Uint8Array(w * h * this.pixelBytes);
+      const copyBytes = Math.min(cold.w, w) * this.pixelBytes;
       for (let y = 0; y < Math.min(cold.h, h); y++) {
-        const src = y * cold.w * 4;
-        out.set(raw.subarray(src, src + copyBytes), y * w * 4);
+        const src = y * cold.w * this.pixelBytes;
+        out.set(raw.subarray(src, src + copyBytes), y * w * this.pixelBytes);
       }
       return out;
     }
@@ -3710,7 +3770,7 @@ export class LayerManager {
     const versions = layers.map(({ item }) => item!.version);
     const current = () => !this.destroyed && !this.isContextLost() && layers.every(({ id, item }, index) =>
       this.layersMap.get(id) === item && item!.version === versions[index]);
-    const create = () => RenderTexture.create({ width: TS, height: TS, resolution: 1 });
+    const create = () => RenderTexture.create({ format: this.layerFormat, width: TS, height: TS, resolution: 1 });
     const source = create();
     const target = create();
     const mask = maskId ? create() : undefined;
@@ -3722,7 +3782,7 @@ export class LayerManager {
       for (let i = 0; i < coords.length; i += 8) {
         const batch = coords.slice(i, i + 8);
         const rects = batch.map(({ col, row }) => ({ x: col * TS, y: row * TS, ...this.tileSize(col, row) }));
-        const pixels = await Promise.all(layers.map(({ id }) => this.readAsync(id, rects)));
+        const pixels = await Promise.all(layers.map(({ id }) => this.readNativeAsync(id, rects)));
         if (!current()) return false;
         for (let j = 0; j < rects.length; j++) {
           const { w, h } = rects[j];
@@ -3738,7 +3798,7 @@ export class LayerManager {
           const data = compressTileBuffer(raw);
           bytes += data.data.byteLength;
           if (bytes > (this.deviceProfile.isConstrained ? 96 : 384) * 1048576) return false;
-          tiles.push({ ...batch[j], ...data, width: w, height: h, byteLength: data.data.byteLength });
+          tiles.push({ ...depthTag(this.effectiveColorDepth), ...batch[j], ...data, width: w, height: h, byteLength: data.data.byteLength });
         }
       }
       this.applyTiles(targetId, tiles);
@@ -3768,8 +3828,9 @@ export class LayerManager {
         const sh = Math.min(y + h, ty + TS) - iy0;
         let sub: Uint8Array | null = null;
         if (px) {
-          sub = new Uint8Array(sw * sh * 4);
-          for (let r = 0; r < sh; r++) sub.set(px.subarray(((iy0 - y + r) * w + (ix0 - x)) * 4, ((iy0 - y + r) * w + (ix0 - x) + sw) * 4), r * sw * 4);
+          const stride = px.length === w * h * 8 ? 8 : 4;
+          sub = new Uint8Array(sw * sh * stride);
+          for (let r = 0; r < sh; r++) sub.set(px.subarray(((iy0 - y + r) * w + (ix0 - x)) * stride, ((iy0 - y + r) * w + (ix0 - x) + sw) * stride), r * sw * stride);
           if (isEmpty(sub)) sub = null;
         }
         const key = keyOf(col, row);
@@ -3895,6 +3956,12 @@ export class LayerManager {
         for (const p of pixelParts) {
           const expected = p.w * p.h * 4;
           if (p.raw.byteLength < expected) continue;
+          if (isFloatRenderTexture(target)) {
+            const words = p.raw.length === expected * 2 ? bytesLEToRgba16(p.raw) : rgba8ToRgba16(p.raw);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, p.w, p.h, gl.RGBA, (gl as WebGL2RenderingContext).HALF_FLOAT, rgba16ToHalfBuffer(words));
+            continue;
+          }
+          if (p.raw.length === expected * 2) p.raw = previewPixels(p.raw, p.w, p.h);
           const bytes = p.raw.byteLength === expected ? p.raw : p.raw.subarray(0, expected);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, p.w, p.h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
         }
@@ -3907,8 +3974,10 @@ export class LayerManager {
     for (const p of parts) {
       const raw = p.raw ?? (p.solid !== undefined ? expandSolid(p.w, p.h, p.solid) : null);
       if (!raw) continue;
+      const high = isFloatRenderTexture(target) && raw.length === p.w * p.h * 8;
+      const resource = high ? Float32Array.from(bytesLEToRgba16(raw), v => v / 65535) : previewPixels(raw, p.w, p.h);
       const tex = new Texture({
-        source: new BufferImageSource({ resource: raw, width: p.w, height: p.h, format: 'rgba8unorm', alphaMode: 'premultiplied-alpha', scaleMode: 'nearest' }),
+        source: new BufferImageSource({ resource, width: p.w, height: p.h, format: high ? 'rgba32float' : 'rgba8unorm', alphaMode: 'premultiplied-alpha', scaleMode: 'nearest' }),
       });
       textures.push(tex);
       const s = new Sprite(tex);
@@ -3923,6 +3992,7 @@ export class LayerManager {
 
   private read(texture: RenderTexture, x: number, y: number, w: number, h: number): Uint8Array {
     if (this.isContextLost()) return new Uint8Array(0);
+    if (isFloatRenderTexture(texture)) return readFloatRegion16(this.renderer, texture, x, y, w, h);
     const view = new Texture({ source: texture.source, frame: new Rectangle(x, y, w, h) });
     const { pixels } = this.renderer.extract.pixels({ target: view });
     view.destroy(false);
@@ -3965,7 +4035,7 @@ export class LayerManager {
     }
     this.flushPendingReads();
     const hadPixels = Boolean(item.gpu?.size || item.coldTiles.size || item.cpu?.size);
-    const rt = RenderTexture.create({ width: this.canvasWidth, height: this.canvasHeight, resolution: 1 });
+    const rt = RenderTexture.create({ format: this.layerFormat, width: this.canvasWidth, height: this.canvasHeight, resolution: 1 });
     if (item.gpu?.size || item.coldTiles.size) {
       const holder = new Container();
       for (const t of item.gpu?.values() ?? []) {
@@ -4159,7 +4229,7 @@ export class LayerManager {
       try {
         if (selected.some(([, t]) => isSwappedColdTile(t))) await this.sandwichCache.getColdTileSwap().restoreTiles(selected.map(([, t]) => t));
         if (stale()) return;
-        const raws = await decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })));
+        const raws = this.hasWideTiles ? selected.map(([, t]) => decodeTile(t)) : await decodeTiles(selected.map(([, t]) => ({ data: t.data, compression: t.compression, w: t.w, h: t.h })));
         if (stale()) return;
         if (byViewport) {
           const decoded = new Map(selected.map(([key], index) => [key, raws[index]]));
@@ -4200,7 +4270,7 @@ export class LayerManager {
           if (!t || t.width <= 0 || t.height <= 0 || !this.isValidTile(t.col, t.row)) continue;
           const { w, h } = this.tileSize(t.col, t.row);
           if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
-          item.cleanCache.set(keyOf(t.col, t.row), createSnapshotCpuTile(t, now, normalizeTileBytes));
+          item.cleanCache.set(keyOf(t.col, t.row), snapshotCpu(t, now));
         }
       }
       return;
@@ -4218,7 +4288,11 @@ export class LayerManager {
       const prev = cold.get(key);
       if (prev?.swapKey) this.sandwichCache.getColdTileSwap().forgetTile(prev);
       if (this.infinite && t.compression === 'raw' && isEmpty(normalizeTileBytes(t.data))) cold.delete(key);
-      else cold.set(key, createSnapshotCpuTile(t, now, normalizeTileBytes));
+      else {
+        const cpu = snapshotCpu(t, now);
+        if (cpu.bitDepth === 16) this.hasWideTiles = true;
+        cold.set(key, cpu);
+      }
       item.cleanCache.delete(key);
     }
     if (!this.replaying && item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
@@ -4255,6 +4329,9 @@ export class LayerManager {
     const valid = tiles.filter(t => {
       if (!t || !this.isValidTile(t.col, t.row) || !(t.width > 0 && t.height > 0)) return false;
       const { w, h } = this.tileSize(t.col, t.row);
+      if (t.bitDepth === 16 || (t.compression === 'ltile' && t.data instanceof Uint8Array && isLTile16Data(t.data))) {
+        this.hasWideTiles = true;
+      }
       return t.width <= w && t.height <= h;
     });
     const baseTiles = concurrency?.baseTiles;
@@ -4277,6 +4354,10 @@ export class LayerManager {
       return dst;
     };
     const resolveRaw = (t: TileData, scratch?: Uint8Array): Uint8Array | null => {
+      if (this.hasWideTiles) {
+        const raw = decodeTile(t, scratch);
+        return raw && this.nativePixels(raw, t.width, t.height);
+      }
       if (predecoded?.has(t)) {
         const pre = predecoded.get(t);
         if (pre instanceof Uint8Array) return pre;
@@ -4291,7 +4372,8 @@ export class LayerManager {
     const decodeBase = (key: string, len: number): Uint8Array | null => {
       const bt = baseTiles?.get(key);
       if (!bt) return null;
-      return decodeTile(bt) ?? new Uint8Array(len);
+      const raw = decodeTile(bt);
+      return raw ? this.nativePixels(raw, bt.width, bt.height) : new Uint8Array(len);
     };
 
     if (item.rt || item.gpu) this.flushPendingReads();
@@ -4315,7 +4397,7 @@ export class LayerManager {
       };
       let pixelCount = 0;
       for (const t of valid) {
-        const pre = predecoded?.has(t) ? predecoded.get(t) : undefined;
+        const pre = !this.hasWideTiles && predecoded?.has(t) ? predecoded.get(t) : undefined;
         if (canSkipEmpty && pre === null) continue;
         const x = t.col * TS;
         const y = t.row * TS;
@@ -4332,13 +4414,13 @@ export class LayerManager {
         if (editingResident && item.pp) {
           const beforeStroke = this.read(item.pp, x, y, t.width, t.height);
           const currRaw = this.read(item.rt, x, y, t.width, t.height);
-          const mergedBak = common ? mergePixels3Way(common, beforeStroke, raw, remoteWins) : raw;
-          const mergedCurr = overlayActivePixels(beforeStroke, currRaw, mergedBak);
+          const mergedBak = common ? mergePixels3Way(common, beforeStroke, raw, remoteWins, this.pixelBytes) : raw;
+          const mergedCurr = overlayActivePixels(beforeStroke, currRaw, mergedBak, this.pixelBytes);
           ppParts.push({ x, y, w: t.width, h: t.height, raw: mergedBak });
           rtParts.push({ x, y, w: t.width, h: t.height, raw: mergedCurr });
         } else if (common) {
           const currRaw = this.read(item.rt, x, y, t.width, t.height);
-          const merged = mergePixels3Way(common, currRaw, raw, remoteWins);
+          const merged = mergePixels3Way(common, currRaw, raw, remoteWins, this.pixelBytes);
           rtParts.push({ x, y, w: t.width, h: t.height, raw: merged });
         } else {
           rtParts.push({ x, y, w: t.width, h: t.height, raw });
@@ -4359,7 +4441,7 @@ export class LayerManager {
       item.cpu = null;
       for (const t of valid) {
         const key = keyOf(t.col, t.row);
-        const common = decodeBase(key, t.width * t.height * 4);
+        const common = decodeBase(key, t.width * t.height * this.pixelBytes);
         const remoteWins = concurrency?.remoteIsNewer ? concurrency.remoteIsNewer(t.col, t.row) : true;
         const activeBak = item.bak?.has(key) ?? false;
         const raw = resolveRaw(t, !common && !activeBak ? SCRATCH : undefined);
@@ -4374,12 +4456,12 @@ export class LayerManager {
           const { w, h } = this.tileSize(t.col, t.row);
           const currRaw = tile
             ? this.read(this.atlas.texture(tile.slot), tile.slot.x, tile.slot.y, w, h)
-            : (coldBefore ? decodeTile(coldBefore) : null) ?? new Uint8Array(w * h * 4);
+            : (coldBefore ? this.decodeNative(coldBefore) : null) ?? new Uint8Array(w * h * this.pixelBytes);
           const bakSlot = item.bak.get(key) ?? null;
           const cleanBackup = item.bakClean?.get(key);
-          const beforeStroke = (cleanBackup && decodeTile(cleanBackup)) ??
-            (bakSlot ? this.read(this.atlas.texture(bakSlot), bakSlot.x, bakSlot.y, w, h) : new Uint8Array(w * h * 4));
-          const mergedBak = common ? mergePixels3Way(common, beforeStroke, raw, remoteWins) : raw;
+          const beforeStroke = (cleanBackup && this.decodeNative(cleanBackup)) ??
+            (bakSlot ? this.read(this.atlas.texture(bakSlot), bakSlot.x, bakSlot.y, w, h) : new Uint8Array(w * h * this.pixelBytes));
+          const mergedBak = common ? mergePixels3Way(common, beforeStroke, raw, remoteWins, this.pixelBytes) : raw;
           const bakClean = item.bakClean ?? (item.bakClean = new Map());
           if (isEmpty(mergedBak)) {
             if (bakSlot) {
@@ -4388,9 +4470,9 @@ export class LayerManager {
             }
             bakClean.set(key, null);
           } else if (!bakSlot && !this.allowFullCanvasTextures) {
-            const full = new Uint8Array(w * h * 4);
+            const full = new Uint8Array(w * h * this.pixelBytes);
             for (let row = 0; row < t.height; row++) {
-              full.set(mergedBak.subarray(row * t.width * 4, (row + 1) * t.width * 4), row * w * 4);
+              full.set(mergedBak.subarray(row * t.width * this.pixelBytes, (row + 1) * t.width * this.pixelBytes), row * w * this.pixelBytes);
             }
             bakClean.set(key, packCpuTile(full, w, h));
           } else {
@@ -4405,17 +4487,17 @@ export class LayerManager {
             }
             this.atlas.writePixels(nextBak, mergedBak, 0, 0, t.width, t.height, w, h);
             if (!common && t.width === w && t.height === h && (t.compression === 'lz4' || t.compression === 'raw' || t.compression === 'ltile')) {
-              bakClean.set(key, { data: normalizeTileBytes(t.data).slice(), compression: t.compression, w, h });
+              bakClean.set(key, { ...depthTag(t.bitDepth), data: normalizeTileBytes(t.data).slice(), compression: t.compression, w, h });
             } else {
               bakClean.delete(key);
             }
           }
-          finalRaw = overlayActivePixels(beforeStroke, currRaw, mergedBak);
+          finalRaw = overlayActivePixels(beforeStroke, currRaw, mergedBak, this.pixelBytes);
         } else if (common) {
           const currRaw = tile
             ? this.read(this.atlas.texture(tile.slot), tile.slot.x, tile.slot.y, tile.w, tile.h)
-            : (coldBefore ? decodeTile(coldBefore) : null) ?? new Uint8Array(t.width * t.height * 4);
-          finalRaw = mergePixels3Way(common, currRaw, raw, remoteWins);
+            : (coldBefore ? this.decodeNative(coldBefore) : null) ?? new Uint8Array(t.width * t.height * this.pixelBytes);
+          finalRaw = mergePixels3Way(common, currRaw, raw, remoteWins, this.pixelBytes);
         }
 
         item.cleanCache.delete(key);
@@ -4440,7 +4522,7 @@ export class LayerManager {
           if (!common && !activeBak && (t.compression === 'lz4' || t.compression === 'raw' || t.compression === 'ltile')) {
             const bytes = normalizeTileBytes(t.data);
             item.coldTiles.set(key, {
-              data: bytes.slice(),
+              ...depthTag(t.bitDepth), data: bytes.slice(),
               compression: t.compression,
               w: t.width,
               h: t.height,
@@ -4448,7 +4530,7 @@ export class LayerManager {
           } else {
             const compressed = compressTileBuffer(finalRaw, 'lz4');
             item.coldTiles.set(key, {
-              data: compressed.data,
+              ...depthTag(this.effectiveColorDepth), data: compressed.data,
               compression: compressed.compression === 'raw' ? 'raw' : 'lz4',
               w: t.width,
               h: t.height,
@@ -4464,9 +4546,9 @@ export class LayerManager {
           this.writeTilePixels(tile, null, 0, 0, tile.w, tile.h);
         }
         this.writeTilePixels(tile, finalRaw, 0, 0, t.width, t.height);
-        if (!common && !activeBak && (t.compression === 'lz4' || t.compression === 'ltile') && t.width === tile.w && t.height === tile.h) {
+        if (!common && !activeBak && ((t.bitDepth === 16 && t.compression === 'raw') || t.compression === 'lz4' || t.compression === 'ltile') && t.width === tile.w && t.height === tile.h) {
           item.cleanCache.set(key, {
-            data: normalizeTileBytes(t.data).slice(),
+            ...depthTag(t.bitDepth), data: normalizeTileBytes(t.data).slice(),
             compression: t.compression,
             w: t.width,
             h: t.height,
@@ -4484,21 +4566,21 @@ export class LayerManager {
     const cpu = item.cpu ?? (item.cpu = new Map());
     for (const t of valid) {
       const key = keyOf(t.col, t.row);
-      const common = decodeBase(key, t.width * t.height * 4);
+      const common = decodeBase(key, t.width * t.height * this.pixelBytes);
       if (common) {
         const remote = resolveRaw(t);
         if (!remote) continue;
         const prevCpu = cpu.get(key);
-        const currRaw = (prevCpu ? decodeTile(prevCpu) : null) ?? new Uint8Array(t.width * t.height * 4);
+        const currRaw = (prevCpu ? this.decodeNative(prevCpu) : null) ?? new Uint8Array(t.width * t.height * this.pixelBytes);
         const remoteWins = concurrency?.remoteIsNewer ? concurrency.remoteIsNewer(t.col, t.row) : true;
-        const merged = mergePixels3Way(common, currRaw, remote, remoteWins);
+        const merged = mergePixels3Way(common, currRaw, remote, remoteWins, this.pixelBytes);
         if (isEmpty(merged)) cpu.delete(key);
         else {
           const compressed = compressTileBuffer(merged, 'lz4');
-          cpu.set(key, { data: compressed.data, compression: compressed.compression, w: t.width, h: t.height });
+          cpu.set(key, { ...depthTag(this.effectiveColorDepth), data: compressed.data, compression: compressed.compression === 'lz4' ? 'lz4' : 'raw', w: t.width, h: t.height });
         }
       } else {
-        cpu.set(key, { data: normalizeTileBytes(t.data), compression: t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw', w: t.width, h: t.height });
+        cpu.set(key, { ...depthTag(t.bitDepth), data: normalizeTileBytes(t.data), compression: t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw', w: t.width, h: t.height });
       }
     }
   }
@@ -4548,7 +4630,7 @@ export class LayerManager {
     const frozen = (item: LayerItem) => item.gpu && !item.shown && !item.bak?.size && !this.isPinned(item) && !this.keepWarm(item);
     for (const item of this.layersMap.values()) {
       if (!frozen(item)) continue;
-      for (const t of item.gpu!.values()) hiddenBytes += t.w * t.h * 4;
+      for (const t of item.gpu!.values()) hiddenBytes += t.w * t.h * this.pixelBytes;
       if (!freeze || item.lastShown < freeze.lastShown) freeze = item;
     }
     if (freeze && hiddenBytes > this.hiddenTileBudget) {
@@ -4557,7 +4639,7 @@ export class LayerManager {
         // …and the next least recently shown ones too while over budget, as long as they are as cheap
         for (const item of [...this.layersMap.values()].filter((i) => frozen(i) && i.cpu).sort((a, b) => a.lastShown - b.lastShown)) {
           if (hiddenBytes <= this.hiddenTileBudget) break;
-          for (const t of item.gpu!.values()) hiddenBytes -= t.w * t.h * 4;
+          for (const t of item.gpu!.values()) hiddenBytes -= t.w * t.h * this.pixelBytes;
           this.dropGpuTiles(item);
           this.rebuildDisplay(item);
         }
@@ -4668,7 +4750,7 @@ export class LayerManager {
     const targetTiles = Math.floor(this.softGpuTileLimit * 0.85);
     const excessByTiles = Math.max(0, totalGpuTiles - targetTiles);
     const excessByBytes = overBytes
-      ? Math.ceil((atlasBytes - this.softGpuByteLimit * 0.85) / (TS * TS * 4))
+      ? Math.ceil((atlasBytes - this.softGpuByteLimit * 0.85) / (TS * TS * this.pixelBytes))
       : 0;
     const excess = Math.max(excessByTiles, excessByBytes);
     const evictedClean = this.evictOffscreenGpuTiles(excess);
@@ -4797,7 +4879,7 @@ export class LayerManager {
             if (raw && !isEmpty(raw)) {
               const compressed = compressTileBuffer(raw, 'lz4');
               const cpu: CpuTile = {
-                data: compressed.data,
+                ...depthTag(this.effectiveColorDepth), data: compressed.data,
                 compression: compressed.compression === 'raw' ? 'raw' : 'lz4',
                 w: p.tile.w,
                 h: p.tile.h,
@@ -4912,18 +4994,18 @@ export class LayerManager {
               for (let col = startCol; col < endCol; col++) {
                 const localX = (col - startCol) * TS;
                 const w = Math.min(TS, chunkW - localX);
-                if (isEmpty(strip, chunkW, localX, w, h)) continue;
+                if (this.emptyStrip(strip, chunkW, localX, w, h)) continue;
                 const tile = this.makeTile(item, col, row);
                 if (!tile) return;
                 let tileBuf: Uint8Array;
                 if (w === chunkW) {
                   tileBuf = strip;
                 } else {
-                  tileBuf = SCRATCH.subarray(0, w * h * 4);
-                  const rowBytes = w * 4;
-                  const srcStrideBytes = chunkW * 4;
+                  tileBuf = this.effectiveColorDepth === 16 ? new Uint8Array(w * h * 8) : SCRATCH.subarray(0, w * h * this.pixelBytes);
+                  const rowBytes = w * this.pixelBytes;
+                  const srcStrideBytes = chunkW * this.pixelBytes;
                   for (let ry = 0; ry < h; ry++) {
-                    const srcOff = ry * srcStrideBytes + localX * 4;
+                    const srcOff = ry * srcStrideBytes + localX * this.pixelBytes;
                     tileBuf.set(strip.subarray(srcOff, srcOff + rowBytes), ry * rowBytes);
                   }
                 }
@@ -4958,7 +5040,7 @@ export class LayerManager {
       for (let col = 0; col < this.cols; col++) {
         const x = col * TS;
         const w = Math.min(TS, W - x);
-        if (isEmpty(strip, W, x, w, h)) continue;
+        if (this.emptyStrip(strip, W, x, w, h)) continue;
         const tile = this.makeTile(item, col, job.next);
         if (!tile) return;
         const view = new Texture({ source: item.rt.source, frame: new Rectangle(x, y, w, h) });
@@ -5037,7 +5119,8 @@ export class LayerManager {
               parts.forEach((p, idx) => {
                 const raw = pxs[idx];
                 if (raw && !isEmpty(raw)) {
-                  job.tiles.set(p.key, {
+                  if (this.effectiveColorDepth === 16) job.tiles.set(p.key, packCpuTile(raw, p.tile.w, p.tile.h, 16));
+                  else job.tiles.set(p.key, {
                     data: compressTileBuffer(raw, 'lz4').data,
                     compression: 'lz4',
                     w: p.tile.w,
@@ -5075,7 +5158,8 @@ export class LayerManager {
         job.tiles.set(key, clean);
       } else {
         const raw = this.read(this.atlas.texture(t.slot), t.slot.x, t.slot.y, t.w, t.h);
-        job.tiles.set(key, { data: compressTileBuffer(raw.slice(), 'lz4').data, compression: 'lz4', w: t.w, h: t.h });
+        if (this.effectiveColorDepth === 16) job.tiles.set(key, packCpuTile(raw, t.w, t.h, 16));
+        else job.tiles.set(key, { data: compressTileBuffer(raw.slice(), 'lz4').data, compression: 'lz4', w: t.w, h: t.h });
       }
     }
     if (job.next < job.keys.length) return;
@@ -5130,14 +5214,14 @@ export class LayerManager {
   /** @internal */
   copyTexture(src: RenderTexture): RenderTexture {
     if (this.isContextLost()) return this.inactiveTexture();
-    const rt = RenderTexture.create({ width: src.width, height: src.height, resolution: 1 });
+    const rt = RenderTexture.create({ format: src.source.format, width: src.width, height: src.height, resolution: 1 });
     this.copyInto(src, rt);
     return rt;
   }
 
   /** GPU memory held by layer textures (and CPU memory of cold layers), for tests and the developer panel */
   public getTextureStats() {
-    const full = this.canvasWidth * this.canvasHeight * 4;
+    const full = this.canvasWidth * this.canvasHeight * this.pixelBytes;
     let resident = 0;
     let pingPong = 0;
     let warm = 0;
@@ -5169,7 +5253,7 @@ export class LayerManager {
     const scratch = this.compositeRT ? 1 : 0;
     const atlas = this.atlas.stats();
     const mipBytes = this.mips.bytes();
-    const compositeBytes = this.compositeRT ? this.compositeRT.width * this.compositeRT.height * 4 : 0;
+    const compositeBytes = this.compositeRT ? this.compositeRT.width * this.compositeRT.height * this.pixelBytes : 0;
     const gpuBytes = (resident + pingPong) * full + compositeBytes + atlas.bytes + mipBytes;
     const mb = (b: number) => Math.round(b / 1048576);
     return {
@@ -5246,9 +5330,9 @@ export class LayerManager {
       .sort((a, b) => b.display.zIndex - a.display.zIndex);
     if (!candidates.length) return null;
     const rect = { x: px, y: py, w: 1, h: 1 };
-    const pixels = await Promise.all(candidates.map((item) => this.readAsync(item.model.id, [rect]).then(([p]) => p, () => null)));
+    const pixels = await Promise.all(candidates.map((item) => this.readNativeAsync(item.model.id, [rect]).then(([p]) => p, () => null)));
     for (let i = 0; i < candidates.length; i++) {
-      const alpha = pixels[i]?.[3] ?? 0;
+      const alpha = pixels[i]?.[this.pixelBytes - 1] ?? 0;
       if (alpha * candidates[i].display.alpha * (candidates[i].effectsOpacity?.alpha ?? 1) >= alphaMin) return candidates[i].model.id;
     }
     return null;
@@ -5878,6 +5962,13 @@ export class LayerManager {
     const view = this.sparseView();
     const cpus = tiles.map(({ cpu }) => cpu);
     if (cpus.some(isSwappedColdTile)) await this.sandwichCache.getColdTileSwap().restoreTiles(cpus);
+    if (this.hasWideTiles) {
+      for (const { cpu, col, row } of tiles) {
+        const raw = decodeTile(cpu, SCRATCH);
+        if (raw) this.rememberSample(col, row, cpu, raw);
+      }
+      return true;
+    }
     const samples = await sampleTiles(tiles.map(({ cpu, col, row }) => ({ ...cpu, col, row })), view, true);
     if (this.destroyed || this.isContextLost() || view.canvasWidth !== this.canvasWidth || view.canvasHeight !== this.canvasHeight) return false;
     cpus.forEach((cpu, i) => this.tileSamples.set(cpu, samples[i]));
@@ -5885,7 +5976,7 @@ export class LayerManager {
   }
 
   private rememberSample(col: number, row: number, cpu: CpuTile, raw: Uint8Array) {
-    this.tileSamples.set(cpu, sampleTile(this.sparseView(), { col, row, w: cpu.w, h: cpu.h }, raw));
+    this.tileSamples.set(cpu, sampleTile(this.sparseView(), { col, row, w: cpu.w, h: cpu.h }, previewPixels(raw, cpu.w, cpu.h)));
   }
 
   private loadSparsePreview(item: LayerItem, tiles: HydrateTile[]) {
@@ -6222,7 +6313,7 @@ export class LayerManager {
         this.renderer.render({ container: this.layersContainer, target: rt, clear: true, clearColor });
       }, true);
       const [pixels] = await this.reader!(rt, [rect]);
-      return pixels;
+      return previewPixels(pixels, rect.w, rect.h);
     } finally {
       if (overlay) overlay.visible = overlayVisible;
       this.pendingReadCount = Math.max(0, this.pendingReadCount - 1);
@@ -6241,7 +6332,7 @@ export class LayerManager {
     this.compositeUsed = performance.now();
     if (!this.compositeRT || this.compositeRT.width !== w || this.compositeRT.height !== h) {
       this.compositeRT?.destroy(true);
-      this.compositeRT = RenderTexture.create({ width: w, height: h, resolution: 1 });
+      this.compositeRT = RenderTexture.create({ format: this.layerFormat, width: w, height: h, resolution: 1 });
     }
     return this.compositeRT;
   }
@@ -6369,7 +6460,7 @@ export class LayerManager {
       this.renderCompositeRegion(target, rect, includeBackground, groupId, refreshGroups, draw);
       return;
     }
-    const padded = RenderTexture.create({ width: expanded.w, height: expanded.h, resolution: 1 });
+    const padded = RenderTexture.create({ format: this.layerFormat, width: expanded.w, height: expanded.h, resolution: 1 });
     const holder = new Container();
     const sprite = new Sprite(padded);
     holder.addChild(sprite);
@@ -6635,10 +6726,11 @@ export class LayerManager {
         for (let y = 0; y < rect.h; y += TS) strips.push({ x: 0, y, w: rect.w, h: Math.min(TS, rect.h - y) });
         // Each cut has its own texture, so all of a block's reads can be under way together
         const readCut = async (slot: number, draw: (render: () => void) => void, includePaper = false): Promise<Uint8Array[]> => {
-          const target = targets[slot] ??= RenderTexture.create({ width: rect.w, height: rect.h, resolution: 1 });
+          const target = targets[slot] ??= RenderTexture.create({ format: this.layerFormat, width: rect.w, height: rect.h, resolution: 1 });
           if (target.width !== rect.w || target.height !== rect.h) target.resize(rect.w, rect.h);
           this.renderCompositeChunk(target, rect, includePaper, undefined, true, draw);
-          return this.reader ? this.reader(target, strips) : strips.map((strip) => this.read(target, strip.x, strip.y, strip.w, strip.h));
+          const rows = this.reader ? await this.reader(target, strips) : strips.map((strip) => this.read(target, strip.x, strip.y, strip.w, strip.h));
+          return this.effectiveColorDepth === 16 ? rows.map((raw, i) => previewPixels(raw, strips[i].w, strips[i].h)) : rows;
         };
         const [desired, backdrop, preferred, onPaper, paperBackdrop] = await Promise.all(preserveTargetGroupBlend
           // Single group with its own blend mode: flatten its children (keeping masks/effects/opacity)
@@ -6686,10 +6778,10 @@ export class LayerManager {
             }
           }
           if (!isEmpty(pixels)) {
-            const packed = compressTileBuffer(pixels, 'lz4');
+            const packed = compressTileBuffer(this.nativePixels(pixels, w, h), 'lz4');
             bytes += packed.data.byteLength;
             if (bytes > budget) return null;
-            tiles.push({ col, row, width: w, height: h, ...packed, byteLength: packed.data.byteLength });
+            tiles.push({ ...depthTag(this.effectiveColorDepth), col, row, width: w, height: h, ...packed, byteLength: packed.data.byteLength });
           }
           // Leave time for the screen
           if (performance.now() - busySince > 12) {
@@ -6753,7 +6845,7 @@ export class LayerManager {
       if (!first) { result.push(new Uint8Array(0)); continue; }
       const single = first.w === rect.w && first.h === rect.h;
       const output = single ? null : new Uint8Array(rect.w * rect.h * 4);
-      const target = RenderTexture.create({ width: first.w, height: first.h, resolution: 1 });
+      const target = RenderTexture.create({ format: this.layerFormat, width: first.w, height: first.h, resolution: 1 });
       this.pendingReadCount++;
       try {
         for (const part of chunks) {
@@ -6762,7 +6854,8 @@ export class LayerManager {
           const draw = () => this.renderCompositeChunk(target, part, includeBackground, groupId);
           if (withGuides) draw(); else this.withoutGuides(draw);
           const local = { x: 0, y: 0, w: part.w, h: part.h };
-          const pixels = this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, part.w, part.h);
+          const raw = this.reader ? (await this.reader(target, [local]))[0] : this.read(target, 0, 0, part.w, part.h);
+          const pixels = previewPixels(raw, part.w, part.h);
           if (this.isContextLost()) return rects.map(() => new Uint8Array(0));
           if (!output) { result.push(pixels); break; }
           for (let row = 0; row < part.h; row++) {
@@ -6909,7 +7002,7 @@ export class LayerManager {
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const put = (x: number, y: number, w: number, h: number, px: Uint8Array) => {
       if (x + w <= area.x || y + h <= area.y || x >= area.x + area.w || y >= area.y + area.h) return;
-      putPremultipliedPixels(ctx, { x: x - area.x, y: y - area.y, w, h }, px);
+      putPremultipliedPixels(ctx, { x: x - area.x, y: y - area.y, w, h }, previewPixels(px, w, h));
     };
     if (item.rt) {
       for (let y = 0; y < this.canvasHeight; y += TS) {
@@ -6940,6 +7033,27 @@ export class LayerManager {
   }
 
   /** Read only stored tiles, yielding bounded batches of newly read pixels. */
+  private exportStored(col: number, row: number, cpu: CpuTile): ExportTile {
+    const { w, h, data, compression } = cpu;
+    const tile = createExportTile(col, row, w, h, data, compression);
+    if (cpu.bitDepth === 16 || (compression === 'ltile' && isLTile16Data(data)) ||
+        (compression === 'raw' && data.length === w * h * 8)) tile.bitDepth = 16;
+    else if (this.effectiveColorDepth === 16) {
+      const raw = decodeTile(cpu);
+      if (!raw) throw new Error('Invalid tile during 16-bit export');
+      tile.data = this.nativePixels(raw, w, h);
+      tile.byteLength = tile.data.length;
+      tile.compression = 'raw';
+      tile.bitDepth = 16;
+    }
+    return tile;
+  }
+
+  private emptyStrip(strip: Uint8Array, stride: number, x: number, w: number, h: number) {
+    const scale = this.pixelBytes / 4;
+    return isEmpty(strip, stride * scale, x * scale, w * scale, h);
+  }
+
   private async *readExportTileBatches(item: LayerItem): AsyncGenerator<{
     stored: ExportTile[]; raw: ExportTile[];
   }> {
@@ -6996,12 +7110,12 @@ export class LayerManager {
           const { col, row } = coords[j];
           const { w: tileWidth } = this.tileSize(col, row);
           const offset = (col - first.col) * TS;
-          if (isEmpty(strip, w, offset, tileWidth, h)) continue;
-          const data = end === i + 1 ? strip : new Uint8Array(tileWidth * h * 4);
+          if (this.emptyStrip(strip, w, offset, tileWidth, h)) continue;
+          const data = end === i + 1 ? strip : new Uint8Array(tileWidth * h * this.pixelBytes);
           if (data !== strip) {
             for (let line = 0; line < h; line++) {
-              const start = (line * w + offset) * 4;
-              data.set(strip.subarray(start, start + tileWidth * 4), line * tileWidth * 4);
+              const start = (line * w + offset) * this.pixelBytes;
+              data.set(strip.subarray(start, start + tileWidth * this.pixelBytes), line * tileWidth * this.pixelBytes);
             }
           }
           raw.push(tile(col, row, tileWidth, h, data));
@@ -7016,7 +7130,7 @@ export class LayerManager {
           const cpu = cold.get(key);
           const clean = !item.bak?.has(key) ? item.cleanCache.get(key) : undefined;
           if (gpu && clean && clean.w === gpu.w && clean.h === gpu.h) {
-            stored.push(tile(col, row, clean.w, clean.h, clean.data, clean.compression));
+            stored.push(this.exportStored(col, row, clean));
           } else if (gpu) {
             resident.push({ x: col * TS, y: row * TS, w: gpu.w, h: gpu.h });
           } else if (cpu) {
@@ -7025,7 +7139,7 @@ export class LayerManager {
               checkCurrent();
               if (isSwappedColdTile(cpu)) throw new Error('無法載入離線圖塊，已停止匯出。');
             }
-            stored.push(tile(col, row, cpu.w, cpu.h, cpu.data, cpu.compression));
+            stored.push(this.exportStored(col, row, cpu));
           }
         }
         if (resident.length) {
@@ -7038,6 +7152,7 @@ export class LayerManager {
         i += 32;
       }
       checkCurrent();
+      if (this.effectiveColorDepth === 16) for (const t of raw) t.bitDepth = 16;
       yield { stored, raw };
     }
     checkCurrent();
@@ -7056,7 +7171,8 @@ export class LayerManager {
       const compression = t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw';
       const data = normalizeTileBytes(t.data);
       if (!data.byteLength) continue;
-      valid.push({ col: t.col, row: t.row, width: t.width, height: t.height, compression, data, byteLength: data.byteLength });
+      if (this.hasWideTiles) valid.push(this.exportStored(t.col, t.row, snapshotCpu(t, performance.now())));
+      else valid.push({ col: t.col, row: t.row, width: t.width, height: t.height, compression, data, byteLength: data.byteLength });
     }
     this.exportTileCache?.set(item, {
       version: item.version,
@@ -7080,10 +7196,10 @@ export class LayerManager {
     if (this.isContextLost()) return [];
     const item = this.layersMap.get(layerId);
     if (!item || item.model.layerType === 'adjustment' || item.model.layerType === 'group') return [];
-    if (!item.rt && !item.gpu) {
-      return Array.from(this.getColdPreviewTiles(item), ([key, { w, h, data, compression }]) => {
+    if (!item.rt && !item.gpu && this.requestedColorDepth === 8) {
+      return Array.from(this.getColdPreviewTiles(item), ([key, cpu]) => {
         const [col, row] = key.split('_').map(Number);
-        return createExportTile(col, row, w, h, data, compression);
+        return this.exportStored(col, row, cpu);
       });
     }
     // Only whole-texture layers: the tiled ones already keep compressed copies of their clean tiles
@@ -7098,7 +7214,8 @@ export class LayerManager {
     const tiles: TileData[] = [];
     for await (const { stored, raw } of this.readExportTileBatches(item)) {
       tiles.push(...stored);
-      if (raw.length) tiles.push(...await compressTiles(raw));
+      if (this.effectiveColorDepth === 16) tiles.push(...raw);
+      else if (raw.length) tiles.push(...await compressTiles(raw));
     }
     // readExportTileBatches throws when the layer changes midway; the version check covers the last batch
     if (resident && item.version === version && this.layersMap.get(layerId) === item) {
@@ -7116,6 +7233,7 @@ export class LayerManager {
     const include = (tile: ExportTile, data: Uint8Array) => {
       const { col, row } = tile;
       const x0 = col * TS, y0 = row * TS;
+      data = previewPixels(data, tile.width, tile.height);
       const bounds = getTileAlphaBounds(tile, data);
       if (!bounds) return;
       const { tileLeft, tileTop, tileRight, tileBottom } = bounds;
@@ -7129,7 +7247,7 @@ export class LayerManager {
     for await (const { stored, raw } of this.readExportTileBatches(item)) {
       for (const tile of raw) include(tile, tile.data);
       if (!stored.length) continue;
-      const decoded = await decodeTiles(stored.map(({ data, compression, width: w, height: h }) =>
+      const decoded = this.hasWideTiles ? stored.map(t => decodeTile(t)) : await decodeTiles(stored.map(({ data, compression, width: w, height: h }) =>
         ({ data, compression, w, h })));
       decoded.forEach((data, index) => { if (data) include(stored[index], data); });
     }
@@ -7956,7 +8074,7 @@ export class LayerManager {
       }, true);
       for (let y = 0; y < h; y += TS) {
         const rows = Math.min(TS, h - y);
-        putPremultipliedPixels(ctx, { x: 0, y, w, h: rows }, this.read(rt, 0, y, w, rows));
+        putPremultipliedPixels(ctx, { x: 0, y, w, h: rows }, previewPixels(this.read(rt, 0, y, w, rows), w, rows));
       }
       return out;
     } finally {

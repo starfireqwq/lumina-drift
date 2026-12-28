@@ -248,3 +248,75 @@ export function gpuGaussianBlur(pixels: Uint8Array, width: number, height: numbe
     gl.deleteFramebuffer(fbo);
   }
 }
+
+let floatPass: Program | undefined;
+
+/** Keep both passes in RGBA32F so even the bright end retains the full UNORM16 range. */
+export function gpuGaussianBlur16(rgba16: Uint16Array, width: number, height: number, radius: number): Uint16Array | null {
+  const s = setup();
+  if (!s || width < 1 || height < 1 || Math.max(width, height) > s.maxSize ||
+      rgba16.length !== width * height * 4) return null;
+  const { gl } = s;
+  const textures: WebGLTexture[] = [];
+  let fbo: WebGLFramebuffer | null = null;
+  try {
+    if (!gl.getExtension('EXT_color_buffer_float')) return null;
+    floatPass ??= compile(gl, `#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D u_src;
+uniform int u_rad;
+uniform int u_offset;
+uniform float u_w[33];
+out vec4 color;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 end = textureSize(u_src, 0) - 1;
+  ivec2 stepDir = ivec2(1 - u_offset, u_offset);
+  vec4 sum = texelFetch(u_src, p, 0) * u_w[0];
+  for (int k = 1; k <= u_rad; ++k) {
+    sum += (texelFetch(u_src, max(p - k * stepDir, ivec2(0)), 0)
+          + texelFetch(u_src, min(p + k * stepDir, end), 0)) * u_w[k];
+  }
+  color = sum;
+}`) ?? undefined;
+    if (!floatPass) return null;
+    fbo = gl.createFramebuffer();
+    if (!fbo) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.bindVertexArray(s.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    const buf = Float32Array.from(rgba16);
+    for (let i = 0; i < 2; i++) {
+      const tex = gl.createTexture();
+      if (!tex) return null;
+      textures.push(tex);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, i ? null : buf);
+    }
+    const { rad, half } = gaussianHalfKernel(radius);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(floatPass.program);
+    gl.uniform1i(floatPass.src, 0);
+    gl.uniform1i(floatPass.rad, rad);
+    gl.uniform1fv(floatPass.w, half);
+    for (let pass = 0; pass < 2; pass++) {
+      gl.bindTexture(gl.TEXTURE_2D, textures[pass]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, textures[1 - pass], 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+      gl.uniform1i(floatPass.offset, pass);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, buf);
+    if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) return null;
+    return Uint16Array.from(buf, v => Math.min(65535, Math.max(0, Math.round(v))));
+  } catch {
+    return null;
+  } finally {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    for (const tex of textures) gl.deleteTexture(tex);
+  }
+}

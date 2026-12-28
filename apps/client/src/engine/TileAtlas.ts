@@ -1,5 +1,6 @@
 import { BufferImageSource, Container, Matrix, Rectangle, type Renderer, RenderTexture, Sprite, Texture } from 'pixi.js';
-import { DEFAULT_TILE_SIZE } from '@atelier/shared';
+import { uint16ToHalf, ditherRgba16ToRgba8 } from './color/highColorDepth';
+import { DEFAULT_TILE_SIZE, rgba8ToRgba16, bytesLEToRgba16 } from '@atelier/shared';
 import type { MipmapView } from './MipmapView';
 import type { GutterRect, GutterWrite } from './layerManager/gutterPlan';
 
@@ -73,6 +74,8 @@ export class TileAtlas {
   private zeroGutterBytes: Uint8Array | null = null;
   private scratch: RenderTexture | null = null;
   private gutterScratch: RenderTexture | null = null;
+  private paddedHalf?: Uint16Array;
+  public get bitDepth(): 8 | 16 { return this.colorDepth; }
   private padded: Uint8Array | null = null;
   private padded32: Uint32Array | null = null;
   private paddedSource: BufferImageSource | null = null;
@@ -86,7 +89,8 @@ export class TileAtlas {
     private renderer: Renderer,
     private mips?: MipmapView,
     private slotsPerRow = SLOTS_PER_ROW,
-    maxPooledPages = 2
+    maxPooledPages = 2,
+    private readonly colorDepth: 8 | 16 = 8,
   ) {
     this.maxPooledPages = Math.max(0, Math.min(8, Math.round(maxPooledPages)));
   }
@@ -149,7 +153,7 @@ export class TileAtlas {
         rt = pooled.rt;
         this.poolHits++;
       } else {
-        rt = RenderTexture.create({ width: size, height: size, resolution: 1 });
+        rt = RenderTexture.create({ width: size, height: size, resolution: 1, format: this.colorDepth === 16 ? 'rgba16float' : 'rgba8unorm' });
         this.poolMisses++;
       }
       if (this.magFilter !== 'linear') applyMagFilter(rt, this.magFilter);
@@ -208,7 +212,7 @@ export class TileAtlas {
    * (premultiplied, drawn without blending). Sides of the rectangle that touch the tile's edge
    * are also copied into the gutter: exactly one texel out, the edge row or column stretched beyond.
    */
-  write(slot: Slot, source: Texture, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS) {
+  write(slot: Slot, source: Texture, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS): void {
     if (this.isContextLost()) return;
     const holder = new Container();
     const views: Texture[] = [];
@@ -299,7 +303,7 @@ export class TileAtlas {
         shelfHeight = Math.max(shelfHeight, rect.height);
       }
       const height = Math.ceil((y + shelfHeight) / 64) * 64;
-      const scratch = this.gutterScratch ??= RenderTexture.create({ width, height, resolution: 1 });
+      const scratch = this.gutterScratch ??= RenderTexture.create({ width, height, resolution: 1, format: this.colorDepth === 16 ? 'rgba16float' : 'rgba8unorm' });
       if (scratch.height < height) scratch.resize(width, height);
       this.renderGutterBlits(scratch, blits);
     }
@@ -345,8 +349,62 @@ export class TileAtlas {
   }
 
   /** write() for premultiplied RGBA bytes; null clears to transparent */
-  writePixels(slot: Slot, px: Uint8Array | null, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS) {
+  writePixels16(slot: Slot, px16: Uint16Array | null, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS): void {
+    if (this.isContextLost() || w <= 0 || h <= 0) return;
+    if (this.colorDepth === 8) {
+      this.writePixels(slot, px16 && ditherRgba16ToRgba8(px16, w, h), ox, oy, w, h, tileW, tileH);
+      return;
+    }
+    const page = this.pages[slot.page];
+    const renderer = this.renderer as any;
+    const gl = (renderer.gl ?? renderer.context?.gl) as WebGL2RenderingContext;
+    const tex = renderer.texture;
+    if (page && !ox && !oy && w === tileW && h === tileH && w <= TS && h <= TS &&
+        gl?.HALF_FLOAT && tex?.bindSource) {
+      const buf = this.paddedHalf ??= new Uint16Array(PITCH * PITCH * 4);
+      if (!px16 || w !== TS || h !== TS) buf.fill(0);
+      if (px16) {
+        for (let row = 0; row < h; row++) {
+          const start = (row + GUTTER) * PITCH * 4;
+          const left = start + GUTTER * 4;
+          for (let i = 0; i < w * 4; i++) buf[left + i] = uint16ToHalf(px16[row * w * 4 + i]);
+          const right = left + w * 4;
+          for (let i = 0; i < GUTTER * 4; i++) {
+            buf[start + i] = buf[left + (i & 3)];
+            buf[right + i] = buf[right - 4 + (i & 3)];
+          }
+        }
+        const stride = PITCH * 4;
+        for (let i = 0; i < GUTTER; i++) {
+          buf.copyWithin(i * stride, GUTTER * stride, (GUTTER + 1) * stride);
+          buf.copyWithin((GUTTER + h + i) * stride, (GUTTER + h - 1) * stride, (GUTTER + h) * stride);
+        }
+      }
+      tex.bindSource(page.rt.source, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      tex._activeTextureLocation = 0;
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+      tex._premultiplyAlpha = false;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, slot.x - GUTTER, slot.y - GUTTER, PITCH, PITCH, gl.RGBA, gl.HALF_FLOAT, buf);
+      this.mips?.markDirty(page.rt.source);
+      return;
+    }
+    if (!px16) return this.write(slot, this.zeroTexture(), ox, oy, w, h, tileW, tileH);
+    const floats = Float32Array.from(px16, v => v / 65535);
+    const texture = new Texture({ source: new BufferImageSource({ resource: floats, width: w, height: h,
+      format: 'rgba32float', scaleMode: 'nearest', alphaMode: 'premultiplied-alpha' }) });
+    try { this.write(slot, texture, ox, oy, w, h, tileW, tileH); }
+    finally { texture.destroy(true); }
+  }
+
+  writePixels(slot: Slot, px: Uint8Array | null, ox: number, oy: number, w: number, h: number, tileW = TS, tileH = TS): void {
     if (this.isContextLost()) return;
+    if (px && px.length === w * h * 8) {
+      return this.writePixels16(slot, bytesLEToRgba16(px), ox, oy, w, h, tileW, tileH);
+    }
+    if (this.colorDepth === 16) {
+      return this.writePixels16(slot, px && rgba8ToRgba16(px), ox, oy, w, h, tileW, tileH);
+    }
     // Fast zero-alloc path for full-tile uploads (including clamped edge/corner tiles <= TS): packs
     // the whole slot on CPU (tile, clamped gutter, the rest of a canvas-edge tile's slot cleared)
     // and streams it directly via gl.texSubImage2D (no FBO switch or shader draw).
@@ -464,7 +522,7 @@ export class TileAtlas {
   copy(src: Slot, dst: Slot) {
     if (this.isContextLost()) return;
     if (!this.scratch) {
-      this.scratch = RenderTexture.create({ width: PITCH, height: PITCH, resolution: 1 });
+      this.scratch = RenderTexture.create({ width: PITCH, height: PITCH, resolution: 1, format: this.colorDepth === 16 ? 'rgba16float' : 'rgba8unorm' });
       this.scratch.source.magFilter = 'nearest';
       this.scratch.source.minFilter = 'nearest';
       this.scratch.source.mipmapFilter = 'nearest';
@@ -522,7 +580,7 @@ export class TileAtlas {
       slots += p.used;
     }
     const slotsPerPage = this.slotsPerRow ** 2;
-    const pageBytes = (PITCH * this.slotsPerRow) ** 2 * 4;
+    const pageBytes = (PITCH * this.slotsPerRow) ** 2 * (this.colorDepth === 16 ? 8 : 4);
     const pooledPages = this.pagePool.length;
     const pooledBytes = pooledPages * pageBytes;
     const capacitySlots = pages * slotsPerPage;
@@ -568,6 +626,7 @@ export class TileAtlas {
     this.zero = null;
     this.zeroGutter = null;
     this.zeroGutterBytes = null;
+    this.paddedHalf = undefined;
     this.padded = null;
     this.padded32 = null;
     this.paddedSource = null;

@@ -1,4 +1,4 @@
-import { compressTileBuffer, decompressTileBuffer, DEFAULT_TILE_SIZE } from '@atelier/shared';
+import { compressTileBuffer, decompressTileBuffer, isLTile16Data, DEFAULT_TILE_SIZE } from '@atelier/shared';
 import type { SwappableColdTile } from '../ColdTileDiskSwap';
 import type { Rect } from '../LayerManager';
 
@@ -18,8 +18,11 @@ export function putPremultipliedPixels(ctx: CanvasRenderingContext2D, rect: Rect
   ctx.putImageData(image, rect.x, rect.y);
 }
 
-export function packCpuTile(raw: Uint8Array, w: number, h: number): CpuTile {
+export function packCpuTile(raw: Uint8Array, w: number, h: number, bitDepth?: 8 | 16): CpuTile {
   const { data, compression } = compressTileBuffer(raw);
+  if (bitDepth === 16 || raw.length === w * h * 8) {
+    return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', bitDepth: 16, w, h, lastAccessMs: performance.now() };
+  }
   return { data, compression: compression === 'lz4' ? 'lz4' : 'raw', w, h, lastAccessMs: performance.now() };
 }
 
@@ -57,6 +60,7 @@ export function isEmpty(px: Uint8Array, stride = 0, x = 0, w = 0, rows = 0): boo
 }
 
 /** One tile's worth of bytes, reused where a decoded tile is uploaded before the next is decoded */
+let SCRATCH_16: Uint8Array | undefined;
 export const SCRATCH = new Uint8Array(DEFAULT_TILE_SIZE * DEFAULT_TILE_SIZE * 4);
 
 /**
@@ -83,14 +87,17 @@ export function createSolidTileFill(): (len: number, color: number) => Uint8Arra
 
 export function decodeTile(
   normalizeTileBytes: (data: unknown) => Uint8Array,
-  t: { data: unknown; compression?: string; width?: number; height?: number; w?: number; h?: number },
+  t: { bitDepth?: 8 | 16; data: unknown; compression?: string; width?: number; height?: number; w?: number; h?: number },
   out?: Uint8Array,
 ): Uint8Array | null {
   const w = t.w ?? t.width ?? 0;
   const h = t.h ?? t.height ?? 0;
-  const len = w * h * 4;
-  if (len <= 0) return null;
+  if (w * h <= 0) return null;
   const bytes = normalizeTileBytes(t.data);
+  const high = t.bitDepth === 16 || (t.compression === 'ltile' && isLTile16Data(bytes)) ||
+    ((t.compression === 'raw' || !t.compression) && bytes.length === w * h * 8);
+  const len = w * h * (high ? 8 : 4);
+  if (high && out === SCRATCH) out = SCRATCH_16 ??= new Uint8Array(SCRATCH.length * 2);
   const raw = t.compression === 'lz4' || t.compression === 'ltile'
     ? decompressTileBuffer(bytes, t.compression, len, out)
     : bytes;
@@ -100,12 +107,31 @@ export function decodeTile(
 export const keyOf = (col: number, row: number) => `${col}_${row}`;
 
 /** Three-way per-pixel merge between `common` baseline, local `curr`, and `remote` incoming tile RGBA */
+// Merge both 32-bit halves as one pixel so a concurrent edit cannot split RG from BA.
+function mergeWide(common: Uint8Array, curr: Uint8Array, remote: Uint8Array, wins: boolean, overlay = false) {
+  const out = curr.slice();
+  const n = Math.min(common.length, curr.length, remote.length);
+  for (let i = 0; i + 8 <= n; i += 8) {
+    let localChanged = false, remoteChanged = false;
+    for (let j = i; j < i + 8; j++) {
+      localChanged ||= curr[j] !== common[j];
+      remoteChanged ||= remote[j] !== common[j];
+    }
+    if ((overlay || remoteChanged) && (!localChanged || wins)) {
+      for (let j = i; j < i + 8; j++) out[j] = remote[j];
+    }
+  }
+  return out;
+}
+
 export function mergePixels3Way(
   common: Uint8Array,
   curr: Uint8Array,
   remote: Uint8Array,
-  remoteWinsTie: boolean
+  remoteWinsTie: boolean,
+  bytesPerPixel = 4,
 ): Uint8Array {
+  if (bytesPerPixel === 8) return mergeWide(common, curr, remote, remoteWinsTie);
   const out = new Uint8Array(curr);
   const n = Math.min(common.length, curr.length, remote.length);
   for (let i = 0; i < n; i += 4) {
@@ -131,7 +157,8 @@ export function mergePixels3Way(
 }
 
 /** Keeps pixels modified during an active local stroke (`curr !== before`) and fills untouched pixels from `bak` */
-export function overlayActivePixels(beforeStroke: Uint8Array, curr: Uint8Array, mergedBak: Uint8Array): Uint8Array {
+export function overlayActivePixels(beforeStroke: Uint8Array, curr: Uint8Array, mergedBak: Uint8Array, bytesPerPixel = 4): Uint8Array {
+  if (bytesPerPixel === 8) return mergeWide(beforeStroke, curr, mergedBak, false, true);
   const out = new Uint8Array(curr);
   const n = Math.min(beforeStroke.length, curr.length, mergedBak.length);
   for (let i = 0; i < n; i += 4) {

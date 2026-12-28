@@ -10,6 +10,7 @@ import {
   Texture,
 } from 'pixi.js';
 import {
+  rgba16ToBytesLE, rgba8ToRgba16, bytesLEToRgba16, isLTile16Data,
   compressTileBuffer,
   decompressTileBuffer,
   DEFAULT_TILE_SIZE,
@@ -21,6 +22,28 @@ import {
   TileCoord,
   TileData,
 } from '@atelier/shared';
+
+import { float32RgbaToBytesLE16, ditherRgba16ToRgba8 } from './color/highColorDepth';
+
+export function isFloatRenderTexture(rt: RenderTexture) {
+  return rt.source?.format === 'rgba16float' || rt.source?.format === 'rgba32float';
+}
+
+export function readFloatRegion16(renderer: Renderer, rt: RenderTexture, x: number, y: number, w: number, h: number) {
+  const r = renderer as any;
+  const gl = (r.gl ?? r.context?.gl) as WebGL2RenderingContext;
+  const target = r.renderTarget;
+  const prev = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+  const f32 = new Float32Array(w * h * 4);
+  try {
+    const fb = target.getGpuRenderTarget(target.getRenderTarget(rt)).resolveTargetFramebuffer;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.readPixels(x, y, w, h, gl.RGBA, gl.FLOAT, f32);
+  } finally {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prev);
+  }
+  return float32RgbaToBytesLE16(f32);
+}
 
 /**
  * Normalizes tile data into Uint8Array from various formats (Uint8Array, ArrayBuffer, JSON Buffer, Array, Object)
@@ -74,6 +97,7 @@ export interface TileCommitPipelineStats {
 }
 
 interface ReadJob {
+  float?: boolean;
   gl: WebGL2RenderingContext;
   renderer: any;
   renderTexture: RenderTexture;
@@ -209,9 +233,19 @@ export class TileEngine {
    * Pixi's extract.pixels ignores `frame` for texture targets and returns the whole texture,
    * so a framed view of the same source is read instead. Callers pass integer, in-bounds rects.
    */
+  public readRegion16(rt: RenderTexture, x: number, y: number, w: number, h: number): Uint8Array {
+    if (this.destroyed || this.isContextLost()) return new Uint8Array(0);
+    if (w * h > 33_554_432) throw new RangeError('Float readback too large');
+    if (isFloatRenderTexture(rt)) return readFloatRegion16(this.renderer, rt, x, y, w, h);
+    return rgba16ToBytesLE(rgba8ToRgba16(this.readRegion(rt, x, y, w, h)));
+  }
+
   public readRegion(renderTexture: RenderTexture, x: number, y: number, width: number, height: number): Uint8Array {
     if (this.destroyed || this.isContextLost()) return new Uint8Array(0);
     if (width * height > 134_217_728) throw new RangeError('讀取像素過多，請分區讀取。');
+    if (isFloatRenderTexture(renderTexture)) {
+      return ditherRgba16ToRgba8(bytesLEToRgba16(this.readRegion16(renderTexture, x, y, width, height)), width, height);
+    }
     const view = new Texture({ source: renderTexture.source, frame: new Rectangle(x, y, width, height) });
     const { pixels } = this.renderer.extract.pixels({ target: view });
     view.destroy(false);
@@ -231,11 +265,15 @@ export class TileEngine {
     premultiplied: Uint8Array
   ) {
     if (this.destroyed || this.isContextLost()) return;
+    const high = premultiplied.length === width * height * 8;
+    const words = high ? bytesLEToRgba16(premultiplied) : null;
+    const asFloat = high && isFloatRenderTexture(renderTexture);
     const source = new BufferImageSource({
-      resource: premultiplied,
+      resource: words ? (asFloat ? Float32Array.from(words, v => v / 65535)
+        : ditherRgba16ToRgba8(words, width, height)) : premultiplied,
       width,
       height,
-      format: 'rgba8unorm',
+      format: asFloat ? 'rgba32float' : 'rgba8unorm',
       alphaMode: 'premultiplied-alpha',
       scaleMode: 'nearest',
     });
@@ -318,6 +356,10 @@ export class TileEngine {
 
   /** Packs one tile's premultiplied RGBA */
   private packTile(col: number, row: number, width: number, height: number, rgba: Uint8Array, compression: TileCompression): TileData {
+    if (rgba.length === width * height * 8 && rgba.length) {
+      const packed = compressTileBuffer(rgba, compression === 'lz4' ? 'lz4' : 'raw');
+      return { col, row, width, height, ...packed, bitDepth: 16, byteLength: packed.data.byteLength };
+    }
     if (compression === 'lz4') {
       const { data } = compressTileBuffer(rgba, 'lz4');
       return { col, row, width, height, compression: 'lz4', data, byteLength: data.byteLength };
@@ -364,13 +406,15 @@ export class TileEngine {
       const x1 = Math.min(this.infiniteMode ? Infinity : this.canvasWidth, (maxCol + 1) * ts);
       const y1 = Math.min(this.infiniteMode ? Infinity : this.canvasHeight, y0 + ts);
       const stripW = x1 - x0;
-      const strip = this.readRegion(renderTexture, x0, y0, stripW, y1 - y0);
+      const stride = isFloatRenderTexture(renderTexture) ? 8 : 4;
+      const strip = stride === 8 ? this.readRegion16(renderTexture, x0, y0, stripW, y1 - y0)
+        : this.readRegion(renderTexture, x0, y0, stripW, y1 - y0);
       for (const c of valid) {
         const b = getTileBoundsForMode(c.col, c.row, ts, this.canvasWidth, this.canvasHeight, this.infiniteMode);
-        const tileRgba = new Uint8Array(b.width * b.height * 4);
+        const tileRgba = new Uint8Array(b.width * b.height * stride);
         for (let y = 0; y < b.height; y++) {
-          const src = (y * stripW + (b.x - x0)) * 4;
-          tileRgba.set(strip.subarray(src, src + b.width * 4), y * b.width * 4);
+          const src = (y * stripW + (b.x - x0)) * stride;
+          tileRgba.set(strip.subarray(src, src + b.width * stride), y * b.width * stride);
         }
         out.set(`${c.col}_${c.row}`, this.packTile(c.col, c.row, b.width, b.height, tileRgba, compression));
       }
@@ -384,24 +428,40 @@ export class TileEngine {
    * is drawn on before they arrive. Each synchronous readRegion waits for the GPU (~1.4 ms on
    * Windows/ANGLE); a long stroke's commit made ~150 of them. WebGL1 falls back to readRegion.
    */
+  public async readRegions16Async(rt: RenderTexture, rects: Array<{ x: number; y: number; w: number; h: number }>) {
+    if (isFloatRenderTexture(rt)) return this.queueReads(rt, rects, true);
+    const bytes = await this.readRegionsAsync(rt, rects);
+    return bytes.map(px => rgba16ToBytesLE(rgba8ToRgba16(px)));
+  }
+
   public readRegionsAsync(renderTexture: RenderTexture, rects: Array<{ x: number; y: number; w: number; h: number }>): Promise<Uint8Array[]> {
+    if (isFloatRenderTexture(renderTexture)) {
+      return this.readRegions16Async(renderTexture, rects).then(rows => rows.map((px, i) =>
+        px.length ? ditherRgba16ToRgba8(bytesLEToRgba16(px), rects[i].w, rects[i].h) : px));
+    }
+    return this.queueReads(renderTexture, rects, false);
+  }
+
+  private queueReads(renderTexture: RenderTexture, rects: Array<{ x: number; y: number; w: number; h: number }>, float: boolean): Promise<Uint8Array[]> {
     if (this.isContextLost()) {
       this.handleContextLost();
       return Promise.resolve(rects.map(() => new Uint8Array(0)));
     }
-    if (rects.reduce((sum, r) => sum + Math.max(0, r.w * r.h), 0) > 134_217_728) {
+    if (rects.reduce((sum, r) => sum + Math.max(0, r.w * r.h), 0) > (float ? 33_554_432 : 134_217_728)) {
       return Promise.reject(new RangeError('圖塊讀取範圍過大，請分區讀取。'));
     }
     if (this.destroyed || !rects.length || renderTexture.destroyed) {
-      return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4))));
+      return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * (float ? 8 : 4)))));
     }
     const renderer = this.renderer as any;
     const gl = renderer.gl as WebGL2RenderingContext | undefined;
     if (!gl || typeof gl.fenceSync !== 'function' || !renderer.gc || !renderer.texture?._boundTextures) {
+      if (float) return Promise.resolve(rects.map(r => this.readRegion16(renderTexture, r.x, r.y, r.w, r.h)));
       return Promise.resolve(rects.map((r) => this.readRegion(renderTexture, r.x, r.y, r.w, r.h)));
     }
     return new Promise((resolve) => {
       this.readJobs.push({
+        float,
         gl,
         renderer,
         renderTexture,
@@ -478,7 +538,7 @@ export class TileEngine {
       if (job.renderTexture.destroyed || !job.renderer?.gc || !job.renderer.texture?._boundTextures) {
         for (let idx = job.nextSubmit; idx < job.rects.length; idx++) {
           const { w, h } = job.rects[idx];
-          job.out[idx] = new Uint8Array(Math.max(0, w * h * 4));
+          job.out[idx] = new Uint8Array(Math.max(0, w * h * (job.float ? 8 : 4)));
         }
         job.remaining -= job.rects.length - job.nextSubmit;
         if (job.remaining === 0) job.resolve(job.out);
@@ -493,9 +553,9 @@ export class TileEngine {
       while (job.nextSubmit < job.rects.length && entries.length < maxRects) {
         const idx = job.nextSubmit++;
         const r = job.rects[idx];
-        const { buf, pooled } = this.allocPbo(gl, r.w * r.h * 4);
+        const { buf, pooled } = this.allocPbo(gl, r.w * r.h * (job.float ? 16 : 4));
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
-        gl.readPixels(r.x, r.y, r.w, r.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.readPixels(r.x, r.y, r.w, r.h, gl.RGBA, job.float ? gl.FLOAT : gl.UNSIGNED_BYTE, 0);
         entries.push({ job, idx, buf, pooled });
       }
       if (job.nextSubmit >= job.rects.length) this.readJobs.shift();
@@ -577,11 +637,11 @@ export class TileEngine {
         }
         const entry = entries[wave.readCursor++];
         const r = entry.job.rects[entry.idx];
-        const px = new Uint8Array(r.w * r.h * 4);
+        const px = entry.job.float ? new Float32Array(r.w * r.h * 4) : new Uint8Array(r.w * r.h * 4);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, entry.buf);
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
         this.releasePbo(gl, entry.buf, entry.pooled);
-        entry.job.out[entry.idx] = px;
+        entry.job.out[entry.idx] = px instanceof Float32Array ? float32RgbaToBytesLE16(px) : px;
         bytes += px.byteLength;
         this.totalBytesRead += px.byteLength;
         if (--entry.job.remaining === 0) entry.job.resolve(entry.job.out);
@@ -639,7 +699,7 @@ export class TileEngine {
       if (job.remaining > 0) {
         job.remaining = 0;
         job.resolve(this.contextLost ? job.rects.map(() => new Uint8Array(0)) :
-          job.rects.map((r, i) => job.out[i] ?? new Uint8Array(Math.max(0, r.w * r.h * 4))));
+          job.rects.map((r, i) => job.out[i] ?? new Uint8Array(Math.max(0, r.w * r.h * (job.float ? 8 : 4)))));
       }
     }
     for (const buf of this.pboPool) {
@@ -673,18 +733,20 @@ export class TileEngine {
       const y = row * ts;
       strips.push({ x, y, w: Math.min(this.infiniteMode ? Infinity : this.canvasWidth, (Math.max(...valid.map((c) => c.col)) + 1) * ts) - x, h: Math.min(this.infiniteMode ? Infinity : this.canvasHeight, y + ts) - y, tiles: valid });
     }
-    const data = await this.readRegionsAsync(renderTexture, strips);
+    const stride = isFloatRenderTexture(renderTexture) ? 8 : 4;
+    const data = stride === 8 ? await this.readRegions16Async(renderTexture, strips)
+      : await this.readRegionsAsync(renderTexture, strips);
     if (this.destroyed || this.isContextLost()) return [];
     const out = new Map<string, TileData>();
     strips.forEach((s, i) => {
       for (const c of s.tiles) {
         const b = getTileBoundsForMode(c.col, c.row, ts, this.canvasWidth, this.canvasHeight, this.infiniteMode);
-        const px = new Uint8Array(b.width * b.height * 4);
+        const px = new Uint8Array(b.width * b.height * stride);
         for (let y = 0; y < b.height; y++) {
-          const src = (y * s.w + (b.x - s.x)) * 4;
-          px.set(data[i].subarray(src, src + b.width * 4), y * b.width * 4);
+          const src = (y * s.w + (b.x - s.x)) * stride;
+          px.set(data[i].subarray(src, src + b.width * stride), y * b.width * stride);
         }
-        out.set(`${c.col}_${c.row}`, { col: c.col, row: c.row, width: b.width, height: b.height, compression: 'raw', data: px, byteLength: px.byteLength });
+        out.set(`${c.col}_${c.row}`, this.packTile(c.col, c.row, b.width, b.height, px, 'raw'));
       }
     });
     return coords.map((c) => out.get(`${c.col}_${c.row}`) ?? { col: c.col, row: c.row, width: 0, height: 0, compression: 'raw', data: new Uint8Array(0) });
@@ -810,7 +872,9 @@ export class TileEngine {
 
       const rawBytes = this.normalizeTileData(tile.data);
       let rawRgba: Uint8Array;
-      const expectedLen = tile.width * tile.height * 4;
+      const high = tile.bitDepth === 16 || (tile.compression === 'ltile' && isLTile16Data(rawBytes)) ||
+        (tile.compression === 'raw' && rawBytes.length === tile.width * tile.height * 8);
+      const expectedLen = tile.width * tile.height * (high ? 8 : 4);
 
       if (tile.compression === 'lz4' || tile.compression === 'ltile') {
         rawRgba = decompressTileBuffer(rawBytes, tile.compression, expectedLen);
@@ -820,11 +884,14 @@ export class TileEngine {
 
       if (!rawRgba || rawRgba.length < expectedLen) continue;
 
+      const asFloat = high && isFloatRenderTexture(renderTexture);
+      const words = high ? bytesLEToRgba16(rawRgba) : null;
       const source = new BufferImageSource({
-        resource: rawRgba,
+        resource: words ? (asFloat ? Float32Array.from(words, v => v / 65535)
+          : ditherRgba16ToRgba8(words, tile.width, tile.height)) : rawRgba,
         width: tile.width,
         height: tile.height,
-        format: 'rgba8unorm',
+        format: asFloat ? 'rgba32float' : 'rgba8unorm',
         // Tiles hold premultiplied RGBA (GPU readback). Premultiplying again on upload darkened
         // every soft edge a little more on each sync, undo and reload.
         alphaMode: 'premultiplied-alpha',

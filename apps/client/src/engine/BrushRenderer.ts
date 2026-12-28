@@ -12,7 +12,9 @@ import {
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { BrushTarget, Rect } from './LayerManager';
+import { readFloatRegion16 } from './TileEngine';
 import {
+  bytesLEToRgba16, rgba16ToRgba8,
   applyGradientMapToTipRgba,
   blendPigmentColors,
   computeWetEdgeParams,
@@ -526,7 +528,20 @@ export class BrushRenderer {
   }
 
   /** A render texture at least w×h, reused between batches */
-  private ensureRT(rt: RenderTexture | null, w: number, h: number, format: 'rgba8unorm' | 'rgba16float' = 'rgba8unorm'): RenderTexture {
+  private colorDepth: 8 | 16 = 8;
+
+  public setColorDepth(depth: 8 | 16) {
+    if (depth === this.colorDepth) return;
+    this.colorDepth = depth;
+    this.strokeState.mixerTileCache.clear();
+    this.endStrokeShadow();
+    for (const rt of this.shadowPool.splice(0)) rt.destroy(true);
+    for (const rt of [this.scratchRT, this.airbrushRT, this.dualRT, this.wetRimRT]) rt?.destroy(true);
+    this.scratchRT = this.airbrushRT = this.dualRT = this.wetRimRT = null;
+  }
+
+  private ensureRT(rt: RenderTexture | null, w: number, h: number, format: 'rgba8unorm' | 'rgba16float' =
+    this.colorDepth === 16 && this.supportsFloatColorBuffer ? 'rgba16float' : 'rgba8unorm'): RenderTexture {
     const W = Math.min(this.scratchLimit, Math.ceil(w / 128) * 128);
     const H = Math.min(this.scratchLimit, Math.ceil(h / 128) * 128);
     if (!rt) return RenderTexture.create({ width: W, height: H, resolution: 1, format });
@@ -537,6 +552,9 @@ export class BrushRenderer {
   /** Straight RGB of the target under a box (premultiplied readback), for the mixer brush */
   private readBox(target: RenderTexture, x: number, y: number, w: number, h: number): Uint8Array | null {
     try {
+      if (target.source.format === 'rgba16float') {
+        return rgba16ToRgba8(bytesLEToRgba16(readFloatRegion16(this.renderer, target, x, y, w, h)));
+      }
       const view = new Texture({ source: target.source, frame: new Rectangle(x, y, w, h) });
       const { pixels } = this.renderer.extract.pixels({ target: view });
       view.destroy(false);
@@ -593,7 +611,14 @@ export class BrushRenderer {
   }
 
   public setMixerTileReader(reader: ((col: number, row: number) => Uint8Array | null) | null) {
-    this.mixerTileReader = reader;
+    this.mixerTileReader = reader && ((col, row) => {
+      const tile = reader(col, row);
+      if (!tile) return null;
+      const w = this.infiniteMode ? 256 : Math.min(256, this.canvasWidth - col * 256);
+      const h = this.infiniteMode ? 256 : Math.min(256, this.canvasHeight - row * 256);
+      if (tile.length === w * h * 8) return rgba16ToRgba8(bytesLEToRgba16(tile));
+      return tile.length === w * h * 4 ? tile : null;
+    });
   }
 
   /**

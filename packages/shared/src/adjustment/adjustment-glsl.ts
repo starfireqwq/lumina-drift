@@ -46,6 +46,12 @@ vec3 lumAdjLut(sampler2D lut, float index) {
     return texture(lut, vec2((index + 0.5) / 256.0, 0.5)).rgb;
 }
 
+vec3 lumAdjLutLinear(sampler2D lut, float pos) {
+    float p = clamp(pos, 0.0, 255.0);
+    float i = floor(p);
+    return mix(lumAdjLut(lut, i), lumAdjLut(lut, min(i + 1.0, 255.0)), fract(p));
+}
+
 vec3 lumAdjSampleAtlasSlice(sampler2D atlas, vec2 rg, float bIndex, float size, float cols, float rows) {
     float cellX = mod(bIndex, cols);
     float cellY = floor(bIndex / cols);
@@ -77,8 +83,8 @@ vec3 lumAdjSampleLut3D(vec3 c, sampler2D atlas, vec4 lutParams) {
 vec3 lumAdjApply(vec3 c, sampler2D lut, int program, vec4 hsl,
                  vec3 cbShadows, vec3 cbMidtones, vec3 cbHighlights, float cbPreserve) {
     if (program == 0) {
-        vec3 index = floor(c * 255.0 + 0.5);
-        return vec3(lumAdjLut(lut, index.r).r, lumAdjLut(lut, index.g).g, lumAdjLut(lut, index.b).b);
+        vec3 index = c * 255.0;
+        return vec3(lumAdjLutLinear(lut, index.r).r, lumAdjLutLinear(lut, index.g).g, lumAdjLutLinear(lut, index.b).b);
     }
     if (program == 1) {
         float l = (lumAdjMax(c) + lumAdjMin(c)) / 2.0;
@@ -101,7 +107,7 @@ vec3 lumAdjApply(vec3 c, sampler2D lut, int program, vec4 hsl,
         float l = lumAdjLightness(tone.z, hsl.z);
         return lumAdjHslToRgb(h, s, l);
     }
-    return lumAdjLut(lut, floor(lumAdjLuma(c * 255.0) + 0.5));
+    return lumAdjLutLinear(lut, lumAdjLuma(c * 255.0));
 }
 
 float lumAdjLum(vec3 c) { return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b; }

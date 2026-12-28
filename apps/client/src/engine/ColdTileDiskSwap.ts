@@ -13,6 +13,7 @@ export const EMPTY_SWAPPED_BYTES = new Uint8Array(0);
 export type TileSwapBackendKind = 'opfs' | 'indexeddb' | 'memory' | 'none';
 
 export interface SwappableColdTile {
+  bitDepth?: 8 | 16;
   data: Uint8Array;
   compression: StoredTileCompression;
   w: number;
