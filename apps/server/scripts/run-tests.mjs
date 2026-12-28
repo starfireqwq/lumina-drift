@@ -11,6 +11,7 @@ const tests = [
   'test-phase11-profile-and-canvas-delete', 'test-phase12-avatar-crop', 'test-phase13-layer-groups-rename-shortcuts',
   'test-phase14-animation-mask-text-undo', 'test-phase15-timeline-groupmask-worker', 'test-phase16-parent-permissions',
   'test-phase17-timelapse-replay',
+  'test-m13-color-depth',
   'test-c1-infinite-canvas',
   'test-phase18-adjustment-layers',
   'test-phase19-collab-v2',

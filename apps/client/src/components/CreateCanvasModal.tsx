@@ -4,6 +4,8 @@ import { CANVAS_MAX_DIMENSION, CANVAS_MIN_DIMENSION, type CanvasMode, CANVAS_UNI
 import { AtelierModal, modalButton } from './AtelierModal';
 import { PRESETS, getPresetLabel } from './ResizeCanvasModal';
 import { CanvasSizeNote } from './WebAppNotes';
+import { supportsRgba16f } from '../context/SocketContext';
+import { detectConstrainedDevice } from '../engine/gpuProfile';
 import { useI18n } from '../context/I18nContext';
 
 interface CreateCanvasModalProps {
@@ -16,6 +18,7 @@ interface CreateCanvasModalProps {
 }
 
 const MIN = CANVAS_MIN_DIMENSION;
+const MOBILE_16_MAX = 4096;
 const MAX = CANVAS_MAX_DIMENSION;
 const clampSize = (n: number) => Math.max(MIN, Math.min(MAX, Math.round(n)));
 const BACKGROUNDS = ['#FFFFFF', '#F3F4F6', '#E5E7EB', '#18181B', '#09090B'];
@@ -26,6 +29,8 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
   const [title, setTitle] = useState(defaultTitle);
   // Text, not numbers: a cleared field stays empty while typing instead of snapping to 64
   const [canvasMode, setCanvasMode] = useState<CanvasMode>('fixed');
+  const [colorDepth, setColorDepth] = useState<8 | 16>(8);
+  const [colorSpace, setColorSpace] = useState<'srgb' | 'display-p3'>('srgb');
   const infinite = canvasMode === 'infinite';
   const [unit, setUnit] = useState<CanvasUnit>('px');
   const [dpiStr, setDpiStr] = useState('300');
@@ -44,6 +49,8 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
   useEffect(() => {
     if (!isOpen) return;
     setCanvasMode('fixed');
+    setColorDepth(8);
+    setColorSpace('srgb');
     setTitle(defaultTitle);
     setUnit('px');
     setDpiStr('300');
@@ -65,6 +72,10 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
   const width = unit === 'px' ? rawW : unitToPixels(rawW, unit, dpi);
   const height = unit === 'px' ? rawH : unitToPixels(rawH, unit, dpi);
   const valid = (n: number) => Number.isFinite(n) && n >= MIN && n <= MAX;
+  const rgba16f = supportsRgba16f();
+  const exceedsLimit = !infinite && colorDepth === 16 && detectConstrainedDevice().isConstrained &&
+    Math.max(width, height) > MOBILE_16_MAX;
+  const layerMB = (infinite ? 2048 ** 2 : clampSize(width) * clampSize(height)) * (colorDepth === 16 ? 8 : 4) / 1048576;
   const availableGroups = Array.from(new Map(groups?.map((group) => [group.id, group])).values());
   const existingGroup = availableGroups.find((group) => group.id === groupChoice);
   const createGroup = Boolean(groups) && groupChoice === 'new';
@@ -93,7 +104,7 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || loading) return;
+    if (!title.trim() || loading || exceedsLimit) return;
     if (!infinite && (!valid(width) || !valid(height))) {
       setError(t.infiniteCanvas.sizeError.replace('{min}', String(MIN)).replace('{max}', String(MAX)));
       return;
@@ -112,6 +123,8 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
       await onCreate({
         title: title.trim(),
         canvasMode,
+        ...(colorDepth === 16 ? { colorDepth } : {}),
+        ...(colorSpace === 'display-p3' ? { colorSpace } : {}),
         width: infinite ? 2048 : clampSize(width),
         height: infinite ? 2048 : clampSize(height),
         dpi,
@@ -151,7 +164,7 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
       footer={
         <>
           <button type="button" onClick={onClose} className={modalButton.secondary}>{t.common.cancel}</button>
-          <button type="submit" disabled={loading || !title.trim()} className={modalButton.primary}>
+          <button type="submit" disabled={loading || exceedsLimit || !title.trim()} className={modalButton.primary}>
             {loading ? t.common.processing : t.canvas.createCanvas}
           </button>
         </>
@@ -243,6 +256,32 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
             setAspect(null);
           }} />}
         </div>}
+
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          <label>{t.colorDepth.label}
+            <select className="mt-1 w-full rounded bg-neutral-800 p-2" value={colorDepth}
+              onChange={e => setColorDepth(e.target.value === '16' ? 16 : 8)}>
+              <option value={8}>{t.colorDepth.bit8}</option>
+              <option value={16}>{t.colorDepth.bit16}</option>
+            </select>
+          </label>
+          <label>{t.colorDepth.colorSpaceLabel}
+            <select className="mt-1 w-full rounded bg-neutral-800 p-2" value={colorSpace}
+              onChange={e => setColorSpace(e.target.value === 'display-p3' ? 'display-p3' : 'srgb')}>
+              <option value="srgb">{t.colorDepth.srgb}</option>
+              <option value="display-p3">{t.colorDepth.displayP3}</option>
+            </select>
+          </label>
+          {(infinite || (valid(width) && valid(height))) && <output className="col-span-2 text-xs text-neutral-300">
+            {t.colorDepth.estimatedMemory.replace('{mb}', layerMB.toFixed(1)).replace('{total}', (layerMB * 3).toFixed(1))}
+          </output>}
+          {exceedsLimit && <p role="alert" className="col-span-2 text-xs text-red-300">
+            {t.colorDepth.mobileLimitError.replace('{max}', String(MOBILE_16_MAX))}
+          </p>}
+          {colorDepth === 16 && !rgba16f && <p className="col-span-2 text-xs text-amber-200">
+            {rgba16f === false ? t.colorDepth.unsupportedDeviceHint : t.colorDepth.pendingDeviceHint}
+          </p>}
+        </div>
 
         <div className="flex flex-col gap-2">
           <span className="font-medium text-neutral-300">{t.canvas.paperColor}</span>

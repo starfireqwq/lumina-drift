@@ -67,6 +67,7 @@ import type { Translations } from '../locales';
 import { VoiceChatBar } from './VoiceChatBar';
 import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
+import { setDisplayP3Enabled, useDisplayGamut } from '../engine/color/displayGamutStore';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { RulerManager } from '../engine/RulerManager';
 import { createTrailingThrottle } from '../engine/layerManager/hydrateBudget';
@@ -370,6 +371,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   ] : [];
 
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
+  const gamut = useDisplayGamut();
   const softProof = useSoftProof();
   const colorView = useColorViewState();
   const grayscaleView = colorView.mode === 'grayscale';
@@ -385,6 +387,10 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     { kind: 'item', label: t.canvas.grayscaleViewButton, icon: <Contrast />, checked: grayscaleView, title: t.canvas.grayscaleView,
       hint: ShortcutManager.getInstance().getDisplayLabel(ShortcutManager.getInstance().getComboForAction('action_view_grayscale')) || undefined,
       testId: 'view-menu-grayscale', onSelect: () => toggleGrayscaleView() },
+    ...(gamut.supported ? [{
+      kind: 'item' as const, label: t.colorDepth.displayP3Toggle, icon: <Contrast />, checked: gamut.enabled,
+      title: t.colorDepth.displayP3Hint, testId: 'view-menu-display-p3', onSelect: () => setDisplayP3Enabled(!gamut.enabled),
+    }] : []),
     { kind: 'item', label: t.canvas.colorViewProtanopia, icon: <Contrast />, checked: colorView.mode === 'protanopia',
       testId: 'view-menu-protanopia', onSelect: () => setColorViewMode(colorView.mode === 'protanopia' ? 'normal' : 'protanopia') },
     { kind: 'item', label: t.canvas.colorViewDeuteranopia, icon: <Contrast />, checked: colorView.mode === 'deuteranopia',

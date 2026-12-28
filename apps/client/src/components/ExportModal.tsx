@@ -17,6 +17,7 @@ import {
 import {
   CanvasModel,
   LayerModel,
+  type TileData,
   getPresetSeparationOptions,
   separateRgbaToCmykBuffer,
   type BlackGenerationMode,
@@ -35,7 +36,7 @@ import {
 import { ORA_MIMETYPE } from '../engine/oraCodec';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import { buildImagePdf } from '../engine/imagePdf';
-import { INFINITE_WORLD_COORD_LIMIT as WORLD_LIMIT } from '@atelier/shared';
+import { DEFAULT_TILE_SIZE, INFINITE_WORLD_COORD_LIMIT as WORLD_LIMIT } from '@atelier/shared';
 import { assertSafeCanvasSize, computeExportDimensions } from '../engine/imageExportMetadata';
 import {
   createDefaultExportImageOptions,
@@ -135,6 +136,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
   const [batchSuccessCount, setBatchSuccessCount] = useState<number | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('lumina');
+  const [exportDepth, setExportDepth] = useState<8 | 16>(16);
+  const showDepth = canvas?.colorDepth === 16 && exportMode === 'single' &&
+    ['merged_png', 'transparent_png', 'psd'].includes(selectedFormat);
+  const tileExport = showDepth && (selectedFormat !== 'psd' || exportDepth === 16);
   const [range, setRange] = useState<'all' | 'frame'>('all');
   const [padding, setPadding] = useState(64);
   // PDF uses the same opaque image settings and encoding as JPEG.
@@ -186,6 +191,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !canvas) return;
+    setExportDepth(16);
     setRange('all');
     setPadding(64);
     setPdfPage(false);
@@ -215,7 +221,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen || !canvas || !FLAT_IMAGE_FORMATS.has(selectedFormat) || !imageOpts.showPreview) return;
+    if (!isOpen || !canvas || tileExport || !FLAT_IMAGE_FORMATS.has(selectedFormat) || !imageOpts.showPreview) return;
     if (regionError) { setRenderPreviewUrl(null); setRenderPreviewLoading(false); return; }
     let cancelled = false;
     setRenderPreviewLoading(true);
@@ -262,7 +268,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, canvas?.id, canvas?.width, canvas?.height, canvas?.bgColor, selectedFormat, imageOpts.showPreview, imageOpts.transparent, imageOpts.resample, regionError,
+  }, [isOpen, tileExport, canvas?.id, canvas?.width, canvas?.height, canvas?.bgColor, selectedFormat, imageOpts.showPreview, imageOpts.transparent, imageOpts.resample, regionError,
     selectedRegion?.x, selectedRegion?.y, selectedRegion?.width, selectedRegion?.height]);
   // Embedded ICC (PNG / JPEG / PSD): none, the built-in sRGB, or an imported RGB profile (assigned)
   const softProof = useSoftProof();
@@ -618,7 +624,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       };
 
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
-      const flat = FLAT_IMAGE_FORMATS.has(selectedFormat);
+      const flat = !tileExport && FLAT_IMAGE_FORMATS.has(selectedFormat);
       const computedDims = computeExportDimensions({
         sourceWidth, sourceHeight,
         sourceDpi: canvas.dpi || 300,
@@ -646,9 +652,40 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       };
       let blob!: Blob;
       let filename!: string;
-      const compsActive = !useRegion && perLayerComp && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat);
+      const compsActive = !tileExport && !useRegion && perLayerComp && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat);
 
-      if (compsActive) {
+      if (tileExport) {
+        if (!activeFastAccess) throw new Error(t.navbar.projectLoading);
+        await activeFastAccess.flushEdits();
+        const raster = layersInCurrentShot(activeFastAccess.readExportLayers())
+          .filter(layer => layer.layerType === 'raster' && (selectedFormat === 'psd' || layer.isVisible))
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        const tileLayers: Array<{ layer: LayerModel; tiles: TileData[]; opacity: number; visible: boolean }> = [];
+        for (const layer of raster) {
+          const tiles = await activeFastAccess.readLayerTiles(layer.id);
+          // The compositor uses col/row times tileSize. Use pixel origins for unaligned export frames.
+          const shifted = selectedRegion ? tiles.map(tile => {
+            const size = (tile as typeof tile & { tileSize?: number }).tileSize ?? DEFAULT_TILE_SIZE;
+            return { ...tile, tileSize: 1, col: tile.col * size - selectedRegion.x, row: tile.row * size - selectedRegion.y };
+          }) : tiles;
+          tileLayers.push({ layer, tiles: shifted, opacity: layer.opacity, visible: layer.isVisible });
+        }
+        const transparent = selectedFormat === 'transparent_png';
+        const options = {
+          layers: tileLayers, width: sourceWidth, height: sourceHeight,
+          bgColor: transparent ? null : canvas.bgColor || '#FFFFFF',
+        };
+        if (selectedFormat === 'psd') {
+          blob = await ExportEngine.exportPsd16FromTiles({ ...options, dpi: computedDims.dpi, iccProfile: icc?.bytes });
+          filename = `${safeTitle}.psd`;
+        } else {
+          blob = exportDepth === 16
+            ? await ExportEngine.exportPng16FromTiles({ ...options, colorSpace: canvas.colorSpace })
+            : await ExportEngine.exportDitheredPng8FromTiles16(options);
+          filename = transparent ? `${safeTitle}_transparent.png` : `${safeTitle}.png`;
+        }
+        exportBusy.update({ progress: 100 });
+      } else if (compsActive) {
         const ext = selectedFormat === 'jpeg' ? 'jpg' : selectedFormat === 'webp' ? 'webp' : 'png';
         const names = compFileNames(layerComps, safeTitle).map((name) => name.replace(/\.png$/, `.${ext}`));
         const zip = new JSZip();
@@ -1313,6 +1350,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {infinite && <button type="button" role="radio" aria-checked={asPdf} data-testid="export-format-pdf"
           className="rounded-lg border border-neutral-700 p-3 text-left text-xs aria-checked:border-indigo-500 aria-checked:bg-indigo-600/15"
           onClick={() => { handleSelectFormat('jpeg'); setPdfPage(true); }}>PDF</button>}
+        {showDepth && <div className="space-y-1 rounded-lg bg-neutral-900 p-3 text-xs text-neutral-200">
+          <label className="flex items-center justify-between gap-2">{t.colorDepth.exportBitDepth}
+            <select data-testid="export-bit-depth" className="rounded bg-neutral-800 p-2" value={exportDepth}
+              onChange={e => setExportDepth(e.target.value === '16' ? 16 : 8)}>
+              <option value={16}>{selectedFormat === 'psd' ? '16-bit PSD' : `${t.colorDepth.export16Bit} PNG`}</option>
+              <option value={8}>{selectedFormat === 'psd' ? '8-bit PSD' : t.colorDepth.export8BitDither}</option>
+            </select>
+          </label>
+          {tileExport && <p className="text-amber-200">{t.colorDepth.rasterHint}</p>}
+        </div>}
         {useRegion && <fieldset className="space-y-2 rounded-lg border border-neutral-700 p-3 text-xs text-neutral-200">
           <legend>{labels.range}</legend>
           <label className="flex items-center gap-2"><input type="radio" name="infinite-range" checked={range === 'all'}
@@ -1331,10 +1378,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {selectedRegion && <output className="block font-mono">{sourceWidth} × {sourceHeight} px</output>}
           {regionError && <p role="status" className="text-amber-300">{regionError}</p>}
         </fieldset>}
-        {(DPI_CAPABLE_FORMATS.has(selectedFormat) || (Boolean(desktopExportFile) && selectedFormat !== 'lumina')) && (
+        {tileExport && selectedFormat !== 'psd' && desktopExportFile && (
+          <button type="button" className={modalButton.secondary} onClick={() => void handlePickSaveLocation()}>
+            {pickedSave?.format === selectedFormat ? pickedSave.filePath : t.export.saveLocation}
+          </button>
+        )}
+        {(!tileExport || selectedFormat === 'psd') && (DPI_CAPABLE_FORMATS.has(selectedFormat) || (Boolean(desktopExportFile) && selectedFormat !== 'lumina')) && (
           <ExportImageSettingsPanel
             format={selectedFormat}
-            isFlatImage={FLAT_IMAGE_FORMATS.has(selectedFormat)}
+            isFlatImage={!tileExport && FLAT_IMAGE_FORMATS.has(selectedFormat)}
             sourceWidth={sourceWidth}
             sourceHeight={sourceHeight}
             sourceDpi={canvas.dpi || 300}
@@ -1348,7 +1400,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             previewLoading={renderPreviewLoading}
           />
         )}
-        {!useRegion && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat) && (
+        {!tileExport && !useRegion && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat) && (
           <label className="mt-1 flex items-start gap-2 rounded-xl border border-neutral-700 bg-neutral-900/75 p-3 text-sm text-neutral-200">
             <input type="checkbox" data-testid="export-per-layer-comp" className="mt-0.5 accent-indigo-500"
               checked={perLayerComp} onChange={(e) => setPerLayerComp(e.target.checked)} />
@@ -1613,7 +1665,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {(selectedFormat === 'kra' || selectedFormat === 'ora') && hasAdjustmentLayers(layers) && (
           <p className="rounded-md border border-amber-700/70 bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-200">{t.export.adjustmentsLeftOut.replace('{file}', `.${selectedFormat}`)}</p>
         )}
-        {ICC_EMBED_FORMATS.has(selectedFormat) && (
+        {(!tileExport || selectedFormat === 'psd') && ICC_EMBED_FORMATS.has(selectedFormat) && (
           <label className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-neutral-300">
             <span className="font-semibold">{t.export.iccEmbed}</span>
             <select data-testid="export-icc-embed" value={iccValue} onChange={(e) => chooseIcc(e.target.value)}
@@ -1627,7 +1679,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="basis-full text-neutral-500">{t.export.iccHint}</span>
           </label>
         )}
-        <OverlayPresence open={canBakePaper} kind="popover">
+        <OverlayPresence open={!tileExport && canBakePaper} kind="popover">
           <div className="atelier-p4-reveal flex min-w-0 items-center justify-between gap-3 rounded-md border border-neutral-800 bg-neutral-900/50 px-2.5 py-1.5"
             data-testid="export-paper-bake">
             <span className="min-w-0 text-[11px] text-neutral-300">
@@ -1637,7 +1689,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <AtelierSwitch testId="export-paper-bake-toggle" checked={bakePaper} label={t.paperTexture.exportBake} onChange={setBakePaper} />
           </div>
         </OverlayPresence>
-        <OverlayPresence open={FLAT_IMAGE_FORMATS.has(selectedFormat)} kind="popover">
+        <OverlayPresence open={!tileExport && FLAT_IMAGE_FORMATS.has(selectedFormat)} kind="popover">
           <ExportProtectionPanel value={protection} onChange={updateProtection} aspect={sourceWidth / Math.max(1, sourceHeight)} />
         </OverlayPresence>
         </div>

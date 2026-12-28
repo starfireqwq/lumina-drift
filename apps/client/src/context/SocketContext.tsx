@@ -66,6 +66,7 @@ import {
   normalizeRoom3DMessage,
   type Room3DAnswer,
 } from '@atelier/shared';
+import { detectRgba16fSupport } from '../engine/color/highColorDepth';
 import { detectConstrainedDevice } from '../engine/gpuProfile';
 import { useAuth } from './AuthContext';
 import { atelierAlert, atelierConfirm } from '../components/atelierDialogStore';
@@ -141,6 +142,7 @@ interface SocketContextType {
   isConnected: boolean;
   activeCanvasId: string | null;
   members: RoomMemberInfo[];
+  roomHighColorDepthEditable?: boolean;
   /** Members of the active canvas with no connected tab, most recently seen first */
   offlineMembers: OfflineMemberInfo[];
   // Live, high-rate streams bypass React state: re-rendering every consumer (the whole workspace)
@@ -282,6 +284,17 @@ interface SocketContextType {
   closeRoomPoll: (pollId: string) => void;
 }
 
+// Reuse the workspace renderer. A cold join stays read-only until its context is ready.
+let cachedRgba16f: boolean | undefined;
+export function supportsRgba16f() {
+  return (globalThis as any).__ATELIER_FORCE_DISABLE_RGBA16F__ ? false : cachedRgba16f;
+}
+export function probeWorkspaceRgba16f(renderer: unknown, highDepth: boolean) {
+  const previous = cachedRgba16f === true;
+  cachedRgba16f = detectRgba16fSupport(renderer).supported;
+  if (highDepth && previous !== supportsRgba16f()) window.dispatchEvent(new Event('atelier:rgba16f-ready'));
+}
+
 const SocketContext = createContext<SocketContextType | undefined>(undefined);
 const SocketTelemetryContext = createContext<SocketTelemetryContextValue | undefined>(undefined);
 
@@ -307,7 +320,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const clearRoomKickedEvent = React.useCallback(() => setRoomKickedEvent(null), []);
   const joinPayload = (canvasId: string) => {
     const password = ApiService.getRoomPassword(canvasId);
-    return password ? { canvasId, password } : { canvasId };
+    return { canvasId, ...(password ? { password } : {}), supportsRgba16f: supportsRgba16f() === true };
   };
   const voiceManagerRef = useRef<VoiceChatManager>(null!);
   voiceManagerRef.current ??= new VoiceChatManager();
@@ -374,6 +387,17 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }).catch((err) => console.warn('[Socket] Edit not sent:', err)).finally(() => { queue.waiting--; });
   };
   const joinedCanvasIdRef = useRef<string | null>(null);
+  const [depthState, setDepthState] = useState<{ canvasId: string; editable?: boolean } | null>(null);
+  useEffect(() => {
+    const refreshCapability = () => {
+      const id = activeCanvasIdRef.current;
+      if (id && !OfflineSessionStore.isOfflineCanvas(id) && socketRef.current?.connected) {
+        socketRef.current.emit('join_canvas', joinPayload(id));
+      }
+    };
+    window.addEventListener('atelier:rgba16f-ready', refreshCapability);
+    return () => window.removeEventListener('atelier:rgba16f-ready', refreshCapability);
+  }, []);
   const [members, setMembers] = useState<RoomMemberInfo[]>([]);
   const membersRef = useRef(members);
   membersRef.current = members;
@@ -988,6 +1012,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setMyKnockPending(null);
         setMyKnockRejectedCanvasId(null);
         setRoomAccessError(null);
+        setDepthState({ canvasId: state.canvasId, editable: state.highColorDepthEditable });
         setMembers(state.members);
         setOfflineMembers(state.offlineMembers ?? []);
         // A (re)joined socket starts out online on the server: tell it if this tab is idle
@@ -1420,6 +1445,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const getActiveCanvasId = () => activeCanvasIdRef.current;
 
   const clearActiveCanvas = () => {
+    setDepthState(null);
     setActiveCanvasId(null);
     activeCanvasIdRef.current = null;
   };
@@ -2368,6 +2394,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           isConnected,
           activeCanvasId,
           members,
+          roomHighColorDepthEditable: depthState?.canvasId === activeCanvasId ? depthState?.editable : undefined,
           offlineMembers,
           ...liveStreams,
           takeBroadcastOps,

@@ -97,7 +97,7 @@ import { canvasOps } from '../db/schema';
 import { corsOptionsForOrigin, type CorsAllowlist } from '../utils/cors';
 import { SlidingWindowRateLimiter, TokenBucketRateLimiter } from '../utils/rate-limiter';
 import { createCheckpointInBackground } from '../services/snapshot.service';
-import { addMemberDrawTime, getMemberDrawTime, loadStrokeTotals, touchMembersLastSeen } from '../services/presence.service';
+import { listCanvasRoster, addMemberDrawTime, getMemberDrawTime, loadStrokeTotals, touchMembersLastSeen } from '../services/presence.service';
 import {
   getCanvasCollabState,
   saveCanvasGridConfig,
@@ -194,6 +194,7 @@ export class RealtimeRoomManager {
   private pendingKnocks = new Map<string, Map<string, RoomKnockRequest>>();
   private knockSockets = new Map<RoomKnockRequest, Set<string>>();
   private approvedKnockUsers = new Map<string, Set<string>>();
+  private readonly highDepthRooms = new Set<string>();
   private roomMembers = new Map<string, Map<string, RoomMemberInfo>>();
   // canvasId -> the room's shared 3D reference scene (objects, camera, light; never model files)
   // canvasId -> Map<stickerId, CanvasSticker>
@@ -354,8 +355,8 @@ export class RealtimeRoomManager {
       });
 
       // Join Canvas handler
-      socket.on('join_canvas', async (data: { canvasId: string; password?: string }) => {
-        await this.handleJoinCanvas(socket, data?.canvasId, data?.password);
+      socket.on('join_canvas', async (data: { canvasId: string; password?: string; supportsRgba16f?: boolean }) => {
+        await this.handleJoinCanvas(socket, data?.canvasId, data?.password, data?.supportsRgba16f);
       });
 
       // Leave Canvas handler
@@ -719,12 +720,12 @@ export class RealtimeRoomManager {
       // own join_canvas, and the room gate above would drop them.
       const handshakeCanvasId = socket.handshake.auth?.canvasId;
       if (typeof handshakeCanvasId === 'string') {
-        void this.handleJoinCanvas(socket, handshakeCanvasId, socket.handshake.auth?.password);
+        void this.handleJoinCanvas(socket, handshakeCanvasId, socket.handshake.auth?.password, socket.handshake.auth?.supportsRgba16f);
       }
     });
   }
 
-  private async handleJoinCanvas(socket: Socket, canvasId: string, password?: string) {
+  private async handleJoinCanvas(socket: Socket, canvasId: string, password?: string, supportsRgba16f?: boolean) {
     const limit = this.socketLimits.get(socket.id)?.join.consume(socket.id);
     if (!limit) return;
     if (!limit.allowed) {
@@ -780,7 +781,9 @@ export class RealtimeRoomManager {
       }
     }
 
+    if (canvas.colorDepth === 16) this.highDepthRooms.add(canvasId);
     const memberInfo: RoomMemberInfo = {
+      supportsRgba16f: supportsRgba16f ?? previous?.supportsRgba16f ?? true,
       socketId: socket.id,
       userId: user.id,
       displayName: user.displayName,
@@ -909,6 +912,7 @@ export class RealtimeRoomManager {
         }
       }
       if (members.size === 0) {
+        this.highDepthRooms.delete(canvasId);
         this.roomMembers.delete(canvasId);
         this.roomFollowTargets.delete(canvasId);
         this.roomLatestCameras.delete(canvasId);
@@ -1314,6 +1318,15 @@ export class RealtimeRoomManager {
     // 3. Map opType to action
     let action: LayerAction = 'draw';
     const upperOp = data.opType.toUpperCase();
+    if (this.highDepthRooms.has(data.canvasId) &&
+        ['STROKE', 'ERASE', 'TILE_PATCH', 'SMART_FILL', 'LASSO', 'FILTER'].includes(upperOp) &&
+        !this.highDepthEditable(data.canvasId)) {
+      origin.reject({
+        type: 'OP_REJECTED', canvasId: data.canvasId, clientSeq: data.clientSeq, layerId: data.layerId, clientOpId,
+        reason: '16-bit 房間需全員支援 RGBA16F 才可編輯；目前有成員不支援，已暫時鎖定編輯。',
+      });
+      return null;
+    }
     if (upperOp === 'ERASE') action = 'erase';
     else if (upperOp === 'FILTER' || upperOp === 'LIQUIFY') action = 'filter';
     else if (upperOp === 'LAYER_OP' || upperOp === 'RENAME' || upperOp === 'BLEND_MODE') action = 'modify_props';
@@ -1580,7 +1593,7 @@ export class RealtimeRoomManager {
 
       switch (packet.type) {
         case 'JOIN_CANVAS':
-          void this.handleJoinCanvas(socket, packet.canvasId, packet.roomPassword);
+          void this.handleJoinCanvas(socket, packet.canvasId, packet.roomPassword, packet.supportsRgba16f);
           break;
         case 'LEAVE_CANVAS':
           this.handleLeaveCanvas(socket, packet.canvasId);
@@ -1885,7 +1898,40 @@ export class RealtimeRoomManager {
     this.broadcastRoomState(canvasId);
   }
 
+  private highDepthEditable(canvasId: string) {
+    return Array.from(this.roomMembers.get(canvasId)?.values() ?? []).every(m => m.supportsRgba16f !== false);
+  }
+
   private broadcastRoomState(canvasId: string) {
+    if (this.highDepthRooms.has(canvasId)) {
+      const canvas = getCanvasById(canvasId);
+      if (!canvas) return;
+      const followers = this.buildFollowersByTarget(canvasId);
+      const following = this.roomFollowTargets.get(canvasId);
+      const members = Array.from(this.roomMembers.get(canvasId)?.values() ?? [], member => {
+        const strokeCount = this.userStrokes.get(member.userId) ?? 0;
+        return {
+          ...member, strokeCount, level: calculatePainterLevel(strokeCount).level,
+          followingUserId: following?.get(member.socketId) ?? null,
+          followerCount: followers[member.userId]?.length ?? 0,
+        };
+      });
+      const online = new Set(members.map(m => m.userId));
+      const state: RoomStatePacket & { totalCanvasStrokes: number } = {
+        type: 'ROOM_STATE', canvasId, latestSeq: canvas.latestSeq, members, mergesTiles: true,
+        totalCanvasStrokes: this.canvasTotalStrokes.get(canvasId) ?? 0,
+        colorDepth: 16, highColorDepthEditable: this.highDepthEditable(canvasId),
+        offlineMembers: [],
+      };
+      try {
+        state.offlineMembers = listCanvasRoster(canvasId, canvas.accessMode === 'invite' && !canvas.roomPassHash)
+          .filter(m => !online.has(m.userId));
+      } catch (err) {
+        console.error('[Presence] Failed to list canvas members:', err);
+      }
+      this.io.to(`canvas_${canvasId}`).emit('room_state', state);
+      return;
+    }
     broadcastCanvasRoomState(
       this.io,
       {
@@ -1956,6 +2002,7 @@ export class RealtimeRoomManager {
     this.approvedKnockUsers.delete(canvasId);
     this.io.emit('canvas_deleted', { canvasId });
     this.io.in(`canvas_${canvasId}`).socketsLeave(`canvas_${canvasId}`);
+    this.highDepthRooms.delete(canvasId);
     this.roomMembers.delete(canvasId);
     this.canvasStickers.delete(canvasId);
     this.voiceRooms.delete(canvasId);

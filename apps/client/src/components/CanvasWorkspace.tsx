@@ -18,7 +18,7 @@ import {
   type RegisteredPluginTool,
 } from '../plugins/pluginTools';
 import { startPluginToolSessionInWorkerLazy } from '../plugins/lazyPluginToolSession';
-import { Application, Container, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
+import { Application, Container, TexturePool, type Filter, Graphics, MaskFilter, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import { computeSafeDisplayResolution, computeSafeTextureScale, detectConstrainedDevice, queryMaxTextureSize } from '../engine/gpuProfile';
 import { installBackTextureCopyFix } from '../engine/pixiBackTextureFix';
 import { useFoilLayer, useFoilLook } from './workspace/useFoilLayer';
@@ -131,7 +131,7 @@ import {
 import { adjustmentParamsKey, buildAdjustmentEditUndo, buildAdjustmentKeysUndo, nextAdjustmentLayerName } from './workspace/adjustmentEditing';
 import { autoActionRecorder, AutoActionStepError, type AutoActionErrorCode } from '../engine/ActionRecorder';
 import { useAuth } from '../context/AuthContext';
-import { useSocket } from '../context/SocketContext';
+import { probeWorkspaceRgba16f, useSocket } from '../context/SocketContext';
 import { OnboardingInviteBanner, OnboardingTourOverlay } from './onboarding/OnboardingTourOverlay';
 import { onboardingEvents } from './onboarding/onboardingEngine';
 import { useI18n, type Translations } from '../context/I18nContext';
@@ -524,6 +524,8 @@ import {
 import { VectorOverlay } from './VectorOverlay';
 import { VectorPointBar } from './workspace/VectorPointBar';
 import { VectorEngine } from '../engine/VectorEngine';
+import { applyCanvasDisplayColorSpace, BlueNoiseDitherFilter } from '../engine/color/highColorDepth';
+import { getDisplayGamutSnapshot, subscribeDisplayGamut } from '../engine/color/displayGamutStore';
 import { SoftProofController } from '../engine/color/SoftProofController';
 import { colorViewFilterStyle, toggleGrayscaleView, useColorViewState } from '../engine/color/grayscaleView';
 import { getSubViewItemBlob, getSubViewState } from '../services/subViewStore';
@@ -858,6 +860,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const {
     members,
+    roomHighColorDepthEditable,
     emitCursor,
     emitPreviewDab,
     commitOp: emitOp,
@@ -1050,6 +1053,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const viewportRef = useRef<CanvasViewport | null>(null);
   const wheelZoomRef = useRef<ReturnType<typeof createSmoothZoomController> | null>(null);
   const layerManagerRef = useRef<LayerManager | null>(null);
+  const [degradedCanvasId, setDegradedCanvasId] = useState<string | null>(null);
+  const highDepthLocked = canvas?.colorDepth === 16 && !isOffline &&
+    (degradedCanvasId === canvas.id || roomHighColorDepthEditable === false);
+  const highDepthLockedRef = useRef(highDepthLocked);
+  highDepthLockedRef.current = highDepthLocked;
   const wrapAroundRef = useRef(wrapAroundEnabled);
   const toggleWrapAroundRef = useRef(onToggleWrapAround);
   toggleWrapAroundRef.current = onToggleWrapAround;
@@ -2613,6 +2621,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return true;
   };
   const canEditPixels = (raw: LayerModel) => {
+    if (highDepthLockedRef.current || (canvas?.colorDepth === 16 && !isOffline && layerManagerRef.current?.is16BitDegraded)) return false;
     if (webglRecoveryCanvasIdRef.current === canvas?.id || layerManagerRef.current?.isContextLost()) return false;
     if (raw.layerType === 'group' || raw.layerType === 'adjustment') return false;
     // Masks use their owner's permissions, including owners that have no pixels.
@@ -3100,6 +3109,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const constrainedProfile = detectConstrainedDevice().isConstrained;
         const decodeBatchSize = constrainedProfile ? 64 : 256;
         const decodeBatch = (batch: TileData[]) => {
+          if (layerManager.requestedColorDepth === 16) return Promise.resolve(undefined);
           const compressed = batch.filter((tile) => tile && tile.width > 0 && tile.height > 0 && (tile.compression === 'lz4' || tile.compression === 'ltile'));
           if (compressed.length < 4 && !compressed.some((tile) => tile.compression === 'ltile')) return Promise.resolve<WeakMap<TileData, Uint8Array | number | null> | undefined>(undefined);
           return decodeSnapshotTiles(compressed.map((tile) => ({
@@ -3331,6 +3341,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (center) viewportRef.current?.zoomAt(center.x, center.y, factor);
   };
 
+  const colorSpaceRef = useRef(canvas?.colorSpace);
+  const updateDisplayRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    colorSpaceRef.current = canvas?.colorSpace;
+    updateDisplayRef.current?.();
+  }, [canvas?.colorSpace]);
+
   // The room bar floats over the canvas: the rows of buttons above it take one or two lines
   useEffect(() => {
     const container = containerRef.current;
@@ -3408,6 +3425,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let themeObserver: MutationObserver | null = null;
     let stopWatchingPicture: (() => void) | null = null;
     let softProof: SoftProofController | null = null;
+    let disposeColor: (() => void) | undefined;
     let renderRaf = 0;
     let handleKeyDown: ((ev: KeyboardEvent) => void) | null = null;
     let handleKeyUp: ((ev: KeyboardEvent) => void) | null = null;
@@ -3423,6 +3441,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     window.addEventListener('resize', handleWindowResize, { passive: true });
     window.addEventListener('scroll', invalidateContainerRect, { capture: true, passive: true });
     let app = new Application();
+    const renderDisplay = () => {
+      if (layerManagerRef.current?.effectiveColorDepth !== 16) return app.render();
+      // FilterSystem borrows its input and ping-pong targets from this pool. Keep
+      // the synchronous pass in half precision until the final display shader.
+      const options = TexturePool.textureOptions;
+      const previous = options.format;
+      try {
+        options.format = 'rgba16float';
+        app.render();
+      } finally {
+        options.format = previous;
+      }
+    };
     let appCanvas: HTMLCanvasElement | null = null;
     const renderBlocked = () => destroyed || contextLost ||
       Boolean((app.renderer as { gl?: WebGLRenderingContext } | undefined)?.gl?.isContextLost());
@@ -3560,7 +3591,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           // RAM Proxy: a cached frame's picture stands in for the layers on this draw only
           const restoreProxy = layerManagerRef.current?.presentPlaybackProxy() ?? null;
           try {
-            app.render();
+            renderDisplay();
           } finally {
             restoreProxy?.();
           }
@@ -3639,8 +3670,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         canvas.height,
         effectivePaperColor,
         isOffline,
-        isInfiniteCanvas
+        isInfiniteCanvas,
+        canvas.colorDepth ?? 8,
       );
+      probeWorkspaceRgba16f(app.renderer, canvas.colorDepth === 16);
+      setDegradedCanvasId(layerManager.is16BitDegraded ? canvas.id : null);
+      if (layerManager.is16BitDegraded) warn(t.colorDepth.degradedNotice, 7000);
       layerManager.setInfiniteGridVisible(infiniteGridVisible);
       layerManagerRef.current = layerManager;
       layerManager.setPaperVisible(paperVisible);
@@ -3769,7 +3804,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       tileEngineRef.current = tileEngine;
       // Sparse layers are read tile by tile from their atlas pages, with the same non-blocking read-back
       layerManager.setReader(
-        (texture, rects) => tileEngine.readRegionsAsync(texture, rects),
+        (texture, rects) => layerManager.effectiveColorDepth === 16 && texture.source.format === 'rgba16float'
+          ? tileEngine.readRegions16Async(texture, rects) : tileEngine.readRegionsAsync(texture, rects),
         () => tileEngine.flushReads()
       );
       warmUpCommitWorkers();
@@ -3777,6 +3813,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // 5. Brush Renderer
       const brushRenderer = new BrushRenderer(app.renderer);
+      brushRenderer.setColorDepth(layerManager.effectiveColorDepth);
       brushRenderer.setCanvasDimensions(canvas.width, canvas.height, isInfiniteCanvas);
       brushRendererRef.current = brushRenderer;
       const currentBrush = brushPropsRef.current || brushProps;
@@ -3804,6 +3841,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       vectorEngineRef.current = vectorEngine;
       // Soft proofing (view only): recolours this screen, never the layers, exports or other painters
       softProof = new SoftProofController({ target: viewport.rootContainer, requestRender: scheduleRender });
+      const root = viewport.rootContainer;
+      const dither = layerManager.effectiveColorDepth === 16 ? new BlueNoiseDitherFilter() : null;
+      if (dither) root.filters = [...(root.filters ?? []), dither];
+      const applyDisplayColorSpace = () => {
+        const space = applyCanvasDisplayColorSpace((app.renderer as any).gl,
+          colorSpaceRef.current ?? 'srgb', getDisplayGamutSnapshot().enabled);
+        scheduleRender();
+        return space;
+      };
+      updateDisplayRef.current = applyDisplayColorSpace;
+      const unsubscribe = subscribeDisplayGamut(applyDisplayColorSpace);
+      disposeColor = () => {
+        unsubscribe();
+        if (updateDisplayRef.current === applyDisplayColorSpace) updateDisplayRef.current = null;
+        if (dither) {
+          const rest = (root.filters ?? []).filter(f => f !== dither);
+          root.filters = rest.length ? rest : null;
+          dither.destroy();
+        }
+      };
+      applyDisplayColorSpace();
       // Test hooks: the undo history (ops carry their foreign-pixel masks) lets browser checks explain an undo
       (window as any).__debugPixi = {
         canvasMode: canvas.canvasMode ?? 'fixed', getContentBounds: () => layerManager.getContentBounds(),
@@ -3811,7 +3869,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         app, viewport, layerManager, tileEngine, selectionEngine, vectorEngine, animationEngine: timeline,
         audioPlayer: audioPlayerRef.current,
         brushRenderer,
-        softProof,
+        softProof, colorDepthInfo: () => layerManager.getColorDepthInfo(), applyDisplayColorSpace,
         rulerManager: RulerManager.getInstance(),
         undo: scopedUndoRef.current, tileToRgba,
         clipboardStore: ClipboardStore,
@@ -3932,7 +3990,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         notifyViewportSubs(viewport.getState());
         // Resizing the WebGL backbuffer clears it immediately; re-render synchronously before paint to eliminate flicker
         prepareLayerView?.();
-        app.render();
+        renderDisplay();
       };
 
       const bindDprWatcher = () => {
@@ -4205,6 +4263,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       liquifyEngineRef.current = null;
       blurSmudgeEngineRef.current = null;
       shapeGraphicRef.current = null;
+      disposeColor?.();
       softProof?.dispose();
       softProof = null;
       if ((window as any).__debugPixi?.app === app) delete (window as any).__debugPixi;
@@ -4218,7 +4277,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
     // Every engine (layers, tiles, selection, filters) is sized at init: a resize, ours or a
     // remote painter's (canvas_resized), rebuilds them and reloads the canvas like opening it
-  }, [canvas?.id, canvas?.width, canvas?.height, isInfiniteCanvas, engineAttempt]);
+  }, [canvas?.id, canvas?.width, canvas?.height, canvas?.colorDepth, isInfiniteCanvas, engineAttempt]);
 
   useEffect(() => {
     transform.reset();
@@ -6203,6 +6262,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const item = lm?.getLayerItem(layerId);
     if (!lm || !item) return;
     const decodeLargeBatch = (tiles: TileData[]) => {
+      if (lm.requestedColorDepth === 16) return;
       const compressed = tiles.filter((tile) => tile.compression === 'lz4' || tile.compression === 'ltile');
       if (compressed.length < 16 && !compressed.some((tile) => tile.compression === 'ltile')) return;
       return decodeTiles(compressed.map((tile) => ({
@@ -7660,7 +7720,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             const payload = op.payload as { tiles?: TileData[] } | undefined;
             if ((op.opType === 'TILE_PATCH' || payload?.tiles) && Array.isArray(payload?.tiles)) {
               for (const t of payload.tiles) {
-                if (t && (t.compression === 'lz4' || t.compression === 'ltile') && t.width > 0 && t.height > 0) {
+                if (t && t.bitDepth !== 16 && (t.compression === 'lz4' || t.compression === 'ltile') && t.width > 0 && t.height > 0) {
                   tilesToDecode.push(t);
                   decodeReqs.push({
                     data: normalizeTileBytes(t.data),
@@ -13248,6 +13308,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   <strong>{t.canvas.quickShapeKinds[activeQuickShape.kind]}</strong>
                   <span className="text-neutral-300">{quickShapeInfo?.editing ? t.canvas.quickShapeEditHint : t.canvas.quickShapeHint}</span>
                 </div>
+              </div>
+            )}
+            {canvas?.colorDepth === 16 && (highDepthLocked || degradedCanvasId === canvas.id) && (
+              <div role="status" data-testid="high-color-depth-notice" className="pointer-events-none absolute inset-x-2 top-2 z-40 rounded bg-amber-950/95 px-3 py-2 text-center text-xs text-amber-100">
+                {highDepthLocked ? t.colorDepth.roomLockedNotice : t.colorDepth.degradedNotice}
               </div>
             )}
             {imageDragOver && (

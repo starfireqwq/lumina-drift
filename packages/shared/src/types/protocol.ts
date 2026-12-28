@@ -24,6 +24,7 @@ export type PacketType =
   | 'STICKER_REMOVE';
 
 export interface RoomMemberInfo {
+  supportsRgba16f?: boolean;
   socketId: string;
   userId: string;
   displayName: string;
@@ -97,6 +98,7 @@ export interface AuthAckPacket {
 }
 
 export interface JoinCanvasPacket {
+  supportsRgba16f?: boolean;
   type: 'JOIN_CANVAS';
   canvasId: string;
   roomPassword?: string;
@@ -108,6 +110,8 @@ export interface LeaveCanvasPacket {
 }
 
 export interface RoomStatePacket {
+  colorDepth?: 8 | 16;
+  highColorDepthEditable?: boolean;
   type: 'ROOM_STATE';
   canvasId: string;
   latestSeq: number;

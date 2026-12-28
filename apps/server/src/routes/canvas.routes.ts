@@ -225,7 +225,7 @@ const canvasEndpoints: FastifyPluginAsync = async (fastify) => {
     preHandler: [fastify.authenticate],
     handler: async (request: FastifyRequest<{ Body: CreateCanvasDto }>, reply: FastifyReply) => {
       let user = request.user as UserPayload;
-      const dto = request.body || { title: '未命名畫布' };
+      const dto: CreateCanvasDto = request.body || { title: '未命名畫布' };
 
       try {
         let promotedToken: string | undefined;
@@ -241,7 +241,11 @@ const canvasEndpoints: FastifyPluginAsync = async (fastify) => {
             });
           }
         }
-        const canvas = await createCanvas(user.id, dto);
+        const canvas = await createCanvas(user.id, {
+          ...dto,
+          colorDepth: dto.colorDepth === 16 ? 16 : 8,
+          colorSpace: dto.colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
+        });
         const layers = getLayersByCanvasId(canvas.id);
         const membership = getCanvasMembership(canvas.id, user.id);
         const publicCanvas = toPublic(canvas);

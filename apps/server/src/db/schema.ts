@@ -36,6 +36,8 @@ export const canvasGroupMembers = sqliteTable('canvas_group_members', {
 
 // 2. 畫布 / 繪茶房間表
 export const canvases = sqliteTable('canvases', {
+  colorDepth: integer('color_depth').notNull().default(8),
+  colorSpace: text('color_space').notNull().default('srgb'),
   canvasMode: text('canvas_mode').notNull().default('fixed'),
   id: text('id').primaryKey(),
   ownerId: text('owner_id')

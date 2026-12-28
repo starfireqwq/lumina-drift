@@ -82,6 +82,8 @@ const toCanvasModel = ({ canvas, group }: {
   const roomPassHash = group ? group.roomPassHash : canvas.roomPassHash;
   return {
     ...record,
+    colorDepth: canvas.colorDepth === 16 ? 16 : 8,
+    colorSpace: canvas.colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
     canvasMode: canvas.canvasMode === 'infinite' ? 'infinite' : 'fixed',
     visibility,
     accessMode: visibility === 'whitelist' ? 'whitelist' : roomPassHash ? 'password' : 'invite',
@@ -248,6 +250,8 @@ export async function createCanvas(userId: string, dto: CreateCanvasDto): Promis
       title: (typeof dto.title === 'string' && dto.title.trim()) || '未命名畫布',
       width,
       height,
+      colorDepth: dto.colorDepth === 16 ? 16 : 8,
+      colorSpace: dto.colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
       canvasMode: dto.canvasMode === 'infinite' ? 'infinite' : 'fixed',
       dpi: clampDpi(dto.dpi),
       bgColor: dto.bgColor || '#FFFFFF',

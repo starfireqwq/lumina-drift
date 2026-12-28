@@ -3613,6 +3613,26 @@ export interface Translations {
     batchCurrentCanvasBadge: string;
   };
 
+  colorDepth: {
+    label: string;
+    bit8: string;
+    bit16: string;
+    colorSpaceLabel: string;
+    srgb: string;
+    displayP3: string;
+    displayP3Toggle: string;
+    displayP3Hint: string;
+    estimatedMemory: string;
+    mobileLimitError: string;
+    pendingDeviceHint: string;
+    unsupportedDeviceHint: string;
+    degradedNotice: string;
+    roomLockedNotice: string;
+    exportBitDepth: string;
+    export16Bit: string;
+    export8BitDither: string;
+    rasterHint: string;
+  };
   softProof: {
     title: string;
     subtitle: string;
