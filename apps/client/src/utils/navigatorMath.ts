@@ -5,6 +5,26 @@ interface Point {
   y: number;
 }
 
+export interface WorldRect { x: number; y: number; width: number; height: number }
+
+export function computeInfiniteNavigatorBounds(
+  contentBounds: WorldRect | null, viewportPoints: readonly Point[], fallbackWidth: number, fallbackHeight: number,
+): WorldRect {
+  const c = contentBounds;
+  const cx = c ? c.x + c.width / 2 : 0;
+  const cy = c ? c.y + c.height / 2 : 0;
+  const halfW = Math.max(1, fallbackWidth, c?.width ?? 0) / 2;
+  const halfH = Math.max(1, fallbackHeight, c?.height ?? 0) / 2;
+  let left = Math.min(0, cx - halfW), right = Math.max(0, cx + halfW);
+  let top = Math.min(0, cy - halfH), bottom = Math.max(0, cy + halfH);
+  for (const { x, y } of viewportPoints) {
+    left = Math.min(left, x); right = Math.max(right, x);
+    top = Math.min(top, y); bottom = Math.max(bottom, y);
+  }
+  const w = right - left, h = bottom - top;
+  return { x: left - w * 0.15, y: top - h * 0.15, width: w * 1.3, height: h * 1.3 };
+}
+
 interface NavigatorFit extends Point {
   width: number;
   height: number;

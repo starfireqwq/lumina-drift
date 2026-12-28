@@ -1,3 +1,4 @@
+import { INFINITE_MIN_TILE_COORD, INFINITE_MAX_TILE_COORD, isValidTileCoord } from '@atelier/shared';
 import type { Slot } from '../TileAtlas';
 
 type Offset = -1 | 0 | 1;
@@ -30,9 +31,10 @@ type DirectionPlan = { dc: Offset; dr: Offset } & (
 
 export function forEachGutterTile(col: number, row: number, cols: number, rows: number,
   visit: (col: number, row: number) => void,
+  infinite = false,
 ): void {
-  for (let r = Math.max(0, row - 1); r <= Math.min(rows - 1, row + 1); r++) {
-    for (let c = Math.max(0, col - 1); c <= Math.min(cols - 1, col + 1); c++) visit(c, r);
+  for (let r = Math.max(infinite ? INFINITE_MIN_TILE_COORD : 0, row - 1); r <= Math.min(infinite ? INFINITE_MAX_TILE_COORD : rows - 1, row + 1); r++) {
+    for (let c = Math.max(infinite ? INFINITE_MIN_TILE_COORD : 0, col - 1); c <= Math.min(infinite ? INFINITE_MAX_TILE_COORD : cols - 1, col + 1); c++) visit(c, r);
   }
 }
 
@@ -53,6 +55,7 @@ function sourceSpans(offset: Offset, size: number, length: number) {
 /** Plans independent atlas-page rectangles for each of the eight sides and corners. */
 export function planTileGutters(tile: GutterTile, cols: number, rows: number, gutter: number,
   lookup: (col: number, row: number) => GutterTile | 'cold' | undefined,
+  infinite = false,
 ): DirectionPlan[] {
   const plans: DirectionPlan[] = [];
   for (const dr of OFFSETS) {
@@ -60,7 +63,7 @@ export function planTileGutters(tile: GutterTile, cols: number, rows: number, gu
       if (dc === 0 && dr === 0) continue;
       const col = tile.col + dc;
       const row = tile.row + dr;
-      if (col < 0 || col >= cols || row < 0 || row >= rows) {
+      if (!isValidTileCoord(col, row, cols, rows, infinite)) {
         plans.push({ dc, dr, kind: 'clamp' });
         continue;
       }

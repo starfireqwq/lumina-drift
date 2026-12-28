@@ -81,6 +81,11 @@ export function shiftVectorStroke(stroke: VectorStroke, offsetX: number, offsetY
   return {
     ...stroke,
     anchors: stroke.anchors.map(shiftAnchor),
+    ...(stroke.holes ? { holes: stroke.holes.map(path => path.map(shiftAnchor)) } : {}),
+    ...(stroke.booleanGroup ? { booleanGroup: {
+      ...stroke.booleanGroup,
+      sources: stroke.booleanGroup.sources.map(source => shiftVectorStroke(source, offsetX, offsetY)),
+    } } : {}),
     bounds: stroke.bounds
       ? {
           minX: stroke.bounds.minX + offsetX,
@@ -95,7 +100,7 @@ export function shiftVectorStroke(stroke: VectorStroke, offsetX: number, offsetY
 function strokeOverlapsCanvas(stroke: VectorStroke, width: number, height: number): boolean {
   const b = stroke.bounds;
   if (!b) return true;
-  return b.maxX >= 0 && b.minX <= width && b.maxY >= 0 && b.minY <= height;
+  return b.maxX >= 0 && b.minX < width && b.maxY >= 0 && b.minY < height;
 }
 
 function shiftLayerSnapshot(

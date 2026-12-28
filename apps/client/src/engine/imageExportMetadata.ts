@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
 import { clampDpi, pixelsToUnit, unitToPixels, type CanvasUnit } from '@atelier/shared';
 import { crc32 } from './color/iccEmbed';
 
@@ -26,7 +27,14 @@ export interface ExportDimensionResult {
   scalePercent: number;
 }
 
-export const EXPORT_MAX_DIMENSION = 16384;
+export const EXPORT_MAX_DIMENSION = CANVAS_MAX_DIMENSION;
+
+/** The document limit is independent of the browser's single backing-store limit. */
+export function assertSafeCanvasSize(width: number, height: number): void {
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 32767) || width * height > 268_435_456) {
+    throw new RangeError(`圖片尺寸 ${width} × ${height} 超過瀏覽器單張畫布限制（單邊 32767、總像素 268435456），請縮小輸出框或分區匯出。`);
+  }
+}
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const METERS_PER_INCH = 0.0254;
 const encoder = new TextEncoder();
@@ -122,6 +130,7 @@ export function resampleCanvas(
 ): HTMLCanvasElement {
   const tw = clampDim(targetWidth);
   const th = clampDim(targetHeight);
+  assertSafeCanvasSize(tw, th);
   if (source.width === tw && source.height === th) return source;
 
   let current: HTMLCanvasElement = source;

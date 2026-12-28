@@ -60,6 +60,7 @@ import {
   type StrokeTaperConfig,
   type TangentNormalConfigV3,
   type SensorInputV3,
+  INFINITE_WORLD_COORD_LIMIT,
   type StrokeSensorSource,
 } from '@atelier/shared';
 import { RulerManager } from './RulerManager';
@@ -356,6 +357,22 @@ function rasterizePencilTip(geometry: ReturnType<typeof getPencilTipGeometry>): 
   return { bucket, texSize, scaleRatio: texSize / bucket, data };
 }
 
+export function brushWorldBounds(width: number, height: number, infinite: boolean) {
+  const minWorld = infinite ? -INFINITE_WORLD_COORD_LIMIT : 0;
+  const maxWorldX = infinite ? INFINITE_WORLD_COORD_LIMIT : width;
+  const maxWorldY = infinite ? INFINITE_WORLD_COORD_LIMIT : height;
+  return { minWorld, maxWorldX, maxWorldY };
+}
+
+export function clipBrushBox(minX: number, minY: number, maxX: number, maxY: number,
+  { minWorld, maxWorldX, maxWorldY }: ReturnType<typeof brushWorldBounds>) {
+  const x = Math.max(minWorld, Math.floor(minX));
+  const y = Math.max(minWorld, Math.floor(minY));
+  const w = Math.max(0, Math.min(maxWorldX, Math.ceil(maxX)) - x);
+  const h = Math.max(0, Math.min(maxWorldY, Math.ceil(maxY)) - y);
+  return { x, y, w, h };
+}
+
 export class BrushRenderer {
   private renderer: Renderer;
   private currentProperties: BrushProperties = { ...DEFAULT_BRUSH_PROPERTIES };
@@ -387,6 +404,7 @@ export class BrushRenderer {
 
   // Active selection mask for clamping brush rendering
   private activeSelectionMask: Uint8Array | null = null;
+  private infiniteMode = false;
   private canvasWidth: number = 2048;
   private canvasHeight: number = 2048;
 
@@ -551,9 +569,14 @@ export class BrushRenderer {
     return { ...this.currentProperties };
   }
 
-  public setCanvasDimensions(width: number, height: number) {
+  public setCanvasDimensions(width: number, height: number, infiniteMode?: boolean) {
     this.canvasWidth = width;
     this.canvasHeight = height;
+    if (infiniteMode !== undefined) this.setInfiniteMode(infiniteMode);
+  }
+
+  public setInfiniteMode(enabled: boolean) {
+    this.infiniteMode = enabled;
   }
 
   public setSelectionMask(mask: Uint8Array | null, maskGraphic?: Graphics | null) {
@@ -812,7 +835,8 @@ export class BrushRenderer {
     for (const { key, tx, ty } of keys) {
       if (this.shadowTiles.has(key)) continue;
       const rt = this.shadowPool.pop() ?? RenderTexture.create({ width: S, height: S, resolution: 1, format: 'rgba16float' });
-      const w = Math.min(S, this.canvasWidth - tx), h = Math.min(S, this.canvasHeight - ty);
+      const w = this.infiniteMode ? S : Math.min(S, this.canvasWidth - tx);
+      const h = this.infiniteMode ? S : Math.min(S, this.canvasHeight - ty);
       let copied = false;
       if (targetRT instanceof RenderTexture) {
         const view = new Texture({ source: targetRT.source, frame: new Rectangle(tx, ty, w, h) });
@@ -845,7 +869,8 @@ export class BrushRenderer {
         this.renderer.render({ container: this.composite, target: rt, clear: false });
         // Copy back only this batch's box: pixels outside it are exactly what the layer holds already
         const x0 = Math.max(bx, tx), y0 = Math.max(by, ty);
-        const x1 = Math.min(bx + bw, tx + S, this.canvasWidth), y1 = Math.min(by + bh, ty + S, this.canvasHeight);
+        const x1 = this.infiniteMode ? Math.min(bx + bw, tx + S) : Math.min(bx + bw, tx + S, this.canvasWidth);
+        const y1 = this.infiniteMode ? Math.min(by + bh, ty + S) : Math.min(by + bh, ty + S, this.canvasHeight);
         if (x1 <= x0 || y1 <= y0) continue;
         const view = new Texture({ source: rt.source, frame: new Rectangle(x0 - tx, y0 - ty, x1 - x0, y1 - y0) });
         views.push(view);
@@ -1352,10 +1377,14 @@ export class BrushRenderer {
         maxY = Math.max(maxY, dabsArray[i * 7 + 1] + r);
       }
     }
-    const bx = Math.max(0, Math.floor(minX));
-    const by = Math.max(0, Math.floor(minY));
-    const bw = Math.max(1, Math.min(this.canvasWidth, Math.ceil(maxX)) - bx);
-    const bh = Math.max(1, Math.min(this.canvasHeight, Math.ceil(maxY)) - by);
+    const bounds = brushWorldBounds(this.canvasWidth, this.canvasHeight, this.infiniteMode);
+    const { minWorld, maxWorldX, maxWorldY } = bounds;
+    const box = clipBrushBox(minX, minY, maxX, maxY, bounds);
+    if (this.infiniteMode && (!box.w || !box.h)) return;
+    // Fixed canvases may still receive mirrored stamps from outside the input box.
+    const { x: bx, y: by } = box;
+    const bw = Math.max(1, box.w);
+    const bh = Math.max(1, box.h);
 
     const needsSelectionClip = Boolean(this.activeSelectionMask && !this.previewMode);
     const useScratch = shaped || needsSelectionClip;
@@ -1367,7 +1396,7 @@ export class BrushRenderer {
 
     // Mixer brush: prefer sparse per-tile lazy cache (reads at most once per entered 256x256 tile, 0 GPU sync stall per batch)
     const mixerTileReader = this.previewMode ? null : this.mixerTileReader;
-    const useTileMixer = usesMixer && minX < this.canvasWidth && minY < this.canvasHeight;
+    const useTileMixer = usesMixer && minX < maxWorldX && minY < maxWorldY;
     const under = useTileMixer && !mixerTileReader && targetRT instanceof RenderTexture
       ? this.readBox(targetRT, bx, by, bw, bh) : null;
     const brushRgb = hexToRgb(baseColorHex);
@@ -1380,11 +1409,11 @@ export class BrushRenderer {
       blendPigmentColors(a, b, t, pigmentBlendMode, pigmentStrength);
 
     const sampleMixerUnder = (gx: number, gy: number): [number, number, number, number] => {
-      const ix = wrappedPoints ? wrapCoord(Math.round(gx), this.canvasWidth) : Math.max(0, Math.min(this.canvasWidth - 1, Math.round(gx)));
-      const iy = wrappedPoints ? wrapCoord(Math.round(gy), this.canvasHeight) : Math.max(0, Math.min(this.canvasHeight - 1, Math.round(gy)));
+      const ix = wrappedPoints && !this.infiniteMode ? wrapCoord(Math.round(gx), this.canvasWidth) : Math.max(minWorld, Math.min(maxWorldX - 1, Math.round(gx)));
+      const iy = wrappedPoints && !this.infiniteMode ? wrapCoord(Math.round(gy), this.canvasHeight) : Math.max(minWorld, Math.min(maxWorldY - 1, Math.round(gy)));
       if (mixerTileReader) {
-        const col = ix >> 8;
-        const row = iy >> 8;
+        const col = Math.floor(ix / 256);
+        const row = Math.floor(iy / 256);
         const key = `${col}_${row}`;
         let tile = stroke.mixerTileCache.get(key);
         if (tile === undefined) {
@@ -1393,8 +1422,10 @@ export class BrushRenderer {
           stroke.mixerTileCache.set(key, tile);
         }
         if (!tile) return [0, 0, 0, 0];
-        const tw = Math.min(256, this.canvasWidth - col * 256);
-        const k = ((iy & 255) * tw + (ix & 255)) * 4;
+        const tw = this.infiniteMode ? 256 : Math.min(256, this.canvasWidth - col * 256);
+        const localX = ix - col * 256;
+        const localY = iy - row * 256;
+        const k = (localY * tw + localX) * 4;
         return [tile[k], tile[k + 1], tile[k + 2], tile[k + 3]];
       }
       if (under) {
@@ -2034,10 +2065,11 @@ export class BrushRenderer {
           y0 = Math.min(y0, v3MinY); y1 = Math.max(y1, v3MaxY);
         }
       }
-      const sbx = Math.max(0, Math.floor(x0));
-      const sby = Math.max(0, Math.floor(y0));
-      const sbw = Math.max(1, Math.min(this.canvasWidth, Math.ceil(x1)) - sbx);
-      const sbh = Math.max(1, Math.min(this.canvasHeight, Math.ceil(y1)) - sby);
+      const stampBox = clipBrushBox(x0, y0, x1, y1, bounds);
+      if (this.infiniteMode && (!stampBox.w || !stampBox.h)) return this.recycleStampBatch();
+      const { x: sbx, y: sby } = stampBox;
+      const sbw = Math.max(1, stampBox.w);
+      const sbh = Math.max(1, stampBox.h);
       // Accumulate faint dabs before rounding to the layer's 8-bit channels. Repeatedly rounding
       // each dab cuts off its tail and creates visible bands where overlapping dabs cross a byte boundary.
       const scratchFits = sbw <= this.scratchLimit && sbh <= this.scratchLimit;
@@ -2077,6 +2109,10 @@ export class BrushRenderer {
       }
     }
 
+    this.recycleStampBatch();
+  }
+
+  private recycleStampBatch() {
     // Recycle previous batch sprites into pool
     for (const child of this.stampBatch.children) {
       if (child instanceof Sprite && this.spritePool.length < 500) {
@@ -2325,6 +2361,7 @@ export class BrushRenderer {
    */
   public renderPreview(width = 260, height = 72, background = 0xffffff): HTMLCanvasElement | null {
     const savedStroke = this.strokeState;
+    const savedInfinite = this.infiniteMode;
     const savedW = this.canvasWidth;
     const savedH = this.canvasHeight;
     const savedMode = this.previewMode;
@@ -2348,6 +2385,7 @@ export class BrushRenderer {
         packedDabs[offset + 5] = angle;
         packedDabs[offset + 6] = tilt;
       });
+      this.infiniteMode = false;
       this.canvasWidth = width;
       this.canvasHeight = height;
       this.previewMode = true;
@@ -2360,6 +2398,7 @@ export class BrushRenderer {
       return null;
     } finally {
       this.strokeState = savedStroke;
+      this.infiniteMode = savedInfinite;
       this.canvasWidth = savedW;
       this.canvasHeight = savedH;
       this.previewMode = savedMode;

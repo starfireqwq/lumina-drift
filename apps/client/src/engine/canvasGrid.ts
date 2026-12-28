@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
 /**
  * 方格／六角網格: a display grid fixed to the canvas, kept per canvas and saved in the .lumina
  * (project.json `canvasGrid`; older versions ignore the field).
@@ -51,8 +52,8 @@ export function normalizeCanvasGrid(raw: unknown): CanvasGridConfig {
     size: clamp(num(src.size, d.size), CANVAS_GRID_SIZE_MIN, CANVAS_GRID_SIZE_MAX),
     subdivisions: clamp(Math.round(num(src.subdivisions, d.subdivisions)), 1, CANVAS_GRID_MAX_SUBDIVISIONS),
     lines: src.lines === 'horizontal' || src.lines === 'vertical' ? src.lines : 'both',
-    offsetX: clamp(num(src.offsetX, d.offsetX), -16384, 16384),
-    offsetY: clamp(num(src.offsetY, d.offsetY), -16384, 16384),
+    offsetX: clamp(num(src.offsetX, d.offsetX), -CANVAS_MAX_DIMENSION, CANVAS_MAX_DIMENSION),
+    offsetY: clamp(num(src.offsetY, d.offsetY), -CANVAS_MAX_DIMENSION, CANVAS_MAX_DIMENSION),
     color: typeof src.color === 'string' && /^#[0-9a-f]{6}$/i.test(src.color) ? src.color.toUpperCase() : d.color,
     opacity: clamp(num(src.opacity, d.opacity), 0.05, 1),
   };

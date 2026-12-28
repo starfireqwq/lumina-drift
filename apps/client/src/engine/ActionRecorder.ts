@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
 import {
   ADJUSTMENT_BLEND_MODE_IDS,
   createDefaultAdjustment,
@@ -255,7 +256,7 @@ function normalizeCanvasResize(params: Record<string, unknown>): AutoActionParam
   const offsetX = own(params, 'offsetX');
   const offsetY = own(params, 'offsetY');
   const validDimension = (value: unknown): value is number =>
-    isFiniteNumber(value) && Number.isInteger(value) && value >= 1 && value <= 16384;
+    isFiniteNumber(value) && Number.isInteger(value) && value >= 1 && value <= CANVAS_MAX_DIMENSION;
   if (!validDimension(width) || !validDimension(height)) return null;
   const normalizedAnchor = anchor === undefined ? 'c' : RESIZE_ANCHORS.find((value) => value === anchor);
   if (!normalizedAnchor || (offsetX !== undefined && !isFiniteNumber(offsetX))

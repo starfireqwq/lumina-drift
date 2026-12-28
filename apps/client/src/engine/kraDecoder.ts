@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
 import { normalizeHexColor, type BlendMode } from '@atelier/shared';
 
 const KRA_COLOR_LABELS = [
@@ -160,7 +161,7 @@ export interface ImportedCanvasSize {
 }
 
 export const MIN_IMPORT_CANVAS_DIM = 64;
-export const MAX_IMPORT_CANVAS_DIM = 16384;
+export const MAX_IMPORT_CANVAS_DIM = CANVAS_MAX_DIMENSION;
 
 export function parseKraInheritAlpha(layer: Pick<Element, 'getAttribute'>): boolean {
   // Krita stores "inherit alpha" as a disabled alpha channel (RGBA channel flags "1110")
@@ -172,7 +173,7 @@ export function parseKraInheritAlpha(layer: Pick<Element, 'getAttribute'>): bool
 }
 
 /**
- * Fits imported PSD / KRA dimensions into AtelierSync's supported [64, 16384] integer bounds.
+ * Fits imported PSD / KRA dimensions into AtelierSync's supported [64, 32768] integer bounds.
  * Oversized documents are uniformly scaled down; tiny documents are padded without blurry upscaling.
  */
 export function clampImportedCanvasDimensions(srcW: number, srcH: number): ImportedCanvasSize {

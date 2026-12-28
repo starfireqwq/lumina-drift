@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Link2, Link2Off, SquarePlus } from 'lucide-react';
-import { CANVAS_UNITS, CanvasModel, CanvasUnit, CreateCanvasDto, clampDpi, formatUnitNumber, pixelsToUnit, unitToPixels } from '@atelier/shared';
+import { CANVAS_MAX_DIMENSION, CANVAS_MIN_DIMENSION, type CanvasMode, CANVAS_UNITS, CanvasModel, CanvasUnit, CreateCanvasDto, clampDpi, formatUnitNumber, pixelsToUnit, unitToPixels } from '@atelier/shared';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { PRESETS, getPresetLabel } from './ResizeCanvasModal';
 import { CanvasSizeNote } from './WebAppNotes';
@@ -15,8 +15,8 @@ interface CreateCanvasModalProps {
   onCreate: (dto: CreateCanvasDto) => Promise<void>;
 }
 
-const MIN = 64;
-const MAX = 16384;
+const MIN = CANVAS_MIN_DIMENSION;
+const MAX = CANVAS_MAX_DIMENSION;
 const clampSize = (n: number) => Math.max(MIN, Math.min(MAX, Math.round(n)));
 const BACKGROUNDS = ['#FFFFFF', '#F3F4F6', '#E5E7EB', '#18181B', '#09090B'];
 
@@ -25,6 +25,8 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
   const { t } = useI18n();
   const [title, setTitle] = useState(defaultTitle);
   // Text, not numbers: a cleared field stays empty while typing instead of snapping to 64
+  const [canvasMode, setCanvasMode] = useState<CanvasMode>('fixed');
+  const infinite = canvasMode === 'infinite';
   const [unit, setUnit] = useState<CanvasUnit>('px');
   const [dpiStr, setDpiStr] = useState('300');
   const [widthStr, setWidthStr] = useState('2048');
@@ -41,6 +43,7 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
 
   useEffect(() => {
     if (!isOpen) return;
+    setCanvasMode('fixed');
     setTitle(defaultTitle);
     setUnit('px');
     setDpiStr('300');
@@ -91,8 +94,8 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || loading) return;
-    if (!valid(width) || !valid(height)) {
-      setError(`寬與高需在 ${MIN}～${MAX} px 之間`);
+    if (!infinite && (!valid(width) || !valid(height))) {
+      setError(t.infiniteCanvas.sizeError.replace('{min}', String(MIN)).replace('{max}', String(MAX)));
       return;
     }
     if (createGroup && !groupTitle.trim()) {
@@ -100,7 +103,7 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
       return;
     }
     if (!existingGroup && enablePassword && !roomPassword.trim()) {
-      setError('請輸入房間密碼，或關閉密碼鎖');
+      setError(t.infiniteCanvas.passwordError);
       return;
     }
     setLoading(true);
@@ -108,10 +111,11 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
     try {
       await onCreate({
         title: title.trim(),
-        width: clampSize(width),
-        height: clampSize(height),
+        canvasMode,
+        width: infinite ? 2048 : clampSize(width),
+        height: infinite ? 2048 : clampSize(height),
         dpi,
-        unit,
+        unit: infinite ? 'px' : unit,
         bgColor,
         roomPassword: !existingGroup && enablePassword ? roomPassword.trim() : undefined,
         groupId: existingGroup?.id,
@@ -129,7 +133,7 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
     <label htmlFor={id} className="flex flex-col gap-1">
       <span className="text-[11px] text-neutral-400">{label}</span>
       <span className="relative">
-        <input id={id} type="number" inputMode="decimal" step={unit === 'px' ? 1 : 'any'} min={unit === 'px' ? MIN : 0.1} value={value} onChange={(e) => onChange(e.target.value)}
+        <input id={id} type="number" inputMode="decimal" step={unit === 'px' ? 1 : 'any'} min={unit === 'px' ? MIN : 0.1} max={unit === 'px' ? MAX : undefined} value={value} onChange={(e) => onChange(e.target.value)}
           onFocus={(e) => e.currentTarget.select()} aria-invalid={value !== '' && !valid(id === 'new-canvas-w' ? width : height)}
           className="atelier-field h-10 w-full px-3 pr-9 font-mono text-sm" />
         <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-neutral-500">{unit}</span>
@@ -160,7 +164,18 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
             className="atelier-field h-10 w-full px-3 text-sm" />
         </label>
 
-        <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/20 p-1">
+          {(['fixed', 'infinite'] as const).map(mode => (
+            <button key={mode} type="button" data-testid={mode === 'fixed' ? 'create-canvas-mode-fixed' : 'create-canvas-mode-infinite'}
+              aria-pressed={mode === canvasMode} className="rounded-md py-2 aria-pressed:bg-indigo-600 aria-pressed:text-white"
+              onClick={() => { setCanvasMode(mode); setError(null); }}>{t.infiniteCanvas[mode]}</button>
+          ))}
+        </div>
+        {infinite ? <div className="space-y-2 text-sm text-neutral-300">
+          <p>{t.infiniteCanvas.description}</p>
+          <label>DPI <input className="atelier-field w-24 px-2" type="number" value={dpiStr}
+            onChange={e => setDpiStr(e.target.value)} onBlur={() => setDpiStr(String(dpi))} /></label>
+        </div> : <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-neutral-300">{t.canvas.presets}</span>
             <div className="flex items-center gap-1.5">
@@ -215,10 +230,10 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
             const pxW = clampSize(width);
             const pxH = clampSize(height);
             const mb = Math.round((pxW * pxH * 4) / 1048576);
-            const heavy = pxW * pxH > 6144 * 6144;
+            const heavy = pxW > 16384 || pxH > 16384 || pxW * pxH > 6144 * 6144;
             return (
               <p className={`text-[11px] ${heavy ? 'text-amber-400' : 'text-neutral-500'}`}>
-                {pxW} × {pxH} px · {dpi} DPI · {mb} MB
+                {pxW} × {pxH} px · {dpi} DPI · {mb} MB{heavy && <span className="block">{t.infiniteCanvas.large}</span>}
               </p>
             );
           })()}
@@ -227,7 +242,7 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
             setHeightStr(formatUnitNumber(pixelsToUnit(h, unit, dpi), unit));
             setAspect(null);
           }} />}
-        </div>
+        </div>}
 
         <div className="flex flex-col gap-2">
           <span className="font-medium text-neutral-300">{t.canvas.paperColor}</span>

@@ -9,7 +9,7 @@ import { confirm3DExport, export3DKind } from './utils/export3DNotice';
 import { removeCanvasFromStack } from './services/projectStacksStore';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
-import { BlendMode, CanvasMemberModel, CanvasModel, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
+import { BlendMode, CanvasMemberModel, CanvasModel, type CanvasMode, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { videoOf } from './engine/video/videoLayer';
 import { ApiService } from './services/api';
 import { ownTilePatchConfirmation } from './engine/p2p/p2pStarProtocol';
@@ -562,6 +562,9 @@ const AppContent: React.FC = () => {
   const [importImagesRequest, setImportImagesRequest] = useState<{ files: File[]; id: number } | null>(null);
 
   // Layer canvas extraction callback for export
+  const projectCanvas = (model: CanvasModel, access: CanvasProjectAccess) =>
+    model.canvasMode === 'infinite' && access.canvasId === model.id && access.getInfiniteExportFrame
+      ? { ...model, exportFrame: access.getInfiniteExportFrame() } : model;
   const projectAccessRef = useRef<CanvasProjectAccess | null>(null);
   const registerProjectAccess = useCallback((access: CanvasProjectAccess | null) => {
     projectAccessRef.current = access;
@@ -1173,7 +1176,7 @@ const AppContent: React.FC = () => {
   // Another painter (or this user's other tab) resized a canvas: the workspace rebuilds at the new size
   useEffect(() => {
     const ev = canvasResizedEvent;
-    if (ev) setCanvases((prev) => prev.map((c) => (c.id === ev.canvasId ? { ...c, width: ev.width, height: ev.height } : c)));
+    if (ev) setCanvases((prev) => prev.map((c) => (c.id === ev.canvasId ? { ...c, width: ev.width, height: ev.height, ...(ev.canvasMode ? { canvasMode: ev.canvasMode, exportFrame: null } : {}) } : c)));
   }, [canvasResizedEvent]);
 
   useEffect(() => {
@@ -1937,7 +1940,7 @@ const AppContent: React.FC = () => {
     }
   };
 
-  const handleCanvasResized = (width: number, height: number, dpi?: number, unit?: CanvasUnit) => {
+  const handleCanvasResized = (width: number, height: number, dpi?: number, unit?: CanvasUnit, canvasMode?: CanvasMode) => {
     if (!activeCanvasId) return;
     setCanvases((prev) =>
       prev.map((c) =>
@@ -1946,6 +1949,8 @@ const AppContent: React.FC = () => {
               ...c,
               width,
               height,
+              ...(canvasMode ? { canvasMode } : {}),
+              ...(canvasMode === 'fixed' && c.canvasMode === 'infinite' ? { exportFrame: null } : {}),
               ...(dpi !== undefined ? { dpi: clampDpi(dpi) } : {}),
               ...(unit !== undefined ? { unit } : {}),
             }
@@ -2000,7 +2005,7 @@ const AppContent: React.FC = () => {
         if (request.signal?.aborted || !latest?.ready || latest.canvasId !== canvas.id) return false;
         if (format === 'lumina') {
           const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
-          const result = await LuminaProjectEngine.saveProject(canvas, latest.readExportLayers(), latest.readLayers, {
+          const result = await LuminaProjectEngine.saveProject(projectCanvas(canvas, latest), latest.readExportLayers(), latest.readLayers, {
             saveAs: true, preferredFormat: 'lumina', fastAccess: latest,
           });
           return result.saved;
@@ -2121,7 +2126,7 @@ const AppContent: React.FC = () => {
     const job = (async (): Promise<boolean> => {
       const { LuminaProjectEngine } = await import('./engine/LuminaProjectEngine');
       const res = await LuminaProjectEngine.saveProject(
-        currentCanvas,
+        projectCanvas(currentCanvas, access),
         layers,
         access.readLayers,
         {
@@ -2289,7 +2294,7 @@ const AppContent: React.FC = () => {
         ]);
         const { parts } = await LuminaProjectEngine.shotPackParts(currentCanvas);
         const res = await saveShotFolder({
-          canvas: currentCanvas, layers: exportLayers, getLayerCanvases: access.readLayers,
+          canvas: projectCanvas(currentCanvas, access), layers: exportLayers, getLayerCanvases: access.readLayers,
           ...parts,
           appVersion: LUMINA_APP_VERSION, createdAt: currentCanvas.createdAt,
           projectPath: 'project.json',
@@ -2314,7 +2319,7 @@ const AppContent: React.FC = () => {
         return;
       }
       const packed = await LuminaProjectEngine.packProject(
-        currentCanvas,
+        projectCanvas(currentCanvas, access),
         access.readExportLayers?.() ?? layers,
         access.readLayers,
         undefined,

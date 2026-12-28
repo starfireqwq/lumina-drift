@@ -347,13 +347,13 @@ test('KRA sparse 5100 x 8500 export round-trips a local stroke and 92 empty laye
 test('KRA native tiles preserve offset and premultiplied coverage while scaling an oversized canvas', async (t) => {
   installKraXmlParser(t);
   const zip = new JSZip();
-  zip.file('maindoc.xml', '<DOC><IMAGE name="Native" width="32768" height="128"><layers><layer name="Offset" filename="layer" x="-1" y="1"/></layers></IMAGE></DOC>');
+  zip.file('maindoc.xml', '<DOC><IMAGE name="Native" width="65536" height="128"><layers><layer name="Offset" filename="layer" x="-1" y="1"/></layers></IMAGE></DOC>');
   zip.file('Native/layers/layer', encodeKraTileStream({
-    width: 32768, height: 128, pixelSize: 4, defaultPixel: new Uint8Array(4),
+    width: 65536, height: 128, pixelSize: 4, defaultPixel: new Uint8Array(4),
     cropped: onePixelCrop(64, 63, [200, 100, 40, 128]),
   }));
   const project = await unpackKraProject(await zip.generateAsync({ type: 'uint8array' }));
-  assert.deepEqual([project.meta.canvas.width, project.meta.canvas.height], [16384, 64]);
+  assert.deepEqual([project.meta.canvas.width, project.meta.canvas.height], [32768, 64]);
   const [tile] = await project.layerTileProviders![project.layers[0].id]();
   assert.deepEqual(tilePixel(tile, 31, 32), [25, 13, 5, 32]);
   assert.deepEqual(tilePixel(tile, 32, 32), [0, 0, 0, 0]);
@@ -383,12 +383,12 @@ test('KRA uses the live PNG preview and keeps the merged fallback for an empty n
   assert.ok(project.previewDataUrl);
 });
 
-test('clampImportedCanvasDimensions enforces [64, 16384] bounds cleanly', () => {
+test('clampImportedCanvasDimensions enforces [64, 32768] bounds cleanly', () => {
   assert.deepEqual(clampImportedCanvasDimensions(1920, 1080), { width: 1920, height: 1080, scale: 1 });
   assert.deepEqual(clampImportedCanvasDimensions(32, 48), { width: 64, height: 64, scale: 1 });
-  const big = clampImportedCanvasDimensions(32768, 16384);
-  assert.equal(big.width, 16384);
-  assert.equal(big.height, 8192);
+  const big = clampImportedCanvasDimensions(65536, 32768);
+  assert.equal(big.width, 32768);
+  assert.equal(big.height, 16384);
   assert.equal(big.scale, 0.5);
 });
 

@@ -25,6 +25,7 @@ import {
   embedDpiInJpeg,
   embedDpiInPng,
   resampleCanvas,
+  assertSafeCanvasSize,
   type ExportResampleMethod,
 } from './imageExportMetadata';
 import { bakePaperTextureIntoCanvas } from './paperTexture';
@@ -104,6 +105,11 @@ export type { LayerCanvasItem } from './layerComposite';
  * Finishing passes for flat exports (PNG / JPEG / WebP), applied to the merged picture before it is
  * encoded. v1.6 Phase 4: the paper texture can be baked in.
  */
+export function paddedExportRegion(bounds: ExportCropRect, padding = 0): ExportCropRect {
+  if (!Number.isSafeInteger(padding) || padding < 0) throw new RangeError('留白必須是非負整數像素。');
+  return { x: bounds.x - padding, y: bounds.y - padding, width: bounds.width + padding * 2, height: bounds.height + padding * 2 };
+}
+
 export interface ExportImageFinish {
   /** 用紙紋理 to bake (this viewer's setting), or null / left out for none */
   paper?: Partial<CanvasPaperTexture> | null;
@@ -436,6 +442,7 @@ export class ExportEngine {
    * Helper to convert an HTMLCanvasElement to a Blob
    */
   public static canvasToBlob(canvas: HTMLCanvasElement, type: string = 'image/png'): Promise<Blob> {
+    assertSafeCanvasSize(canvas.width, canvas.height);
     return new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
@@ -543,8 +550,13 @@ export class ExportEngine {
   }
 
   /** Merges the layers into one picture the way the editor draws them (see layerComposite) */
-  public static compositeLayers(layerItems: LayerCanvasItem[], width: number, height: number, bgColor: string | null = '#FFFFFF'): HTMLCanvasElement {
-    return compositeLayers(layerItems, width, height, bgColor);
+  public static compositeLayers(layerItems: LayerCanvasItem[], width: number, height: number, bgColor: string | null = '#FFFFFF', region?: ExportCropRect): HTMLCanvasElement {
+    const w = region?.width ?? width, h = region?.height ?? height;
+    assertSafeCanvasSize(w, h);
+    if (region && (!Number.isSafeInteger(region.x) || !Number.isSafeInteger(region.y))) throw new RangeError('輸出框座標必須是整數像素。');
+    return compositeLayers(layerItems, w, h, bgColor, undefined, region && {
+      x: region.x, y: region.y, documentWidth: width, documentHeight: height,
+    });
   }
 
   private static async prepareFlatCanvas(
@@ -555,9 +567,30 @@ export class ExportEngine {
     finish?: ExportImageFinish | null,
     transform?: ExportImageTransform | null,
     preComposited?: HTMLCanvasElement | null,
+    region?: ExportCropRect,
   ): Promise<HTMLCanvasElement> {
+    assertSafeCanvasSize(region?.width ?? width, region?.height ?? height);
+    if (transform?.targetWidth && transform.targetHeight) assertSafeCanvasSize(transform.targetWidth, transform.targetHeight);
+    if (region && (!Number.isSafeInteger(region.x) || !Number.isSafeInteger(region.y))) throw new RangeError('輸出框座標必須是整數像素。');
+    // Matching dimensions indicate a world frame already composited by LayerManager.
+    if (preComposited) {
+      assertSafeCanvasSize(preComposited.width, preComposited.height);
+      if (region && (region.width !== preComposited.width || region.height !== preComposited.height)) {
+        const cropped = document.createElement('canvas');
+        cropped.width = region.width;
+        cropped.height = region.height;
+        const ctx = cropped.getContext('2d');
+        if (!ctx || ctx.isContextLost?.()) throw new Error('無法配置輸出框，請縮小匯出範圍。');
+        if (bgColor) {
+          ctx.fillStyle = bgColor;
+          ctx.fillRect(0, 0, region.width, region.height);
+        }
+        ctx.drawImage(preComposited, -region.x, -region.y);
+        preComposited = cropped;
+      }
+    }
     const mergedCanvas = preComposited
-      ?? this.compositeLayers(await readyFilterMaskItems(layerItems, width, height), width, height, bgColor);
+      ?? this.compositeLayers(await readyFilterMaskItems(layerItems, width, height), width, height, bgColor, region);
     this.applyImageFinish(mergedCanvas, finish);
     if (
       transform &&
@@ -589,11 +622,11 @@ export class ExportEngine {
     height: number,
     bgColor: string | null,
     filename: string = 'canvas.png',
-    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; region?: ExportCropRect; flatCanvas?: HTMLCanvasElement | null } = {}
   ): Promise<Blob> {
     const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, transform, options.flatCanvas, options.region);
     const blob = await this.canvasToBlob(mergedCanvas, 'image/png');
     mergedCanvas.width = 0;
     mergedCanvas.height = 0;
@@ -615,11 +648,11 @@ export class ExportEngine {
     height: number,
     bgColor: string = '#FFFFFF',
     quality: number = 0.92,
-    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {}
+    options: { icc?: IccEmbedChoice | null; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; region?: ExportCropRect; flatCanvas?: HTMLCanvasElement | null } = {}
   ): Promise<Blob> {
     const { icc, transform } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
-    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, transform, options.flatCanvas, options.region);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (b) => {
@@ -650,9 +683,9 @@ export class ExportEngine {
     height: number,
     bgColor: string | null = '#FFFFFF',
     quality: number = 0.92,
-    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
+    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; region?: ExportCropRect; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor, options.finish, options.transform, options.flatCanvas, options.region);
     const blob = await new Promise<Blob>((resolve, reject) => {
       mergedCanvas.toBlob(
         (b) => {
@@ -676,9 +709,9 @@ export class ExportEngine {
     width: number,
     height: number,
     bgColor: string = '#FFFFFF',
-    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
+    options: { finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; region?: ExportCropRect; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
-    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, bgColor || '#FFFFFF', options.finish, options.transform, options.flatCanvas, options.region);
     const ctx = mergedCanvas.getContext('2d');
     if (!ctx) throw new Error('BMP canvas context failed');
     const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
@@ -699,11 +732,11 @@ export class ExportEngine {
     width: number,
     height: number,
     bgColor: string | null = '#FFFFFF',
-    options: { bitsPerPixel?: 24 | 32; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; flatCanvas?: HTMLCanvasElement | null } = {},
+    options: { bitsPerPixel?: 24 | 32; finish?: ExportImageFinish | null; transform?: ExportImageTransform | null; region?: ExportCropRect; flatCanvas?: HTMLCanvasElement | null } = {},
   ): Promise<Blob> {
     const bpp = options.bitsPerPixel ?? (bgColor === null ? 32 : 24);
     const effectiveBg = bpp === 24 ? bgColor || '#FFFFFF' : bgColor;
-    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform, options.flatCanvas);
+    const mergedCanvas = await this.prepareFlatCanvas(layerItems, width, height, effectiveBg, options.finish, options.transform, options.flatCanvas, options.region);
     const ctx = mergedCanvas.getContext('2d');
     if (!ctx) throw new Error('TGA canvas context failed');
     const imgData = ctx.getImageData(0, 0, mergedCanvas.width, mergedCanvas.height);
@@ -732,6 +765,7 @@ export class ExportEngine {
     const region = resolveExportRegion(width, height, options?.cropRegion);
     const outW = region.width;
     const outH = region.height;
+    assertSafeCanvasSize(outW, outH);
     const needsCrop = region.x !== 0 || region.y !== 0 || outW !== width || outH !== height;
     let shownFrames = 0;
 
@@ -1004,6 +1038,7 @@ export class ExportEngine {
       },
     });
 
+    assertSafeCanvasSize(candidate.width, candidate.height);
     const animCanvas = document.createElement('canvas');
     animCanvas.width = candidate.width;
     animCanvas.height = candidate.height;
@@ -1290,6 +1325,7 @@ export class ExportEngine {
       },
     });
 
+    assertSafeCanvasSize(candidate.width, candidate.height);
     const rgbaCanvas = document.createElement('canvas');
     rgbaCanvas.width = candidate.width;
     rgbaCanvas.height = candidate.height;
@@ -1558,6 +1594,7 @@ export class ExportEngine {
     const region = resolveExportRegion(width, height, options?.cropRegion);
     const outW = Math.max(2, Math.round(options?.targetWidth || region.width));
     const outH = Math.max(2, Math.round(options?.targetHeight || region.height));
+    assertSafeCanvasSize(outW, outH);
     const alpha = options?.transparent !== false;
     const bgFill = alpha ? null : '#FFFFFF';
     const resolvedColor = resolveVideoColorSpaceInit(
@@ -1667,6 +1704,7 @@ export class ExportEngine {
     const region = resolveExportRegion(opts.width, opts.height, opts.options?.cropRegion);
     const outW = Math.max(2, Math.floor((opts.targetWidth || region.width) / 2) * 2);
     const outH = Math.max(2, Math.floor((opts.targetHeight || region.height) / 2) * 2);
+    assertSafeCanvasSize(outW, outH);
     const alpha = opts.format === 'prores-4444' && opts.options?.transparent !== false;
     const bgFill = alpha ? null : '#FFFFFF';
     const resolvedColor = resolveVideoColorSpaceInit(
@@ -1756,6 +1794,7 @@ export class ExportEngine {
     resolution: VideoExportResolution = '4k',
     options?: AnimationVideoExportOptions
   ): Promise<Blob> {
+    assertSafeCanvasSize(candidate.width, candidate.height);
     const animCanvas = document.createElement('canvas');
     animCanvas.width = candidate.width;
     animCanvas.height = candidate.height;
@@ -1961,6 +2000,7 @@ export class ExportEngine {
     const region = resolveExportRegion(opts.srcWidth, opts.srcHeight, opts.cropRegion);
     const outW = Math.max(1, Math.round(opts.targetWidth) || region.width);
     const outH = Math.max(1, Math.round(opts.targetHeight) || region.height);
+    assertSafeCanvasSize(outW, outH);
     const bgFill = opts.transparent ? null : (opts.bgColor || '#FFFFFF');
     const needsTransform =
       region.x !== 0 ||
@@ -2073,6 +2113,7 @@ export class ExportEngine {
     const region = resolveExportRegion(opts.srcWidth, opts.srcHeight, opts.cropRegion);
     const outW = Math.max(1, Math.round(opts.targetWidth) || region.width);
     const outH = Math.max(1, Math.round(opts.targetHeight) || region.height);
+    assertSafeCanvasSize(outW, outH);
     const forceOpaqueBg = opts.format === 'bmp' || (opts.format === 'tga' && (opts.tgaBitsPerPixel ?? 24) === 24);
     const bgMode: 'white' | 'transparent' = forceOpaqueBg
       ? 'white'
@@ -2163,6 +2204,7 @@ export class ExportEngine {
     const width = Math.max(1, Math.round(opts.targetWidth) || region.width);
     const height = Math.max(1, Math.round(opts.targetHeight) || region.height);
 
+    assertSafeCanvasSize(width, height);
     return buildAnimationInteropBundleZip({
       ...opts,
       cels: opts.items,
@@ -2200,6 +2242,7 @@ export class ExportEngine {
     bgColor: string = '#FFFFFF',
     canvasTitle: string = 'artwork'
   ): Promise<Blob> {
+    assertSafeCanvasSize(width, height);
     layerItems = await readyFilterMaskItems(excludeReferenceOnly3DItems(layerItems), width, height);
     const zip = new JSZip();
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
@@ -2247,6 +2290,7 @@ export class ExportEngine {
     bgColor: string | null,
     { dpi, onPreview }: { dpi: number; onPreview?: (url: string) => void },
   ): Promise<Blob> {
+    assertSafeCanvasSize(width, height);
     layerItems = await layeredFileItems(layerItems, width, height);
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const roots = buildOraNodes(tree.hierarchy, async (layer) => {
@@ -2295,6 +2339,7 @@ export class ExportEngine {
     renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
     signal?: AbortSignal;
   }): Promise<{ uint8: Uint8Array; previewDataUrl?: string }> {
+    if (width * height > 268_435_456) throw new RangeError('合成圖片像素過多，請縮小輸出範圍。');
     signal?.throwIfAborted();
     // The live picture shows reference-only 3D layers, the file does not
     if (layers.some(isReferenceOnly3DLayer)) renderPreviewDataUrl = undefined;
@@ -2394,6 +2439,7 @@ export class ExportEngine {
     bgColor: string | null,
     opts: { title: string; dpi: number }
   ): Promise<Blob> {
+    assertSafeCanvasSize(width, height);
     layerItems = await layeredFileItems(layerItems, width, height);
     const tree = new LayerTree(itemsWithFolderBorders(layerItems));
     const layers = tree.items.map(({ layer }) => layer);
@@ -2519,6 +2565,7 @@ export class ExportEngine {
     renderPreviewDataUrl?: (maxSide: number) => Promise<string | null>;
     signal?: AbortSignal;
   }): Promise<Blob> {
+    if (width * height > 268_435_456) throw new RangeError('合成圖片像素過多，請縮小輸出範圍。');
     if (signal?.aborted) {
       throw typeof DOMException !== 'undefined'
         ? new DOMException('KRA export aborted.', 'AbortError')
@@ -2702,6 +2749,7 @@ export class ExportEngine {
   ): Promise<Blob> {
     const { icc } = options;
     if (icc && !canEmbedIccInRgbImage(icc.bytes)) throw new Error('icc_not_rgb');
+    assertSafeCanvasSize(width, height);
     layerItems = await layeredFileItems(layerItems, width, height, psdBakedEffects);
     const light = documentLightAngle(layerItems.map(({ layer }) => layer));
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor);
@@ -2819,6 +2867,7 @@ export class ExportEngine {
       iccProfile?: Uint8Array | null;
     } = {}
   ): Promise<{ blob: Blob; stats: CmykTacStats }> {
+    assertSafeCanvasSize(width, height);
     layerItems = await readyFilterMaskItems(layerItems, width, height);
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
     const ctx = compositeCanvas.getContext('2d', { willReadFrequently: true })!;
@@ -2858,6 +2907,7 @@ export class ExportEngine {
       includeLayers?: boolean;
     } = {}
   ): Promise<{ blob: Blob; stats: CmykTacStats }> {
+    assertSafeCanvasSize(width, height);
     layerItems = await readyFilterMaskItems(excludeReferenceOnly3DItems(layerItems), width, height);
     const compositeCanvas = this.compositeLayers(layerItems, width, height, bgColor || '#FFFFFF');
     const compCtx = compositeCanvas.getContext('2d', { willReadFrequently: true })!;

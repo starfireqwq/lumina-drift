@@ -25,7 +25,7 @@ import {
   type VectorStroke,
 } from '@atelier/shared';
 import {
-  ExportEngine,
+  ExportEngine, paddedExportRegion,
   ExportFormat,
   getDesktopExportFileBridge,
   LayerCanvasItem,
@@ -34,7 +34,9 @@ import {
 } from '../engine/ExportEngine';
 import { ORA_MIMETYPE } from '../engine/oraCodec';
 import { canvasBusyLock } from '../services/canvasBusyLock';
-import { computeExportDimensions } from '../engine/imageExportMetadata';
+import { buildImagePdf } from '../engine/imagePdf';
+import { INFINITE_WORLD_COORD_LIMIT as WORLD_LIMIT } from '@atelier/shared';
+import { assertSafeCanvasSize, computeExportDimensions } from '../engine/imageExportMetadata';
 import {
   createDefaultExportImageOptions,
   ExportImageSettingsPanel,
@@ -133,6 +135,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
   const [batchSuccessCount, setBatchSuccessCount] = useState<number | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('lumina');
+  const [range, setRange] = useState<'all' | 'frame'>('all');
+  const [padding, setPadding] = useState(64);
+  // PDF uses the same opaque image settings and encoding as JPEG.
+  const [pdfPage, setPdfPage] = useState(false);
+  const infinite = canvas?.canvasMode === 'infinite';
+  const useRegion = isOpen && infinite && exportMode === 'single' && FLAT_IMAGE_FORMATS.has(selectedFormat);
+  const asPdf = useRegion && selectedFormat === 'jpeg' && pdfPage;
+  const regionAccess = useRegion && fastAccess?.ready && fastAccess.canvasId === canvas?.id ? fastAccess : null;
+  const frame = regionAccess?.getInfiniteExportFrame?.();
+  const bounds = regionAccess?.getContentBounds?.();
+  const selectedRegion = !useRegion ? undefined : range === 'frame' ? frame ?? undefined
+    : bounds ? paddedExportRegion(bounds, padding) : undefined;
+  const labels = t.infiniteCanvas;
+  let regionError = '';
+  if (useRegion) {
+    if (!regionAccess?.renderRegionCanvas) regionError = t.navbar.projectLoading;
+    else if (!selectedRegion) regionError = range === 'frame' ? labels.enable : labels.empty;
+    else {
+      const { x, y, width, height } = selectedRegion;
+      if (x < -WORLD_LIMIT || y < -WORLD_LIMIT || x + width > WORLD_LIMIT || y + height > WORLD_LIMIT) regionError = labels.tooLarge;
+      try { assertSafeCanvasSize(width, height); } catch { regionError = labels.tooLarge; }
+    }
+  }
   // 圖層組合: one image per comp (PNG / JPG / WebP), zipped
   const layerComps = useSyncExternalStore(subscribeLayerComps, () => loadLayerComps(canvas?.id ?? ''));
   const [perLayerComp, setPerLayerComp] = useState(false);
@@ -161,6 +186,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !canvas) return;
+    setRange('all');
+    setPadding(64);
+    setPdfPage(false);
     setImageOpts(
       createDefaultExportImageOptions(
         canvas.width,
@@ -175,6 +203,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }, [isOpen, canvas?.id, canvas?.width, canvas?.height, canvas?.dpi]);
 
   const handleSelectFormat = (next: ExportFormat) => {
+    setPdfPage(false);
     setSelectedFormat(next);
     setPickedSave(null);
     setSavedFilePath(null);
@@ -187,26 +216,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !canvas || !FLAT_IMAGE_FORMATS.has(selectedFormat) || !imageOpts.showPreview) return;
+    if (regionError) { setRenderPreviewUrl(null); setRenderPreviewLoading(false); return; }
     let cancelled = false;
     setRenderPreviewLoading(true);
     (async () => {
       try {
-        const read = await getLayerCanvasesRef.current();
-        if (cancelled || !read?.length) return;
-        const items = await readyFilterMaskItems(read, canvas.width, canvas.height);
-        if (cancelled) return;
+        let merged: HTMLCanvasElement;
         const transparentBg =
           (selectedFormat === 'merged_png' ||
             selectedFormat === 'transparent_png' ||
             selectedFormat === 'webp' ||
             selectedFormat === 'tga') &&
           imageOpts.transparent;
-        const merged = ExportEngine.compositeLayers(
-          items,
-          canvas.width,
-          canvas.height,
-          transparentBg ? null : canvas.bgColor || '#FFFFFF',
-        );
+        if (selectedRegion && regionAccess?.renderRegionCanvas) {
+          merged = regionAccess.renderRegionCanvas(selectedRegion, transparentBg);
+        } else {
+          const read = await getLayerCanvasesRef.current();
+          if (cancelled || !read?.length) return;
+          const items = await readyFilterMaskItems(read, canvas.width, canvas.height);
+          if (cancelled) return;
+          merged = ExportEngine.compositeLayers(items, canvas.width, canvas.height, transparentBg ? null : canvas.bgColor || '#FFFFFF');
+        }
         const scale = Math.min(1, 220 / Math.max(1, merged.width, merged.height));
         const pw = Math.max(1, Math.round(merged.width * scale));
         const ph = Math.max(1, Math.round(merged.height * scale));
@@ -232,7 +262,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, canvas?.id, canvas?.width, canvas?.height, canvas?.bgColor, selectedFormat, imageOpts.showPreview, imageOpts.transparent, imageOpts.resample]);
+  }, [isOpen, canvas?.id, canvas?.width, canvas?.height, canvas?.bgColor, selectedFormat, imageOpts.showPreview, imageOpts.transparent, imageOpts.resample, regionError,
+    selectedRegion?.x, selectedRegion?.y, selectedRegion?.width, selectedRegion?.height]);
   // Embedded ICC (PNG / JPEG / PSD): none, the built-in sRGB, or an imported RGB profile (assigned)
   const softProof = useSoftProof();
   const [storedIcc, setStoredIcc] = useState<string | null>(readStoredIccChoice);
@@ -519,7 +550,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     },
   ];
 
-  const selectedFormatMeta = formats.find((f) => f.id === selectedFormat);
+  const sourceWidth = selectedRegion?.width ?? canvas.width;
+  const sourceHeight = selectedRegion?.height ?? canvas.height;
+  const selectedFormatMeta = asPdf ? { title: 'PDF', ext: '.pdf' } : formats.find((f) => f.id === selectedFormat);
   const safeTitle = (canvas.title || 'lumina_artwork').replace(/[\\/:*?"<>|]/g, '_');
   const defaultExportFilename = (() => {
     switch (selectedFormat) {
@@ -546,6 +579,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleExport = async () => {
+    if (regionError) return;
     if (!await confirm3DExport(layers, export3DKind(selectedFormat), t)) return;
     const activeFastAccess = fastAccess && fastAccess.ready && fastAccess.canvasId === canvas.id ? fastAccess : null;
     const exportBusy = canvasBusyLock.acquire({
@@ -569,6 +603,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       };
 
       const readFastFlat = async (includeBg: boolean): Promise<HTMLCanvasElement | null> => {
+        if (useRegion) {
+          if (!selectedRegion || !activeFastAccess?.renderRegionCanvas) throw new Error(t.export.noValidData);
+          await activeFastAccess.flushEdits();
+          return activeFastAccess.renderRegionCanvas(selectedRegion, !includeBg);
+        }
         if (!activeFastAccess?.renderFlatCompositeCanvas) return null;
         await activeFastAccess.flushEdits();
         const flatCanvas = await activeFastAccess.renderFlatCompositeCanvas(includeBg, (fraction) => {
@@ -581,8 +620,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
       const flat = FLAT_IMAGE_FORMATS.has(selectedFormat);
       const computedDims = computeExportDimensions({
-        sourceWidth: canvas.width,
-        sourceHeight: canvas.height,
+        sourceWidth, sourceHeight,
         sourceDpi: canvas.dpi || 300,
         mode: flat ? imageOpts.resizeMode : 'scale',
         scalePercent: flat ? imageOpts.scalePercent : 100,
@@ -599,7 +637,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       };
       const quality = Math.max(0.1, Math.min(1, imageOpts.quality / 100));
       const mark = flat && isWatermarkActive(protection.watermark)
-        ? await prepareWatermarkMark(protection.watermark, canvas.width, canvas.height) : null;
+        ? await prepareWatermarkMark(protection.watermark, sourceWidth, sourceHeight) : null;
       const seed = crypto.getRandomValues(new Uint32Array(1))[0] | 0;
       const finish: ExportImageFinish = {
         paper: canBakePaper && bakePaper ? paperTexture : null,
@@ -608,7 +646,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       };
       let blob!: Blob;
       let filename!: string;
-      const compsActive = perLayerComp && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat);
+      const compsActive = !useRegion && perLayerComp && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat);
 
       if (compsActive) {
         const ext = selectedFormat === 'jpeg' ? 'jpg' : selectedFormat === 'webp' ? 'webp' : 'png';
@@ -632,8 +670,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         filename = `${safeTitle}_comps.zip`;
       } else switch (selectedFormat) {
         case 'lumina': {
+          const model = infinite && activeFastAccess?.getInfiniteExportFrame
+            ? { ...canvas, exportFrame: activeFastAccess.getInfiniteExportFrame() } : canvas;
           const saved = await LuminaProjectEngine.saveProject(
-            canvas, activeFastAccess?.readExportLayers() ?? layers, activeFastAccess ? getLayerCanvases : readCanvasItems,
+            model, activeFastAccess?.readExportLayers() ?? layers, activeFastAccess ? getLayerCanvases : readCanvasItems,
             {
               saveAs: true,
               preferredFormat: 'lumina',
@@ -773,11 +813,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           try {
             blob = await ExportEngine.exportPng(
               flatCanvas ? [] : await readCanvasItems(),
-              canvas.width,
-              canvas.height,
+              sourceWidth,
+              sourceHeight,
               imageOpts.transparent ? null : canvas.bgColor,
               `${safeTitle}.png`,
-              { icc, finish, transform, flatCanvas }
+              { icc, finish, transform, flatCanvas, region: selectedRegion }
             );
           } finally {
             if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
@@ -792,17 +832,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           try {
             blob = await ExportEngine.exportJpeg(
               flatCanvas ? [] : await readCanvasItems(),
-              canvas.width,
-              canvas.height,
+              sourceWidth,
+              sourceHeight,
               canvas.bgColor || '#FFFFFF',
               quality,
-              { icc, finish, transform, flatCanvas }
+              { icc, finish, transform, flatCanvas, region: selectedRegion }
             );
           } finally {
             if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
           }
           exportBusy.update({ progress: 100 });
           filename = `${safeTitle}.jpg`;
+          if (asPdf) {
+            const { width, height, dpi } = computedDims;
+            const jpeg = new Uint8Array(await blob.arrayBuffer());
+            blob = new Blob([buildImagePdf([{ jpeg, width, height }], {
+              title: canvas.title, pageWidth: width * 72 / dpi, pageHeight: height * 72 / dpi,
+            })], { type: 'application/pdf' });
+            filename = `${safeTitle}.pdf`;
+          }
           break;
         }
 
@@ -811,11 +859,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           try {
             blob = await ExportEngine.exportWebp(
               flatCanvas ? [] : await readCanvasItems(),
-              canvas.width,
-              canvas.height,
+              sourceWidth,
+              sourceHeight,
               imageOpts.transparent ? null : canvas.bgColor,
               quality,
-              { finish, transform, flatCanvas }
+              { finish, transform, flatCanvas, region: selectedRegion }
             );
           } finally {
             if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
@@ -830,11 +878,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           try {
             blob = await ExportEngine.exportPng(
               flatCanvas ? [] : await readCanvasItems(),
-              canvas.width,
-              canvas.height,
+              sourceWidth,
+              sourceHeight,
               imageOpts.transparent ? null : canvas.bgColor,
               `${safeTitle}_transparent.png`,
-              { icc, finish, transform, flatCanvas }
+              { icc, finish, transform, flatCanvas, region: selectedRegion }
             );
           } finally {
             if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
@@ -849,10 +897,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           try {
             blob = await ExportEngine.exportBmp(
               flatCanvas ? [] : await readCanvasItems(),
-              canvas.width,
-              canvas.height,
+              sourceWidth,
+              sourceHeight,
               canvas.bgColor || '#FFFFFF',
-              { finish, transform, flatCanvas }
+              { finish, transform, flatCanvas, region: selectedRegion }
             );
           } finally {
             if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
@@ -868,10 +916,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           try {
             blob = await ExportEngine.exportTga(
               flatCanvas ? [] : await readCanvasItems(),
-              canvas.width,
-              canvas.height,
+              sourceWidth,
+              sourceHeight,
               imageOpts.transparent ? null : canvas.bgColor || '#FFFFFF',
-              { bitsPerPixel: bpp, finish, transform, flatCanvas }
+              { bitsPerPixel: bpp, finish, transform, flatCanvas, region: selectedRegion }
             );
           } finally {
             if (flatCanvas) { flatCanvas.width = 0; flatCanvas.height = 0; }
@@ -931,6 +979,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleApplyPreset = (preset: ExportPreset) => {
     setActivePresetId(preset.id);
+    setPdfPage(false);
     setSelectedFormat(preset.format);
     setPickedSave(null);
     setSavedFilePath(null);
@@ -1138,7 +1187,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   .replace('{total}', String(batchProgress.total))}
               </span>
             ) : (
-              <>{canvas.width} × {canvas.height} px · {canvas.dpi || 300} PPI · {layers.length} {t.export.layersCount}</>
+              <>{sourceWidth} × {sourceHeight} px · {canvas.dpi || 300} PPI · {layers.length} {t.export.layersCount}</>
             )}
           </span>
           <button type="button" onClick={onClose} disabled={isExporting} className={modalButton.secondary}>{t.common.cancel}</button>
@@ -1156,7 +1205,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 : t.export.batchExportButton.replace('{count}', String(batchSelectedTargets.length))}
             </button>
           ) : (
-            <button type="button" onClick={handleExport} disabled={isExporting} data-testid="export-download" className={modalButton.primary}>
+            <button type="button" onClick={handleExport} disabled={isExporting || !!regionError} data-testid="export-download" className={modalButton.primary}>
               {isExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               {isExporting ? t.export.exporting : t.export.download}
             </button>
@@ -1243,7 +1292,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {exportMode === 'single' && (
         <div role="radiogroup" aria-label={t.export.format} className="flex flex-col gap-2">
         {formats.map((f) => {
-          const isSelected = selectedFormat === f.id;
+          const isSelected = !asPdf && selectedFormat === f.id;
           return (
             <button key={f.id} type="button" role="radio" aria-checked={isSelected} data-testid={`export-format-${f.id}`} onClick={() => handleSelectFormat(f.id)}
               className={`flex items-start gap-3 rounded-lg border p-3 text-left transition ${isSelected ? 'border-indigo-500 bg-indigo-600/15' : 'border-neutral-800 hover:border-neutral-700 hover:bg-neutral-800/40'}`}>
@@ -1261,12 +1310,33 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </button>
           );
         })}
+        {infinite && <button type="button" role="radio" aria-checked={asPdf} data-testid="export-format-pdf"
+          className="rounded-lg border border-neutral-700 p-3 text-left text-xs aria-checked:border-indigo-500 aria-checked:bg-indigo-600/15"
+          onClick={() => { handleSelectFormat('jpeg'); setPdfPage(true); }}>PDF</button>}
+        {useRegion && <fieldset className="space-y-2 rounded-lg border border-neutral-700 p-3 text-xs text-neutral-200">
+          <legend>{labels.range}</legend>
+          <label className="flex items-center gap-2"><input type="radio" name="infinite-range" checked={range === 'all'}
+            onChange={() => setRange('all')} />{labels.all}</label>
+          {range === 'all' && <div className="flex flex-wrap items-center gap-1">
+            <label>{labels.padding} <input className="atelier-field w-20 px-2" type="number" min={0} max={32768} value={padding}
+              onChange={e => setPadding(Math.min(32768, Math.max(0, Math.round(Number(e.target.value) || 0))))} /> px</label>
+            {[0, 32, 64, 128].map(n => <button key={n} type="button" className="rounded bg-neutral-800 px-2 py-1 aria-pressed:bg-indigo-600"
+              aria-pressed={padding === n} onClick={() => setPadding(n)}>{n}</button>)}
+          </div>}
+          <label className="flex flex-wrap items-center gap-2"><input type="radio" name="infinite-range" checked={range === 'frame'}
+            onChange={() => setRange('frame')} />{labels.frame}
+            {frame && <span>({frame.x}, {frame.y}) · {frame.width} × {frame.height} px</span>}
+          </label>
+          {!frame && range === 'all' && <p className="text-neutral-400">{labels.enable}</p>}
+          {selectedRegion && <output className="block font-mono">{sourceWidth} × {sourceHeight} px</output>}
+          {regionError && <p role="status" className="text-amber-300">{regionError}</p>}
+        </fieldset>}
         {(DPI_CAPABLE_FORMATS.has(selectedFormat) || (Boolean(desktopExportFile) && selectedFormat !== 'lumina')) && (
           <ExportImageSettingsPanel
             format={selectedFormat}
             isFlatImage={FLAT_IMAGE_FORMATS.has(selectedFormat)}
-            sourceWidth={canvas.width}
-            sourceHeight={canvas.height}
+            sourceWidth={sourceWidth}
+            sourceHeight={sourceHeight}
             sourceDpi={canvas.dpi || 300}
             value={imageOpts}
             onChange={setImageOpts}
@@ -1278,7 +1348,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             previewLoading={renderPreviewLoading}
           />
         )}
-        {exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat) && (
+        {!useRegion && exportMode === 'single' && layerComps.length > 0 && LAYER_COMP_FORMATS.has(selectedFormat) && (
           <label className="mt-1 flex items-start gap-2 rounded-xl border border-neutral-700 bg-neutral-900/75 p-3 text-sm text-neutral-200">
             <input type="checkbox" data-testid="export-per-layer-comp" className="mt-0.5 accent-indigo-500"
               checked={perLayerComp} onChange={(e) => setPerLayerComp(e.target.checked)} />
@@ -1568,7 +1638,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
         </OverlayPresence>
         <OverlayPresence open={FLAT_IMAGE_FORMATS.has(selectedFormat)} kind="popover">
-          <ExportProtectionPanel value={protection} onChange={updateProtection} aspect={canvas.width / Math.max(1, canvas.height)} />
+          <ExportProtectionPanel value={protection} onChange={updateProtection} aspect={sourceWidth / Math.max(1, sourceHeight)} />
         </OverlayPresence>
         </div>
         )}

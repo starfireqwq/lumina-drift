@@ -1,14 +1,20 @@
+import { INFINITE_WORLD_COORD_LIMIT as LIMIT } from '@atelier/shared';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { FlipHorizontal2, FlipVertical2, Maximize2, Minus, Plus, RotateCcw, RotateCw, Scan } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { ownerWindowOf } from './workspace/panelPopout';
 import type { ViewportState } from '../engine/Viewport';
 import {
-  canvasPointToPreview, computeNavigatorFit, computeViewportPolygonInCanvas, computeWheelRotationRadians, normalizeRotationDegrees,
+  computeInfiniteNavigatorBounds, type WorldRect, canvasPointToPreview, computeNavigatorFit, computeViewportPolygonInCanvas, computeWheelRotationRadians, normalizeRotationDegrees,
   previewPointToCanvas, screenPointToCanvas, sliderToZoomPercent, zoomPercentToSlider,
 } from '../utils/navigatorMath';
 
 export interface NavigatorPanelProps {
+  infiniteMode?: boolean;
+  contentBounds?: WorldRect | null;
+  readContentBounds?: () => WorldRect | null;
+  onJumpToOrigin?: () => void;
+  onFitContent?: () => void;
   canvasWidth: number;
   canvasHeight: number;
   viewportState: ViewportState;
@@ -52,12 +58,15 @@ function NavigatorButton({ label, onClick, children, pressed, testId, className 
 }
 
 export function NavigatorPanel({
+  infiniteMode, contentBounds: initialBounds, readContentBounds, onJumpToOrigin, onFitContent,
   canvasWidth, canvasHeight, viewportState, displayScale, viewSize, renderPreview, previewRevision, subscribePreview,
   onPanToCanvasPoint, onSetZoomPercent, onZoomIn, onZoomOut, onResetZoom, onFitView, onResetView,
   onSetRotationDeg, onRotateByDeg, onResetRotation, onToggleMirrorX, onToggleMirrorY,
 }: NavigatorPanelProps) {
   const { t } = useI18n();
   const labels = t.navigator;
+  const [liveBounds, setLiveBounds] = useState(initialBounds);
+  const contentBounds = readContentBounds ? liveBounds : initialBounds;
   const previewRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -91,6 +100,7 @@ export function NavigatorPanel({
       timer = setTimeout(() => {
         timer = undefined;
         lastRefresh = performance.now();
+        if (infiniteMode && readContentBounds) setLiveBounds(readContentBounds());
         if (canvasRef.current) renderPreview(canvasRef.current, PREVIEW_MAX_SIDE);
       }, Math.max(0, REFRESH_INTERVAL - (performance.now() - lastRefresh)));
     };
@@ -101,7 +111,7 @@ export function NavigatorPanel({
       unsubscribe?.();
       clearTimeout(timer);
     };
-  }, [renderPreview, subscribePreview]);
+  }, [renderPreview, subscribePreview, infiniteMode, readContentBounds]);
 
   useEffect(() => refreshRef.current(), [previewRevision]);
   useEffect(() => () => cancelAnimationFrame(dragRef.current?.frame ?? 0), []);
@@ -129,24 +139,38 @@ export function NavigatorPanel({
     return () => preview.removeEventListener('wheel', onWheel);
   }, [onRotateByDeg, onSetZoomPercent]);
 
-  const fit = computeNavigatorFit(canvasWidth, canvasHeight, box.width, box.height);
+  const [dragWorld, setDragWorld] = useState<WorldRect | null>(null);
   const { points, coversFullCanvas } = computeViewportPolygonInCanvas(
     viewportState, viewSize.width, viewSize.height, canvasWidth, canvasHeight,
   );
-  const vertices = points.map(({ x, y }) => canvasPointToPreview(x, y, fit, mirrorX, mirrorY, canvasWidth, canvasHeight));
+  const world = infiniteMode
+    ? dragWorld ?? computeInfiniteNavigatorBounds(contentBounds ?? null, points, canvasWidth, canvasHeight)
+    : { x: 0, y: 0, width: canvasWidth, height: canvasHeight };
+  const fit = computeNavigatorFit(world.width, world.height, box.width, box.height);
+  const project = (x: number, y: number) => canvasPointToPreview(x - world.x, y - world.y, fit, mirrorX, mirrorY, world.width, world.height);
+  const origin = project(0, 0);
+  const picture = infiniteMode && contentBounds ? {
+    ...project(contentBounds.x + (mirrorX ? contentBounds.width : 0), contentBounds.y + (mirrorY ? contentBounds.height : 0)),
+    width: contentBounds.width * fit.scale, height: contentBounds.height * fit.scale,
+  } : fit;
+  const vertices = points.map(({ x, y }) => project(x, y));
   const polygonPoints = vertices.map(({ x, y }) => `${x},${y}`).join(' ');
   const shadePath = `M${fit.x} ${fit.y}h${fit.width}v${fit.height}h${-fit.width}Z M${polygonPoints}Z`;
-  const panTo = (x: number, y: number) => onPanToCanvasPoint(
+  const panTo = (x: number, y: number) => infiniteMode
+    ? onPanToCanvasPoint(Math.max(-LIMIT, Math.min(LIMIT, x)), Math.max(-LIMIT, Math.min(LIMIT, y)))
+    : onPanToCanvasPoint(
     Math.max(0, Math.min(canvasWidth, x)), Math.max(0, Math.min(canvasHeight, y)),
   );
   const pointerToCanvas = (event: PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    return previewPointToCanvas(event.clientX - rect.left, event.clientY - rect.top, fit, mirrorX, mirrorY, canvasWidth, canvasHeight);
+    const point = previewPointToCanvas(event.clientX - rect.left, event.clientY - rect.top, fit, mirrorX, mirrorY, world.width, world.height);
+    return { x: point.x + world.x, y: point.y + world.y };
   };
   const endDrag = (pointerId: number, applyPending: boolean) => {
     const drag = dragRef.current;
     if (drag?.pointerId !== pointerId) return;
     dragRef.current = null;
+    if (infiniteMode) setDragWorld(null);
     cancelAnimationFrame(drag.frame);
     if (applyPending && drag.point) panTo(drag.point.x, drag.point.y);
   };
@@ -159,6 +183,7 @@ export function NavigatorPanel({
         style={{ backgroundImage: 'conic-gradient(#29292e 25%, transparent 0 50%, #29292e 0 75%, transparent 0)', backgroundSize: '14px 14px' }}
         onPointerDown={(event) => {
           if (event.button !== 0 || dragRef.current || !fit.scale) return;
+          if (infiniteMode) setDragWorld(world);
           event.currentTarget.setPointerCapture(event.pointerId);
           dragRef.current = { pointerId: event.pointerId, frame: 0, point: null };
           const { x, y } = pointerToCanvas(event);
@@ -191,23 +216,28 @@ export function NavigatorPanel({
         }}>
         <canvas ref={canvasRef} data-testid="navigator-canvas" width={1} height={1} aria-hidden="true"
           className="pointer-events-none absolute shadow-sm"
-          style={{ left: fit.x, top: fit.y, width: fit.width, height: fit.height, transform: `scale(${mirrorX ? -1 : 1}, ${mirrorY ? -1 : 1})` }} />
+          style={{ display: infiniteMode && !contentBounds ? 'none' : undefined, left: picture.x, top: picture.y, width: picture.width, height: picture.height, transform: `scale(${mirrorX ? -1 : 1}, ${mirrorY ? -1 : 1})` }} />
         <svg data-testid="navigator-viewport-overlay" aria-hidden="true" className="pointer-events-none absolute inset-0 size-full">
           <defs>
             <clipPath id={clipId}><rect x={fit.x} y={fit.y} width={fit.width} height={fit.height} /></clipPath>
           </defs>
           {fit.scale > 0 && (
             <>
-              {coversFullCanvas
+              {!infiniteMode && coversFullCanvas
                 ? <rect x={fit.x} y={fit.y} width={fit.width} height={fit.height} fill="none" stroke="#ef4444" strokeOpacity={0.65} />
                 : <path d={shadePath} fill="rgba(0, 0, 0, 0.30)" fillRule="evenodd" clipPath={`url(#${clipId})`} />}
               <polygon data-testid="navigator-red-box" points={polygonPoints} stroke="#ef4444" strokeWidth="2"
                 strokeLinejoin="round" fill="rgba(239, 68, 68, 0.08)" />
             </>
           )}
+          {infiniteMode && <path transform={`translate(${origin.x} ${origin.y})`} d="M-6 0H6M0 -6V6" stroke="#38bdf8" strokeWidth="2" />}
         </svg>
       </div>
 
+      {infiniteMode && <div className="flex justify-center gap-2">
+        <NavigatorButton label={t.infiniteCanvas.origin} testId="navigator-origin-btn" onClick={() => onJumpToOrigin?.()}>⌖</NavigatorButton>
+        <NavigatorButton label={t.infiniteCanvas.fit} testId="navigator-fit-content-btn" onClick={() => onFitContent?.()}><Maximize2 /></NavigatorButton>
+      </div>}
       <div role="group" aria-label={labels.zoom} className="flex min-w-0 shrink-0 items-center gap-px">
         <input type="range" min={0} max={1000} value={zoomPercentToSlider(zoomPercent)}
           aria-label={labels.zoom} aria-valuetext={`${zoomPercent.toFixed(1)}%`} title={labels.zoom}

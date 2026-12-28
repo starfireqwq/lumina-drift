@@ -26,7 +26,7 @@ import {
   UserPayload,
   VectorStroke,
   clampDpi,
-  CanvasCut,
+  CanvasCut, type InfiniteExportFrame,
 } from '@atelier/shared';
 import { OfflineSessionStore } from './offlineStore';
 import { isLoopbackServer, parseServerLink, resolveServerTargetOrigin } from '../utils/serverLinks';
@@ -564,6 +564,47 @@ export class ApiService {
     });
   }
 
+  // A fixed-size cut cannot represent signed tiles. Keep the original tile references
+  // (resize replaces them), then restore the entire sparse map in one persistence pass.
+  static async captureInfiniteCanvas(canvasId: string) {
+    const { bundle } = await OfflineSessionStore.getSnapshot(canvasId);
+    const { canvas, layers } = await OfflineSessionStore.getCanvas(canvasId);
+    const meta = new Map(layers.map(layer => [layer.id, layer.meta]));
+    const parts = bundle.layers.map(({ layerId, tiles, vectorStrokes }) => ({
+      layerId, tiles, meta: meta.get(layerId), vectors: [...(vectorStrokes ?? [])],
+    }));
+    // Register the original maps with the normal undo budget and layer-ID remapper.
+    const cut: CanvasCut = {
+      kept: { x0: 0, y0: 0, x1: 0, y1: 0 }, layers: parts,
+      bytes: parts.reduce((sum, part) => sum + part.tiles.reduce((n, tile) => n + tile.data.length, 0), 0),
+    };
+    const restore = async (dx: number, dy: number, exportFrame: InfiniteExportFrame | null) => {
+      // The store has no public operation for replacing maps or restoring a canvas mode.
+      const record = OfflineSessionStore['records'].get(canvasId);
+      if (!record) throw new Error(currentTranslations().infiniteCanvas.failed);
+      const before = {
+        width: record.canvas.width, height: record.canvas.height,
+        drawnLayers: new Set(record.layers.filter(l => Object.keys(record.tilesByLayer[l.id] ?? {}).length).map(l => l.id)),
+      };
+      for (const part of parts) {
+        const layer = record.layers.find(l => l.id === part.layerId);
+        if (!layer) continue;
+        layer.meta = part.meta;
+        record.tilesByLayer[layer.id] = Object.fromEntries(part.tiles.map(tile => [`${tile.col}_${tile.row}`, tile]));
+        record.vectorsByLayer[layer.id] = part.vectors.map(v => v.layerId && v.layerId !== layer.id ? { ...v, layerId: layer.id } : v);
+      }
+      record.canvas = { ...record.canvas, canvasMode: 'infinite', exportFrame, width: canvas.width, height: canvas.height,
+        dpi: canvas.dpi, unit: canvas.unit, updatedAt: Date.now() };
+      record.updatedAt = record.canvas.updatedAt;
+      delete record.thumbnail;
+      OfflineSessionStore['recordResizeOps'](record, before, dx, dy);
+      OfflineSessionStore['dirtyFullRewrite'].add(canvasId);
+      await OfflineSessionStore.persistRecordNow(canvasId);
+      return { canvas: record.canvas, cut: null, cutId: undefined };
+    };
+    return { cut, restore };
+  }
+
   static async resizeCanvas(
     canvasId: string,
     width: number,
@@ -574,14 +615,15 @@ export class ApiService {
     unit?: CanvasUnit,
     /** Undo: what the resize before cut off comes back */
     restore?: { cut?: CanvasCut | null; cutId?: string; ids?: Record<string, string> },
+    convertToFixed?: boolean,
   ): Promise<{ canvas: CanvasModel; cut?: CanvasCut | null; cutId?: string }> {
     if (OfflineSessionStore.isOfflineCanvas(canvasId)) {
-      return OfflineSessionStore.resizeCanvas(canvasId, width, height, offsetX, offsetY, dpi, unit, restore?.cut);
+      return OfflineSessionStore.resizeCanvas(canvasId, width, height, offsetX, offsetY, dpi, unit, restore?.cut, convertToFixed);
     }
     // The server registers PATCH; POST answered "API endpoint not found"
     const res = await this.request<{ canvas: CanvasModel; cutId?: string }>(`/canvases/${canvasId}/resize`, {
       method: 'PATCH',
-      body: JSON.stringify({ width, height, offsetX, offsetY, dpi, unit, ...(restore?.cutId ? { restore: { cutId: restore.cutId, ids: restore.ids } } : {}) }),
+      body: JSON.stringify({ width, height, offsetX, offsetY, dpi, unit, ...(convertToFixed ? { convertToFixed: true } : {}), ...(restore?.cutId ? { restore: { cutId: restore.cutId, ids: restore.ids } } : {}) }),
     });
     if (dpi || unit) saveUnitMeta(canvasId, { ...(unit ? { unit } : {}), ...(dpi ? { dpi } : {}) });
     return { canvas: applyUnitMeta(res.canvas), cutId: res.cutId };

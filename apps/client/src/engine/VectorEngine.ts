@@ -1,3 +1,4 @@
+import { INFINITE_MIN_TILE_COORD, INFINITE_MAX_TILE_COORD } from '@atelier/shared';
 import { RenderTexture } from 'pixi.js';
 import {
   adjustVectorStrokeWidth,
@@ -147,6 +148,11 @@ const swapStrokes = (list: readonly VectorStroke[], removedIds: readonly string[
 
 export class VectorEngine {
   private tileEngine: TileEngine;
+  public setInfiniteMode(enabled: boolean) { this.tileEngine.infiniteMode = enabled; }
+  private get worldMin() { return this.tileEngine.infiniteMode ? INFINITE_MIN_TILE_COORD * this.tileEngine.tileSize : 0; }
+  private get worldRight() { return this.tileEngine.infiniteMode ? (INFINITE_MAX_TILE_COORD + 1) * this.tileEngine.tileSize : this.canvasWidth; }
+  private get worldBottom() { return this.tileEngine.infiniteMode ? (INFINITE_MAX_TILE_COORD + 1) * this.tileEngine.tileSize : this.canvasHeight; }
+
   private canvasWidth: number;
   private canvasHeight: number;
 
@@ -651,10 +657,10 @@ export class VectorEngine {
       maxX = Math.max(maxX, s.bounds.maxX);
       maxY = Math.max(maxY, s.bounds.maxY);
     }
-    const x = Math.max(0, Math.floor(minX - FOOTPRINT_PAD));
-    const y = Math.max(0, Math.floor(minY - FOOTPRINT_PAD));
-    const w = Math.min(this.canvasWidth, Math.ceil(maxX + FOOTPRINT_PAD)) - x;
-    const h = Math.min(this.canvasHeight, Math.ceil(maxY + FOOTPRINT_PAD)) - y;
+    const x = Math.max(this.worldMin, Math.floor(minX - FOOTPRINT_PAD));
+    const y = Math.max(this.worldMin, Math.floor(minY - FOOTPRINT_PAD));
+    const w = Math.min(this.worldRight, Math.ceil(maxX + FOOTPRINT_PAD)) - x;
+    const h = Math.min(this.worldBottom, Math.ceil(maxY + FOOTPRINT_PAD)) - y;
     if (!(w > 0 && h > 0)) return null;
     // Where the edited lines were / will be (opaque, slightly wider for the AA fringe)
     const mask = asMask(footprint);
@@ -664,15 +670,15 @@ export class VectorEngine {
   /** The tiles these lines cross and which part of them: a long diagonal leaves most of its bounding box alone */
   private tilesUnder(strokes: readonly VectorStroke[]): TileArea[] {
     const { tileSize } = this.tileEngine;
-    const cols = Math.ceil(this.canvasWidth / tileSize);
-    const rows = Math.ceil(this.canvasHeight / tileSize);
+    const cols = Math.ceil(this.worldRight / tileSize);
+    const rows = Math.ceil(this.worldBottom / tileSize);
     const out = new Map<string, TileArea>();
     const add = (x: number, y: number, r: number) => {
-      for (let row = Math.max(0, Math.floor((y - r) / tileSize)); row <= Math.min(rows - 1, Math.floor((y + r) / tileSize)); row++) {
-        for (let col = Math.max(0, Math.floor((x - r) / tileSize)); col <= Math.min(cols - 1, Math.floor((x + r) / tileSize)); col++) {
+      for (let row = Math.max(this.worldMin / tileSize, Math.floor((y - r) / tileSize)); row <= Math.min(rows - 1, Math.floor((y + r) / tileSize)); row++) {
+        for (let col = Math.max(this.worldMin / tileSize, Math.floor((x - r) / tileSize)); col <= Math.min(cols - 1, Math.floor((x + r) / tileSize)); col++) {
           const key = `${col}_${row}`, was = out.get(key);
-          const x0 = Math.max(col * tileSize, Math.floor(x - r)), x1 = Math.min(this.canvasWidth, (col + 1) * tileSize, Math.ceil(x + r) + 1);
-          const y0 = Math.max(row * tileSize, Math.floor(y - r)), y1 = Math.min(this.canvasHeight, (row + 1) * tileSize, Math.ceil(y + r) + 1);
+          const x0 = Math.max(col * tileSize, Math.floor(x - r)), x1 = Math.min(this.worldRight, (col + 1) * tileSize, Math.ceil(x + r) + 1);
+          const y0 = Math.max(row * tileSize, Math.floor(y - r)), y1 = Math.min(this.worldBottom, (row + 1) * tileSize, Math.ceil(y + r) + 1);
           if (!was) out.set(key, { col, row, x0, y0, x1, y1 });
           else {
             was.x0 = Math.min(was.x0, x0);
@@ -708,7 +714,7 @@ export class VectorEngine {
     if (coords.length === 0) return [];
     const { tileSize } = this.tileEngine;
     const size = ({ col, row }: TileCoord) => ({
-      width: Math.min(tileSize, this.canvasWidth - col * tileSize), height: Math.min(tileSize, this.canvasHeight - row * tileSize),
+      width: Math.min(tileSize, this.worldRight - col * tileSize), height: Math.min(tileSize, this.worldBottom - row * tileSize),
     });
     if (!(target instanceof RenderTexture)) {
       return coords.map((c) => {
@@ -754,10 +760,10 @@ export class VectorEngine {
     // Healing walks in from both sides of the line, so it never looks further than its width
     const pad = Math.min(96, Math.ceil(Math.max(0, ...area.mask.flatMap((s) => s.anchors.map((a) => a.width)))) + 4);
     const patches = area.coords.map((c) => {
-      const left = Math.max(0, c.col * tileSize - pad);
-      const top = Math.max(0, c.row * tileSize - pad);
-      const right = Math.min(this.canvasWidth, (c.col + 1) * tileSize + pad);
-      const bottom = Math.min(this.canvasHeight, (c.row + 1) * tileSize + pad);
+      const left = Math.max(this.worldMin, c.col * tileSize - pad);
+      const top = Math.max(this.worldMin, c.row * tileSize - pad);
+      const right = Math.min(this.worldRight, (c.col + 1) * tileSize + pad);
+      const bottom = Math.min(this.worldBottom, (c.row + 1) * tileSize + pad);
       return { ...c, left, top, width: right - left, height: bottom - top, near: this.tileEngine.getDirtyTilesForBounds(left, top, right - 1, bottom - 1) };
     });
     const tiles = load([...new Map(patches.flatMap((p) => p.near).map((c) => [tileKey(c), c])).values()]);

@@ -219,7 +219,7 @@ test('SVG sizing and paint support absolute units, viewBox fallback and finite c
   const fallback = parseSvgToVectorLayers('<svg viewBox="-10 -20 120 240"/>');
   assert.deepEqual([fallback.width, fallback.height], [120, 240]);
   assert.deepEqual([parseSvgToVectorLayers('<svg/>').width, parseSvgToVectorLayers('<svg/>').height], [1024, 1024]);
-  assert.equal(parseSvgToVectorLayers('<svg width="32768" height="100"/>').width, 16384);
+  assert.equal(parseSvgToVectorLayers('<svg width="65536" height="100"/>').width, 32768);
   const [line, rgba, alphaHex, hairline] = unpackStrokes(parseSvgToVectorLayers(svg(`
     <line x1="-1e15" x2="1e15" stroke="currentColor" color="teal" stroke-width="1e7"/>
     <line x2="10" stroke="green" style="stroke: rgba(0, 100%, 50%, .5); stroke-opacity: 50%; opacity:.5"/>

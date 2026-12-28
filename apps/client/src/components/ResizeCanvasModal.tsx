@@ -32,6 +32,7 @@ import {
 } from '../utils/canvasResize';
 
 interface ResizeCanvasModalProps {
+  convertFromInfinite?: boolean;
   isOpen: boolean;
   onClose: () => void;
   currentWidth: number;
@@ -103,6 +104,7 @@ export const getPresetLabel = (index: number, defaultLabel: string, t: Translati
 };
 
 export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
+  convertFromInfinite,
   isOpen,
   onClose,
   currentWidth,
@@ -229,7 +231,7 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
     const { offsetX: ox, offsetY: oy } = boxToOffset(finalBox);
 
     if (
-      finalBox.width === currentWidth &&
+      !convertFromInfinite && finalBox.width === currentWidth &&
       finalBox.height === currentHeight &&
       ox === 0 &&
       oy === 0 &&
@@ -258,7 +260,7 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
   return (
     <ToolWindow
       id="canvas-resize"
-      title={t.canvas.resizeTitle}
+      title={convertFromInfinite ? t.infiniteCanvas.convert : t.canvas.resizeTitle}
       icon={<Crop className="h-3.5 w-3.5 text-indigo-400" />}
       onClose={onClose}
       initial={{ x: initialX, y: 68, w: 320, h: 520 }}
@@ -287,7 +289,7 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
             disabled={loading}
             className="atelier-btn-primary h-8 px-3.5 text-xs disabled:opacity-50"
           >
-            {loading ? t.canvas.applying : t.canvas.applyResize}
+            {loading ? t.canvas.applying : convertFromInfinite ? t.infiniteCanvas.convert : t.canvas.applyResize}
           </button>
         </>
       }

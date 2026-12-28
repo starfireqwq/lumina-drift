@@ -1,3 +1,5 @@
+import { INFINITE_MIN_TILE_COORD, INFINITE_MAX_TILE_COORD, isValidTileCoord } from '@atelier/shared';
+import { assertSafeCanvasSize } from './imageExportMetadata';
 import {
   AlphaFilter,
   BufferImageSource,
@@ -416,7 +418,122 @@ export class LayerManager {
   private atlas: TileAtlas;
   public readonly maxTextureSize: number;
   public readonly deviceProfile: ReturnType<typeof detectConstrainedDevice>;
-  public readonly allowFullCanvasTextures: boolean;
+  private fullTexturesSupported: boolean;
+  private infinite = false;
+  public get infiniteMode() { return this.infinite; }
+  public get allowFullCanvasTextures() { return !this.infinite && this.fullTexturesSupported; }
+  private get minTile() { return this.infinite ? INFINITE_MIN_TILE_COORD : 0; }
+  private get maxCol() { return this.infinite ? INFINITE_MAX_TILE_COORD : this.cols - 1; }
+  private get maxRow() { return this.infinite ? INFINITE_MAX_TILE_COORD : this.rows - 1; }
+  private get minPixel() { return this.minTile * TS; }
+  private get worldRight() { return this.infinite ? (this.maxCol + 1) * TS : this.canvasWidth; }
+  private get worldBottom() { return this.infinite ? (this.maxRow + 1) * TS : this.canvasHeight; }
+  private gridVisible = true;
+  private gridScale = 1;
+  private grid?: Graphics;
+  private gridKey = '';
+
+  public isInfiniteMode() { return this.infinite; }
+
+  public setInfiniteMode(enabled: boolean) {
+    if (this.infinite === enabled) return;
+    this.deactivateStackCache();
+    this.abortJob();
+    if (enabled) {
+      this.setWrapAround(false);
+      this.flushPendingReads();
+      // Preserve resident pixels before switching the layer to sparse storage.
+      for (const item of this.layersMap.values()) {
+        this.dropSparsePreview(item);
+        if (!item.rt) continue;
+        const cold = new Map<string, CpuTile>();
+        if (!item.rtBlank) for (let row = 0; row < this.rows; row++) {
+          for (let col = 0; col < this.cols; col++) {
+            const { w, h } = this.tileSize(col, row);
+            const raw = this.read(item.rt, col * TS, row * TS, w, h);
+            if (isEmpty(raw)) continue;
+            const padded = new Uint8Array(TS * TS * 4);
+            for (let y = 0; y < h; y++) padded.set(raw.subarray(y * w * 4, (y + 1) * w * 4), y * TS * 4);
+            cold.set(keyOf(col, row), packCpuTile(padded, TS, TS));
+          }
+        }
+        this.finishPark({ kind: 'park', item, version: item.version, next: this.rows, tiles: new Map() });
+        item.coldTiles = cold;
+      }
+    }
+    this.resetNavigatorSlots();
+    this.exportTileCache = new WeakMap();
+    for (const item of this.layersMap.values()) {
+      if (!item.adjust) continue;
+      this.releaseAdjustmentScope(item.adjust);
+      item.adjust.quad.position.set(0, 0);
+      item.adjust.quad.width = this.canvasWidth;
+      item.adjust.quad.height = this.canvasHeight;
+    }
+    this.infinite = enabled;
+    this.lastViewGridKey = '';
+    this.setViewportBounds(this.viewportBounds);
+    this.updateBackground();
+  }
+
+  private isValidTile(col: number, row: number) {
+    return isValidTileCoord(col, row, this.cols, this.rows, this.infinite);
+  }
+
+  public getContentBounds(opts?: { includeHidden?: boolean; layerId?: string }) {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const [id, item] of this.layersMap) {
+      if (item.destroyed || (opts?.layerId !== undefined ? id !== opts.layerId : !opts?.includeHidden && !item.shown)) continue;
+      if (item.rt && !item.rtBlank) {
+        left = top = 0;
+        right = this.cols - 1;
+        bottom = this.rows - 1;
+        break;
+      }
+      for (const map of [item.gpu, item.coldTiles, item.cpu]) {
+        if (!map) continue;
+        for (const key of map.keys()) {
+          const [col, row] = key.split('_').map(Number);
+          if (!this.isValidTile(col, row)) continue;
+          left = Math.min(left, col);
+          top = Math.min(top, row);
+          right = Math.max(right, col);
+          bottom = Math.max(bottom, row);
+        }
+      }
+    }
+    return left === Infinity ? null : { x: left * TS, y: top * TS, width: (right - left + 1) * TS, height: (bottom - top + 1) * TS };
+  }
+
+  public setInfiniteGridVisible(visible: boolean) {
+    this.gridVisible = visible;
+    this.refreshInfiniteGrid();
+    this.onStageChange?.();
+  }
+
+  private refreshInfiniteGrid() {
+    if (!this.infinite || !this.gridVisible || !this.viewBounds) {
+      if (this.grid) this.grid.visible = false;
+      return;
+    }
+    // A sibling of layersContainer, excluded from composite reads and exports.
+    const grid = this.grid ??= this.rootContainer.addChildAt(new Graphics(), this.rootContainer.getChildIndex(this.backgroundGraphic) + 1);
+    grid.visible = true;
+    const { x0, y0, x1, y1 } = this.viewBounds;
+    const unit = 1 / this.gridScale;
+    const step = 2 ** Math.ceil(Math.log2(Math.max(32, 24 * unit, (x1 - x0) / 96, (y1 - y0) / 96)));
+    const left = Math.floor(x0 / step), top = Math.floor(y0 / step);
+    const right = Math.ceil(x1 / step), bottom = Math.ceil(y1 / step);
+    if (![left, top, right, bottom].every(Number.isSafeInteger)) { grid.visible = false; return; }
+    const key = [left, top, right, bottom, step, unit].join(',');
+    if (this.gridKey === key) return;
+    this.gridKey = key;
+    grid.clear();
+    for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) grid.circle(x * step, y * step, unit);
+    grid.fill({ color: 0x788699, alpha: 0.28 });
+    grid.moveTo(-9 * unit, 0).lineTo(9 * unit, 0).moveTo(0, -9 * unit).lineTo(0, 9 * unit)
+      .stroke({ color: 0x71849b, alpha: 0.65, width: 1.5 * unit });
+  }
   private readonly maxScopePixels: number;
   private mips: MipmapView;
   /** A layer's own texture while it is shown beside its filter preview (before | after split) */
@@ -495,7 +612,7 @@ export class LayerManager {
   private readonly animCel = new AnimationCelController();
   private activeMaskIds = new Set<string>();
 
-  constructor(renderer: Renderer, width: number, height: number, bgColor: string = '#FFFFFF', solo = false) {
+  constructor(renderer: Renderer, width: number, height: number, bgColor: string = '#FFFFFF', solo = false, infiniteMode = false) {
     this.renderer = renderer;
     this.canvasWidth = width;
     this.canvasHeight = height;
@@ -506,7 +623,8 @@ export class LayerManager {
     this.deviceProfile = detectConstrainedDevice();
     const memory = this.deviceProfile.deviceMemoryGb;
     const constrained = this.deviceProfile.isConstrained;
-    this.allowFullCanvasTextures = canAllocateFullCanvasTexture(width, height, this.maxTextureSize, constrained);
+    this.infinite = infiniteMode;
+    this.fullTexturesSupported = canAllocateFullCanvasTexture(width, height, this.maxTextureSize, constrained);
     this.maxScopePixels = constrained ? 4_194_304 : 16_777_216;
     const is8K = width * height >= 64_000_000;
     const hiddenMiB = constrained ? Math.max(12, Math.min(memory * 8, 32)) : 48;
@@ -637,7 +755,7 @@ export class LayerManager {
     return this.paperTextureOverlay?.visible ? { ...this.paperTextureOverlay.settings } : null;
   }
 
-  public updateBackground(bgColor?: string, visible = this.paperVisible) {
+  public updateBackground(bgColor?: string, visible = this.paperVisible, notify = true) {
     if (this.isContextLost()) return;
     const color = bgColor && bgColor.trim() !== '' ? bgColor : this.lastBgColor;
     this.lastBgColor = color;
@@ -646,8 +764,14 @@ export class LayerManager {
     this.backgroundGraphic.clear();
 
     // Crisp edge-free paper rectangle (no dark border rim or stroke around canvas perimeter)
+    const view = this.infinite && this.viewBounds;
+    const x = view ? Math.floor(view.x0) - 2048 : 0;
+    const y = view ? Math.floor(view.y0) - 2048 : 0;
+    const w = view ? Math.ceil(view.x1) + 2048 - x : this.canvasWidth;
+    const h = view ? Math.ceil(view.y1) + 2048 - y : this.canvasHeight;
+    this.refreshInfiniteGrid();
     this.backgroundGraphic
-      .rect(0, 0, this.canvasWidth, this.canvasHeight)
+      .rect(x, y, w, h)
       .fill({ color });
 
     if (!visible && !this.paperCheckerGraphic) {
@@ -667,11 +791,12 @@ export class LayerManager {
       this.paperCheckerGraphic = this.rootContainer.addChildAt(checker, this.rootContainer.getChildIndex(this.backgroundGraphic));
     }
     if (this.paperCheckerGraphic) {
-      this.paperCheckerGraphic.width = this.canvasWidth;
-      this.paperCheckerGraphic.height = this.canvasHeight;
+      this.paperCheckerGraphic.position.set(x, y);
+      this.paperCheckerGraphic.width = w;
+      this.paperCheckerGraphic.height = h;
       this.paperCheckerGraphic.visible = !visible;
     }
-    this.onStageChange?.();
+    if (notify) this.onStageChange?.();
   }
 
   public setLocalLayerColors(overrides: Record<string, LayerColorMeta | null>): void {
@@ -1456,21 +1581,32 @@ export class LayerManager {
    * adjustment's own scope first). `full` = for a whole-canvas composite (readbacks, exports):
    * every tile, cold ones too; otherwise what the current view needs.
    */
-  public updateAdjustmentScopes(full = false): boolean {
+  public updateAdjustmentScopes(full = false, region?: Rect): boolean {
     if (this.isContextLost()) return false;
     if (full || this.adjustmentOrder.length > 0) this.deactivateStackCache();
     if (this.adjustmentOrder.length === 0) return false;
-    const mode = full ? 'full' : `view:${this.lastViewGridKey}`;
+    const bounds = this.infinite && this.viewBounds;
+    const area = this.infinite && (region ?? (bounds ? {
+      x: Math.floor(bounds.x0), y: Math.floor(bounds.y0),
+      w: Math.max(1, Math.ceil(bounds.x1) - Math.floor(bounds.x0)),
+      h: Math.max(1, Math.ceil(bounds.y1) - Math.floor(bounds.y0)),
+    } : { x: 0, y: 0, w: TS, h: TS }));
+    const mode = area ? `region:${full}:${area.x},${area.y},${area.w},${area.h}` : full ? 'full' : `view:${this.lastViewGridKey}`;
     const drawing = this.isActivelyDrawing();
     let rendered = false;
     for (const id of this.adjustmentOrder) {
       const item = this.layersMap.get(id);
       const view = item?.adjust;
+      if (view && area) {
+        view.quad.position.set(area.x, area.y);
+        view.quad.width = area.w;
+        view.quad.height = area.h;
+      }
       if (!item || !view || !view.paramsKey || (view.scope.kind !== 'clip' && view.scope.kind !== 'group')) continue;
       if (!item.display.visible || !item.display.renderable) continue;
       const key = `${this.stackFilterRevision}:${this.adjustmentScopeFingerprint(view, drawing)}`;
       if (adjustmentScopeIsFresh(view.scopeKey, view.scopeMode, key, mode)) continue;
-      this.renderAdjustmentScope(item, view, view.scope.memberIds, full);
+      this.renderAdjustmentScope(item, view, view.scope.memberIds, full, area || undefined);
       view.scopeKey = key;
       view.scopeMode = mode;
       rendered = true;
@@ -1479,22 +1615,24 @@ export class LayerManager {
   }
 
   /** The scope's layers alone, on transparent, in canvas space (everything else is left out) */
-  private renderAdjustmentScope(item: LayerItem, view: AdjustmentView, memberIds: readonly string[], full: boolean) {
-    const resolution = adjustmentScopeRenderResolution(this.canvasWidth, this.canvasHeight, this.maxTextureSize, this.maxScopePixels);
-    if (!view.scopeRT || view.scopeRT.source.resolution !== resolution) {
+  private renderAdjustmentScope(item: LayerItem, view: AdjustmentView, memberIds: readonly string[], full: boolean, region?: Rect) {
+    const { x, y, w, h } = region ?? { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight };
+    const resolution = adjustmentScopeRenderResolution(w, h, this.maxTextureSize, this.maxScopePixels);
+    if (!view.scopeRT || view.scopeRT.source.resolution !== resolution || view.scopeRT.width !== w || view.scopeRT.height !== h) {
       this.releaseAdjustmentScope(view);
-      view.scopeRT = RenderTexture.create({ width: this.canvasWidth, height: this.canvasHeight, resolution });
+      view.scopeRT = RenderTexture.create({ width: w, height: h, resolution });
       const sprite = new Sprite(view.scopeRT);
       sprite.label = 'adjustment-scope';
       sprite.renderable = false; // only sampled by the filter
       item.display.addChild(sprite);
       view.scopeSprite = sprite;
     }
+    view.scopeSprite?.position.set(x, y);
     view.filter.scopeSprite = view.scopeSprite;
-    const draw = () => this.renderer.render({ container: this.layersContainer, target: view.scopeRT!, clear: true, clearColor: [0, 0, 0, 0] });
+    const draw = () => this.renderer.render({ container: this.layersContainer, target: view.scopeRT!, transform: region ? new Matrix().translate(-x, -y) : undefined, clear: true, clearColor: [0, 0, 0, 0] });
     this.withAdjustmentScopeSource(item, memberIds, () => {
       if (full && !this.allowFullCanvasTextures) {
-        this.renderCompositeChunk(view.scopeRT!, { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, false, undefined, false);
+        this.renderCompositeChunk(view.scopeRT!, { x, y, w, h }, false, undefined, false);
       } else if (full) this.withAllTilesVisible(draw, true);
       else draw();
     });
@@ -1563,6 +1701,10 @@ export class LayerManager {
    */
   public prepareView(scale: number) {
     if (this.isContextLost() || this.replaying) return;
+    if (this.infinite && scale > 0 && Number.isFinite(scale) && scale !== this.gridScale) {
+      this.gridScale = scale;
+      this.refreshInfiniteGrid();
+    }
     const drawing = this.isActivelyDrawing(0);
     const hydrating = Boolean(this.hydrateInFlight || this.hydrateRaf || this.hydrateTimer);
     if (this.magFilter !== 'nearest') this.flushTileGutters(drawing);
@@ -1626,7 +1768,7 @@ export class LayerManager {
       const plan = planTileGutters(tile, this.cols, this.rows, GUTTER, (c, r) => {
         const key = keyOf(c, r);
         return gpu.get(key) ?? (item.coldTiles.has(key) ? 'cold' : undefined);
-      });
+      }, this.infinite);
       // Canvas-edge gutters keep their existing clamp. Cold neighbors requeue the region
       // when uploaded or removed, so waiting on CPU/disk tiles doesn't keep the render loop awake.
       for (const direction of plan) {
@@ -1807,7 +1949,7 @@ export class LayerManager {
         activeId: this.activeId,
         destroyed: this.destroyed,
         wrapAroundEnabled: this.wrapAroundEnabled,
-        stackCacheSuspended: this.stackCacheSuspended,
+        stackCacheSuspended: this.infinite ? 1 : this.stackCacheSuspended,
         adjustmentCount: this.adjustmentOrder.length,
         hasFilterOverlay: Boolean(this.filterOverlaySprite) || this.transformPreview !== null,
         hasIsolatedGroups: this.isolatedGroups.size > 0,
@@ -1903,6 +2045,7 @@ export class LayerManager {
   /* ---------- Sparse tiles ---------- */
 
   private tileSize(col: number, row: number) {
+    if (this.infinite) return { w: TS, h: TS };
     return { w: Math.min(TS, this.canvasWidth - col * TS), h: Math.min(TS, this.canvasHeight - row * TS) };
   }
 
@@ -1927,12 +2070,16 @@ export class LayerManager {
       ? { x0: 0, y0: 0, x1: this.canvasWidth, y1: this.canvasHeight }
       : viewportBounds;
     this.viewBounds = bounds;
+    if (this.infinite) {
+      if (bounds && ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].every(Number.isFinite)) this.viewBounds = null;
+      this.updateBackground(undefined, this.paperVisible, false);
+    }
     const now = performance.now();
     this.lastInteractionAt = now;
-    const c0 = bounds ? Math.max(0, Math.ceil((bounds.x0 - TS) / TS) - 1) : 0;
-    const c1 = bounds ? Math.min(this.cols - 1, Math.floor((bounds.x1 + TS) / TS)) : this.cols - 1;
-    const r0 = bounds ? Math.max(0, Math.ceil((bounds.y0 - TS) / TS) - 1) : 0;
-    const r1 = bounds ? Math.min(this.rows - 1, Math.floor((bounds.y1 + TS) / TS)) : this.rows - 1;
+    const c0 = bounds ? Math.max(this.minTile, Math.ceil((bounds.x0 - TS) / TS) - 1) : this.minTile;
+    const c1 = bounds ? Math.min(this.maxCol, Math.floor((bounds.x1 + TS) / TS)) : this.maxCol;
+    const r0 = bounds ? Math.max(this.minTile, Math.ceil((bounds.y0 - TS) / TS) - 1) : this.minTile;
+    const r1 = bounds ? Math.min(this.maxRow, Math.floor((bounds.y1 + TS) / TS)) : this.maxRow;
     const gridKey = bounds ? `${c0},${r0},${c1},${r1}:${this.cullSuspended}:${this.tileStructureVersion}` : `all:${this.cullSuspended}:${this.tileStructureVersion}`;
     if (this.lastViewGridKey === gridKey) {
       if (!this.hydrateInFlight && !this.hydrateRaf && this.hydrateTimer === null) {
@@ -1973,6 +2120,7 @@ export class LayerManager {
   }
 
   public setWrapAround(enabled: boolean): void {
+    if (enabled && this.infinite) return;
     if (this.isContextLost()) return;
     if (this.wrapAroundEnabled === enabled) return;
     this.deactivateStackCache();
@@ -2257,10 +2405,10 @@ export class LayerManager {
   private *coldTilesInView(item: LayerItem, margin: number): Generator<HydrateTile> {
     if (!item.coldTiles.size) return;
     const bounds = this.viewBounds;
-    const c0 = bounds ? Math.max(0, Math.ceil((bounds.x0 - margin) / TS) - 1) : 0;
-    const c1 = bounds ? Math.min(this.cols - 1, Math.floor((bounds.x1 + margin) / TS)) : this.cols - 1;
-    const r0 = bounds ? Math.max(0, Math.ceil((bounds.y0 - margin) / TS) - 1) : 0;
-    const r1 = bounds ? Math.min(this.rows - 1, Math.floor((bounds.y1 + margin) / TS)) : this.rows - 1;
+    const c0 = bounds ? Math.max(this.minTile, Math.ceil((bounds.x0 - margin) / TS) - 1) : this.minTile;
+    const c1 = bounds ? Math.min(this.maxCol, Math.floor((bounds.x1 + margin) / TS)) : this.maxCol;
+    const r0 = bounds ? Math.max(this.minTile, Math.ceil((bounds.y0 - margin) / TS) - 1) : this.minTile;
+    const r1 = bounds ? Math.min(this.maxRow, Math.floor((bounds.y1 + margin) / TS)) : this.maxRow;
     if (c0 > c1 || r0 > r1) return;
     const area = (c1 - c0 + 1) * (r1 - r0 + 1);
     if (item.coldTiles.size <= area) {
@@ -2282,6 +2430,7 @@ export class LayerManager {
   private *globalColdTiles(item: LayerItem): Generator<HydrateTile> {
     for (const [key, cpu] of item.coldTiles) {
       const [col, row] = key.split('_').map(Number);
+      if (!this.isValidTile(col, row)) continue;
       yield { item, key, cpu, col, row };
     }
   }
@@ -2425,6 +2574,7 @@ export class LayerManager {
 
   /** Restores an offscreen-evicted CPU tile back into its warm GPU atlas slot */
   private reheatTile(item: LayerItem, col: number, row: number): GpuTile | undefined {
+    if (!this.isValidTile(col, row)) return undefined;
     const key = keyOf(col, row);
     const existing = item.gpu?.get(key);
     if (existing) {
@@ -2562,6 +2712,7 @@ export class LayerManager {
   }
 
   private makeTile(item: LayerItem, col: number, row: number, slot?: Slot): GpuTile | undefined {
+    if (!this.isValidTile(col, row)) return undefined;
     this.tileStructureVersion++;
     const { w, h } = this.tileSize(col, row);
     const s = slot ?? this.atlas.alloc(item.lastPage >= 0 ? [item.lastPage] : undefined);
@@ -2577,6 +2728,7 @@ export class LayerManager {
   }
 
   private markGutterNeighbors(item: LayerItem, col: number, row: number, tile?: GpuTile) {
+    if (!this.isValidTile(col, row)) return;
     if (item === this.preview || item.rt || item.destroyed) return;
     const gpu = item.gpu;
     if (!tile && !gpu?.size) return;
@@ -2586,7 +2738,7 @@ export class LayerManager {
     if (gpu) forEachGutterTile(col, row, this.cols, this.rows, (c, r) => {
       const neighbor = gpu.get(keyOf(c, r));
       if (neighbor) dirty.add(neighbor);
-    });
+    }, this.infinite);
   }
 
   private writeTilePixels(tile: GpuTile, pixels: Uint8Array | null, x: number, y: number, w: number, h: number) {
@@ -2606,6 +2758,7 @@ export class LayerManager {
 
   /** A new, transparent tile in a warm layer, shown below any previews in its display */
   private addTile(item: LayerItem, col: number, row: number, clear = true): GpuTile | undefined {
+    if (!this.isValidTile(col, row)) return undefined;
     const t = this.makeTile(item, col, row);
     if (!t) return undefined;
     if (clear) this.writeTilePixels(t, null, 0, 0, t.w, t.h);
@@ -2824,29 +2977,29 @@ export class LayerManager {
     ink?: StrokeInk, regions?: readonly Rect[],
   ) {
     if (this.isContextLost()) return;
-    const x0 = Math.max(0, Math.floor(x));
-    const y0 = Math.max(0, Math.floor(y));
-    const x1 = Math.min(this.canvasWidth, Math.ceil(x + w));
-    const y1 = Math.min(this.canvasHeight, Math.ceil(y + h));
+    const x0 = Math.max(this.minPixel, Math.floor(x));
+    const y0 = Math.max(this.minPixel, Math.floor(y));
+    const x1 = Math.min(this.worldRight, Math.ceil(x + w));
+    const y1 = Math.min(this.worldBottom, Math.ceil(y + h));
     if (x1 <= x0 || y1 <= y0) return;
     const gpu = item.gpu ?? (item.gpu = new Map());
     this.touch(item);
     // A gutter's width more on each side: a tile's gutter mirrors its neighbour's edge
-    const c0 = Math.max(0, Math.floor((x0 - GUTTER) / TS));
-    const c1 = Math.min(this.cols - 1, Math.floor((x1 + GUTTER - 1) / TS));
-    const r0 = Math.max(0, Math.floor((y0 - GUTTER) / TS));
-    const r1 = Math.min(this.rows - 1, Math.floor((y1 + GUTTER - 1) / TS));
-    const covered = regions && new Map<number, boolean>();
+    const c0 = Math.max(this.minTile, Math.floor((x0 - GUTTER) / TS));
+    const c1 = Math.min(this.maxCol, Math.floor((x1 + GUTTER - 1) / TS));
+    const r0 = Math.max(this.minTile, Math.floor((y0 - GUTTER) / TS));
+    const r1 = Math.min(this.maxRow, Math.floor((y1 + GUTTER - 1) / TS));
+    const covered = regions && new Map<string | number, boolean>();
     if (covered) {
       for (const rect of regions!) {
-        const left = Math.max(0, Math.floor(rect.x));
-        const top = Math.max(0, Math.floor(rect.y));
-        const right = Math.min(this.canvasWidth, Math.ceil(rect.x + rect.w));
-        const bottom = Math.min(this.canvasHeight, Math.ceil(rect.y + rect.h));
+        const left = Math.max(this.minPixel, Math.floor(rect.x));
+        const top = Math.max(this.minPixel, Math.floor(rect.y));
+        const right = Math.min(this.worldRight, Math.ceil(rect.x + rect.w));
+        const bottom = Math.min(this.worldBottom, Math.ceil(rect.y + rect.h));
         if (left >= right || top >= bottom) continue;
         for (let r = Math.max(r0, Math.floor((top - GUTTER) / TS)); r <= Math.min(r1, Math.floor((bottom + GUTTER - 1) / TS)); r++) {
           for (let c = Math.max(c0, Math.floor((left - GUTTER) / TS)); c <= Math.min(c1, Math.floor((right + GUTTER - 1) / TS)); c++) {
-            const tile = r * this.cols + c;
+            const tile = this.infinite ? keyOf(c, r) : r * this.cols + c;
             const overlaps = left < (c + 1) * TS && right > c * TS && top < (r + 1) * TS && bottom > r * TS;
             covered.set(tile, covered.get(tile) || overlaps);
           }
@@ -2855,7 +3008,7 @@ export class LayerManager {
     }
     for (let row = r0; row <= r1; row++) {
       for (let col = c0; col <= c1; col++) {
-        const coveredTile = covered?.get(row * this.cols + col);
+        const coveredTile = covered?.get(this.infinite ? keyOf(col, row) : row * this.cols + col);
         if (covered && coveredTile === undefined) continue;
         const tx = col * TS;
         const ty = row * TS;
@@ -2909,8 +3062,8 @@ export class LayerManager {
       return {
         draw: (container, x, y, w, h) => {
           this.renderer.render({ container, target, clear: false });
-          for (let row = Math.max(0, Math.floor(y / TS)); row <= Math.min(this.rows - 1, Math.ceil((y + h) / TS) - 1); row++) {
-            for (let col = Math.max(0, Math.floor(x / TS)); col <= Math.min(this.cols - 1, Math.ceil((x + w) / TS) - 1); col++) {
+          for (let row = Math.max(this.minTile, Math.floor(y / TS)); row <= Math.min(this.maxRow, Math.ceil((y + h) / TS) - 1); row++) {
+            for (let col = Math.max(this.minTile, Math.floor(x / TS)); col <= Math.min(this.maxCol, Math.ceil((x + w) / TS) - 1); col++) {
               this.drawStrokeInk(ink, container, col, row);
             }
           }
@@ -2934,10 +3087,10 @@ export class LayerManager {
     const views: Texture[] = [];
     let complete = true;
     try {
-      const c0 = Math.max(0, Math.floor(x / TS));
-      const c1 = Math.min(this.cols - 1, Math.floor((x + w - 1) / TS));
-      const r0 = Math.max(0, Math.floor(y / TS));
-      const r1 = Math.min(this.rows - 1, Math.floor((y + h - 1) / TS));
+      const c0 = Math.max(this.minTile, Math.floor(x / TS));
+      const c1 = Math.min(this.maxCol, Math.floor((x + w - 1) / TS));
+      const r0 = Math.max(this.minTile, Math.floor(y / TS));
+      const r1 = Math.min(this.maxRow, Math.floor((y + h - 1) / TS));
       for (let row = r0; row <= r1 && complete; row++) {
         for (let col = c0; col <= c1; col++) {
           const key = keyOf(col, row);
@@ -3030,6 +3183,10 @@ export class LayerManager {
   public readAsync(layerId: string, rects: Rect[], which: 'after' | 'before' = 'after'): Promise<Uint8Array[]> {
     if (this.isContextLost()) return Promise.resolve(rects.map(() => new Uint8Array(0)));
     const item = this.layersMap.get(layerId);
+    const bytes = rects.reduce((sum, r) => sum + Math.max(0, r.w * r.h * 4), 0);
+    if (bytes > (this.deviceProfile.isConstrained ? 64 : 512) * 1048576) {
+      return Promise.reject(new RangeError('圖層讀取範圍過大，請分區讀取。'));
+    }
     const reader = this.reader;
     if (!item || !reader) return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4))));
     if (item.rt) {
@@ -3049,8 +3206,8 @@ export class LayerManager {
     let readsBackup = false;
     rects.forEach((r, ri) => {
       if (r.w <= 0 || r.h <= 0) return;
-      for (let row = Math.max(0, Math.floor(r.y / TS)); row <= Math.min(this.rows - 1, Math.floor((r.y + r.h - 1) / TS)); row++) {
-        for (let col = Math.max(0, Math.floor(r.x / TS)); col <= Math.min(this.cols - 1, Math.floor((r.x + r.w - 1) / TS)); col++) {
+      for (let row = Math.max(this.minTile, Math.floor(r.y / TS)); row <= Math.min(this.maxRow, Math.floor((r.y + r.h - 1) / TS)); row++) {
+        for (let col = Math.max(this.minTile, Math.floor(r.x / TS)); col <= Math.min(this.maxCol, Math.floor((r.x + r.w - 1) / TS)); col++) {
           const key = keyOf(col, row);
           const hasBak = which === 'before' && item.bak?.has(key);
            const clean = which === 'before' ? (hasBak ? item.bakClean?.get(key) : item.cleanCache.get(key)) : undefined;
@@ -3190,7 +3347,7 @@ export class LayerManager {
     if (!item || item.rt) return { cached, missing: coords };
     const missing: TileCoord[] = [];
     for (const { col, row } of coords) {
-      if (!Number.isInteger(col) || !Number.isInteger(row) || col < 0 || row < 0 || col >= this.cols || row >= this.rows) continue;
+      if (!this.isValidTile(col, row)) continue;
       const key = keyOf(col, row);
       let clean = item.bakClean?.get(key);
       if (clean === undefined && !item.bak?.has(key)) {
@@ -3231,7 +3388,7 @@ export class LayerManager {
   /** Raw tiles (premultiplied) of a layer, read without stalling; `before` = as of the last sync */
   public readTilesAsync(layerId: string, coords: TileCoord[], which: 'after' | 'before' = 'after'): Promise<TileData[]> {
     if (this.isContextLost()) return Promise.resolve([]);
-    const sizes = coords.map((c) => (c.col >= 0 && c.row >= 0 && c.col < this.cols && c.row < this.rows ? this.tileSize(c.col, c.row) : { w: 0, h: 0 }));
+    const sizes = coords.map((c) => this.isValidTile(c.col, c.row) ? this.tileSize(c.col, c.row) : { w: 0, h: 0 });
     const rects = coords.map((c, i) => ({ x: c.col * TS, y: c.row * TS, w: sizes[i].w, h: sizes[i].h }));
     const item = this.layersMap.get(layerId);
     const version = item?.version;
@@ -3265,7 +3422,7 @@ export class LayerManager {
    */
   public readTileSync(layerId: string, col: number, row: number, which: 'after' | 'before' = 'before'): Uint8Array | null {
     if (this.isContextLost()) return null;
-    if (col < 0 || row < 0 || col >= this.cols || row >= this.rows) return null;
+    if (!this.isValidTile(col, row)) return null;
     const item = this.layersMap.get(layerId);
     if (!item) return null;
     const { w, h } = this.tileSize(col, row);
@@ -3391,8 +3548,8 @@ export class LayerManager {
     if (!item.gpu) this.stageColdLayer(item);
     const gpu = item.gpu!;
     this.touch(item);
-    for (let row = Math.max(0, Math.floor(y / TS)); row <= Math.min(this.rows - 1, Math.floor((y + h - 1) / TS)); row++) {
-      for (let col = Math.max(0, Math.floor(x / TS)); col <= Math.min(this.cols - 1, Math.floor((x + w - 1) / TS)); col++) {
+    for (let row = Math.max(this.minTile, Math.floor(y / TS)); row <= Math.min(this.maxRow, Math.floor((y + h - 1) / TS)); row++) {
+      for (let col = Math.max(this.minTile, Math.floor(x / TS)); col <= Math.min(this.maxCol, Math.floor((x + w - 1) / TS)); col++) {
         const tx = col * TS;
         const ty = row * TS;
         const ix0 = Math.max(x, tx);
@@ -3678,6 +3835,7 @@ export class LayerManager {
     const viewCullWarm = this.shouldThawByViewport(item, entries.length);
     entries.forEach(([key, t], i) => {
       const [col, row] = key.split('_').map(Number);
+      if (!this.isValidTile(col, row)) return;
       if ((!this.allowFullCanvasTextures && !this.hasTileBudget(0.8)) || (viewCullWarm && !this.isTileInView(col, row))) {
         item.coldTiles.set(key, t);
         return;
@@ -3714,6 +3872,7 @@ export class LayerManager {
     let hasSwappedTiles = false;
     for (const [key, t] of item.cpu ?? []) {
       const [col, row] = key.split('_').map(Number);
+      if (!this.isValidTile(col, row)) continue;
       if (isSwappedColdTile(t) || (!this.allowFullCanvasTextures && !this.hasTileBudget(0.8)) || (viewCullThaw && !this.isTileInView(col, row))) {
         item.coldTiles.set(key, t);
         if (isSwappedColdTile(t)) hasSwappedTiles = true;
@@ -3819,7 +3978,7 @@ export class LayerManager {
       if (item.model.layerType === 'mask' && item.rt && item.ppClean && !item.bak?.size) {
         const now = performance.now();
         for (const t of tiles) {
-          if (!t || t.width <= 0 || t.height <= 0 || t.col < 0 || t.row < 0 || t.col >= this.cols || t.row >= this.rows) continue;
+          if (!t || t.width <= 0 || t.height <= 0 || !this.isValidTile(t.col, t.row)) continue;
           const { w, h } = this.tileSize(t.col, t.row);
           if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
           item.cleanCache.set(keyOf(t.col, t.row), createSnapshotCpuTile(t, now, normalizeTileBytes));
@@ -3832,13 +3991,14 @@ export class LayerManager {
     const cold = item.gpu ? item.coldTiles : (item.cpu ??= new Map());
     if (item.gpu) item.cpu = null;
     for (const t of tiles) {
-      if (!t || t.width <= 0 || t.height <= 0 || t.col < 0 || t.row < 0 || t.col >= this.cols || t.row >= this.rows) continue;
+      if (!t || t.width <= 0 || t.height <= 0 || !this.isValidTile(t.col, t.row)) continue;
       const key = keyOf(t.col, t.row);
       const { w, h } = this.tileSize(t.col, t.row);
       if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
       const prev = cold.get(key);
       if (prev?.swapKey) this.sandwichCache.getColdTileSwap().forgetTile(prev);
-      cold.set(key, createSnapshotCpuTile(t, now, normalizeTileBytes));
+      if (this.infinite && t.compression === 'raw' && isEmpty(normalizeTileBytes(t.data))) cold.delete(key);
+      else cold.set(key, createSnapshotCpuTile(t, now, normalizeTileBytes));
       item.cleanCache.delete(key);
     }
     if (!this.replaying && item.gpu && (item.shown || this.keepWarm(item))) this.scheduleHydrate();
@@ -3872,7 +4032,11 @@ export class LayerManager {
       return;
     }
     item.version++;
-    const valid = tiles.filter((t) => t && t.width > 0 && t.height > 0);
+    const valid = tiles.filter(t => {
+      if (!t || !this.isValidTile(t.col, t.row) || !(t.width > 0 && t.height > 0)) return false;
+      const { w, h } = this.tileSize(t.col, t.row);
+      return t.width <= w && t.height <= h;
+    });
     const baseTiles = concurrency?.baseTiles;
     const expandSolid = (len: number, color: number, scratch?: Uint8Array): Uint8Array => {
       const dst = scratch && scratch.length >= len ? (len === scratch.length ? scratch : scratch.subarray(0, len)) : new Uint8Array(len);
@@ -4853,7 +5017,7 @@ export class LayerManager {
     if (this.isContextLost()) return null;
     const px = Math.floor(x);
     const py = Math.floor(y);
-    if (px < 0 || py < 0 || px >= this.canvasWidth || py >= this.canvasHeight) return null;
+    if (px < this.minPixel || py < this.minPixel || px >= this.worldRight || py >= this.worldBottom) return null;
     const candidates = [...this.layersMap.values()]
       .filter((item) => item.shown && !item.destroyed && item.display.alpha > 0 && item.model.opacity > 0
         && item.model.layerType !== 'group' && item.model.layerType !== 'adjustment' && item.model.layerType !== 'mask')
@@ -5406,6 +5570,8 @@ export class LayerManager {
    * what it has. `placeOnly`: while tiles still stream in there is no need to decode them twice.
    */
   private refreshSparsePreviews(placeOnly = false) {
+    // These fixed-origin previews would incorrectly project tiles outside the paper.
+    if (this.infinite) return;
     const wanted: Array<{ item: LayerItem; tiles: HydrateTile[] }> = [];
     for (const item of this.layersMap.values()) {
       const cold = this.getColdPreviewTiles(item);
@@ -5864,7 +6030,7 @@ export class LayerManager {
     if (this.isContextLost()) return this.inactiveTexture();
     this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
     const target = this.ensureComposite();
-    if (this.compositeScale < 1 || this.isolatedGroups.size) {
+    if (this.infinite || this.compositeScale < 1 || this.isolatedGroups.size) {
       this.renderCompositeChunk(target, { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight }, includeBackground);
       return target;
     }
@@ -5896,10 +6062,10 @@ export class LayerManager {
 
   private clipCompositeRect({ x, y, w, h }: Rect): Rect {
     if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return { x: 0, y: 0, w: 0, h: 0 };
-    const left = Math.max(0, Math.min(this.canvasWidth, Math.floor(x)));
-    const top = Math.max(0, Math.min(this.canvasHeight, Math.floor(y)));
-    return { x: left, y: top, w: Math.max(0, Math.min(this.canvasWidth, Math.ceil(x + w)) - left),
-      h: Math.max(0, Math.min(this.canvasHeight, Math.ceil(y + h)) - top) };
+    const left = Math.max(this.minPixel, Math.min(this.worldRight, Math.floor(x)));
+    const top = Math.max(this.minPixel, Math.min(this.worldBottom, Math.floor(y)));
+    return { x: left, y: top, w: Math.max(0, Math.min(this.worldRight, Math.ceil(x + w)) - left),
+      h: Math.max(0, Math.min(this.worldBottom, Math.ceil(y + h)) - top) };
   }
 
   private *compositeChunks(rect: Rect, side = Math.min(2048, this.maxTextureSize)): Generator<Rect, void> {
@@ -5960,6 +6126,7 @@ export class LayerManager {
 
   private renderCompositeChunk(target: RenderTexture, rect: Rect, includeBackground: boolean, groupId?: string, refreshGroups = true,
     draw?: (render: () => void) => void) {
+    if (this.infinite && refreshGroups && this.adjustmentOrder.length) this.updateAdjustmentScopes(true, rect);
     // Screen-space effects need adjoining pixels when a full-resolution read crosses chunk edges.
     const effects = (model: LayerModel) => computeLayerEffectsPadding(this.effectsOf(model)) + filterMasksReach(model.meta?.filterMasks);
     let padding = 0;
@@ -6029,10 +6196,10 @@ export class LayerManager {
       const corners = [inverse.apply({ x: rect.x, y: rect.y }), inverse.apply({ x: rect.x + rect.w, y: rect.y }),
         inverse.apply({ x: rect.x, y: rect.y + rect.h }), inverse.apply({ x: rect.x + rect.w, y: rect.y + rect.h })];
       const pad = Math.max(TS, ...(item.display.filters ?? []).map((filter) => Math.ceil(filter.padding)));
-      const left = Math.max(0, Math.floor((Math.min(...corners.map((p) => p.x)) - pad) / TS));
-      const top = Math.max(0, Math.floor((Math.min(...corners.map((p) => p.y)) - pad) / TS));
-      const right = Math.min(this.cols - 1, Math.floor((Math.max(...corners.map((p) => p.x)) + pad) / TS));
-      const bottom = Math.min(this.rows - 1, Math.floor((Math.max(...corners.map((p) => p.y)) + pad) / TS));
+      const left = Math.max(this.minTile, Math.floor((Math.min(...corners.map((p) => p.x)) - pad) / TS));
+      const top = Math.max(this.minTile, Math.floor((Math.min(...corners.map((p) => p.y)) - pad) / TS));
+      const right = Math.min(this.maxCol, Math.floor((Math.max(...corners.map((p) => p.x)) + pad) / TS));
+      const bottom = Math.min(this.maxRow, Math.floor((Math.max(...corners.map((p) => p.y)) + pad) / TS));
       const cold = item.gpu ? item.coldTiles : item.cpu ?? item.coldTiles;
       const start = temporary.length;
       if (target.source.pixelWidth < rect.w && rect.x === 0 && rect.y === 0 && rect.w === this.canvasWidth && rect.h === this.canvasHeight && cold.size > 64) {
@@ -6054,35 +6221,43 @@ export class LayerManager {
         }
       }
       if (left <= right && top <= bottom) {
-        for (let row = top; row <= bottom; row++) {
-          for (let col = left; col <= right; col++) {
-            const key = keyOf(col, row);
-            const tile = item.gpu?.get(key);
-            if (tile) {
-              if (!tile.sprite.visible) {
-                tile.sprite.visible = true;
-                temporary.push(() => { tile.sprite.visible = false; });
-              }
-              continue;
+        // A zoomed-out overview can span millions of empty cells.
+        const sparse = this.infinite && (right - left + 1) * (bottom - top + 1) > 4096;
+        const loadCell = (col: number, row: number) => {
+          const key = keyOf(col, row);
+          const tile = item.gpu?.get(key);
+          if (tile) {
+            if (!tile.sprite.visible) {
+              tile.sprite.visible = true;
+              temporary.push(() => { tile.sprite.visible = false; });
             }
-            const cpu = cold.get(key);
-            if (!cpu) continue;
-            const raw = decodeTile(cpu, SCRATCH);
-            if (!raw || isEmpty(raw)) continue;
-            const slot = this.atlas.alloc();
-            if (!slot) continue;
-            this.atlas.writePixels(slot, raw, 0, 0, cpu.w, cpu.h);
-            const sprite = new Sprite(this.atlas.view(slot, cpu.w, cpu.h));
-            sprite.label = TILE_LABEL;
-            sprite.position.set(col * TS, row * TS);
-            sprite.renderable = item.model.layerType !== 'mask';
-            item.display.addChild(sprite);
-            temporary.push(() => {
-              sprite.texture.destroy(false);
-              sprite.destroy();
-              this.atlas.free(slot);
-            });
+            return;
           }
+          const cpu = cold.get(key);
+          if (!cpu) return;
+          if (isSwappedColdTile(cpu)) throw new Error('圖塊尚未載入記憶體，請載入後再匯出。');
+          const raw = decodeTile(cpu, SCRATCH);
+          if (!raw || isEmpty(raw)) return;
+          const slot = this.atlas.alloc();
+          if (!slot) throw new RangeError('圖塊顯示記憶體不足，請縮小輸出範圍。');
+          this.atlas.writePixels(slot, raw, 0, 0, cpu.w, cpu.h);
+          const sprite = new Sprite(this.atlas.view(slot, cpu.w, cpu.h));
+          sprite.label = TILE_LABEL;
+          sprite.position.set(col * TS, row * TS);
+          sprite.renderable = item.model.layerType !== 'mask';
+          item.display.addChild(sprite);
+          temporary.push(() => {
+            sprite.texture.destroy(false);
+            sprite.destroy();
+            this.atlas.free(slot);
+          });
+        };
+        if (sparse) {
+          for (const { col, row } of this.occupiedTiles(item.model.id) ?? []) {
+            if (col >= left && col <= right && row >= top && row <= bottom) loadCell(col, row);
+          }
+        } else {
+          for (let row = top; row <= bottom; row++) for (let col = left; col <= right; col++) loadCell(col, row);
         }
       }
       return () => { while (temporary.length > start) temporary.pop()!(); };
@@ -6257,7 +6432,7 @@ export class LayerManager {
           read && (read.length !== strips.length || read.some((data, index) => data.length !== rect.w * strips[index].h * 4)))) return null;
         let own = preferred;
         for (const { col, row } of coords) {
-          const w = Math.min(TS, this.canvasWidth - col * TS), h = Math.min(TS, this.canvasHeight - row * TS);
+          const { w, h } = this.tileSize(col, row);
           if (w <= 0 || h <= 0) continue;
           const tileOf = (read: Uint8Array[]): Uint8Array => {
             const strip = read[row - top], start = (col - left) * TS * 4;
@@ -6486,6 +6661,7 @@ export class LayerManager {
     const { sprite, drawn } = picture;
     const shown = [...drawn].find(([, one]) => one.texture === sprite.texture)?.[0];
     if (!shown) return null;
+    assertSafeCanvasSize(this.canvasWidth, this.canvasHeight);
     const canvas = document.createElement('canvas');
     canvas.width = this.canvasWidth;
     canvas.height = this.canvasHeight;
@@ -6497,16 +6673,20 @@ export class LayerManager {
    * The whole layer as a 2D canvas (straight alpha) for export, without making a sparse layer
    * resident: ten sparse 10000×8000 layers exported one by one never need ten full textures.
    */
-  public layerToCanvas(layerId: string): HTMLCanvasElement | null {
+  public layerToCanvas(layerId: string, rect?: Rect): HTMLCanvasElement | null {
     if (this.isContextLost()) return null;
     const item = this.layersMap.get(layerId);
     if (!item || item.adjust) return null;
+    const area = rect ?? { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight };
+    assertSafeCanvasSize(area.w, area.h);
     const canvas = document.createElement('canvas');
-    canvas.width = this.canvasWidth;
-    canvas.height = this.canvasHeight;
+    canvas.width = area.w;
+    canvas.height = area.h;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    const put = (x: number, y: number, w: number, h: number, px: Uint8Array) =>
-      putPremultipliedPixels(ctx, { x, y, w, h }, px);
+    const put = (x: number, y: number, w: number, h: number, px: Uint8Array) => {
+      if (x + w <= area.x || y + h <= area.y || x >= area.x + area.w || y >= area.y + area.h) return;
+      putPremultipliedPixels(ctx, { x: x - area.x, y: y - area.y, w, h }, px);
+    };
     if (item.rt) {
       for (let y = 0; y < this.canvasHeight; y += TS) {
         const h = Math.min(TS, this.canvasHeight - y);
@@ -6564,7 +6744,7 @@ export class LayerManager {
     } else {
       for (const key of new Set([...this.getColdPreviewTiles(item).keys(), ...(item.gpu?.keys() ?? [])])) {
         const [col, row] = key.split('_').map(Number);
-        coords.push({ col, row });
+        if (this.isValidTile(col, row)) coords.push({ col, row });
       }
     }
 
@@ -6616,6 +6796,11 @@ export class LayerManager {
           } else if (gpu) {
             resident.push({ x: col * TS, y: row * TS, w: gpu.w, h: gpu.h });
           } else if (cpu) {
+            if (isSwappedColdTile(cpu)) {
+              await this.sandwichCache.getColdTileSwap().restoreTiles([cpu]);
+              checkCurrent();
+              if (isSwappedColdTile(cpu)) throw new Error('無法載入離線圖塊，已停止匯出。');
+            }
             stored.push(tile(col, row, cpu.w, cpu.h, cpu.data, cpu.compression));
           }
         }
@@ -6643,7 +6828,7 @@ export class LayerManager {
     if (!item || !item.rt || item.destroyed || !tiles.length) return;
     const valid: TileData[] = [];
     for (const t of tiles) {
-      if (!t || t.width <= 0 || t.height <= 0 || t.col < 0 || t.row < 0 || t.col >= this.cols || t.row >= this.rows) continue;
+      if (!t || t.width <= 0 || t.height <= 0 || !this.isValidTile(t.col, t.row)) continue;
       const compression = t.compression === 'ltile' ? 'ltile' : t.compression === 'lz4' ? 'lz4' : 'raw';
       const data = normalizeTileBytes(t.data);
       if (!data.byteLength) continue;
@@ -6703,7 +6888,7 @@ export class LayerManager {
     const item = this.layersMap.get(layerId);
     if (!item || item.model.layerType === 'adjustment' || item.model.layerType === 'group') return null;
     const tiles: ExportTile[] = [];
-    let left = this.canvasWidth, top = this.canvasHeight, right = 0, bottom = 0;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     const include = (tile: ExportTile, data: Uint8Array) => {
       const { col, row } = tile;
       const x0 = col * TS, y0 = row * TS;
@@ -6714,6 +6899,7 @@ export class LayerManager {
       top = Math.min(top, y0 + tileTop);
       right = Math.max(right, x0 + tileRight);
       bottom = Math.max(bottom, y0 + tileBottom);
+      if ((right - left) * (bottom - top) > 268_435_456) throw new RangeError('圖層像素範圍過大，請分區匯出。');
       tiles.push({ ...tile, data, compression: 'raw' });
     };
     for await (const { stored, raw } of this.readExportTileBatches(item)) {
@@ -6760,6 +6946,7 @@ export class LayerManager {
     const startVersion = this.getVisibleCompositeVersion();
     const current = () => !this.destroyed && !this.isContextLost() && this.getVisibleCompositeVersion() === startVersion;
     if (!current() || typeof document === 'undefined' || !Number.isFinite(maxSide) || maxSide < 1) return null;
+    if (this.infinite) return this.getCanvasThumbnail(maxSide, options);
     const { mimeType = 'image/jpeg', quality = 0.82 } = options;
     const w = this.canvasWidth;
     const h = this.canvasHeight;
@@ -6809,7 +6996,13 @@ export class LayerManager {
   private withoutGuides<T>(draw: () => T): T {
     const guides = [...this.layersMap.values()].filter((item) => item.guideOnly && item.display.renderable);
     for (const item of guides) item.display.renderable = false;
-    try { return draw(); } finally { for (const item of guides) item.display.renderable = true; }
+    const grid = this.grid;
+    const visible = grid?.visible;
+    if (grid) grid.visible = false;
+    try { return draw(); } finally {
+      if (grid) grid.visible = !!visible;
+      for (const item of guides) item.display.renderable = true;
+    }
   }
 
   private getColdPreviewTiles(item: LayerItem): Map<string, CpuTile> {
@@ -7187,6 +7380,16 @@ export class LayerManager {
   public renderNavigatorPreview(targetCanvas: HTMLCanvasElement, maxSide = 280, options: NavigatorPreviewOptions = {}): boolean {
     if (this.destroyed || this.isContextLost() || this.replaying || !Number.isFinite(maxSide) || maxSide < 1) return false;
     try {
+      if (this.infinite) {
+        const paper = options.paper ?? this.paperVisible;
+        const key = `infinite:${this.getVisibleCompositeVersion()}:${maxSide}:${paper}`;
+        const slot = this.navigatorSlot(paper ? 'on' : 'off');
+        if (slot.canvas && slot.key === key) return this.copyNavigatorFrame(targetCanvas, slot.canvas, key);
+        const frame = this.infinitePreview(maxSide, paper);
+        if (!frame) return false;
+        this.storeNavigatorFrame(slot, frame, key, true);
+        return this.copyNavigatorFrame(targetCanvas, frame, key);
+      }
       const longSide = Math.max(this.canvasWidth, this.canvasHeight);
       const fit = (side: number) => {
         const s = Math.min(1, side / longSide);
@@ -7355,12 +7558,25 @@ export class LayerManager {
     }
   }
 
+  private infinitePreview(maxSide: number, paper: boolean): HTMLCanvasElement | null {
+    const bounds = this.getContentBounds();
+    if (!bounds) return null;
+    const { x, y, width: w, height: h } = bounds;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const target = RenderTexture.create({ width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)), resolution: 1 });
+    try {
+      this.withoutGuides(() => this.renderCompositeChunk(target, { x, y, w, h }, paper));
+      return this.renderer.extract.canvas({ target }) as HTMLCanvasElement;
+    } finally { target.destroy(true); }
+  }
+
   /** Small JPEG of the whole canvas (background + visible layers) for the canvas switcher. */
   public getCanvasThumbnail(maxSide = 480, options: CanvasThumbnailOptions = {}): string | null {
     if (this.isContextLost()) return null;
     this.updateAdjustmentScopes(true); // whole-canvas scope composites for adjustment layers
     const previewVisible = this.previewContainer.visible;
     try {
+      if (this.infinite) return this.infinitePreview(maxSide, this.paperVisible)?.toDataURL(options.mimeType ?? 'image/jpeg', options.quality ?? 0.82) ?? null;
       const w = this.canvasWidth;
       const h = this.canvasHeight;
       const scale = Math.min(1, maxSide / Math.max(w, h));
@@ -7451,10 +7667,17 @@ export class LayerManager {
   }
 
   /** Full-size picture as shown (background, masks, current animation frames), for GIF / video / sequence / cel export */
-  public renderCompositeCanvas(options?: { transparent?: boolean }): HTMLCanvasElement {
-    if (this.isContextLost()) return document.createElement('canvas');
-    const w = this.canvasWidth;
-    const h = this.canvasHeight;
+  public renderCompositeCanvas(options?: { transparent?: boolean; rect?: Rect; padding?: number }): HTMLCanvasElement {
+    if (this.isContextLost()) throw new Error('繪圖裝置已中斷，請恢復後再匯出。');
+    const bounds = this.infinite && !options?.rect ? this.getContentBounds() : null;
+    const padding = options?.padding ?? 0;
+    if (!Number.isSafeInteger(padding) || padding < 0) throw new RangeError('留白必須是非負整數像素。');
+    const { x, y, w, h } = options?.rect ?? (bounds ? {
+      x: bounds.x - padding, y: bounds.y - padding, w: bounds.width + padding * 2, h: bounds.height + padding * 2,
+    } : { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight });
+    assertSafeCanvasSize(w, h);
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < this.minPixel || y < this.minPixel ||
+        x + w > this.worldRight || y + h > this.worldBottom) throw new RangeError('輸出框超出畫布座標範圍。');
     if (this.deviceProfile.isConstrained && w * h > 16_777_216) {
       throw new RangeError('Composite export exceeds the canvas pixel budget on this device');
     }
@@ -7477,14 +7700,18 @@ export class LayerManager {
     const out = document.createElement('canvas');
     out.width = w;
     out.height = h;
-    const ctx = out.getContext('2d')!;
-    if (!this.allowFullCanvasTextures || this.isolatedGroups.size || totalCold > FULL_COMPOSITE_COLD_LIMIT) {
+    const ctx = out.getContext('2d');
+    if (!ctx || ctx.isContextLost?.()) {
+      restoreDepthScales();
+      throw new Error('無法配置匯出畫布，請縮小輸出框或分區匯出。');
+    }
+    if (options?.rect || !this.allowFullCanvasTextures || this.isolatedGroups.size || totalCold > FULL_COMPOSITE_COLD_LIMIT) {
       const target = RenderTexture.create({ width: 1, height: 1, resolution: 1 });
       try {
-        for (const part of this.compositeChunks({ x: 0, y: 0, w, h })) {
+        for (const part of this.compositeChunks({ x, y, w, h })) {
           target.resize(part.w, part.h);
           this.renderCompositeChunk(target, part, !options?.transparent);
-          putPremultipliedPixels(ctx, part, this.read(target, 0, 0, part.w, part.h));
+          putPremultipliedPixels(ctx, { ...part, x: part.x - x, y: part.y - y }, this.read(target, 0, 0, part.w, part.h));
         }
       } finally {
         target.destroy(true);

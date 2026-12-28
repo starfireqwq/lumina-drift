@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import {
+  CANVAS_MIN_DIMENSION, CANVAS_MAX_DIMENSION, INFINITE_WORLD_COORD_LIMIT, type CanvasMode, type InfiniteExportFrame,
   attachmentHashesOf,
   CanvasModel,
   DEFAULT_TILE_SIZE,
@@ -33,7 +34,8 @@ import {
 } from './canvasSnapshots';
 import { layerAttachments } from '../services/layerAttachments';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
-import { decodeLayerTilesBinary } from './luminaTilePack';
+import { decodeLayerTilesBinary, UnsupportedLuminaTileVersionError } from './luminaTilePack';
+import { assertSafeCanvasSize } from './imageExportMetadata';
 import { pageTurns } from './filterArea';
 import { loadSafeZipArchive, ZipInPlace, ZipSafetyError, zipText } from './zipSafeGuard';
 import { ORA_MIMETYPE } from './oraCodec';
@@ -104,10 +106,12 @@ export interface LuminaProjectMeta {
   schemaVersion: number;
   appVersion: string;
   format: 'lumina-drift-project';
-  pixelEncoding?: 'png' | 'ltiles-v1' | 'ltiles-v2';
+  pixelEncoding?: 'png' | 'ltiles-v1' | 'ltiles-v2' | 'ltiles-v3';
   createdAt: number;
   updatedAt: number;
   canvas: {
+    canvasMode?: CanvasMode;
+    exportFrame?: InfiniteExportFrame | null;
     id: string;
     title: string;
     width: number;
@@ -210,34 +214,39 @@ export async function pngDataUrlToTiles(url: string, width: number, height: numb
 /** Any straight-alpha picture (image, canvas) drawn at 0,0 into premultiplied 256×256 LZ4 tiles */
 export async function drawableToTiles(img: CanvasImageSource, width: number, height: number): Promise<TileData[]> {
   const ts = DEFAULT_TILE_SIZE;
+  // Keep the strip below the browser's one-dimensional backing-store limit.
+  const stripWidth = Math.min(width, 8192);
   const strip = document.createElement('canvas');
-  strip.width = width;
+  strip.width = stripWidth;
   strip.height = ts;
   const ctx = strip.getContext('2d', { willReadFrequently: true })!;
   const raw: TileData[] = [];
   for (let y = 0; y < height; y += ts) {
     const h = Math.min(ts, height - y);
-    ctx.clearRect(0, 0, width, ts);
-    ctx.drawImage(img, 0, -y);
-    const row = ctx.getImageData(0, 0, width, h).data;
-    for (let x = 0; x < width; x += ts) {
-      const w = Math.min(ts, width - x);
-      const px = new Uint8Array(w * h * 4);
-      let any = false;
-      for (let yy = 0; yy < h; yy++) {
-        for (let xx = 0; xx < w; xx++) {
-          const s = (yy * width + x + xx) * 4;
-          const a = row[s + 3];
-          if (!a) continue;
-          any = true;
-          const d = (yy * w + xx) * 4;
-          px[d] = Math.round((row[s] * a) / 255);
-          px[d + 1] = Math.round((row[s + 1] * a) / 255);
-          px[d + 2] = Math.round((row[s + 2] * a) / 255);
-          px[d + 3] = a;
+    for (let start = 0; start < width; start += stripWidth) {
+      const span = Math.min(stripWidth, width - start);
+      ctx.clearRect(0, 0, span, ts);
+      ctx.drawImage(img, -start, -y);
+      const row = ctx.getImageData(0, 0, span, h).data;
+      for (let x = 0; x < span; x += ts) {
+        const w = Math.min(ts, span - x);
+        const px = new Uint8Array(w * h * 4);
+        let any = false;
+        for (let yy = 0; yy < h; yy++) {
+          for (let xx = 0; xx < w; xx++) {
+            const s = (yy * span + x + xx) * 4;
+            const a = row[s + 3];
+            if (!a) continue;
+            any = true;
+            const d = (yy * w + xx) * 4;
+            px[d] = Math.round((row[s] * a) / 255);
+            px[d + 1] = Math.round((row[s + 1] * a) / 255);
+            px[d + 2] = Math.round((row[s + 2] * a) / 255);
+            px[d + 3] = a;
+          }
         }
+        if (any) raw.push({ col: (start + x) / ts, row: y / ts, width: w, height: h, compression: 'raw', data: px });
       }
-      if (any) raw.push({ col: x / ts, row: y / ts, width: w, height: h, compression: 'raw', data: px });
     }
   }
   return compressTiles(raw);
@@ -416,6 +425,39 @@ function canvasGridMeta(canvasId: string): Pick<LuminaProjectMeta, 'canvasGrid' 
   return { ...(grid ? { canvasGrid: grid } : {}), ...(ruler ? { canvasRuler: ruler } : {}) };
 }
 
+type ProjectCanvas = CanvasModel & { exportFrame?: InfiniteExportFrame | null };
+
+function canvasFields(canvas: Pick<ProjectCanvas, 'canvasMode' | 'exportFrame'>) {
+  const mode = canvas.canvasMode;
+  const frame = canvas.exportFrame;
+  const limit = INFINITE_WORLD_COORD_LIMIT;
+  const valid = frame && [frame.x, frame.y, frame.width, frame.height].every(Number.isSafeInteger)
+    && frame.width > 0 && frame.height > 0 && frame.x >= -limit && frame.y >= -limit
+    && frame.x + frame.width <= limit && frame.y + frame.height <= limit;
+  return {
+    ...(mode === 'infinite' || mode === 'fixed' ? { canvasMode: mode } : {}),
+    ...(frame === null ? { exportFrame: null } : valid && frame
+      ? { exportFrame: { x: frame.x, y: frame.y, width: frame.width, height: frame.height } } : {}),
+  };
+}
+
+function decodeProjectTiles(bytes: Uint8Array) {
+  try { return decodeLayerTilesBinary(bytes); }
+  catch (error) {
+    if (error instanceof UnsupportedLuminaTileVersionError) {
+      throw new Error('LUMINA_UNSUPPORTED_TILE_VERSION: 此檔案包含新版流光的無限畫布／圖塊資料，請更新流光至最新版本。');
+    }
+    throw error;
+  }
+}
+
+function noteSignedTiles(meta: LuminaProjectMeta, tiles: TileData[]) {
+  if (meta.pixelEncoding !== 'ltiles-v3' && tiles.some(t => t.col < 0 || t.row < 0)) {
+    meta.pixelEncoding = 'ltiles-v3';
+    meta.canvas.canvasMode = 'infinite';
+  }
+}
+
 export function migrateLuminaProject(raw: any): LuminaProjectMeta {
   if (!raw || typeof raw !== 'object') {
     throw new Error('無效的 .lumina 專案中繼資料 (project.json)');
@@ -426,16 +468,17 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : LUMINA_SCHEMA_VERSION,
     appVersion: typeof raw.appVersion === 'string' ? raw.appVersion : LUMINA_APP_VERSION,
     format: 'lumina-drift-project',
-    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' || raw.pixelEncoding === 'ltiles-v2'
+    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' || raw.pixelEncoding === 'ltiles-v2' || raw.pixelEncoding === 'ltiles-v3'
       ? { pixelEncoding: raw.pixelEncoding }
       : {}),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
     canvas: {
+      ...canvasFields(c),
       id: typeof c.id === 'string' ? c.id : `local_${now}`,
       title: typeof c.title === 'string' && c.title.trim() ? c.title.trim() : '未命名畫布',
-      width: Math.max(64, Math.min(16384, Number(c.width) || 2048)),
-      height: Math.max(64, Math.min(16384, Number(c.height) || 2048)),
+      width: Math.max(CANVAS_MIN_DIMENSION, Math.min(CANVAS_MAX_DIMENSION, Math.round(Number(c.width) || 2048))),
+      height: Math.max(CANVAS_MIN_DIMENSION, Math.min(CANVAS_MAX_DIMENSION, Math.round(Number(c.height) || 2048))),
       bgColor: typeof c.bgColor === 'string' ? c.bgColor : '#FFFFFF',
       dpi: Number(c.dpi) || 300,
     },
@@ -598,7 +641,7 @@ export class LuminaProjectEngine {
    * and a 512px composite `preview.png` into an open-source `.lumina` ZIP container.
    */
   public static async packProject(
-    canvas: CanvasModel,
+    canvas: ProjectCanvas,
     layers: LayerModel[],
     getLayerCanvases: () => Promise<LayerCanvasItem[]>,
     onProgress?: OnProjectProgress,
@@ -620,6 +663,15 @@ export class LuminaProjectEngine {
     history?: LuminaHistoryReport;
     snapshotsLeftOut?: number;
   }> {
+    if (!fastAccess && (canvas.canvasMode === 'infinite' || canvas.width > 32767 || canvas.height > 32767 || canvas.width * canvas.height > 268_435_456)) {
+      if (!OfflineSessionStore.isOfflineCanvas(canvas.id)) throw new Error('大型或無限畫布需要圖塊資料才能完整儲存。');
+      const { bundle } = await OfflineSessionStore.getSnapshot(canvas.id);
+      const snapshots = new Map(bundle.layers.map(layer => [layer.layerId, layer]));
+      fastAccess = {
+        readLayerTiles: async id => snapshots.get(id)?.tiles ?? [],
+        readVectorStrokes: id => snapshots.get(id)?.vectorStrokes,
+      };
+    }
     const assertNotAborted = () => {
       if (signal?.aborted) {
         throw typeof DOMException !== 'undefined'
@@ -665,10 +717,11 @@ export class LuminaProjectEngine {
       schemaVersion: LUMINA_SCHEMA_VERSION,
       appVersion: LUMINA_APP_VERSION,
       format: 'lumina-drift-project',
-      ...(fastAccess ? { pixelEncoding: 'ltiles-v2' as const } : {}),
+      ...(fastAccess ? { pixelEncoding: canvas.canvasMode === 'infinite' ? 'ltiles-v3' as const : 'ltiles-v2' as const } : {}),
       createdAt: canvas.createdAt || now,
       updatedAt: now,
       canvas: {
+        ...canvasFields(canvas),
         id: canvas.id,
         title: canvas.title || '未命名畫布',
         width: canvas.width,
@@ -746,6 +799,7 @@ export class LuminaProjectEngine {
       for (const [index, layer] of pixelLayers.entries()) {
         assertNotAborted();
         const tiles = await fastAccess.readLayerTiles(layer.id);
+        noteSignedTiles(meta, tiles);
         if (tiles.length) layersTiles.push({ layerId: layer.id, tiles });
         if (layer.layerType === 'vector') {
           const strokes = fastAccess.readVectorStrokes?.(layer.id);
@@ -768,7 +822,7 @@ export class LuminaProjectEngine {
           hierarchyJson,
           vectorsJson,
           animationJson,
-          projectJson,
+          projectJson: JSON.stringify(meta, null, 2),
           extraEntries: [...historyEntries, ...linked.entries],
         },
         {
@@ -784,6 +838,7 @@ export class LuminaProjectEngine {
 
     const zip = new JSZip();
     zip.file('mimetype', LUMINA_MIMETYPE, { compression: 'STORE' });
+    assertSafeCanvasSize(canvas.width, canvas.height);
     const layerCanvases = await getLayerCanvases();
     if (layerCanvases) {
       zip.folder('layers');
@@ -864,7 +919,7 @@ export class LuminaProjectEngine {
       if (layer.layerType === 'adjustment') continue;
       const tileBlob = parsed.layerTileBlobs[layer.id];
       if (tileBlob && tileBlob.byteLength > 0) {
-        layerTileProviders[layer.id] = async () => decodeLayerTilesBinary(tileBlob);
+        layerTileProviders[layer.id] = async () => decodeProjectTiles(tileBlob);
         continue;
       }
       const pngBlob = parsed.layerPngBlobs[layer.id];
@@ -959,7 +1014,7 @@ export class LuminaProjectEngine {
         // Read when the layer is restored; unpacking only copies its tiles out of the file
         layerTileProviders[layer.id] = async () => {
           signal?.throwIfAborted();
-          return decodeLayerTilesBinary(await zip.read(tileEntry));
+          return decodeProjectTiles(await zip.read(tileEntry));
         };
         continue;
       }
@@ -1068,7 +1123,7 @@ export class LuminaProjectEngine {
         await turn();
       }
       const { canvas, idMap } = await OfflineSessionStore.bulkRestoreProject({
-        canvas: { title: src.title, width: src.width, height: src.height, dpi: src.dpi, bgColor: src.bgColor },
+        canvas: { ...canvasFields(src), title: src.title, width: src.width, height: src.height, dpi: src.dpi, bgColor: src.bgColor },
         layers,
         tilesByOldLayerId,
         vectorsByOldLayerId: vectorStrokes,
@@ -1099,6 +1154,7 @@ export class LuminaProjectEngine {
 
     const { canvas, layers: defaults } = await ApiService.createCanvas({
       title: src.title,
+      ...canvasFields(src),
       width: src.width,
       height: src.height,
       dpi: src.dpi,
@@ -1284,7 +1340,7 @@ export class LuminaProjectEngine {
    * Saves the active canvas to its associated project format or a newly selected destination.
    */
   public static async saveProject(
-    canvas: CanvasModel,
+    canvas: ProjectCanvas,
     layers: LayerModel[],
     getLayerCanvases: () => Promise<LayerCanvasItem[]>,
     options?: SaveProjectOptions,
@@ -1472,10 +1528,11 @@ export class LuminaProjectEngine {
         schemaVersion: LUMINA_SCHEMA_VERSION,
         appVersion: LUMINA_APP_VERSION,
         format: 'lumina-drift-project',
-        pixelEncoding: 'ltiles-v2',
+        pixelEncoding: canvas.canvasMode === 'infinite' ? 'ltiles-v3' : 'ltiles-v2',
         createdAt: canvas.createdAt || now,
         updatedAt: now,
         canvas: {
+          ...canvasFields(canvas),
           id: canvas.id,
           title: canvas.title || '未命名畫布',
           width: canvas.width,
@@ -1551,6 +1608,7 @@ export class LuminaProjectEngine {
       for (const [idx, layer] of layersToRead.entries()) {
         assertNotAborted();
         const tiles = await fastAccess.readLayerTiles(layer.id);
+        noteSignedTiles(meta, tiles);
         if (tiles.length) {
           changedLayers.push({ layerId: layer.id, tiles });
           nextNonEmptyIds.add(layer.id);
@@ -1617,7 +1675,7 @@ export class LuminaProjectEngine {
         hierarchyJson,
         vectorsJson,
         animationJson,
-        projectJson,
+        projectJson: JSON.stringify(meta, null, 2),
         changedLayers: toNativeTiles(changedLayers),
         reuseLayerIds: reuseLayerIds.length ? reuseLayerIds : undefined,
         expectedSourceFingerprint: canIncremental && savedRef ? savedRef.fingerprint : undefined,
@@ -1630,6 +1688,7 @@ export class LuminaProjectEngine {
         for (const [idx, layerId] of reuseLayerIds.entries()) {
           assertNotAborted();
           const tiles = await fastAccess.readLayerTiles(layerId);
+          noteSignedTiles(meta, tiles);
           if (tiles.length) fullLayers.push({ layerId, tiles });
           onProgress?.({ stage: 'layers', done: idx + 1, total: Math.max(1, reuseLayerIds.length), percent: Math.round((100 * (idx + 1)) / Math.max(1, reuseLayerIds.length)) });
         }
@@ -1643,7 +1702,7 @@ export class LuminaProjectEngine {
           hierarchyJson,
           vectorsJson,
           animationJson,
-          projectJson,
+          projectJson: JSON.stringify(meta, null, 2),
           changedLayers: toNativeTiles(fullLayers),
           extraEntries: extraEntries.length ? extraEntries : undefined,
         });

@@ -9,7 +9,7 @@ import { applyColorOutline, applyErasePreserveOutline, OutlineSettings } from '.
 import { applyMagFilter } from '../../../engine/TileAtlas';
 import { compressTiles, outlineRings, type OutlineRegion } from '../../../engine/commitWorkers';
 import type { LayerManager, PixiLayerItem, Rect } from '../../../engine/LayerManager';
-import type { BrushProperties } from '../../../engine/BrushRenderer';
+import { brushWorldBounds, type BrushProperties } from '../../../engine/BrushRenderer';
 import type { StrokeCommitData } from '../../../engine/StrokePipeline';
 import type { Point, ToolContext } from './toolContext';
 import { getWrapAroundBoundsOffsets, getWrappedDirtyTilesForPoints } from '../../../engine/wrapAround';
@@ -17,6 +17,9 @@ import { hasDrawingContact } from '../../../engine/tabletInput';
 import { OfflineSessionStore } from '../../../services/offlineStore';
 import { recordUsedColor } from '../../../services/colorHistoryStore';
 import { readBeforeTilesAsync } from './asyncTiles';
+
+const outlineBounds = (canvas: CanvasModel) =>
+  brushWorldBounds(canvas.width, canvas.height, canvas.canvasMode === 'infinite');
 
 const OUTLINE_KEY = 'atelier_outline_brush';
 
@@ -33,10 +36,11 @@ const outlineWindow = (pts: ReadonlyArray<Point>, size: number, outlineWidth: nu
     if (p.y > maxY) maxY = p.y;
   }
   const pad = size / 2 + outlineWidth + 3;
-  const x0 = Math.max(0, Math.floor(minX - pad));
-  const y0 = Math.max(0, Math.floor(minY - pad));
-  const x1 = Math.min(canvas.width, Math.ceil(maxX + pad));
-  const y1 = Math.min(canvas.height, Math.ceil(maxY + pad));
+  const { minWorld, maxWorldX, maxWorldY } = outlineBounds(canvas);
+  const x0 = Math.max(minWorld, Math.floor(minX - pad));
+  const y0 = Math.max(minWorld, Math.floor(minY - pad));
+  const x1 = Math.min(maxWorldX, Math.ceil(maxX + pad));
+  const y1 = Math.min(maxWorldY, Math.ceil(maxY + pad));
   return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 } : null;
 };
 
@@ -125,8 +129,8 @@ export function useBrushTool(ctx: ToolContext) {
     let tile = previewTilesRef.current.get(key);
     if (!tile || tile.sprite.destroyed) {
       const c = document.createElement('canvas');
-      c.width = Math.min(PREVIEW_TILE, canvas.width - col * PREVIEW_TILE);
-      c.height = Math.min(PREVIEW_TILE, canvas.height - row * PREVIEW_TILE);
+      c.width = canvas.canvasMode === 'infinite' ? PREVIEW_TILE : Math.min(PREVIEW_TILE, canvas.width - col * PREVIEW_TILE);
+      c.height = canvas.canvasMode === 'infinite' ? PREVIEW_TILE : Math.min(PREVIEW_TILE, canvas.height - row * PREVIEW_TILE);
       const tex = Texture.from(c);
       // Zoomed in far the layer shows sharp pixels: so does its ring preview
       if (ctx.layerManagerRef.current?.pixelated) applyMagFilter(tex, 'nearest');
@@ -163,13 +167,19 @@ export function useBrushTool(ctx: ToolContext) {
     const changed = outlineWindow(pts.slice(from), props.size, 0, canvas);
     if (!changed) return;
     // Recompute this area; read `reach` more around it so the ring at its edge is exact
-    const upd = { x0: Math.max(0, changed.x0 - reach), y0: Math.max(0, changed.y0 - reach), x1: Math.min(canvas.width, changed.x1 + reach), y1: Math.min(canvas.height, changed.y1 + reach) };
-    const wrap = pipeline.isStrokeWrapped();
+    const { minWorld, maxWorldX, maxWorldY } = outlineBounds(canvas);
+    const upd = {
+      x0: Math.max(minWorld, changed.x0 - reach),
+      y0: Math.max(minWorld, changed.y0 - reach),
+      x1: Math.min(maxWorldX, changed.x1 + reach),
+      y1: Math.min(maxWorldY, changed.y1 + reach),
+    };
+    const wrap = canvas.canvasMode !== 'infinite' && pipeline.isStrokeWrapped();
     const box = {
-      x0: wrap ? upd.x0 - reach : Math.max(0, upd.x0 - reach),
-      y0: wrap ? upd.y0 - reach : Math.max(0, upd.y0 - reach),
-      x1: wrap ? upd.x1 + reach : Math.min(canvas.width, upd.x1 + reach),
-      y1: wrap ? upd.y1 + reach : Math.min(canvas.height, upd.y1 + reach),
+      x0: wrap ? upd.x0 - reach : Math.max(minWorld, upd.x0 - reach),
+      y0: wrap ? upd.y0 - reach : Math.max(minWorld, upd.y0 - reach),
+      x1: wrap ? upd.x1 + reach : Math.min(maxWorldX, upd.x1 + reach),
+      y1: wrap ? upd.y1 + reach : Math.min(maxWorldY, upd.y1 + reach),
     };
     const bw = box.x1 - box.x0;
     const bh = box.y1 - box.y0;
@@ -332,7 +342,7 @@ export function useBrushTool(ctx: ToolContext) {
     const radius = size * 1.5;
     const { canvas, wrapAroundRef } = ctx;
     const points = [{ x: local.x, y: local.y, radius }];
-    const tiles = wrapAroundRef.current && canvas
+    const tiles = wrapAroundRef.current && canvas && canvas.canvasMode !== 'infinite'
       ? getWrappedDirtyTilesForPoints(points, radius, canvas.width, canvas.height)
       : te.getDirtyTilesForPoints(points, radius);
     for (const c of tiles) {
@@ -414,7 +424,7 @@ export function useBrushTool(ctx: ToolContext) {
     const reach = (strokeData.size || currentProps.size) * (1 + 2 * Math.max(0, currentProps.scatter || 0)) +
       (strokeData.quickShapeKind ? 3 : 0);
     const tilesForPoints = (points: StrokeCommitData['samplePoints'], radius: number) => {
-      if (strokeData.wrapAround) {
+      if (strokeData.wrapAround && canvas.canvasMode !== 'infinite') {
         return getWrappedDirtyTilesForPoints(points, radius, canvas.width, canvas.height);
       }
       if (!strokeData.quickShapeKind) return te.getDirtyTilesForPoints(points, radius);
@@ -508,6 +518,9 @@ export function useBrushTool(ctx: ToolContext) {
     // Tile by tile along the stroke, each read with the outline's reach around it: the same rings
     // as computing the stroke's whole box, without reading a 9000×7000 box for a long diagonal.
     // All tiles are read before any is written, so one tile's new ring never feeds the next.
+    const infinite = canvas.canvasMode === 'infinite';
+    const wrap = !infinite && strokeData.wrapAround;
+    const { minWorld, maxWorldX, maxWorldY } = outlineBounds(canvas);
     const ts = DEFAULT_TILE_SIZE;
     const margin = outline.width + 2;
     const places: Array<{ c: { col: number; row: number }; x: number; y: number; w: number; h: number }> = [];
@@ -515,12 +528,12 @@ export function useBrushTool(ctx: ToolContext) {
     for (const c of tilesForPoints(pts, reach + margin)) {
       const x0 = c.col * ts;
       const y0 = c.row * ts;
-      const w = Math.min(canvas.width, x0 + ts) - x0;
-      const h = Math.min(canvas.height, y0 + ts) - y0;
-      const bx = strokeData.wrapAround ? x0 - margin : Math.max(0, x0 - margin);
-      const by = strokeData.wrapAround ? y0 - margin : Math.max(0, y0 - margin);
-      const right = strokeData.wrapAround ? x0 + w + margin : Math.min(canvas.width, x0 + w + margin);
-      const bottom = strokeData.wrapAround ? y0 + h + margin : Math.min(canvas.height, y0 + h + margin);
+      const w = infinite ? ts : Math.min(canvas.width, x0 + ts) - x0;
+      const h = infinite ? ts : Math.min(canvas.height, y0 + ts) - y0;
+      const bx = wrap ? x0 - margin : Math.max(minWorld, x0 - margin);
+      const by = wrap ? y0 - margin : Math.max(minWorld, y0 - margin);
+      const right = wrap ? x0 + w + margin : Math.min(maxWorldX, x0 + w + margin);
+      const bottom = wrap ? y0 + h + margin : Math.min(maxWorldY, y0 + h + margin);
       places.push({ c, x: x0, y: y0, w, h });
       rects.push({ x: bx, y: by, w: right - bx, h: bottom - by, ox: x0 - bx, oy: y0 - by });
     }
@@ -531,7 +544,7 @@ export function useBrushTool(ctx: ToolContext) {
       held?.forEach((fn) => fn());
       notifyStrokeSettled();
     };
-    readOutlineRegions(lm, layerId, rects, strokeData.wrapAround ? canvas : undefined)
+    readOutlineRegions(lm, layerId, rects, wrap ? canvas : undefined)
       .then((pxs) => outlineRings(pxs.map((px, i): OutlineRegion => ({ px, bw: rects[i].w, bh: rects[i].h, ox: rects[i].ox, oy: rects[i].oy, w: places[i].w, h: places[i].h })), currentProps.color, outline, isEraseOutline))
       .then((rings) => {
         if (!stillHere()) return;

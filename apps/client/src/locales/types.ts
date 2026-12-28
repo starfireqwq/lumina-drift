@@ -888,6 +888,33 @@ export interface Translations {
     popoutRestoreHint: string;
   };
 
+  infiniteCanvas: {
+    fixed: string;
+    infinite: string;
+    description: string;
+    large: string;
+    sizeError: string;
+    passwordError: string;
+    grid: string;
+    origin: string;
+    fit: string;
+    frame: string;
+    center: string;
+    convert: string;
+    move: string;
+    resize: string;
+    range: string;
+    all: string;
+    padding: string;
+    empty: string;
+    enable: string;
+    tool: string;
+    timeline: string;
+    filter: string;
+    tooLarge: string;
+    roomConfirm: string;
+    failed: string;
+  };
   canvas: {
     webglContextLostTitle: string;
     webglContextLostDesc: string;

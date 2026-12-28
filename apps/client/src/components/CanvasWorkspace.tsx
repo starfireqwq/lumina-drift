@@ -74,7 +74,7 @@ import {
   expandSelectionMask,
   floodFillMagicWand,
   hexToRgb,
-  getTileBounds,
+  getTileBounds, getTileBoundsForMode, isValidTileCoord, CANVAS_MAX_DIMENSION, type CanvasMode, type InfiniteExportFrame,
   hitTestVectorStroke,
   LayerMeta,
   LayerModel,
@@ -249,11 +249,12 @@ import { SwatchesPanel } from './color/SwatchesPanel';
 import { slotColor, useColorKeys } from './color/activeColorSlot';
 import { pickedColor } from './color/grayLock';
 import { useSwatchHistory } from './workspace/useSwatchHistory';
+import { InfiniteCanvasToolbar, InfiniteExportFrameOverlay, computeConvertToFixedParams, fitWorldRect, useInfiniteExportFrame } from './workspace/InfiniteCanvasControls';
 import { NavigatorPanel } from './NavigatorPanel';
 import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { runHistoryJump, type HistoryJumpPlan } from './workspace/historyTimeline';
-import { computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
+import { type WorldRect, computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
 import { createSmoothZoomController, wheelZoomFactor } from '../utils/smoothWheelZoom';
 import { getMotionMode, getSystemPrefersReducedMotion, resolveEffectiveMotion } from '../theme/motion';
 import { UserListPanel } from './UserListPanel';
@@ -647,7 +648,10 @@ const ColorRangeDialog = lazy(() => import('./ColorRangeDialog').then((m) => ({ 
 const SubViewPanel = lazy(() => import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel })));
 const AutoActionsPanel = lazy(() => import('./AutoActionsPanel').then((m) => ({ default: m.AutoActionsPanel })));
 
-type CanvasSizeStep = NonNullable<ScopedUndoOp['canvasSize']>;
+type CanvasSizeStep = NonNullable<ScopedUndoOp['canvasSize']> & {
+  convertToFixed?: boolean;
+  restoreInfinite?: Awaited<ReturnType<typeof ApiService.captureInfiniteCanvas>>;
+};
 type WebglRecoveryState = 'idle' | 'lost' | 'restoring' | 'failed';
 type WebglRecoveryBackup = LayerContextRecoverySnapshot & {
   canvasId: string;
@@ -701,6 +705,9 @@ const ORIGINAL_POSITION_TOOLS: ReadonlySet<ToolType> = new Set<ToolType>([
 ]);
 
 export interface CanvasProjectAccess {
+  getContentBounds?: () => WorldRect | null;
+  getInfiniteExportFrame?: () => InfiniteExportFrame | null;
+  renderRegionCanvas?: (region: WorldRect, transparent: boolean) => HTMLCanvasElement;
   canvasId: string;
   ready: boolean;
   readLayers: () => Promise<LayerCanvasItem[]>;
@@ -745,7 +752,7 @@ interface CanvasWorkspaceProps {
   activeLayer: LayerModel | null;
   layers: LayerModel[];
   layersLoaded: boolean;
-  onCanvasResized?: (width: number, height: number, dpi?: number, unit?: CanvasUnit) => void;
+  onCanvasResized?: (width: number, height: number, dpi?: number, unit?: CanvasUnit, canvasMode?: CanvasMode) => void;
   onUpdateCanvasBgColor?: (bgColor: string) => void | Promise<void>;
   /** External videos of a .clip that was just opened */
   /** A canvas just opened from a file with an animation in it */
@@ -913,6 +920,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const currentCanvasRole = resolveCurrentCanvasRole();
   const isOffline = OfflineSessionStore.isOfflineCanvas(canvas?.id);
+  const isInfiniteCanvas = canvas?.canvasMode === 'infinite';
+  const [infiniteGridVisible, setInfiniteGridVisible] = useState(true);
+  const { store: frameStore, save: saveLocalFrame } = useInfiniteExportFrame(
+    canvas?.id, (canvas as (CanvasModel & { exportFrame?: InfiniteExportFrame | null }) | null)?.exportFrame,
+  );
+  const exportFrame = frameStore.frame;
+  const saveFrame = (frame: InfiniteExportFrame | null) => {
+    if (!canvas) return;
+    saveLocalFrame(frame);
+    onCanvasDirty?.(canvas.id);
+    if (isOffline) void OfflineSessionStore.updateCanvas(canvas.id, { exportFrame: frame }).catch(() => warn(t.infiniteCanvas.failed));
+  };
   /** This canvas is a live serverless P2P room (its canvas stays "offline", the host checks layer ownership) */
   const isP2PRoomActive = Boolean(canvas && p2pRoom.active && p2pRoom.canvasId === canvas.id);
   const laserSelfId = isP2PRoomActive ? p2pStarSession.getLocalUserId() : (user?.id ?? 'guest');
@@ -1073,6 +1092,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     navigatorPendingRef.current = false;
     navigatorSubsRef.current.forEach((refresh) => refresh());
   }, []);
+  const readContentBounds = useCallback(() => layerManagerRef.current?.getContentBounds() ?? null, []);
+  const navigatorBounds = useMemo(() => isInfiniteCanvas && isCanvasPresented ? readContentBounds() : null,
+    [isInfiniteCanvas, isCanvasPresented, canvas?.id, readContentBounds]);
   const renderNavigatorPreview = useCallback((target: HTMLCanvasElement, maxSide: number, options?: { paper?: boolean }) =>
     layerManagerRef.current?.renderNavigatorPreview(target, maxSide, options) ?? false, []);
   const renderViewportRegion = useCallback((target: HTMLCanvasElement, region: { x: number; y: number; w: number; h: number }, options?: { paper?: boolean; includePreview?: boolean }) =>
@@ -2074,7 +2096,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   useEffect(() => {
     if (!canvas || !isResizeModalOpen) return;
-    setResizeBox({ x: 0, y: 0, width: canvas.width, height: canvas.height });
+    setResizeBox(isInfiniteCanvas && frameStore.frame ? frameStore.frame : { x: 0, y: 0, width: canvas.width, height: canvas.height });
     setResizeAnchor('c');
     setResizeModifiers({ shift: false, alt: false });
   }, [isResizeModalOpen, canvas?.id, canvas?.width, canvas?.height]);
@@ -2417,6 +2439,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setPermissionWarning(message);
     warningTimer.current = setTimeout(() => setPermissionWarning(null), ms);
   }, []);
+  useEffect(() => {
+    if (isInfiniteCanvas) {
+      layerManagerRef.current?.setInfiniteGridVisible(infiniteGridVisible);
+      requestRenderRef.current();
+    }
+  }, [isInfiniteCanvas, infiniteGridVisible, isEngineReady]);
+  useEffect(() => {
+    if (isInfiniteCanvas && isAnimationTimelineOpen) warn(t.infiniteCanvas.timeline, 4500);
+  }, [isInfiniteCanvas, isAnimationTimelineOpen, warn, t]);
+  useEffect(() => {
+    if (isInfiniteCanvas && (currentTool === 'bucket' || currentTool === 'magic_wand') && !selectionEngineRef.current?.hasSelection())
+      warn(t.infiniteCanvas.tool, 4500);
+  }, [isInfiniteCanvas, currentTool, warn, t]);
   useEffect(() => materialLibraryStore.onSaveFailed(() => warn(t.materials.saveFailed, 5000)), [t, warn]);
   useEffect(() => () => clearTimeout(warningTimer.current), []);
   useEffect(() => {
@@ -3250,7 +3285,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const fitViewport = (fit = true) => {
     wheelZoomRef.current?.cancel();
     const rect = containerRef.current?.getBoundingClientRect();
-    if (rect?.width && rect.height) viewportRef.current?.centerInView(rect.width, rect.height, fit);
+    const viewport = viewportRef.current;
+    if (!rect?.width || !rect.height || !viewport) return;
+    if (!isInfiniteCanvas || !canvas) return viewport.centerInView(rect.width, rect.height, fit);
+    const bounds = fit ? layerManagerRef.current?.getContentBounds() : null;
+    fitWorldRect(viewport, canvas, rect, bounds ?? null);
   };
 
   const getViewCenter = useCallback(() => {
@@ -3267,6 +3306,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const screen = pixiAppRef.current?.screen;
     if (screen) viewportRef.current?.panToCanvasPoint(x, y, screen.width, screen.height);
   }, []);
+
+  const jumpToOrigin = () => { wheelZoomRef.current?.cancel(); panNavigator(0, 0); };
 
   const openDesktopPopupAt = (position: { x: number; y: number }, source: 'desktop' | 'touch' = 'desktop') => {
     setIsRadialMenuOpen(false);
@@ -3585,6 +3626,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       app.renderer.events?.setTargetElement?.(null as unknown as HTMLElement);
       app.stage.addChild(viewport.rootContainer);
       if (recoveryBackup) viewport.setState(recoveryBackup.viewportState);
+      else if (isInfiniteCanvas) viewport.panToCanvasPoint(0, 0, viewWidth, viewHeight);
       else viewport.centerInView(viewWidth, viewHeight, true);
 
       // 2. Layer Manager
@@ -3594,8 +3636,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         canvas.width,
         canvas.height,
         effectivePaperColor,
-        isOffline
+        isOffline,
+        isInfiniteCanvas
       );
+      layerManager.setInfiniteGridVisible(infiniteGridVisible);
       layerManagerRef.current = layerManager;
       layerManager.setPaperVisible(paperVisible);
       layerManager.setLocalLayerColors(isOffline ? {} : localLayerColors);
@@ -3719,7 +3763,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       viewport.canvasContainer.addChild(shapeGraphic);
 
       // 4. Tile Engine
-      const tileEngine = new TileEngine(app.renderer, canvas.width, canvas.height, 256);
+      const tileEngine = new TileEngine(app.renderer, canvas.width, canvas.height, 256, isInfiniteCanvas);
       tileEngineRef.current = tileEngine;
       // Sparse layers are read tile by tile from their atlas pages, with the same non-blocking read-back
       layerManager.setReader(
@@ -3731,7 +3775,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // 5. Brush Renderer
       const brushRenderer = new BrushRenderer(app.renderer);
-      brushRenderer.setCanvasDimensions(canvas.width, canvas.height);
+      brushRenderer.setCanvasDimensions(canvas.width, canvas.height, isInfiniteCanvas);
       brushRendererRef.current = brushRenderer;
       const currentBrush = brushPropsRef.current || brushProps;
       brushRenderer.setProperties(currentBrush);
@@ -3749,15 +3793,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       liquifyEngineRef.current = liquifyEngine;
 
       const blurSmudgeEngine = new BlurSmudgeEngine(app.renderer, tileEngine, canvas.width, canvas.height);
+      blurSmudgeEngine.setInfiniteMode(isInfiniteCanvas);
       blurSmudgeEngine.setWrapAround(wrapAroundRef.current);
       blurSmudgeEngineRef.current = blurSmudgeEngine;
 
       const vectorEngine = new VectorEngine(tileEngine, canvas.width, canvas.height);
+      vectorEngine.setInfiniteMode(isInfiniteCanvas);
       vectorEngineRef.current = vectorEngine;
       // Soft proofing (view only): recolours this screen, never the layers, exports or other painters
       softProof = new SoftProofController({ target: viewport.rootContainer, requestRender: scheduleRender });
       // Test hooks: the undo history (ops carry their foreign-pixel masks) lets browser checks explain an undo
       (window as any).__debugPixi = {
+        canvasMode: canvas.canvasMode ?? 'fixed', getContentBounds: () => layerManager.getContentBounds(),
+        jumpToOrigin, fitContent: () => fitViewport(true), convertToFixed: (rect?: WorldRect) => convertInfiniteToFixed(rect),
         app, viewport, layerManager, tileEngine, selectionEngine, vectorEngine, animationEngine: timeline,
         audioPlayer: audioPlayerRef.current,
         brushRenderer,
@@ -3869,7 +3917,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
         applyingFollowCameraRef.current = true;
         try {
-          if (wasFit) {
+          if (wasFit && !isInfiniteCanvas) {
             viewport.centerInView(viewWidth, viewHeight, true);
           } else if (sizeChanged) {
             viewport.panBy((viewWidth - prevWidth) / 2, (viewHeight - prevHeight) / 2);
@@ -4168,7 +4216,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
     // Every engine (layers, tiles, selection, filters) is sized at init: a resize, ours or a
     // remote painter's (canvas_resized), rebuilds them and reloads the canvas like opening it
-  }, [canvas?.id, canvas?.width, canvas?.height, engineAttempt]);
+  }, [canvas?.id, canvas?.width, canvas?.height, isInfiniteCanvas, engineAttempt]);
 
   useEffect(() => {
     transform.reset();
@@ -4185,7 +4233,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     remoteThumbAtRef.current.clear();
     shapes.cancel();
     liquify.cancel();
-  }, [canvas?.id, canvas?.width, canvas?.height]);
+  }, [canvas?.id, canvas?.width, canvas?.height, isInfiniteCanvas]);
 
   // Sync Layers whenever layers list changes or engine becomes ready & Trigger Op Replay
   useEffect(() => {
@@ -4276,9 +4324,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Keep this workspace's own handle on the project access (傳送至聊天室 composites from it)
   const projectAccessLocalRef = useRef<CanvasProjectAccess | null>(null);
   const registerProjectAccess = useCallback((access: CanvasProjectAccess | null) => {
+    if (access && isInfiniteCanvas) {
+      access.getContentBounds = () => layerManagerRef.current?.getContentBounds() ?? null;
+      access.getInfiniteExportFrame = () => frameStore.frame;
+      access.renderRegionCanvas = ({ x, y, width: w, height: h }, transparent) => {
+        const manager = layerManagerRef.current;
+        if (!manager) throw new Error(t.navbar.projectLoading);
+        return manager.renderCompositeCanvas({ rect: { x, y, w, h }, transparent });
+      };
+    }
     projectAccessLocalRef.current = access;
     onRegisterGetLayerCanvases?.(access);
-  }, [onRegisterGetLayerCanvases]);
+  }, [onRegisterGetLayerCanvases, isInfiniteCanvas, frameStore, t.navbar.projectLoading]);
   const sendingToChatRef = useRef(false);
   const sendLayersToChat = useCallback(async (layerIds: string[]) => {
     const access = projectAccessLocalRef.current;
@@ -5222,6 +5279,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (canUseFilterTool(def.tool)) openFilterUI(id, false);
       return;
     }
+    if (isInfiniteCanvas && !selectionEngineRef.current?.hasSelection()) {
+      warn(t.infiniteCanvas.filter, 4500);
+      return;
+    }
     const targets = getFilterLayers(def);
     if (targets.length > 0) {
       setFilterApplyNewLayer(false);
@@ -5461,6 +5522,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (rejectAdjustmentPixels(layer) || isRedrawnLayer(layer) || !canEditPixels(layer)) return 'not_editable';
     const def = getFilter(filter.id);
     if (!def) return 'filter_unavailable';
+    if (isInfiniteCanvas && !selectionEngineRef.current?.hasSelection()) {
+      warn(t.infiniteCanvas.filter, 4500);
+      return 'unchanged';
+    }
     const lm = layerManagerRef.current;
     const engine = tileEngineRef.current;
     const item = lm?.getLayerItem(layerId);
@@ -6011,7 +6076,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (!tracked.length) return;
     const rMax = payload.size / 2 + 1;
     for (const { t, ops } of tracked) {
-      const b = getTileBounds(t.col, t.row, te.tileSize, te.canvasWidth, te.canvasHeight);
+      const b = getTileBoundsForMode(t.col, t.row, te.tileSize, te.canvasWidth, te.canvasHeight, te.infiniteMode);
       const tile = 'data' in t ? t as TileData : undefined;
       const pixels = tile && tileToRgba({ ...tile, data: te.normalizeTileData(tile.data) });
       const mask = new Uint8Array(b.width * b.height);
@@ -6089,7 +6154,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const tileKey = `${t.col}_${t.row}`;
         const baselineTile = baseTiles.get(tileKey) ?? prior[readIdx++];
         if (!baselineTile) return;
-        const b = getTileBounds(t.col, t.row, te.tileSize, te.canvasWidth, te.canvasHeight);
+        const b = getTileBoundsForMode(t.col, t.row, te.tileSize, te.canvasWidth, te.canvasHeight, te.infiniteMode);
         if (t.width !== b.width || t.height !== b.height) return;
         const mask = new Uint8Array(b.width * b.height);
         const current = tileToRgba(baselineTile);
@@ -6556,14 +6621,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const changeCanvasSize = async (to: CanvasSizeStep): Promise<CanvasSizeStep | null> => {
     const now = canvasNowRef.current;
     if (!now) return null;
-    const sameSize = to.width === now.width && to.height === now.height;
+    const modeChanged = !!(to.convertToFixed || to.restoreInfinite);
+    const sameSize = !modeChanged && to.width === now.width && to.height === now.height;
     const moves = to.offsetX !== 0 || to.offsetY !== 0;
     if (isOffline && (!sameSize || moves)) await OfflineSessionStore.flushPendingWrites();
+    const restoreInfinite = to.convertToFixed && isOffline ? await ApiService.captureInfiniteCanvas(now.id) : undefined;
     const old = layerManagerRef.current;
     ownResizeRef.current = { width: to.width, height: to.height, at: Date.now() };
     const inP2PRoom = p2pRoom.active && p2pRoom.canvasId === now.id;
     if (inP2PRoom) p2pStarSession.holdForResize();
-    const { cut, cutId } = await ApiService.resizeCanvas(now.id, to.width, to.height, to.offsetX, to.offsetY, to.dpi, to.unit, to).catch((error) => {
+    const { cut, cutId, canvas: resized } = await (to.restoreInfinite
+      ? to.restoreInfinite.restore(to.offsetX, to.offsetY, frameStore.frame)
+      : ApiService.resizeCanvas(now.id, to.width, to.height, to.offsetX, to.offsetY, to.dpi, to.unit, to, to.convertToFixed)
+    ).catch((error) => {
       if (inP2PRoom) void p2pStarSession.resendCanvas(); // painters were held back
       throw error;
     });
@@ -6572,7 +6642,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     RulerManager.getInstance().moveOwn(to.offsetX, to.offsetY);
     scene3dStore.moveWithCanvas(to.offsetX, to.offsetY);
     // The new size reaches the engine through the canvas prop (see the engine init effect)
-    onCanvasResized?.(to.width, to.height, to.dpi, to.unit);
+    onCanvasResized?.(to.width, to.height, to.dpi, to.unit, resized.canvasMode);
     if (sameSize && moves) {
       lastSameSizeReloadAtRef.current = Date.now();
       setEngineAttempt((attempt) => attempt + 1);
@@ -6585,7 +6655,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     })();
     return {
-      width: now.width, height: now.height, offsetX: -to.offsetX || 0, offsetY: -to.offsetY || 0, cut, cutId,
+      width: now.width, height: now.height, offsetX: -to.offsetX || 0, offsetY: -to.offsetY || 0,
+      ...(restoreInfinite ? { restoreInfinite, cut: restoreInfinite.cut } : to.restoreInfinite ? { convertToFixed: true } : { cut, cutId }),
       ...(to.dpi !== undefined ? { dpi: clampDpi(now.dpi ?? 300) } : {}), ...(to.unit !== undefined ? { unit: now.unit ?? 'px' } : {}),
     };
   };
@@ -7462,8 +7533,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             const from = change.from;
             const to = change.to;
             const te = tileEngineRef.current;
-            if (!te || !Number.isInteger(from.col) || !Number.isInteger(from.row) || from.col < 0 || from.row < 0) continue;
-            const bounds = getTileBounds(from.col, from.row, te.tileSize, te.canvasWidth, te.canvasHeight);
+            if (!te || !isValidTileCoord(from.col, from.row, Math.ceil(te.canvasWidth / te.tileSize), Math.ceil(te.canvasHeight / te.tileSize), te.infiniteMode)) continue;
+            const bounds = getTileBoundsForMode(from.col, from.row, te.tileSize, te.canvasWidth, te.canvasHeight, te.infiniteMode);
             if (bounds.width <= 0 || bounds.height <= 0 || from.width !== bounds.width || from.height !== bounds.height) continue;
             scopedUndoRef.current.rebaseBeforeTiles(latestBroadcastOp.layerId, payload.targetOpSeq, incomingSeq,
               { ...from, data: te.normalizeTileData(from.data) }, { ...to, data: te.normalizeTileData(to.data) });
@@ -11700,6 +11771,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }, [pointer]),
   });
 
+  const convertingRef = useRef(false);
+  const convertInfiniteToFixed = async (rect?: WorldRect) => {
+    if (!isInfiniteCanvas || convertingRef.current || canvasBusyLock.isLocked()) return;
+    const frame = rect ?? frameStore.frame;
+    const target = frame ?? layerManagerRef.current?.getContentBounds();
+    if (!target) return warn(t.infiniteCanvas.empty);
+    const padding = frame ? 0 : 64;
+    if (Math.max(target.width, target.height) + padding * 2 > CANVAS_MAX_DIMENSION)
+      return warn(t.infiniteCanvas.tooLarge, 4500);
+    const { width, height, offsetX, offsetY } = computeConvertToFixedParams(target, padding);
+    convertingRef.current = true;
+    try { await handleResizeCanvas(width, height, offsetX, offsetY); }
+    catch (error) { warn(error instanceof Error ? error.message : t.infiniteCanvas.failed, 4500); }
+    finally { convertingRef.current = false; }
+  };
+
   // Errors propagate to ResizeCanvasModal, which shows them in the dialog
   const handleResizeCanvas = async (
     width: number,
@@ -11711,10 +11798,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   ) => {
     if (!canvas) return;
     if (!canResizeCanvas) return warn(t.navbar.resizeNotYours, 3000);
-    const sameSize = width === canvas.width && height === canvas.height;
+    if (isInfiniteCanvas && !isOffline && !await atelierConfirm(t.infiniteCanvas.roomConfirm, { confirmLabel: t.infiniteCanvas.convert })) return;
+    const sameSize = !isInfiniteCanvas && width === canvas.width && height === canvas.height;
     await projectAccessLocalRef.current?.flushEdits(); // waits for running undo steps too
     await settleHistory();
-    const back = await changeCanvasSize({ width, height, offsetX, offsetY, dpi, unit });
+    if (canvasNowRef.current?.id !== canvas.id || canvasNowRef.current.canvasMode !== canvas.canvasMode) return;
+    const back = await changeCanvasSize({ width, height, offsetX, offsetY, dpi, unit, convertToFixed: isInfiniteCanvas });
+    if (isInfiniteCanvas && !isOffline) {
+      scopedUndoRef.current.clear();
+      updateUndoRedoState();
+      return;
+    }
     if (back && (!sameSize || offsetX || offsetY || (back.dpi !== undefined && back.dpi !== dpi) || (back.unit !== undefined && back.unit !== unit))) {
       scopedUndoRef.current.push({
         opId: `op_size_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, userId: userRef.current?.id || user?.id || 'guest',
@@ -12056,6 +12150,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             const position = view?.canvasContainer.position;
             return (
               <NavigatorPanel
+                infiniteMode={isInfiniteCanvas}
+                contentBounds={navigatorBounds}
+                readContentBounds={isInfiniteCanvas ? readContentBounds : undefined}
+                onJumpToOrigin={jumpToOrigin}
+                onFitContent={() => fitViewport(true)}
                 key={`${canvas.id}:${canvas.width}:${canvas.height}`}
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
@@ -13181,6 +13280,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 autoActionPointersRef.current.add(event.pointerId);
                 wheelZoomRef.current?.cancel();
                 if (selectionEngineRef.current?.hasSelection()) selectionEngineRef.current.markInteractive();
+                if (isInfiniteCanvas && (currentTool === 'bucket' || currentTool === 'magic_wand')) {
+                  const p = viewportRef.current?.screenToCanvas(event.clientX, event.clientY);
+                  if (!selectionEngineRef.current?.hasSelection() || (p && canvas && (p.x < 0 || p.y < 0 || p.x >= canvas.width || p.y >= canvas.height)))
+                    warn(t.infiniteCanvas.tool, 4500);
+                }
                 handlePointerDown(event);
               }}
               onPointerMove={(event) => {
@@ -13240,6 +13344,30 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               }}
               className={`atelier-canvas-viewport relative min-h-0 min-w-0 flex-1 overflow-hidden ${defaultCanvasCursorClass}`}
             >
+              {canvas && isInfiniteCanvas && isCanvasPresented && (
+                <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                  {state => {
+                    const position = viewportRef.current?.canvasContainer.position;
+                    const props = {
+                      state: position ? { ...state, panX: position.x, panY: position.y } : state,
+                      width: canvas.width, height: canvas.height, onFrame: saveFrame,
+                    };
+                    const screen = pixiAppRef.current?.screen;
+                    return <>
+                      <InfiniteCanvasToolbar {...props} topRowOccupied={!!(activeQuickShape || originalEditId || isTouchCanvasMode)} onFrame={next => {
+                        saveFrame(next);
+                        const viewport = viewportRef.current;
+                        if (!viewport || !screen) return;
+                        fitWorldRect(viewport, canvas, screen, next, true);
+                      }} viewWidth={screen?.width ?? 0} viewHeight={screen?.height ?? 0}
+                        grid={infiniteGridVisible} onGrid={() => setInfiniteGridVisible(value => !value)}
+                        onOrigin={jumpToOrigin} onFit={() => fitViewport(true)} frame={exportFrame}
+                        onDisableFrame={() => saveFrame(null)} onConvert={() => void convertInfiniteToFixed()} />
+                      {exportFrame && <InfiniteExportFrameOverlay {...props} frame={exportFrame} />}
+                    </>;
+                  }}
+                </ViewportConsumer>
+              )}
               {/* Dedicated Pixi Canvas Host Layer (isolated from React DOM reconciler) */}
               <div ref={canvasMountRef} data-canvas-presented={isCanvasPresented}
                 data-grayscale-view={grayscaleView || undefined}
@@ -14880,6 +15008,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       {isResizeModalOpen && (
         <Suspense fallback={null}>
           <ResizeCanvasModal
+            convertFromInfinite={isInfiniteCanvas}
             key={canvas.id}
             isOpen
             onClose={() => setIsResizeModalOpen(false)}

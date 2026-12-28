@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
 import {
   DEFAULT_TILE_SIZE,
   PIXEL_FILTER_RUNNERS,
@@ -273,7 +274,7 @@ export interface OffscreenAutoActionOptions {
   ) => Promise<Uint8ClampedArray | Uint8Array | boolean | void> | Uint8ClampedArray | Uint8Array | boolean | void;
 }
 
-function assertDimensions(width: number, height: number, limit = 16384): void {
+function assertDimensions(width: number, height: number, limit = CANVAS_MAX_DIMENSION): void {
   if (!Number.isInteger(width) || width < 1 || width > limit
       || !Number.isInteger(height) || height < 1 || height > limit) {
     throw new Error('Invalid offscreen canvas dimensions.');

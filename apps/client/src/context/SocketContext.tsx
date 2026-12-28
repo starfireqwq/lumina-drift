@@ -1,3 +1,4 @@
+import type { CanvasMode } from '@atelier/shared';
 import React, { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
 import * as socketParser from 'socket.io-parser';
@@ -193,7 +194,7 @@ interface SocketContextType {
   layersSyncEvent: { canvasId: string; layers: LayerModel[] } | null;
   /** Someone in the room resized the canvas: the workspace rebuilds at this size */
   /** offsetX, offsetY: how far the picture moved */
-  canvasResizedEvent: { canvasId: string; width: number; height: number; shifted?: boolean; offsetX?: number; offsetY?: number } | null;
+  canvasResizedEvent: { canvasMode?: CanvasMode; canvasId: string; width: number; height: number; shifted?: boolean; offsetX?: number; offsetY?: number } | null;
   canvasCreatedEvent: { canvas: CanvasModel; byUser: string } | null;
   canvasUpdatedEvent: { canvasId: string; title: string; bgColor: string; accessMode: string; hasPassword?: boolean; updatedAt: number; byUser: string } | null;
   canvasDeletedEvent: { canvasId: string } | null;

@@ -1,4 +1,5 @@
-import { DEFAULT_TILE_SIZE, getTileBounds, LayerModel, TileData } from '@atelier/shared';
+import { isValidTileCoord } from '@atelier/shared';
+import { DEFAULT_TILE_SIZE, getTileBoundsForMode, LayerModel, TileData } from '@atelier/shared';
 import { firstOpAfterResize, replayResizeOf, type ReplayPlace } from './replayResize';
 
 export interface ReplayParticipantInfo {
@@ -107,15 +108,16 @@ export function unpremultiplyRgba(src: Uint8Array, dst: Uint8ClampedArray): void
 export function resolveTileDimensions(
   tile: { col: number; row: number; width?: number; height?: number },
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  infinite = tile.col < 0 || tile.row < 0,
 ): { x: number; y: number; width: number; height: number } | null {
-  if (!Number.isInteger(tile.col) || !Number.isInteger(tile.row) || tile.col < 0 || tile.row < 0) {
+  if (!isValidTileCoord(tile.col, tile.row, Math.ceil(canvasWidth / DEFAULT_TILE_SIZE), Math.ceil(canvasHeight / DEFAULT_TILE_SIZE), infinite)) {
     return null;
   }
-  const bounds = getTileBounds(tile.col, tile.row, DEFAULT_TILE_SIZE, canvasWidth, canvasHeight);
+  const bounds = getTileBoundsForMode(tile.col, tile.row, DEFAULT_TILE_SIZE, canvasWidth, canvasHeight, infinite);
   const width = Number.isFinite(tile.width) && (tile.width ?? 0) > 0 ? Math.min(tile.width!, DEFAULT_TILE_SIZE) : bounds.width;
   const height = Number.isFinite(tile.height) && (tile.height ?? 0) > 0 ? Math.min(tile.height!, DEFAULT_TILE_SIZE) : bounds.height;
-  if (bounds.x >= canvasWidth || bounds.y >= canvasHeight || width <= 0 || height <= 0) {
+  if (width <= 0 || height <= 0) {
     return null;
   }
   return { x: bounds.x, y: bounds.y, width, height };

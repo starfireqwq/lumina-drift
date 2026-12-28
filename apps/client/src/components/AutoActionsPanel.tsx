@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
 import { pickable } from '../utils/webApp';
 import { useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -153,11 +154,11 @@ function StepEditor({ step, onChange }: { step: AutoActionStep; onChange: (param
       <>
         <label className="grid min-w-0 gap-1">
           {labels.params.resizeWidth}
-          <NumberField value={width} min={1} max={16384} label={labels.params.resizeWidth} onChange={(next) => patch({ width: next })} />
+          <NumberField value={width} min={1} max={CANVAS_MAX_DIMENSION} label={labels.params.resizeWidth} onChange={(next) => patch({ width: next })} />
         </label>
         <label className="grid min-w-0 gap-1">
           {labels.params.resizeHeight}
-          <NumberField value={height} min={1} max={16384} label={labels.params.resizeHeight} onChange={(next) => patch({ height: next })} />
+          <NumberField value={height} min={1} max={CANVAS_MAX_DIMENSION} label={labels.params.resizeHeight} onChange={(next) => patch({ height: next })} />
         </label>
         <label className="grid min-w-0 gap-1">
           {labels.params.resizeAnchor}

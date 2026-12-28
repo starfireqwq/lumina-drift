@@ -77,12 +77,12 @@ test('normalizes the seven new step kinds and rejects out-of-range or invalid pa
       { id: kind, kind, params: expected, enabled: false }, kind);
   }
   assert.deepEqual(step('canvas.flip', { axis: 'vertical' }).params, { axis: 'vertical' });
-  assert.deepEqual(step('canvas.resize', { width: 1, height: 16384, anchor: 'br' }).params,
-    { width: 1, height: 16384, anchor: 'br' });
+  assert.deepEqual(step('canvas.resize', { width: 1, height: 32768, anchor: 'br' }).params,
+    { width: 1, height: 32768, anchor: 'br' });
   assert.deepEqual(step('layer.set_palette_color', { color: null }).params, { color: null });
   assert.deepEqual(step('export.preset').params, { format: 'merged_png' });
 
-  for (const dimension of [0, -1, 16385, 2.5, Infinity, '10']) {
+  for (const dimension of [0, -1, 32769, 2.5, Infinity, '10']) {
     assert.equal(normalizeAutoActionStep({ kind: 'canvas.resize', params: { width: dimension, height: 10 } }),
       null, 'width ' + dimension);
     assert.equal(normalizeAutoActionStep({ kind: 'canvas.resize', params: { width: 10, height: dimension } }),

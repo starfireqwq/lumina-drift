@@ -15,8 +15,7 @@ import {
   DEFAULT_TILE_SIZE,
   getDirtyTilesForBoundingBox,
   getDirtyTilesForPoints,
-  getGridDimensions,
-  getTileBounds,
+  getTileBoundsForMode,
   tileKey,
   TileCompression,
   TileCoord,
@@ -124,7 +123,8 @@ export class TileEngine {
     renderer: Renderer,
     canvasWidth: number,
     canvasHeight: number,
-    tileSize: number = DEFAULT_TILE_SIZE
+    tileSize: number = DEFAULT_TILE_SIZE,
+    public infiniteMode = false,
   ) {
     this.renderer = renderer;
     this.canvasWidth = canvasWidth;
@@ -141,7 +141,8 @@ export class TileEngine {
     if (this.waveDrainChannel) this.waveDrainChannel.port1.onmessage = this.pumpWaveDrain;
   }
 
-  public updateDimensions(width: number, height: number, tileSize?: number) {
+  public updateDimensions(width: number, height: number, tileSize?: number, infiniteMode = this.infiniteMode) {
+    this.infiniteMode = infiniteMode;
     this.canvasWidth = width;
     this.canvasHeight = height;
     if (tileSize && tileSize > 0) this.tileSize = tileSize;
@@ -175,7 +176,7 @@ export class TileEngine {
       defaultRadius,
       this.tileSize,
       this.canvasWidth,
-      this.canvasHeight
+      this.canvasHeight, this.infiniteMode
     );
   }
 
@@ -195,12 +196,12 @@ export class TileEngine {
       maxY,
       this.tileSize,
       this.canvasWidth,
-      this.canvasHeight
+      this.canvasHeight, this.infiniteMode
     );
   }
 
   public getAllTileCoords(): TileCoord[] {
-    return this.getDirtyTilesForBounds(0, 0, this.canvasWidth, this.canvasHeight);
+    return this.getDirtyTilesForBounds(0, 0, this.canvasWidth - 1, this.canvasHeight - 1);
   }
 
   /**
@@ -210,6 +211,7 @@ export class TileEngine {
    */
   public readRegion(renderTexture: RenderTexture, x: number, y: number, width: number, height: number): Uint8Array {
     if (this.destroyed || this.isContextLost()) return new Uint8Array(0);
+    if (width * height > 134_217_728) throw new RangeError('讀取像素過多，請分區讀取。');
     const view = new Texture({ source: renderTexture.source, frame: new Rectangle(x, y, width, height) });
     const { pixels } = this.renderer.extract.pixels({ target: view });
     view.destroy(false);
@@ -253,6 +255,15 @@ export class TileEngine {
   /** Erases a sub-rectangle to fully transparent */
   public clearRegion(renderTexture: RenderTexture, x: number, y: number, width: number, height: number) {
     if (this.destroyed || this.isContextLost()) return;
+    if (width * height > 16_777_216) {
+      const side = Math.min(this.tileSize, 2048);
+      for (let dy = 0; dy < height; dy += side) {
+        for (let dx = 0; dx < width; dx += 2048) {
+          this.clearRegion(renderTexture, x + dx, y + dy, Math.min(2048, width - dx), Math.min(side, height - dy));
+        }
+      }
+      return;
+    }
     this.writeRegion(renderTexture, x, y, width, height, new Uint8Array(width * height * 4));
   }
 
@@ -327,12 +338,20 @@ export class TileEngine {
     if (this.destroyed || this.isContextLost() || coords.length === 0) return [];
     const ts = this.tileSize;
     const out = new Map<string, TileData>();
-    const byRow = new Map<number, TileCoord[]>();
-    for (const c of coords) byRow.set(c.row, [...(byRow.get(c.row) ?? []), c]);
+    if (coords.length * ts * ts > 134_217_728) throw new RangeError('圖塊資料過大，請分批讀取。');
+    const byRow = new Map<string | number, TileCoord[]>();
+    for (const c of coords) {
+      // Widely separated signed tiles must never require a world-wide readback strip.
+      const key = this.infiniteMode ? `${c.row}:${Math.floor(c.col / 8)}` : c.row;
+      const cells = byRow.get(key);
+      if (cells) cells.push(c);
+      else byRow.set(key, [c]);
+    }
 
-    for (const [row, cs] of byRow) {
+    for (const cs of byRow.values()) {
+      const row = cs[0].row;
       const valid = cs.filter((c) => {
-        const b = getTileBounds(c.col, c.row, ts, this.canvasWidth, this.canvasHeight);
+        const b = getTileBoundsForMode(c.col, c.row, ts, this.canvasWidth, this.canvasHeight, this.infiniteMode);
         if (b.width > 0 && b.height > 0) return true;
         out.set(`${c.col}_${c.row}`, { col: c.col, row: c.row, width: 0, height: 0, compression: 'raw', data: new Uint8Array(0) });
         return false;
@@ -342,12 +361,12 @@ export class TileEngine {
       const maxCol = Math.max(...valid.map((c) => c.col));
       const x0 = minCol * ts;
       const y0 = row * ts;
-      const x1 = Math.min(this.canvasWidth, (maxCol + 1) * ts);
-      const y1 = Math.min(this.canvasHeight, y0 + ts);
+      const x1 = Math.min(this.infiniteMode ? Infinity : this.canvasWidth, (maxCol + 1) * ts);
+      const y1 = Math.min(this.infiniteMode ? Infinity : this.canvasHeight, y0 + ts);
       const stripW = x1 - x0;
       const strip = this.readRegion(renderTexture, x0, y0, stripW, y1 - y0);
       for (const c of valid) {
-        const b = getTileBounds(c.col, c.row, ts, this.canvasWidth, this.canvasHeight);
+        const b = getTileBoundsForMode(c.col, c.row, ts, this.canvasWidth, this.canvasHeight, this.infiniteMode);
         const tileRgba = new Uint8Array(b.width * b.height * 4);
         for (let y = 0; y < b.height; y++) {
           const src = (y * stripW + (b.x - x0)) * 4;
@@ -369,6 +388,9 @@ export class TileEngine {
     if (this.isContextLost()) {
       this.handleContextLost();
       return Promise.resolve(rects.map(() => new Uint8Array(0)));
+    }
+    if (rects.reduce((sum, r) => sum + Math.max(0, r.w * r.h), 0) > 134_217_728) {
+      return Promise.reject(new RangeError('圖塊讀取範圍過大，請分區讀取。'));
     }
     if (this.destroyed || !rects.length || renderTexture.destroyed) {
       return Promise.resolve(rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4))));
@@ -630,25 +652,33 @@ export class TileEngine {
   public async extractTilesRawAsync(renderTexture: RenderTexture, coords: TileCoord[]): Promise<TileData[]> {
     if (this.destroyed || this.isContextLost()) return [];
     const ts = this.tileSize;
-    const byRow = new Map<number, TileCoord[]>();
-    for (const c of coords) byRow.set(c.row, [...(byRow.get(c.row) ?? []), c]);
+    if (coords.length * ts * ts > 134_217_728) throw new RangeError('圖塊資料過大，請分批讀取。');
+    const byRow = new Map<string | number, TileCoord[]>();
+    for (const c of coords) {
+      // Widely separated signed tiles must never require a world-wide readback strip.
+      const key = this.infiniteMode ? `${c.row}:${Math.floor(c.col / 8)}` : c.row;
+      const cells = byRow.get(key);
+      if (cells) cells.push(c);
+      else byRow.set(key, [c]);
+    }
     const strips: Array<{ x: number; y: number; w: number; h: number; tiles: TileCoord[] }> = [];
-    for (const [row, cs] of byRow) {
+    for (const cs of byRow.values()) {
+      const row = cs[0].row;
       const valid = cs.filter((c) => {
-        const b = getTileBounds(c.col, c.row, ts, this.canvasWidth, this.canvasHeight);
+        const b = getTileBoundsForMode(c.col, c.row, ts, this.canvasWidth, this.canvasHeight, this.infiniteMode);
         return b.width > 0 && b.height > 0;
       });
       if (!valid.length) continue;
       const x = Math.min(...valid.map((c) => c.col)) * ts;
       const y = row * ts;
-      strips.push({ x, y, w: Math.min(this.canvasWidth, (Math.max(...valid.map((c) => c.col)) + 1) * ts) - x, h: Math.min(this.canvasHeight, y + ts) - y, tiles: valid });
+      strips.push({ x, y, w: Math.min(this.infiniteMode ? Infinity : this.canvasWidth, (Math.max(...valid.map((c) => c.col)) + 1) * ts) - x, h: Math.min(this.infiniteMode ? Infinity : this.canvasHeight, y + ts) - y, tiles: valid });
     }
     const data = await this.readRegionsAsync(renderTexture, strips);
     if (this.destroyed || this.isContextLost()) return [];
     const out = new Map<string, TileData>();
     strips.forEach((s, i) => {
       for (const c of s.tiles) {
-        const b = getTileBounds(c.col, c.row, ts, this.canvasWidth, this.canvasHeight);
+        const b = getTileBoundsForMode(c.col, c.row, ts, this.canvasWidth, this.canvasHeight, this.infiniteMode);
         const px = new Uint8Array(b.width * b.height * 4);
         for (let y = 0; y < b.height; y++) {
           const src = (y * s.w + (b.x - s.x)) * 4;
@@ -678,9 +708,10 @@ export class TileEngine {
     buffer: Uint8Array,
     col: number,
     row: number,
-    compression: TileCompression = 'lz4'
+    compression: TileCompression = 'lz4',
+    origin = { x: 0, y: 0 },
   ): TileData {
-    const bounds = getTileBounds(col, row, this.tileSize, this.canvasWidth, this.canvasHeight);
+    const bounds = getTileBoundsForMode(col, row, this.tileSize, this.canvasWidth, this.canvasHeight, this.infiniteMode);
     if (bounds.width <= 0 || bounds.height <= 0) {
       return {
         col,
@@ -693,10 +724,15 @@ export class TileEngine {
     }
 
     const tileRgba = new Uint8Array(bounds.width * bounds.height * 4);
+    const sx = bounds.x - origin.x;
+    const skip = Math.max(0, -sx);
+    const count = Math.min(bounds.width - skip, this.canvasWidth - Math.max(0, sx));
     for (let y = 0; y < bounds.height; y++) {
-      const srcOffset = ((bounds.y + y) * this.canvasWidth + bounds.x) * 4;
+      const sy = bounds.y + y - origin.y;
+      if (this.infiniteMode && (sy < 0 || sy >= this.canvasHeight || sx >= this.canvasWidth || sx + bounds.width <= 0)) continue;
+      const srcOffset = (sy * this.canvasWidth + Math.max(0, sx)) * 4;
       const dstOffset = y * bounds.width * 4;
-      tileRgba.set(buffer.subarray(srcOffset, srcOffset + bounds.width * 4), dstOffset);
+      tileRgba.set(buffer.subarray(srcOffset, srcOffset + count * 4), dstOffset + skip * 4);
     }
 
     if (compression === 'lz4') {
@@ -729,9 +765,10 @@ export class TileEngine {
   public extractMultipleTilesFromBuffer(
     buffer: Uint8Array,
     coords: TileCoord[],
-    compression: TileCompression = 'lz4'
+    compression: TileCompression = 'lz4',
+    origin = { x: 0, y: 0 },
   ): TileData[] {
-    return coords.map((c) => this.extractTileFromBuffer(buffer, c.col, c.row, compression));
+    return coords.map((c) => this.extractTileFromBuffer(buffer, c.col, c.row, compression, origin));
   }
 
   /** Tile bytes as a Uint8Array, whatever form the transport delivered them in */
@@ -762,13 +799,14 @@ export class TileEngine {
     for (const tile of tiles) {
       if (!tile || tile.width <= 0 || tile.height <= 0) continue;
 
-      const bounds = getTileBounds(
+      const bounds = getTileBoundsForMode(
         tile.col,
         tile.row,
         this.tileSize,
         this.canvasWidth,
-        this.canvasHeight
+        this.canvasHeight, this.infiniteMode
       );
+      if (!bounds.width || !bounds.height) continue;
 
       const rawBytes = this.normalizeTileData(tile.data);
       let rawRgba: Uint8Array;

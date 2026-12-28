@@ -1,6 +1,6 @@
 import { Renderer, RenderTexture } from 'pixi.js';
 import { TileEngine } from './TileEngine';
-import { DEFAULT_TILE_SIZE, getSelectionMaskFactor } from '@atelier/shared';
+import { DEFAULT_TILE_SIZE, INFINITE_TILE_COORD_LIMIT, INFINITE_WORLD_COORD_LIMIT, getSelectionMaskFactor } from '@atelier/shared';
 import type { LayerManager } from './LayerManager';
 import { wrapCoord } from './wrapAround';
 
@@ -35,7 +35,11 @@ export class BlurSmudgeEngine {
   private tileEngine: TileEngine;
   private canvasWidth: number;
   private canvasHeight: number;
-  private wrapAroundEnabled = false;
+  private infiniteMode = false;
+  private wrapAroundRequested = false;
+  private get wrapAroundEnabled() {
+    return !this.infiniteMode && this.wrapAroundRequested;
+  }
   /** One tip per mirrored copy of the stroke (symmetry ruler), for the drag in progress */
   private smudgeTips = new Map<number, SmudgeTip>();
   private blendLastPos = new Map<number, { x: number; y: number }>();
@@ -45,22 +49,35 @@ export class BlurSmudgeEngine {
     renderer: Renderer,
     tileEngine: TileEngine,
     canvasWidth: number,
-    canvasHeight: number
+    canvasHeight: number,
+    infiniteMode = false
   ) {
     this.renderer = renderer;
     this.tileEngine = tileEngine;
     this.canvasWidth = canvasWidth;
     this.canvasHeight = canvasHeight;
+    this.infiniteMode = infiniteMode;
   }
 
-  public setDimensions(width: number, height: number) {
+  public setInfiniteMode(enabled: boolean) {
+    if (this.infiniteMode === enabled) return;
+    this.infiniteMode = enabled;
+    this.resetSmudge();
+  }
+
+  public updateDimensions(width: number, height: number, infiniteMode?: boolean) {
+    this.setDimensions(width, height, infiniteMode);
+  }
+
+  public setDimensions(width: number, height: number, infiniteMode?: boolean) {
+    if (infiniteMode !== undefined) this.infiniteMode = infiniteMode;
     this.canvasWidth = width;
     this.canvasHeight = height;
     this.resetSmudge();
   }
 
   public setWrapAround(enabled: boolean): void {
-    this.wrapAroundEnabled = enabled;
+    this.wrapAroundRequested = enabled;
   }
 
   private forEachWrappedRegion(x: number, y: number, w: number, h: number,
@@ -100,16 +117,17 @@ export class BlurSmudgeEngine {
     }
     const { layerManager, layerId } = target;
     const out = new Uint8Array(w * h * 4);
-    const cols = Math.ceil(this.canvasWidth / TS);
-    const rows = Math.ceil(this.canvasHeight / TS);
-    const c0 = Math.max(0, Math.floor(x / TS));
+    const minTile = this.infiniteMode ? -INFINITE_TILE_COORD_LIMIT : 0;
+    const cols = this.infiniteMode ? INFINITE_TILE_COORD_LIMIT : Math.ceil(this.canvasWidth / TS);
+    const rows = this.infiniteMode ? INFINITE_TILE_COORD_LIMIT : Math.ceil(this.canvasHeight / TS);
+    const c0 = Math.max(minTile, Math.floor(x / TS));
     const c1 = Math.min(cols - 1, Math.floor((x + w - 1) / TS));
-    const r0 = Math.max(0, Math.floor(y / TS));
+    const r0 = Math.max(minTile, Math.floor(y / TS));
     const r1 = Math.min(rows - 1, Math.floor((y + h - 1) / TS));
     for (let row = r0; row <= r1; row++) {
       for (let col = c0; col <= c1; col++) {
-        const tw = Math.min(TS, this.canvasWidth - col * TS);
-        const th = Math.min(TS, this.canvasHeight - row * TS);
+        const tw = this.infiniteMode ? TS : Math.min(TS, this.canvasWidth - col * TS);
+        const th = this.infiniteMode ? TS : Math.min(TS, this.canvasHeight - row * TS);
         const key = `${col}_${row}`;
         let tile = this.strokeTiles.get(key);
         if (tile === undefined) {
@@ -155,16 +173,17 @@ export class BlurSmudgeEngine {
       return;
     }
     const { layerManager, layerId } = target;
-    const cols = Math.ceil(this.canvasWidth / TS);
-    const rows = Math.ceil(this.canvasHeight / TS);
-    const c0 = Math.max(0, Math.floor(x / TS));
+    const minTile = this.infiniteMode ? -INFINITE_TILE_COORD_LIMIT : 0;
+    const cols = this.infiniteMode ? INFINITE_TILE_COORD_LIMIT : Math.ceil(this.canvasWidth / TS);
+    const rows = this.infiniteMode ? INFINITE_TILE_COORD_LIMIT : Math.ceil(this.canvasHeight / TS);
+    const c0 = Math.max(minTile, Math.floor(x / TS));
     const c1 = Math.min(cols - 1, Math.floor((x + w - 1) / TS));
-    const r0 = Math.max(0, Math.floor(y / TS));
+    const r0 = Math.max(minTile, Math.floor(y / TS));
     const r1 = Math.min(rows - 1, Math.floor((y + h - 1) / TS));
     for (let row = r0; row <= r1; row++) {
       for (let col = c0; col <= c1; col++) {
-        const tw = Math.min(TS, this.canvasWidth - col * TS);
-        const th = Math.min(TS, this.canvasHeight - row * TS);
+        const tw = this.infiniteMode ? TS : Math.min(TS, this.canvasWidth - col * TS);
+        const th = this.infiniteMode ? TS : Math.min(TS, this.canvasHeight - row * TS);
         const key = `${col}_${row}`;
         let tile = this.strokeTiles.get(key);
         if (tile === undefined) {
@@ -191,6 +210,7 @@ export class BlurSmudgeEngine {
 
   /** Limit writes to one copy of each pixel, keeping the copies closest to the dab. */
   private writeRange(min: number, max: number, period: number): [number, number] {
+    if (this.infiniteMode) return [Math.max(-INFINITE_WORLD_COORD_LIMIT, min), Math.min(INFINITE_WORLD_COORD_LIMIT, max)];
     if (!this.wrapAroundEnabled) return [Math.max(0, min), Math.min(period, max)];
     if (max - min <= period) return [min, max];
     const start = Math.floor((min + max - period) / 2);
@@ -428,10 +448,11 @@ export class BlurSmudgeEngine {
     const paint = new Float32Array(side * side * 4);
     const cx = Math.round(x);
     const cy = Math.round(y);
-    const W = this.canvasWidth;
-    const H = this.canvasHeight;
-    const x0 = this.wrapAroundEnabled ? cx - r : Math.min(W - 1, Math.max(0, cx - r));
-    const y0 = this.wrapAroundEnabled ? cy - r : Math.min(H - 1, Math.max(0, cy - r));
+    const lower = this.infiniteMode ? -INFINITE_WORLD_COORD_LIMIT : 0;
+    const W = this.infiniteMode ? INFINITE_WORLD_COORD_LIMIT : this.canvasWidth;
+    const H = this.infiniteMode ? INFINITE_WORLD_COORD_LIMIT : this.canvasHeight;
+    const x0 = this.wrapAroundEnabled ? cx - r : Math.min(W - 1, Math.max(lower, cx - r));
+    const y0 = this.wrapAroundEnabled ? cy - r : Math.min(H - 1, Math.max(lower, cy - r));
     const x1 = this.wrapAroundEnabled ? cx + r + 1 : Math.min(W, Math.max(x0 + 1, cx + r + 1));
     const y1 = this.wrapAroundEnabled ? cy + r + 1 : Math.min(H, Math.max(y0 + 1, cy + r + 1));
     const w = x1 - x0;
@@ -475,10 +496,8 @@ export class BlurSmudgeEngine {
     const k = Math.max(2, Math.min(18, Math.round(2 + r * 0.28 * (0.35 + 0.65 * s))));
     const k1 = Math.max(1, Math.round(k * 0.65));
     const pad = k1 * 2;
-    const px0 = this.wrapAroundEnabled ? minX - pad : Math.max(0, minX - pad);
-    const py0 = this.wrapAroundEnabled ? minY - pad : Math.max(0, minY - pad);
-    const px1 = this.wrapAroundEnabled ? maxX + pad : Math.min(W, maxX + pad);
-    const py1 = this.wrapAroundEnabled ? maxY + pad : Math.min(H, maxY + pad);
+    const [px0, px1] = this.wrapAroundEnabled ? [minX - pad, maxX + pad] : this.writeRange(minX - pad, maxX + pad, W);
+    const [py0, py1] = this.wrapAroundEnabled ? [minY - pad, maxY + pad] : this.writeRange(minY - pad, maxY + pad, H);
     const pw = px1 - px0;
     const ph = py1 - py0;
 

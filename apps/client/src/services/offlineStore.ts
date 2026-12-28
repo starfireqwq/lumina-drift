@@ -1,4 +1,5 @@
 import {
+  CANVAS_MAX_DIMENSION, CANVAS_MIN_DIMENSION, type InfiniteExportFrame, isValidTileCoord,
   ADJUSTMENT_PIXEL_WRITE_ERROR,
   CanvasDetailResponse,
   CanvasModel,
@@ -39,6 +40,11 @@ import { composeTileSample } from '../engine/tileSample';
 
 export { detachOfflineTile, detachTileBytes, shiftVectorStroke };
 
+type OfflineCanvas = CanvasModel & { exportFrame?: InfiniteExportFrame | null };
+function canvasDimension(value?: number) {
+  return Math.max(CANVAS_MIN_DIMENSION, Math.min(CANVAS_MAX_DIMENSION, Math.round(value || 2048)));
+}
+
 export const LOCAL_ARTIST_ID = 'local-artist';
 export const LOCAL_OFFLINE_CANVAS_PREFIX = 'local_';
 
@@ -71,7 +77,7 @@ export function isQuotaExceededError(error: unknown): boolean {
 }
 
 export interface OfflineCanvasRecord {
-  canvas: CanvasModel;
+  canvas: OfflineCanvas;
   layers: LayerModel[];
   /** layerId -> tileKey ("col_row") -> TileData */
   tilesByLayer: Record<string, Record<string, TileData>>;
@@ -931,8 +937,32 @@ class OfflineSessionStoreImpl {
     if (!record || record.thumbnail) return record?.thumbnail;
 
     const { canvas, layers } = record;
-    const safeW = Math.max(1, Number(canvas.width) || 1);
-    const safeH = Math.max(1, Number(canvas.height) || 1);
+    let originCol = 0, originRow = 0;
+    let safeW = Math.max(1, Number(canvas.width) || 1);
+    let safeH = Math.max(1, Number(canvas.height) || 1);
+    const visibleTiles = new Map<string, TileData[]>();
+    if (canvas.canvasMode === 'infinite') {
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (const layer of layers) {
+        if (!layer.isVisible && layer.layerType !== 'group') continue;
+        const tiles = await this.lookAtLayerTiles(record, layer.id);
+        if (this.records.get(canvasId) !== record) return;
+        visibleTiles.set(layer.id, tiles);
+        for (const { col, row } of tiles) {
+          if (!isValidTileCoord(col, row, 0, 0, true)) continue;
+          left = Math.min(left, col);
+          top = Math.min(top, row);
+          right = Math.max(right, col);
+          bottom = Math.max(bottom, row);
+        }
+      }
+      if (left !== Infinity) {
+        originCol = left;
+        originRow = top;
+        safeW = (right - left + 1) * DEFAULT_TILE_SIZE;
+        safeH = (bottom - top + 1) * DEFAULT_TILE_SIZE;
+      }
+    }
     const scale = Math.min(1, CANVAS_THUMBNAIL_MAX_SIDE / Math.max(safeW, safeH));
     const width = Math.max(1, Math.round(safeW * scale));
     const height = Math.max(1, Math.round(safeH * scale));
@@ -945,12 +975,12 @@ class OfflineSessionStoreImpl {
       image.width = width;
       image.height = height;
       const ctx = image.getContext('2d')!;
-      const tiles = await this.lookAtLayerTiles(record, layer.id);
+      const tiles = visibleTiles.get(layer.id) ?? await this.lookAtLayerTiles(record, layer.id);
       if (this.records.get(canvasId) !== record) return;
       const samples = await sampleTiles(tiles.map((tile) => ({
         data: normalizeTileBytes(tile.data),
         compression: tile.compression === 'lz4' || tile.compression === 'ltile' ? tile.compression : 'raw' as const,
-        w: tile.width, h: tile.height, col: tile.col, row: tile.row,
+        w: tile.width, h: tile.height, col: tile.col - originCol, row: tile.row - originRow,
       })).filter(({ data, w, h }) => data.length > 0 && w > 0 && h > 0), view);
       const pixels = ctx.createImageData(width, height);
       for (const sample of samples) if (sample) composeTileSample(pixels, sample);
@@ -992,17 +1022,19 @@ class OfflineSessionStoreImpl {
   }
 
   public async createCanvas(
-    dto: CreateCanvasDto & { skipDefaultLayers?: boolean }
+    dto: CreateCanvasDto & { skipDefaultLayers?: boolean; exportFrame?: InfiniteExportFrame | null }
   ): Promise<{ canvas: CanvasModel; layers: LayerModel[] }> {
     await this.ensureInitialized();
     const now = Date.now();
     const canvasId = `local_${now}_${Math.random().toString(36).slice(2, 8)}`;
-    const canvas: CanvasModel = {
+    const canvas: OfflineCanvas = {
       id: canvasId,
       ownerId: LOCAL_ARTIST_ID,
       title: dto.title?.trim() || '未命名畫布',
-      width: dto.width || 2048,
-      height: dto.height || 2048,
+      canvasMode: dto.canvasMode === 'infinite' ? 'infinite' : 'fixed',
+      ...(dto.exportFrame !== undefined ? { exportFrame: dto.exportFrame } : {}),
+      width: canvasDimension(dto.width),
+      height: canvasDimension(dto.height),
       dpi: clampDpi(dto.dpi ?? 300),
       unit: dto.unit || 'px',
       bgColor: dto.bgColor || '#FFFFFF',
@@ -1061,7 +1093,7 @@ class OfflineSessionStoreImpl {
    * with one synchronous batch and schedules a single deferred IndexedDB persistence write.
    */
   public async bulkRestoreProject(params: {
-    canvas: { title: string; width: number; height: number; dpi?: number; bgColor?: string; unit?: CanvasModel['unit'] };
+    canvas: { canvasMode?: CanvasModel['canvasMode']; exportFrame?: InfiniteExportFrame | null; title: string; width: number; height: number; dpi?: number; bgColor?: string; unit?: CanvasModel['unit'] };
     layers: LayerModel[];
     tilesByOldLayerId: Map<string, TileData[]>;
     vectorsByOldLayerId?: Record<string, VectorStroke[]>;
@@ -1069,12 +1101,14 @@ class OfflineSessionStoreImpl {
     await this.ensureInitialized();
     const now = Date.now();
     const canvasId = `local_${now}_${Math.random().toString(36).slice(2, 8)}`;
-    const canvas: CanvasModel = {
+    const canvas: OfflineCanvas = {
       id: canvasId,
       ownerId: LOCAL_ARTIST_ID,
       title: params.canvas.title?.trim() || '未命名畫布',
-      width: params.canvas.width || 2048,
-      height: params.canvas.height || 2048,
+      canvasMode: params.canvas.canvasMode === 'infinite' ? 'infinite' : 'fixed',
+      ...(params.canvas.exportFrame !== undefined ? { exportFrame: params.canvas.exportFrame } : {}),
+      width: canvasDimension(params.canvas.width),
+      height: canvasDimension(params.canvas.height),
       dpi: clampDpi(params.canvas.dpi ?? 300),
       unit: params.canvas.unit || 'px',
       bgColor: params.canvas.bgColor || '#FFFFFF',
@@ -1343,12 +1377,13 @@ class OfflineSessionStoreImpl {
     };
   }
 
-  public async updateCanvas(canvasId: string, dto: UpdateCanvasDto): Promise<CanvasModel> {
+  public async updateCanvas(canvasId: string, dto: UpdateCanvasDto & Pick<OfflineCanvas, 'exportFrame'>): Promise<CanvasModel> {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
     const prevBgColor = rec.canvas.bgColor;
     if (dto.title !== undefined) rec.canvas.title = dto.title;
     if (dto.bgColor !== undefined) rec.canvas.bgColor = dto.bgColor;
+    if (dto.exportFrame !== undefined) rec.canvas.exportFrame = dto.exportFrame;
     const now = Date.now();
     if (!this.bulkImporting.has(canvasId) && dto.bgColor !== undefined && dto.bgColor !== prevBgColor) {
       rec.seq += 1;
@@ -1406,17 +1441,22 @@ class OfflineSessionStoreImpl {
     dpi?: number,
     unit?: CanvasUnit,
     restore?: CanvasCut | null,
+    convertToFixed = false,
   ): Promise<{ canvas: CanvasModel; cut: CanvasCut | null }> {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
     await this.ensureCanvasTilesLoaded(canvasId);
     let cut: CanvasCut | null = null;
-    const sameDimensions = width === rec.canvas.width && height === rec.canvas.height && offsetX === 0 && offsetY === 0;
+    width = canvasDimension(width);
+    height = canvasDimension(height);
+    if (!Number.isSafeInteger(offsetX) || !Number.isSafeInteger(offsetY)) throw new RangeError('畫布位移必須是整數像素。');
+    const keepInfinite = rec.canvas.canvasMode === 'infinite' && !convertToFixed;
+    const sameDimensions = keepInfinite || (!convertToFixed && width === rec.canvas.width && height === rec.canvas.height && offsetX === 0 && offsetY === 0);
     const jobFor = (layer: LayerModel): LayerResizeJob | null => {
       const tiles = Object.values(rec.tilesByLayer[layer.id] || {});
       const vectorStrokes = rec.vectorsByLayer[layer.id] || [];
       const part = restore?.layers.find((p) => p.layerId === layer.id);
-      const moves = !sameDimensions && layer.layerType !== 'adjustment' && (tiles.length > 0 || vectorStrokes.length > 0);
+      const moves = !sameDimensions && (convertToFixed || layer.layerType !== 'adjustment') && (tiles.length > 0 || vectorStrokes.length > 0);
       if (!moves && !part) return null;
       return { layer: { layerId: layer.id, name: layer.name, tiles, vectorStrokes }, move: moves ? { offsetX, offsetY } : null, width, height, ...(part ? { part, kept: restore!.kept } : {}) };
     };
@@ -1443,12 +1483,14 @@ class OfflineSessionStoreImpl {
     }
     rec.canvas = {
       ...rec.canvas,
+      ...(convertToFixed ? { canvasMode: 'fixed' as const, exportFrame: null } : {}),
       width,
       height,
       ...(dpi !== undefined ? { dpi: clampDpi(dpi) } : {}),
       ...(unit !== undefined ? { unit } : {}),
       updatedAt: Date.now(),
     };
+    if (!sameDimensions) delete rec.thumbnail;
     rec.updatedAt = Date.now();
     for (const layer of resized) {
       rec.tilesByLayer[layer.layerId] = Object.fromEntries((layer.tiles ?? []).map((t) => [tileKey(t.col, t.row), detachOfflineTile(t)]));
