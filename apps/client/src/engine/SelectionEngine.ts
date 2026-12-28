@@ -5,6 +5,7 @@ import {
   type SelectionBounds, type SelectionMaskWindow,
 } from './selectionAntsFilter';
 import { smoothMaskBuffer } from './selectionAdvanced';
+import { selectionMorphPool, SELECTION_MORPH_WORKER_MIN_PIXELS, type SelectionMorphOp } from './selectionMorphPool';
 import {
   getEffectiveLassoRopeRadius,
   getLassoStabilizerConfig,
@@ -58,7 +59,13 @@ export class SelectionEngine {
   private maskGraphic: Graphics;
 
   private activeSelection: SelectionArea | null = null;
-  private activeMaskData: SelectionMaskData | null = null;
+  private maskMutationSeq = 0;
+  private currentMask: SelectionMaskData | null = null;
+  private get activeMaskData() { return this.currentMask; }
+  private set activeMaskData(mask: SelectionMaskData | null) {
+    this.maskMutationSeq++;
+    this.currentMask = mask;
+  }
   private quickMaskMode = false;
   private quickMaskBuf: Uint8Array | SparseSelectionMask | null = null;
   private quickMaskBefore: SelectionSnapshot | null = null;
@@ -150,6 +157,7 @@ export class SelectionEngine {
   }
 
   public setCanvasDimensions(width: number, height: number) {
+    if (width !== this.canvasWidth || height !== this.canvasHeight) this.maskMutationSeq++;
     this.canvasWidth = width;
     this.canvasHeight = height;
   }
@@ -477,6 +485,66 @@ export class SelectionEngine {
     this.renderActiveSelection();
   }
 
+  public async expandSelectionAsync(radius = 3) { return this.filterSelectionAsync('expand', radius); }
+  public async contractSelectionAsync(radius = 3) { return this.filterSelectionAsync('contract', radius); }
+  public async featherSelectionAsync(radius: number) { return this.filterSelectionAsync('feather', radius); }
+  public async smoothSelectionAsync(radius: number) { return this.filterSelectionAsync('smooth', radius); }
+
+  private async filterSelectionAsync(op: SelectionMorphOp, radius: number): Promise<boolean> {
+    const mask = this.activeMaskData;
+    if (!mask || !mask.activePixelCount) return false;
+    const expectedSeq = this.maskMutationSeq;
+    const morph = op === 'expand' || op === 'contract';
+    const r = Math.min(morph ? 32 : op === 'smooth' ? 64 : Infinity, Math.round(radius));
+    if (!morph && r < 1) return false;
+    const sync = () => {
+      switch (op) {
+        case 'expand': this.expandSelection(radius); break;
+        case 'contract': this.contractSelection(radius); break;
+        case 'feather': this.featherSelection(radius); break;
+        case 'smooth': this.smoothSelection(radius); break;
+      }
+      return true;
+    };
+    if (r < 1 || !Number.isFinite(r)) return sync();
+    const pad = morph ? r + 1 : 3 * r;
+    if (mask.sparse) {
+      const { out, strips } = mask.sparse.planFilterStrips(pad);
+      if (strips.length < 2 || strips.reduce((n, s) => n + s.sw * s.sh, 0) < SELECTION_MORPH_WORKER_MIN_PIXELS) {
+        return sync();
+      }
+      const results = await selectionMorphPool.runStrips(op, r,
+        strips.map(s => ({ width: s.sw, height: s.sh, data: s.data })));
+      if (this.maskMutationSeq !== expectedSeq || this.activeMaskData !== mask) return false;
+      this.commitSparse(mask.sparse.applyFilterStripResults(out, strips, results));
+      return true;
+    }
+
+    // Horizontal cuts would restart feather's Float32 column sums. Only disk
+    // morphology has a finite, exact row halo (one extra row for edge tests).
+    const { bounds: b, width, height } = mask;
+    if (!morph || !Number.isInteger(radius) || !Object.values(b).every(Number.isInteger) ||
+        width !== this.canvasWidth || height !== this.canvasHeight ||
+        (b.maxX - b.minX + 1) * (b.maxY - b.minY + 1) <= 1024 * 1024) return sync();
+    const first = Math.max(0, b.minY - r), end = Math.min(height, b.maxY + r + 1);
+    const step = Math.ceil((end - first) / 8);
+    const strips = [];
+    for (let y = first; y < end; y += step) {
+      const bottom = Math.min(end, y + step);
+      const top = Math.max(0, y - pad), limit = Math.min(height, bottom + pad);
+      strips.push({ width, height: limit - top, data: mask.data.subarray(top * width, limit * width), y, bottom, top });
+    }
+    const results = await selectionMorphPool.runStrips(op, r, strips);
+    if (this.maskMutationSeq !== expectedSeq || this.activeMaskData !== mask) return false;
+    const data = new Uint8Array(width * height);
+    strips.forEach(({ y, bottom, top }, i) => {
+      data.set(results[i].subarray((y - top) * width, (bottom - top) * width), y * width);
+    });
+    if (op === 'expand') this.commitExpanded(data, b, radius);
+    else this.commitContracted(data, b, radius);
+    return true;
+  }
+
   /**
    * Expands the active selection mask outward by radius pixels
    */
@@ -493,6 +561,10 @@ export class SelectionEngine {
       b
     );
 
+    this.commitExpanded(expandedData, b, radius);
+  }
+
+  private commitExpanded(expandedData: Uint8Array, b: SelectionBounds, radius: number) {
     const newBounds = {
       minX: Math.max(0, b.minX - radius),
       minY: Math.max(0, b.minY - radius),
@@ -542,7 +614,10 @@ export class SelectionEngine {
       radius,
       b
     );
+    this.commitContracted(contractedData, b, radius);
+  }
 
+  private commitContracted(contractedData: Uint8Array, b: SelectionBounds, radius: number) {
     // Fast count within bounded region
     let activeCount = 0;
     let minX = this.canvasWidth;
@@ -1538,6 +1613,7 @@ export class SelectionEngine {
   };
 
   public destroy() {
+    this.maskMutationSeq++;
     if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', this.syncAntsAnimation);
     if (typeof window !== 'undefined') {
       window.removeEventListener?.('focus', this.onFocus);

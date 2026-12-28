@@ -194,6 +194,16 @@ export function useSelectionTools(ctx: ToolContext) {
     pushSelectionUndo(before, desc);
   };
 
+  const withSelectionUndoAsync = async (desc: string, fn: () => Promise<boolean>) => {
+    const engine = selectionEngineRef.current;
+    if (!engine) return;
+    const before = engine.exportSnapshot();
+    const applied = await fn();
+    if (!applied || selectionEngineRef.current !== engine) return;
+    syncSelection();
+    pushSelectionUndo(before, desc);
+  };
+
   /** 反選: the unselected part becomes the selection (nothing selected → everything) */
   const invertSelection = () => withSelectionUndo('反轉選區', () => selectionEngineRef.current?.invertSelection());
 
@@ -476,7 +486,7 @@ export function useSelectionTools(ctx: ToolContext) {
       ctx.warn('請先建立選取範圍。');
       return;
     }
-    withSelectionUndo('羽化選區', () => selectionEngineRef.current!.featherSelection(px));
+    void withSelectionUndoAsync('羽化選區', () => selectionEngineRef.current!.featherSelectionAsync(px));
   };
 
   /** 平滑選區 */
@@ -485,7 +495,7 @@ export function useSelectionTools(ctx: ToolContext) {
       ctx.warn(t.selectionPlus.noSelection);
       return;
     }
-    withSelectionUndo(t.selectionPlus.smooth, () => selectionEngineRef.current!.smoothSelection(px));
+    void withSelectionUndoAsync(t.selectionPlus.smooth, () => selectionEngineRef.current!.smoothSelectionAsync(px));
   };
 
   /** 選區描邊: a band inside / on / outside the selection edge painted on the active layer, one undo step */
@@ -644,10 +654,9 @@ export function useSelectionTools(ctx: ToolContext) {
   const [pasteToNewLayer, setPasteToNewLayer] = useState(false);
 
   const growSelection = (px: number) => {
-    withSelectionUndo(px > 0 ? '擴張選區' : '收縮選區', () => {
-      if (px > 0) selectionEngineRef.current!.expandSelection(px);
-      else selectionEngineRef.current!.contractSelection(-px);
-    });
+    void withSelectionUndoAsync(px > 0 ? '擴張選區' : '收縮選區', () => px > 0
+      ? selectionEngineRef.current!.expandSelectionAsync(px)
+      : selectionEngineRef.current!.contractSelectionAsync(-px));
   };
 
   const wandSeq = useRef(0);

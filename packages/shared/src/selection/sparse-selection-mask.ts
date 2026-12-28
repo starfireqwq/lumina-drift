@@ -9,6 +9,28 @@ type SparseMaskTile = 'solid' | { data: Uint8Array; shared: boolean };
 type Mode = 'replace' | 'add' | 'subtract' | 'intersect';
 type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
 
+export interface SparseFilterStripKey {
+  key: number;
+  y: number;
+  h: number;
+}
+
+export interface SparseFilterStrip {
+  left: number;
+  top: number;
+  sw: number;
+  sh: number;
+  x: number;
+  w: number;
+  keys: SparseFilterStripKey[];
+  data: Uint8Array;
+}
+
+export interface SparseFilterStripResult {
+  index: number;
+  data: ArrayBuffer;
+}
+
 export class SparseSelectionMask {
   private tiles = new Map<number, SparseMaskTile>();
   private stats?: { bounds: Bounds; count: number };
@@ -153,6 +175,12 @@ export class SparseSelectionMask {
   }
 
   private filter(pad: number, run: (src: Uint8Array, w: number, h: number) => Uint8Array) {
+    const { out, strips } = this.planFilterStrips(pad);
+    return this.applyFilterStripResults(out, strips, strips.map(s => run(s.data, s.sw, s.sh)));
+  }
+
+  planFilterStrips(pad: number): { out: SparseSelectionMask; strips: SparseFilterStrip[] } {
+    const strips: SparseFilterStrip[] = [];
     const out = this.empty();
     const candidates = new Set<number>();
     for (const key of this.tiles.keys()) {
@@ -177,15 +205,28 @@ export class SparseSelectionMask {
       const left = Math.max(0, x - pad), top = Math.max(0, y - pad);
       const sw = Math.min(this.width, x + w + pad) - left;
       const sh = Math.min(this.height, bottom.y + bottom.h + pad) - top;
-      const result = run(this.readRect(left, top, sw, sh), sw, sh);
+      const keys: SparseFilterStripKey[] = [];
       for (let k = key; k <= last; k += this.cols) {
-        const pos = this.rect(k);
+        const { y, h } = this.rect(k);
+        keys.push({ key: k, y, h });
+      }
+      strips.push({ left, top, sw, sh, x, w, keys, data: this.readRect(left, top, sw, sh) });
+    }
+    return { out, strips };
+  }
+
+  applyFilterStripResults(
+    out: SparseSelectionMask, strips: ReadonlyArray<SparseFilterStrip>, results: ReadonlyArray<Uint8Array>,
+  ): SparseSelectionMask {
+    for (const [idx, { left, top, sw, x, w, keys }] of strips.entries()) {
+      const result = results[idx];
+      for (const pos of keys) {
         const data = new Uint8Array(w * pos.h);
         for (let j = 0; j < pos.h; j++) {
           const start = (pos.y + j - top) * sw + x - left;
           data.set(result.subarray(start, start + w), j * w);
         }
-        out.store(k, data);
+        out.store(pos.key, data);
       }
     }
     return out;
