@@ -18,7 +18,8 @@ const androidDir = path.resolve(here, '../android');
 const sourceDir = path.join(androidDir, 'src/com/luminadrift/paint');
 const testSource = path.join(androidDir, 'test/com/luminadrift/paint/NativeBridgeSelfTest.java');
 const ORIGIN = 'https://appassets.androidplatform.net';
-const JDK_SOURCES = [
+const pureJavaSources = [
+  'LanSignalingServer.java',
   'NetworkPolicy.java',
   'NativeEvents.java',
   'PalmRejectionFilter.java',
@@ -53,7 +54,7 @@ function compileJava(): string {
   if (classDir) return classDir;
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-android-jdk-'));
   execFileSync(javac!, ['-encoding', 'UTF-8', '-d', out,
-    ...JDK_SOURCES.map((name) => path.join(sourceDir, name)), testSource], { stdio: 'pipe' });
+    ...pureJavaSources.map((name) => path.join(sourceDir, name)), testSource], { stdio: 'pipe' });
   classDir = out;
   return out;
 }
@@ -75,6 +76,14 @@ test('Android sources: no synchronous prompt bridge, loopback receiver, palm Web
   assert.equal(/btoa\s*\(/.test(bridge), false, 'android-bridge.js must not Base64-encode file chunks');
   assert.match(bridge, /X-Lumina-Bridge-Token/);
   const activity = fs.readFileSync(path.join(sourceDir, 'MainActivity.java'), 'utf8');
+  assert.match(activity, /case "lan-signaling":/);
+  const destroy = activity.slice(activity.indexOf('void onDestroy()'));
+  assert.match(destroy, /lanSignaling\.stop\(\)/);
+  assert.match(destroy, /lanDiscovery\.stop\(\)/);
+  const discovery = fs.readFileSync(path.join(sourceDir, 'LanDiscoveryManager.java'), 'utf8');
+  for (const part of ['_luminadrift._tcp.', 'registerService(', 'discoverServices(', 'stopServiceDiscovery(',
+    'createMulticastLock(', 'lock.release()', 'LanSignalingServer.discoverUdp(']) assert.ok(discovery.includes(part), part);
+  assert.doesNotMatch(fs.readFileSync(path.join(sourceDir, 'LanSignalingServer.java'), 'utf8'), /import\s+android\./);
   assert.equal(/onJsPrompt/.test(activity), false, 'MainActivity must not handle JS prompt transfers');
   assert.match(activity, /MIXED_CONTENT_COMPATIBILITY_MODE/);
   assert.match(activity, /new LuminaWebView\(this\)/);
@@ -87,6 +96,9 @@ test('Android sources: no synchronous prompt bridge, loopback receiver, palm Web
   assert.match(webView, /PalmRejectionFilter/);
   assert.match(webView, /addBatch/, 'rewritten events keep coalesced history samples');
   const manifest = fs.readFileSync(path.join(androidDir, 'AndroidManifest.xml'), 'utf8');
+  for (const permission of ['ACCESS_WIFI_STATE', 'ACCESS_NETWORK_STATE', 'CHANGE_WIFI_MULTICAST_STATE']) {
+    assert.ok(manifest.includes('android.permission.' + permission + '"'), permission);
+  }
   assert.match(manifest, /android:largeHeap="true"/);
   assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
   assert.equal(/usesCleartextTraffic/.test(manifest), false);
@@ -225,6 +237,39 @@ test('Android JS bridge: network policy mirrors NetworkPolicy.java and guards fe
   await h.window.atelierMobile.prepareServerOrigin('https://rooms.example.com');
   await assert.rejects(() => h.window.atelierMobile.prepareServerOrigin('http://example.com'), /HTTPS/);
   assert.equal(h.promptCalls, 0);
+});
+
+test('Android LAN signaling uses same-origin actions and unlocks before connecting', async () => {
+  const calls: URL[] = [];
+  const primaryUrl = 'http://192.168.1.23:43210';
+  const request = (url: URL) => {
+    if (url.pathname !== '/__lumina/bridge/lan-signaling') return;
+    assert.equal(url.origin, ORIGIN);
+    calls.push(url);
+    const action = url.searchParams.get('action');
+    return Response.json(action === 'discover' ? [{ signalingUrl: primaryUrl }] :
+      action === 'stop' ? { running: false } : { running: true, primaryUrl });
+  };
+  const h = loadBridge({ request });
+  const lan = h.window.atelierMobile.lanSignaling;
+  const meta = { roomCode: 'AB12CD', title: 'A & B', hostName: '畫家+', onlineCount: 1, maxMembers: 6, hasPassword: false };
+  assert.equal((await lan.start(meta)).primaryUrl, primaryUrl);
+  assert.ok(h.bridgeCalls.includes('network?url=' + encodeURIComponent(primaryUrl)));
+  for (const [key, value] of Object.entries(meta)) assert.equal(calls[0].searchParams.get(key), String(value));
+  await lan.update({ onlineCount: 2 });
+  assert.equal(calls[1].searchParams.get('onlineCount'), '2');
+  assert.equal(calls[1].searchParams.has('roomCode'), false);
+  assert.equal((await lan.getStatus()).running, true);
+  assert.equal(await lan.stop(), undefined);
+  const guest = loadBridge({ request });
+  const rooms = await guest.window.atelierMobile.lanSignaling.discover(420);
+  assert.equal(rooms[0].signalingUrl, primaryUrl);
+  assert.equal(calls[4].searchParams.get('timeoutMs'), '420');
+  assert.ok(guest.bridgeCalls.includes('network?url=' + encodeURIComponent(primaryUrl)));
+  const ws = 'ws://192.168.1.23:43210/room/AB12CD';
+  new guest.window.WebSocket(ws);
+  assert.deepEqual(guest.sockets, [ws]);
+  assert.deepEqual(calls.map(url => url.searchParams.get('action')), ['start', 'update', 'status', 'stop', 'discover']);
 });
 
 test('Android JS bridge: stored LAN server is unlocked at startup', async () => {

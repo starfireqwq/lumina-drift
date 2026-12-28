@@ -82,6 +82,7 @@ import {
     'NativeGamepadBridge.java',
     'UsbHidDialParser.java',
     'LocalBridgeServer.java',
+    'LanSignalingServer.java',
   ];
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-m4c-jdk-'));
   try {

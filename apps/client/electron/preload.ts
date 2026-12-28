@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { WinTabUpdate } from './tabletProtocol';
+import type { LanSignalingRoomMeta } from './lanSignaling';
 
 type ProjectSaveFormat = 'lumina' | 'psd' | 'ora';
 
@@ -31,6 +32,13 @@ if (process.platform === 'win32') {
 }
 
 contextBridge.exposeInMainWorld('atelierDesktop', {
+  lanSignaling: {
+    start: (meta: LanSignalingRoomMeta) => ipcRenderer.invoke('atelier:lan-signaling-start', meta),
+    update: (meta: Partial<LanSignalingRoomMeta>) => ipcRenderer.invoke('atelier:lan-signaling-update', meta),
+    stop: () => ipcRenderer.invoke('atelier:lan-signaling-stop'),
+    getStatus: () => ipcRenderer.invoke('atelier:lan-signaling-status'),
+    discover: (timeoutMs?: number) => ipcRenderer.invoke('atelier:lan-signaling-discover', timeoutMs),
+  },
   isElectron: true,
   platform: process.platform,
   arch: process.arch,

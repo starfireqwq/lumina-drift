@@ -59,6 +59,9 @@ public final class MainActivity extends Activity {
     private final NativeGamepadBridge nativeGamepad = new NativeGamepadBridge();
     private ProjectFiles files;
     private LocalBridgeServer bridge;
+    private final LanSignalingServer lanSignaling = new LanSignalingServer();
+    private LanDiscoveryManager lanDiscovery;
+    private boolean lanDestroyed;
     private ValueCallback<Uri[]> openFiles;
     private PermissionRequest audioRequest;
     private boolean closing;
@@ -81,6 +84,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        lanDiscovery = new LanDiscoveryManager(this);
         files = new ProjectFiles(this);
         bridge = new LocalBridgeServer(ORIGIN, files, this::postSaveProgress, MAX_SAVE_BYTES);
         bridge.start();
@@ -319,6 +323,32 @@ public final class MainActivity extends Activity {
     private WebResourceResponse bridgeEndpoint(String name, Uri uri) {
         try {
             switch (name) {
+                case "lan-signaling": {
+                    String action = uri.getQueryParameter("action");
+                    if ("discover".equals(action)) {
+                        String timeout = uri.getQueryParameter("timeoutMs");
+                        return json(200, lanDiscovery.discover(timeout == null ? 1200 : Integer.parseInt(timeout)));
+                    }
+                    synchronized (lanSignaling) {
+                        if (lanDestroyed) return json(500, "{\"error\":\"Activity closed\"}");
+                        if ("stop".equals(action)) {
+                            lanSignaling.stop();
+                            lanDiscovery.reset();
+                        } else if ("start".equals(action) || "update".equals(action)) {
+                            java.util.Map<String, String> meta = new java.util.HashMap<>();
+                            for (String key : new String[]{"roomCode", "title", "hostName", "onlineCount", "maxMembers", "hasPassword"}) {
+                                String value = uri.getQueryParameter(key);
+                                if (value != null) meta.put(key, value);
+                            }
+                            if ("start".equals(action)) lanSignaling.start(meta);
+                            else lanSignaling.update(meta);
+                            lanDiscovery.advertise(lanSignaling.room(), lanSignaling.port());
+                        } else if (!"status".equals(action)) {
+                            return json(400, "{\"error\":\"Invalid LAN action\"}");
+                        }
+                        return json(200, lanSignaling.status());
+                    }
+                }
                 case "config": {
                     int port;
                     try {
@@ -1118,6 +1148,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        synchronized (lanSignaling) {
+            lanDestroyed = true;
+            lanSignaling.stop();
+            if (lanDiscovery != null) lanDiscovery.stop();
+        }
         disconnectUsbDial();
         if (usbPermReceiver != null) {
             try { unregisterReceiver(usbPermReceiver); } catch (Exception ignored) {}

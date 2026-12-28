@@ -39,6 +39,7 @@ public final class NativeBridgeSelfTest {
         vendorStylusProtocol();
         nativeGamepadBridge();
         bridgeServer();
+        testLanSignalingServer();
         System.out.println("PASS " + checks);
     }
 
@@ -265,6 +266,133 @@ public final class NativeBridgeSelfTest {
         Map<String, String> map = new java.util.LinkedHashMap<>();
         for (int i = 0; i + 1 < pairs.length; i += 2) map.put(pairs[i], pairs[i + 1]);
         return map;
+    }
+
+    private static final class LanClient implements java.io.Closeable {
+        final Socket socket;
+        final java.io.DataInputStream in;
+        final java.io.DataOutputStream out;
+
+        LanClient(int port, String id, String role, int expected) throws Exception {
+            socket = new Socket("127.0.0.1", port);
+            try {
+                socket.setSoTimeout(3000);
+                in = new java.io.DataInputStream(socket.getInputStream());
+                out = new java.io.DataOutputStream(socket.getOutputStream());
+                out.writeBytes("GET /room/ab12cd?peerId=" + id + "&role=" + role + "&name=Test%20" + id
+                    + " HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+                StringBuilder response = new StringBuilder();
+                while (response.indexOf("\r\n\r\n") < 0) response.append((char)in.readUnsignedByte());
+                check(response.toString().startsWith("HTTP/1.1 " + expected + " "), "LAN upgrade " + expected);
+                if (expected == 101) check(response.indexOf("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") >= 0,
+                    "LAN RFC 6455 accept");
+            } catch (Throwable error) {
+                socket.close();
+                throw error;
+            }
+        }
+
+        void write(int first, String text) throws Exception {
+            byte[] data = text.getBytes(StandardCharsets.UTF_8);
+            out.writeByte(first);
+            if (data.length < 126) out.writeByte(128 | data.length);
+            else { out.writeByte(128 | 126); out.writeShort(data.length); }
+            byte[] mask = {12, 34, 56, 78};
+            out.write(mask);
+            for (int i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
+            out.write(data);
+        }
+
+        String read(int opcode) throws Exception {
+            check(in.readUnsignedByte() == (128 | opcode), "LAN response opcode");
+            int length = in.readUnsignedByte();
+            check(length <= 126, "LAN unmasked server frame");
+            if (length == 126) length = in.readUnsignedShort();
+            byte[] data = new byte[length];
+            in.readFully(data);
+            return new String(data, StandardCharsets.UTF_8);
+        }
+
+        public void close() throws java.io.IOException { socket.close(); }
+    }
+
+    static void testLanSignalingServer() throws Exception {
+        String ip = "127.0.0.1";
+        LanSignalingServer server = new LanSignalingServer(ip, 0);
+        Map<String, String> meta = headers("roomCode", "ab12cd", "title", "Sketch \"A\"", "hostName", "畫家",
+            "hasPassword", "true", "secret", "private");
+        int port, udp;
+        try {
+            server.start(meta);
+            port = server.port();
+            udp = server.udpPort();
+            check(port > 0 && udp > 0 && server.status().contains("\"primaryUrl\":\"http://" + ip + ":" + port + "\""),
+                "LAN dynamic ports");
+            server.update(headers("onlineCount", "2"));
+            for (String path : new String[]{"/health", "/lan-info", "*"}) {
+                boolean options = path.equals("*");
+                Reply reply = http(port, options ? "OPTIONS" : "GET", path, headers(), null);
+                check(reply.status == (options ? 204 : 200) && "*".equals(reply.headers.get("access-control-allow-origin"))
+                    && "no-store".equals(reply.headers.get("cache-control")), "LAN HTTP " + path);
+                if (!options) check(reply.body.contains("\"roomCode\":\"AB12CD\"") && !reply.body.contains("private")
+                    && reply.body.contains(path.equals("/health") ? "lumina-lan-signaling" : "http://" + ip + ":" + port),
+                    "LAN public room metadata");
+            }
+            try (java.net.DatagramSocket scan = new java.net.DatagramSocket(new java.net.InetSocketAddress(ip, 0))) {
+                Map<String, String> results = new ConcurrentHashMap<>();
+                LanSignalingServer.discoverUdp(scan, udp, 350, results);
+                String room = results.get("http://" + ip + ":" + port + "/AB12CD");
+                check(room != null && room.contains("\"source\":\"udp\"") && room.contains("\"onlineCount\":2")
+                    && room.contains("\"title\":\"Sketch \\\"A\\\"\"") && room.contains("畫家")
+                    && room.contains("\"hasPassword\":true") && !room.contains("private"), "LAN UDP round trip");
+                LanSignalingServer.found(results, meta, java.net.InetAddress.getByName(ip), port, "mdns");
+                check(results.size() == 1 && results.containsValue(room), "LAN discovery deduplication");
+            }
+            try (LanClient empty = new LanClient(port, "g", "guest", 404)) {}
+            try (LanClient host = new LanClient(port, "h", "host", 101)) {
+                try (LanClient guest = new LanClient(port, "g", "guest", 101)) {
+                    String joined = host.read(1);
+                    check(joined.contains("peer_joined") && joined.contains("Test g") && guest.read(1).contains("Test h"),
+                        "LAN mutual peer_joined");
+                    guest.write(129, "{\"type\":\"ping\"}");
+                    check(guest.read(1).equals("{\"type\":\"pong\"}"), "LAN ping");
+                    String sdp = new String(new char[256]).replace('\0', 'x');
+                    guest.write(129, "{\"type\":\"signal\",\"toPeerId\":\"h\",\"fromPeerId\":\"forged\",\"data\":{\"sdp\":\"" + sdp + "\"}}");
+                    String signal = host.read(1);
+                    check(signal.contains(sdp) && signal.contains("\"fromPeerId\":\"g\"") && !signal.contains("forged"),
+                        "LAN extended masked signal");
+                    host.write(129, new String(new char[32769]).replace('\0', 'x'));
+                    check(host.read(1).contains("PAYLOAD_TOO_LARGE"), "LAN payload limit");
+                    host.write(1, "{\"type\":");
+                    host.write(137, "hello");
+                    check(host.read(10).equals("hello"), "LAN control ping");
+                    host.write(128, "\"ping\"}");
+                    check(host.read(1).contains("pong"), "LAN fragmented text after rejected message");
+                    guest.write(136, "");
+                    check(guest.read(8).isEmpty(), "LAN close handshake");
+                }
+                check(host.read(1).contains("\"peer_left\""), "LAN peer_left");
+                try (LanClient a = new LanClient(port, "a", "guest", 101);
+                     LanClient b = new LanClient(port, "b", "guest", 101);
+                     LanClient c = new LanClient(port, "c", "guest", 101);
+                     LanClient d = new LanClient(port, "d", "guest", 101);
+                     LanClient e = new LanClient(port, "e", "guest", 101);
+                     LanClient full = new LanClient(port, "f", "guest", 409)) {}
+            }
+        } finally { server.stop(); }
+        try (java.net.ServerSocket tcp = new java.net.ServerSocket();
+             java.net.DatagramSocket freed = new java.net.DatagramSocket(new java.net.InetSocketAddress(ip, udp))) {
+            tcp.setReuseAddress(true);
+            tcp.bind(new java.net.InetSocketAddress(ip, port));
+            check(tcp.isBound() && freed.isBound() && server.port() == 0, "LAN released ports");
+            LanSignalingServer fallback = new LanSignalingServer(ip, udp);
+            try {
+                fallback.start(meta);
+                check(fallback.udpPort() == -1 && http(fallback.port(), "GET", "/health", headers(), null).status == 200,
+                    "LAN UDP bind failure preserves TCP");
+            } finally { fallback.stop(); }
+        }
     }
 
     static void bridgeServer() throws Exception {

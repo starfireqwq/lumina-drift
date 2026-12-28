@@ -386,7 +386,33 @@
   }
 
   let beforeClose;
+  const lanRequest = async (action, meta = {}) => {
+    const query = new URLSearchParams({ action });
+    for (const key of ['roomCode', 'title', 'hostName', 'onlineCount', 'maxMembers', 'hasPassword', 'timeoutMs']) {
+      if (meta[key] != null) query.set(key, String(meta[key]));
+    }
+    const result = await readJson(await nativeFetch(`${BRIDGE}lan-signaling?${query}`, { cache: 'no-store' }));
+    // Complete the asynchronous permission change before the caller constructs a WebSocket.
+    const origins = Array.isArray(result) ? result.map((room) => room.signalingUrl) : [result.primaryUrl];
+    for (const origin of origins) {
+      if (!origin) continue;
+      const target = classify(origin);
+      if (target.kind === 'lan') {
+        await unlockLan(target.url);
+        break;
+      }
+    }
+    return result;
+  };
+
   window.atelierMobile = {
+    lanSignaling: {
+      start: async (meta) => lanRequest('start', meta),
+      update: async (meta) => lanRequest('update', meta),
+      stop: async () => { await lanRequest('stop'); },
+      getStatus: async () => lanRequest('status'),
+      discover: async (timeoutMs) => lanRequest('discover', { timeoutMs }),
+    },
     isAndroid: true,
     bridgeVersion: 3,
     getStorageDirectory: async () => {

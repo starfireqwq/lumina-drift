@@ -23,6 +23,7 @@ if (process.platform === 'win32') {
 import { connectWinTab } from './winTab';
 import { PluginV3BridgeManager, type BridgeInvokeRequest } from './pluginV3Bridge';
 import { LocalMcpServer } from './mcpServer';
+import { LanSignalingService, type LanSignalingRoomMeta } from './lanSignaling';
 import {
   abortAllFfmpegSessions,
   abortFfmpegSession,
@@ -779,6 +780,28 @@ ipcMain.handle('fonts:listLocal', (event, force?: unknown) => {
     return families;
   }).finally(() => { desktopFontScan = undefined; });
   return desktopFontScan;
+});
+
+const lanSignaling = new LanSignalingService();
+ipcMain.handle('atelier:lan-signaling-start', (event, meta: LanSignalingRoomMeta) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return lanSignaling.start(meta);
+});
+ipcMain.handle('atelier:lan-signaling-update', (event, meta: Partial<LanSignalingRoomMeta>) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return lanSignaling.updateRoom(meta);
+});
+ipcMain.handle('atelier:lan-signaling-stop', (event) => {
+  if (!isAuthorizedMainSender(event)) return;
+  return lanSignaling.stop();
+});
+ipcMain.handle('atelier:lan-signaling-status', (event) => {
+  if (!isAuthorizedMainSender(event)) return null;
+  return lanSignaling.getStatus();
+});
+ipcMain.handle('atelier:lan-signaling-discover', (event, timeoutMs?: number) => {
+  if (!isAuthorizedMainSender(event)) return [];
+  return lanSignaling.discover(timeoutMs);
 });
 
 ipcMain.handle('atelier:get-server-status', async (event) => {
@@ -2151,11 +2174,13 @@ ipcMain.handle('atelier:ffmpeg-abort', async (event, sessionId: unknown) => {
 });
 
 app.on('before-quit', () => {
+  void lanSignaling.stop();
   for (const dir of lockedShotFolders) void releaseShotFolderLock(dir);
   void abortAllFfmpegSessions();
 });
 
 app.on('window-all-closed', () => {
+  void lanSignaling.stop();
   pluginV3Bridge.killAll('Application closing.');
   void localMcpServer.stop();
   stopCloudflareTunnel();
