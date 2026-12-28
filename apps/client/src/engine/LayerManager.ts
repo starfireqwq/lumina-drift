@@ -66,7 +66,7 @@ import {
 import { normalizeTileBytes, readFloatRegion16, isFloatRenderTexture } from './TileEngine';
 import { bytesLEToRgba16, rgba8ToRgba16, rgba16ToBytesLE, isLTile16Data } from '@atelier/shared';
 import { detectRgba16fSupport, ditherRgba16ToRgba8, rgba16ToHalfBuffer } from './color/highColorDepth';
-import { applyMagFilter, ATLAS_MIP_LEVELS, GUTTER, PITCH, TileAtlas, type MagFilter, type Slot } from './TileAtlas';
+import { applyMagFilter, ATLAS_MIP_LEVELS, computeAtlasLowWaterRatio, GUTTER, PITCH, TileAtlas, type MagFilter, type Slot } from './TileAtlas';
 import { computeProportionalThumbSize } from './layerThumb';
 import { fullMipLevels, MipmapView } from './MipmapView';
 import { compressTiles, decodeSnapshotTiles, decodeTiles, hasCommitWorkers, sampleTiles } from './commitWorkers';
@@ -414,6 +414,13 @@ type SparsePreview = TilePreview & { sprite: Sprite; version: number; tiles: Map
 /** `kept`: for a view drawn again and again, the layer as it is on the GPU, and which of its tiles were left out of it */
 type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string>; kept?: { texture: Texture; without: string } };
 
+export const MIP_ENTER_SCALE = 0.80;
+export const MIP_EXIT_SCALE = 0.85;
+
+export function resolveMipmapHysteresis(scale: number, wasUsingMips: boolean, navDraftActive: boolean): boolean {
+  return (navDraftActive && scale <= 1) || scale < (wasUsingMips ? MIP_EXIT_SCALE : MIP_ENTER_SCALE);
+}
+
 export class LayerManager {
   public rootContainer: Container;
   public layersContainer: Container;
@@ -559,6 +566,7 @@ export class LayerManager {
   }
   private readonly maxScopePixels: number;
   private mips: MipmapView;
+  private lastUseMips = false;
   /** A layer's own texture while it is shown beside its filter preview (before | after split) */
   comparedTexture: RenderTexture | null = null;
   private reader: RegionReader | null = null;
@@ -1736,6 +1744,7 @@ export class LayerManager {
     const mode: MagFilter = on ? 'nearest' : 'linear';
     if (this.magFilter === mode) return;
     this.magFilter = mode;
+    if (mode === 'nearest') this.lastUseMips = false;
     this.atlas.setMagFilter(mode);
     if (this.wrapRT) applyMagFilter(this.wrapRT, mode);
     for (const item of this.layersMap.values()) {
@@ -1773,10 +1782,9 @@ export class LayerManager {
       this.setNavigationDraftActive(false, false);
     }
     const navDraftActive = !drawing && this.sandwichCache.isNavigationDraftActive(this.canvasWidth, this.canvasHeight, false);
-    // Bilinear already covers all texels cleanly near 100%; enabling trilinear mip level 1 between
-    // 85% and 99% needlessly blurs crisp lineart, so only activate mipmaps below 85% unless the
-    // opt-in large-canvas rapid navigation draft is actively triggered while panning/zooming.
-    const useMips = this.mips.supported && this.magFilter !== 'nearest' && (scale < 0.85 || (navDraftActive && scale <= 1));
+    const useMips = this.mips.supported && this.magFilter !== 'nearest'
+      && resolveMipmapHysteresis(scale, this.lastUseMips, navDraftActive);
+    this.lastUseMips = useMips;
     const sharpDelay = Math.max(
       SHARP_MIP_IDLE_MS - (now - this.lastInteractionAt),
       SHARP_MIP_IDLE_MS - (now - this.lastLocalDrawAt),
@@ -4739,18 +4747,19 @@ export class LayerManager {
     if (this.destroyed || this.isContextLost() || this.wrapAroundEnabled || this.evictingOffscreen || !this.viewBounds) return 0;
     let totalGpuTiles = 0;
     for (const item of this.layersMap.values()) totalGpuTiles += item.gpu?.size ?? 0;
-    const atlasBytes = this.atlas.stats().activeBytes;
+    const atlasStats = this.atlas.stats();
+    const atlasBytes = atlasStats.activeBytes;
     const overTiles = totalGpuTiles > this.softGpuTileLimit;
     const overBytes = atlasBytes > this.softGpuByteLimit;
     if (!overTiles && !overBytes) {
       if (trimAllPooledPages) this.atlas.trimPool(0, 0);
       return 0;
     }
-    // Hysteresis low-water target (85%) avoids evicting 1-2 tiles every frame during continuous panning
-    const targetTiles = Math.floor(this.softGpuTileLimit * 0.85);
+    const lowWater = computeAtlasLowWaterRatio(atlasStats);
+    const targetTiles = Math.floor(this.softGpuTileLimit * lowWater);
     const excessByTiles = Math.max(0, totalGpuTiles - targetTiles);
     const excessByBytes = overBytes
-      ? Math.ceil((atlasBytes - this.softGpuByteLimit * 0.85) / (TS * TS * this.pixelBytes))
+      ? Math.ceil((atlasBytes - this.softGpuByteLimit * lowWater) / (TS * TS * this.pixelBytes))
       : 0;
     const excess = Math.max(excessByTiles, excessByBytes);
     const evictedClean = this.evictOffscreenGpuTiles(excess);

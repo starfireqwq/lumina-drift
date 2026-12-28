@@ -8,6 +8,28 @@ const TS = DEFAULT_TILE_SIZE;
 const LOCAL_THUMB_INTERVAL_MS = 20;
 const REMOTE_THUMB_INTERVAL_MS = 6000;
 
+export function computeThumbDrainDelayMs(options: {
+  local: boolean;
+  activelyDrawing: boolean;
+  msSinceLastDraw: number;
+  msSinceLastInteraction: number;
+  pendingReads: number;
+  hasActiveBackup: boolean;
+  msSinceLastRemoteThumb: number;
+  defaultLocalDelayMs: number;
+  defaultRemoteIntervalMs: number;
+}): number | null {
+  if (options.activelyDrawing) return options.local ? 120 : 600;
+  if (options.local) {
+    return options.msSinceLastDraw < 180 || options.pendingReads > 0
+      ? Math.max(options.defaultLocalDelayMs, 120) : null;
+  }
+  if (options.msSinceLastDraw < 1000 || options.msSinceLastInteraction < 900 ||
+      options.pendingReads > 0 || options.hasActiveBackup) return 600;
+  const remaining = options.defaultRemoteIntervalMs - options.msSinceLastRemoteThumb;
+  return remaining > 0 ? remaining : null;
+}
+
 export type ThumbSize = ReturnType<typeof computeProportionalThumbSize>;
 export type ThumbVersion = ThumbSize & { version: number };
 
@@ -75,6 +97,7 @@ export class LayerThumbnailService {
   private readonly thumbQueue = new Map<string, ThumbSize & { local: boolean }>();
   private thumbTimer: ReturnType<typeof setTimeout> | null = null;
   private thumbTimerLocal = false;
+  private thumbIdle: number | null = null;
   private lastRemoteThumbExtractAt = -Infinity;
   private readonly thumbBlobUrls = new Set<string>();
   private thumbsPaused = false;
@@ -120,16 +143,19 @@ export class LayerThumbnailService {
 
   public setThumbnailsPaused(paused: boolean): void {
     this.thumbsPaused = paused;
-    if (paused && this.thumbTimer) {
-      clearTimeout(this.thumbTimer);
-      this.thumbTimer = null;
-    }
+    if (paused) this.cancelThumbDrain();
     if (!paused && this.thumbQueue.size) this.scheduleThumbDrain(this.hasLocalThumbsQueued());
   }
 
-  public stop(): void {
+  private cancelThumbDrain(): void {
     if (this.thumbTimer !== null) clearTimeout(this.thumbTimer);
+    if (this.thumbIdle !== null) globalThis.cancelIdleCallback(this.thumbIdle);
     this.thumbTimer = null;
+    this.thumbIdle = null;
+  }
+
+  public stop(): void {
+    this.cancelThumbDrain();
     this.thumbQueue.clear();
   }
 
@@ -162,18 +188,29 @@ export class LayerThumbnailService {
     return false;
   }
 
-  private scheduleThumbDrain(local: boolean, delay = LOCAL_THUMB_INTERVAL_MS) {
+  private scheduleThumbDrain(local: boolean, delay = local ? LOCAL_THUMB_INTERVAL_MS : 0) {
     if (this.thumbsPaused || this.host.isDestroyed() || this.host.isContextLost()) return;
-    if (this.thumbTimer) {
+    if (this.thumbTimer !== null || this.thumbIdle !== null) {
       if (this.thumbTimerLocal || !local) return;
-      clearTimeout(this.thumbTimer);
+      this.cancelThumbDrain();
     }
     this.thumbTimerLocal = local;
-    this.thumbTimer = setTimeout(this.drainThumbs, delay);
+    if (!local && typeof globalThis.requestIdleCallback === 'function' &&
+        typeof globalThis.cancelIdleCallback === 'function') {
+      const requestIdle = () => {
+        this.thumbTimer = null;
+        this.thumbIdle = globalThis.requestIdleCallback(this.drainThumbs, { timeout: 250 });
+      };
+      if (delay > 0) this.thumbTimer = setTimeout(requestIdle, delay);
+      else requestIdle();
+    } else {
+      this.thumbTimer = setTimeout(this.drainThumbs, delay || LOCAL_THUMB_INTERVAL_MS);
+    }
   }
 
   private drainThumbs = () => {
     this.thumbTimer = null;
+    this.thumbIdle = null;
     if (this.host.isDestroyed() || this.host.isContextLost()) return;
     if (this.thumbsPaused) return;
     const now = performance.now();
@@ -209,20 +246,20 @@ export class LayerThumbnailService {
       return;
     }
     if (picked) {
-      if (!picked[1].local) {
-        const { lastLocalDrawAt, lastInteractionAt } = this.host.getActivityTimestamps();
-        const busy =
-          now - lastLocalDrawAt < 1000 ||
-          now - lastInteractionAt < 900 ||
-          this.host.getPendingReadCount() > 0 ||
-          [...layersMap.values()].some((l) => (l.bak?.size ?? 0) > 0);
-        const cooldown = busy ? 600 : REMOTE_THUMB_INTERVAL_MS - (now - this.lastRemoteThumbExtractAt);
-        if (cooldown > 10) {
-          this.scheduleThumbDrain(false, cooldown);
-          return;
-        }
-      } else if (this.host.isActivelyDrawing(0)) {
-        this.scheduleThumbDrain(true, 100);
+      const { local } = picked[1];
+      const { lastLocalDrawAt, lastInteractionAt } = this.host.getActivityTimestamps();
+      const delay = computeThumbDrainDelayMs({
+        local, activelyDrawing: this.host.isActivelyDrawing(0),
+        msSinceLastDraw: now - lastLocalDrawAt,
+        msSinceLastInteraction: now - lastInteractionAt,
+        pendingReads: this.host.getPendingReadCount(),
+        hasActiveBackup: !local && [...layersMap.values()].some(l => (l.bak?.size ?? 0) > 0),
+        msSinceLastRemoteThumb: now - this.lastRemoteThumbExtractAt,
+        defaultLocalDelayMs: LOCAL_THUMB_INTERVAL_MS,
+        defaultRemoteIntervalMs: REMOTE_THUMB_INTERVAL_MS,
+      });
+      if (delay !== null) {
+        this.scheduleThumbDrain(local, delay);
         return;
       }
       const [id, size] = picked;

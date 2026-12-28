@@ -146,6 +146,60 @@ const swapStrokes = (list: readonly VectorStroke[], removedIds: readonly string[
   return [...out, ...later.values()];
 };
 
+function intersectsArea({ bounds: b }: VectorStroke, x0: number, y0: number, x1: number, y1: number) {
+  return b.maxX + 1 >= x0 && b.minX - 1 <= x1 && b.maxY + 1 >= y0 && b.minY - 1 <= y1;
+}
+
+/** One immutable stroke snapshot. Store positions so even duplicate IDs retain paint order. */
+export class VectorSpatialIndex {
+  private readonly cells = new Map<string, number[]>();
+  private readonly overflow: number[] = [];
+  private readonly marks: Uint32Array;
+  private generation = 0;
+
+  constructor(private readonly strokes: readonly VectorStroke[], private readonly cellSize = 256) {
+    if (!Number.isFinite(cellSize) || cellSize <= 0) throw new RangeError('Invalid cell size');
+    this.marks = new Uint32Array(strokes.length);
+    strokes.forEach(({ bounds: b }, i) => {
+      if (!this.visit(b.minX - 1, b.minY - 1, b.maxX + 1, b.maxY + 1, key => {
+        const bucket = this.cells.get(key);
+        if (bucket) bucket.push(i);
+        else this.cells.set(key, [i]);
+      })) this.overflow.push(i);
+    });
+  }
+
+  private visit(x0: number, y0: number, x1: number, y1: number, fn: (key: string) => void) {
+    const left = Math.floor(x0 / this.cellSize), right = Math.floor(x1 / this.cellSize);
+    const top = Math.floor(y0 / this.cellSize), bottom = Math.floor(y1 / this.cellSize);
+    // Unsafe cell coordinates can make ++ stop advancing. Bound large queries too.
+    if (![left, right, top, bottom].every(Number.isSafeInteger) || left > right || top > bottom
+      || (right - left + 1) * (bottom - top + 1) > 1024) return false;
+    for (let cy = top; cy <= bottom; cy++) {
+      for (let cx = left; cx <= right; cx++) fn(`${cx},${cy}`);
+    }
+    return true;
+  }
+
+  query(x0: number, y0: number, x1: number, y1: number): VectorStroke[] {
+    if (++this.generation > 0xffffffff) {
+      this.marks.fill(0);
+      this.generation = 1;
+    }
+    const hits: number[] = [];
+    const check = (i: number) => {
+      if (this.marks[i] === this.generation) return;
+      this.marks[i] = this.generation;
+      if (intersectsArea(this.strokes[i], x0, y0, x1, y1)) hits.push(i);
+    };
+    if (!this.visit(x0, y0, x1, y1, key => this.cells.get(key)?.forEach(check))) {
+      return this.strokes.filter(s => intersectsArea(s, x0, y0, x1, y1));
+    }
+    this.overflow.forEach(check);
+    return hits.sort((a, b) => a - b).map(i => this.strokes[i]);
+  }
+}
+
 export class VectorEngine {
   private tileEngine: TileEngine;
   public setInfiniteMode(enabled: boolean) { this.tileEngine.infiniteMode = enabled; }
@@ -158,6 +212,7 @@ export class VectorEngine {
 
   // layerId -> list of vector strokes
   private layerStrokes = new Map<string, VectorStroke[]>();
+  private spatialIndexCache = new WeakMap<readonly VectorStroke[], VectorSpatialIndex>();
   /** Per-stroke rendered tile LRU cache (keyed by strokeId + revision + area) so editing one stroke reuses neighbours */
   private strokeTileCache = new Map<string, Uint8ClampedArray>();
   private strokeTileCacheBytes = 0;
@@ -598,7 +653,17 @@ export class VectorEngine {
   private drawOver(under: LayerTile, shown: LayerTile, { x0, y0, x1, y1 }: TileArea, strokes: readonly VectorStroke[]) {
     const { tileSize } = this.tileEngine;
     const w = x1 - x0, h = y1 - y0;
-    const near = strokes.filter(({ bounds: b }) => b.maxX + 1 >= x0 && b.minX - 1 <= x1 && b.maxY + 1 >= y0 && b.minY - 1 <= y1);
+    let near: VectorStroke[];
+    if (strokes.length < 16) {
+      near = strokes.filter(s => intersectsArea(s, x0, y0, x1, y1));
+    } else {
+      let index = this.spatialIndexCache.get(strokes);
+      if (!index) {
+        index = new VectorSpatialIndex(strokes);
+        this.spatialIndexCache.set(strokes, index);
+      }
+      near = index.query(x0, y0, x1, y1);
+    }
     const over = near.length > 0 ? this.paint(1, w, h, x0, y0, near) : null;
     for (let y = 0; y < h; y++) {
       const row = ((y0 - under.row * tileSize + y) * under.width + x0 - under.col * tileSize) * 4;

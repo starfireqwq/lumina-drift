@@ -93,6 +93,73 @@ export function computeSafeDisplayResolution(
   return Math.min(Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1, cap);
 }
 
+export interface AdaptiveDisplayResolutionOptions {
+  baseResolution: number;
+  minResolution?: number;
+  targetFrameMs?: number;
+  step?: number;
+  degradeWindow?: number;
+  recoverWindow?: number;
+}
+
+const positiveRatio = (value: number | undefined): value is number =>
+  value !== undefined && Number.isFinite(value) && value > 0;
+
+/** Display DPR advice only. Consecutive frames in either band filter out isolated spikes. */
+export class AdaptiveDisplayResolutionController {
+  private base: number;
+  private resolution: number;
+  private readonly minimum: number;
+  private readonly target: number;
+  private readonly step: number;
+  private readonly degradeWindow: number;
+  private readonly recoverWindow: number;
+  private slow = 0;
+  private fast = 0;
+
+  constructor(options: AdaptiveDisplayResolutionOptions) {
+    this.base = positiveRatio(options.baseResolution) ? options.baseResolution : 1;
+    this.resolution = this.base;
+    this.minimum = positiveRatio(options.minResolution) ? options.minResolution
+      : detectConstrainedDevice().memoryTier === 'tablet' ? 1 : 0.75;
+    this.target = positiveRatio(options.targetFrameMs) ? options.targetFrameMs : 16.67;
+    this.step = positiveRatio(options.step) ? options.step : 0.125;
+    this.degradeWindow = positive(options.degradeWindow) ? Math.ceil(options.degradeWindow) : 12;
+    this.recoverWindow = positive(options.recoverWindow) ? Math.ceil(options.recoverWindow) : 45;
+  }
+
+  recordFrame(frameDurationMs: number): { resolution: number; changed: boolean } {
+    const previous = this.resolution;
+    const valid = positiveRatio(frameDurationMs);
+    this.slow = valid && frameDurationMs > this.target * 1.25 ? this.slow + 1 : 0;
+    this.fast = valid && frameDurationMs < this.target * 0.85 ? this.fast + 1 : 0;
+    if (this.slow >= this.degradeWindow) {
+      this.resolution = Math.max(Math.min(this.minimum, this.base), previous - this.step);
+      this.slow = 0;
+    } else if (this.fast >= this.recoverWindow) {
+      this.resolution = Math.min(this.base, previous + this.step);
+      this.fast = 0;
+    }
+    return { resolution: this.resolution, changed: previous !== this.resolution };
+  }
+
+  setBaseResolution(nextBase: number): number {
+    if (!positiveRatio(nextBase) || nextBase === this.base) return this.resolution;
+    this.base = nextBase;
+    return this.reset();
+  }
+
+  getResolution(): number {
+    return this.resolution;
+  }
+
+  reset(): number {
+    this.slow = this.fast = 0;
+    this.resolution = this.base;
+    return this.resolution;
+  }
+}
+
 export function canAllocateFullCanvasTexture(width: number, height: number, maxTextureSize: number, isConstrained: boolean): boolean {
   if (!positive(width) || !positive(height) || width > maxTextureSize || height > maxTextureSize || !positive(maxTextureSize)) return false;
   const bytes = width * height * 4;

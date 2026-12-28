@@ -15,6 +15,8 @@ export const MIN_RETAINED_UNDO_STEPS = 5;
 
 export interface UndoMemoryStats {
   usedBytes: number;
+  sharedSavedBytes: number;
+  uniqueUsedBytes: number;
   undoBytes: number;
   redoBytes: number;
   budgetBytes: number;
@@ -27,6 +29,32 @@ export interface EmergencyTrimResult {
   freedBytes: number;
   remainingBytes: number;
   droppedOps: number;
+}
+
+// Only finalized snapshot payloads are shared. Edits must replace a tile or copy its bytes first.
+export function shareImmutableUndoTileBuffers(previousOp: ScopedUndoOp | undefined, nextOp: ScopedUndoOp): number {
+  let saved = 0;
+  function share(source: TileData[], target: TileData[]) {
+    if (!source.length || !target.length) return;
+    const index = new Map<string, TileData>();
+    for (const tile of source) index.set(`${tile.col}_${tile.row}`, tile);
+    for (const tile of target) {
+      const prev = index.get(`${tile.col}_${tile.row}`);
+      if (!prev || prev.width !== tile.width || prev.height !== tile.height ||
+          prev.compression !== tile.compression || prev.bitDepth !== tile.bitDepth) continue;
+      const a = prev.data, b = tile.data;
+      if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) ||
+          a === b || a.byteLength !== b.byteLength) continue;
+      let i = 0;
+      while (i < a.length && a[i] === b[i]) i++;
+      if (i !== a.length) continue;
+      tile.data = a;
+      saved += b.byteLength;
+    }
+  }
+  if (previousOp && previousOp.layerId === nextOp.layerId) share(previousOp.afterTiles, nextOp.beforeTiles);
+  share(nextOp.beforeTiles, nextOp.afterTiles);
+  return saved;
 }
 
 function estimateTileDataBytes(tile: TileData | undefined): number {
@@ -337,8 +365,31 @@ export class ScopedUndoManager {
     const undoBytes = this.getUndoBytes();
     const redoBytes = this.getRedoBytes();
     const usedBytes = undoBytes + redoBytes;
+    // Recount live references after eviction, rebase or a move between stacks.
+    const seen = new Set<Uint8Array>();
+    let sharedSavedBytes = 0;
+    const count = ({ data }: TileData) => {
+      if (!(data instanceof Uint8Array)) return;
+      if (seen.has(data)) sharedSavedBytes += data.byteLength;
+      else seen.add(data);
+    };
+    const countRemoved = (layer: RemovedLayer) => {
+      layer.tiles?.forEach(count);
+      layer.mask?.tiles?.forEach(count);
+      layer.children?.forEach(countRemoved);
+    };
+    for (const stack of [this.undoStack, this.redoStack]) {
+      for (const op of stack) {
+        op.beforeTiles.forEach(count);
+        op.afterTiles.forEach(count);
+        op.inkTiles?.forEach(count);
+        if (op.layerRemoved) countRemoved(op.layerRemoved);
+      }
+    }
     return {
       usedBytes,
+      sharedSavedBytes,
+      uniqueUsedBytes: Math.max(0, usedBytes - sharedSavedBytes),
       undoBytes,
       redoBytes,
       budgetBytes: this.maxByteBudget,
@@ -493,6 +544,17 @@ export class ScopedUndoManager {
       if (typeof name === 'string' && name) op.layerName = name;
     }
     if (!Number.isFinite(op.timestamp)) op.timestamp = Date.now();
+    if (!op.provisional) {
+      let previous: ScopedUndoOp | undefined;
+      for (let i = this.undoStack.length - 1; i >= 0; i--) {
+        const candidate = this.undoStack[i];
+        if (candidate.layerId === op.layerId && !candidate.provisional) {
+          previous = candidate;
+          break;
+        }
+      }
+      shareImmutableUndoTileBuffers(previous, op);
+    }
     estimateScopedUndoOpBytes(op);
     let noted = op.layerCreated && !op.provisional ? this.undoStack.length - 1 : -1;
     while (noted >= 0 && !(this.undoStack[noted].provisional && this.undoStack[noted].layerId === op.layerId)) noted--;
@@ -899,7 +961,7 @@ export class ScopedUndoManager {
       const ink = inkTile && viewOfTile(inkTile);
       const original = this.originalTiles.get(op)?.get(key) ?? { before: tile, after };
       const beforeView = viewOf(before);
-      const afterView = viewOf(op.inkTiles ? painted.slice() : painted);
+      const afterView = viewOf(painted.slice());
       const originalBase = ink && viewOfTile(original.before);
       const originalPaint = ink && viewOfTile(original.after);
       let changed = false;

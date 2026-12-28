@@ -11,6 +11,36 @@ const TS = DEFAULT_TILE_SIZE;
  */
 export const GUTTER = 4;
 export const PITCH = TS + 2 * GUTTER;
+
+export interface AtlasWaterStats {
+  activePages: number;
+  activeTiles: number;
+  slotsPerPage: number;
+  poolHits: number;
+  poolMisses: number;
+  recentPoolHits?: number;
+  recentPoolMisses?: number;
+}
+
+function atlasFragmentation(pages: number, tiles: number, slotsPerPage: number) {
+  return pages > 0 && slotsPerPage > 0 ? 1 - tiles / (pages * slotsPerPage) : 0;
+}
+
+export function computeAtlasLowWaterRatio(stats: AtlasWaterStats): number {
+  const { activePages, activeTiles, slotsPerPage } = stats;
+  if (activePages === 0) return 0.85;
+  const fragmentation = atlasFragmentation(activePages, activeTiles, slotsPerPage);
+  const hits = stats.recentPoolHits ?? stats.poolHits;
+  const misses = stats.recentPoolMisses ?? stats.poolMisses;
+  const fragmented = activePages >= 3 && fragmentation >= 0.35;
+  const thrashing = misses > 2 * hits;
+  if (!fragmented && !thrashing) return 0.85;
+  const pressure = Math.max(
+    fragmented ? (fragmentation - 0.35) / 0.65 : 0,
+    thrashing ? (misses - 2 * hits) / (misses + hits) : 0,
+  );
+  return Math.max(0.75, Math.min(0.85, 0.78 - 0.03 * pressure));
+}
 const SLOTS_PER_ROW = 8;
 /** 8 × 8 = 64 tiles per page (2112 px square: fits every GPU's texture limit) */
 export const ATLAS_PAGE_SIZE = PITCH * SLOTS_PER_ROW;
@@ -69,6 +99,8 @@ export class TileAtlas {
   private maxPooledPages = 2;
   private poolHits = 0;
   private poolMisses = 0;
+  private recentPoolHits = 0;
+  private recentPoolMisses = 0;
   private zero: Texture | null = null;
   private zeroGutter: Texture | null = null;
   private zeroGutterBytes: Uint8Array | null = null;
@@ -149,12 +181,17 @@ export class TileAtlas {
       const slots = this.slotsPerRow ** 2;
       let rt: RenderTexture;
       const pooled = this.pagePool.pop();
+      // Exponentially weight recent page requests without changing lifetime diagnostics.
+      this.recentPoolHits *= 15 / 16;
+      this.recentPoolMisses *= 15 / 16;
       if (pooled && !pooled.rt.destroyed) {
         rt = pooled.rt;
         this.poolHits++;
+        this.recentPoolHits++;
       } else {
         rt = RenderTexture.create({ width: size, height: size, resolution: 1, format: this.colorDepth === 16 ? 'rgba16float' : 'rgba8unorm' });
         this.poolMisses++;
+        this.recentPoolMisses++;
       }
       if (this.magFilter !== 'linear') applyMagFilter(rt, this.magFilter);
       this.pages[pageIndex] = { rt, free: Array.from({ length: slots }, (_, i) => slots - 1 - i), used: 0 };
@@ -590,6 +627,12 @@ export class TileAtlas {
       pages,
       slots,
       capacitySlots,
+      activePages: pages,
+      activeTiles: slots,
+      slotsPerPage,
+      fragmentation: atlasFragmentation(pages, slots, slotsPerPage),
+      recentPoolHits: this.recentPoolHits,
+      recentPoolMisses: this.recentPoolMisses,
       pageBytes,
       bytes: pages * pageBytes + pooledBytes,
       activeBytes: pages * pageBytes,

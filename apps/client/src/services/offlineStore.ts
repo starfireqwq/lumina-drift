@@ -37,6 +37,16 @@ import { normalizeTileBytes } from '../engine/TileEngine';
 import { sampleTiles } from '../engine/commitWorkers';
 import { isFixedWebApp } from '../utils/webApp';
 import { composeTileSample } from '../engine/tileSample';
+import { detectConstrainedDevice } from '../engine/gpuProfile';
+
+export function computeIdbTileBatchLimits(options: {
+  isConstrained?: boolean;
+  recentInputActive?: boolean;
+}): { maxItems: number; minItems: number; maxBytes: number; maxDurationMs: number } {
+  return options.isConstrained || options.recentInputActive
+    ? { maxItems: 24, minItems: 1, maxBytes: 256 * 1024, maxDurationMs: 2.5 }
+    : { maxItems: 64, minItems: 2, maxBytes: 512 * 1024, maxDurationMs: 4 };
+}
 
 export { detachOfflineTile, detachTileBytes, shiftVectorStroke };
 
@@ -234,9 +244,18 @@ class OfflineSessionStoreImpl {
   private bulkImporting = new Set<string>();
   private pendingBulkPersist = new Set<string>();
   private pendingThumbWork = new Set<Promise<void>>();
+  private lastInputAt = -Infinity;
 
   constructor() {
     this.loadFilePaths();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const noteInput = () => { this.lastInputAt = performance.now(); };
+      const passive = { passive: true, capture: true };
+      window.addEventListener('pointerdown', noteInput, passive);
+      window.addEventListener('pointermove', e => { if (e.buttons) noteInput(); }, passive);
+      window.addEventListener('pointerup', noteInput, passive);
+      window.addEventListener('wheel', noteInput, passive);
+    }
   }
 
   private loadFilePaths() {
@@ -800,16 +819,24 @@ class OfflineSessionStoreImpl {
             }
           }
           const rows = tileRows();
+          const { isConstrained } = detectConstrainedDevice();
           // Queue small groups of structured clones while keeping one atomic transaction.
           const writeBatch = () => {
             try {
               let tail: IDBRequest | undefined;
               const began = performance.now();
-              // Each put copies its tile: a full group of big tiles would hold up the frame
-              for (let i = 0; i < 64 && (i < 4 || performance.now() - began < 5); i++) {
+              const limits = computeIdbTileBatchLimits({
+                isConstrained, recentInputActive: began - this.lastInputAt < 1000,
+              });
+              let bytes = 0;
+              for (let i = 0; i < limits.maxItems; i++) {
                 const entry = rows.next();
                 if (entry.done) return;
                 tail = tileStore.put(entry.value);
+                const { data } = entry.value.tile;
+                bytes += typeof data === 'string' ? data.length * 2 : data.byteLength;
+                if (i + 1 >= limits.minItems &&
+                    (bytes >= limits.maxBytes || performance.now() - began >= limits.maxDurationMs)) break;
               }
               if (tail) tail.onsuccess = writeBatch;
             } catch (error) {

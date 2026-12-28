@@ -130,6 +130,7 @@ export class TileEngine {
   private pboPoolHits = 0;
   private pboPoolMisses = 0;
   private readWavesSubmitted = 0;
+  private flushWaveCount = 0;
   private totalRectsRead = 0;
   private totalBytesRead = 0;
   private readJobs: ReadJob[] = [];
@@ -484,7 +485,25 @@ export class TileEngine {
   /** Submits any remaining unqueued GPU reads before a subsequent tool mutates atlas slots */
   public flushReads() {
     if (this.isContextLost()) this.handleContextLost();
-    else if (!this.destroyed && this.readJobs.length > 0) this.submitWave(Infinity);
+    // Ignore the background in-flight cap here: all source pixels must be queued before return.
+    while (!this.destroyed && !this.contextLost && this.readJobs.length > 0) {
+      const before = this.readJobs.length;
+      const nextBefore = this.readJobs[0]?.nextSubmit ?? 0;
+      const submitted = this.readWavesSubmitted;
+      this.submitWave(READ_WAVE_RECTS);
+      this.flushWaveCount += this.readWavesSubmitted - submitted;
+      if (this.readJobs.length === before && (this.readJobs[0]?.nextSubmit ?? 0) === nextBefore) break;
+    }
+  }
+
+  public getReadStats() {
+    return {
+      pboPoolHits: this.pboPoolHits,
+      pboPoolMisses: this.pboPoolMisses,
+      pendingJobs: this.readJobs.length,
+      activeWaves: this.activeWaves.length,
+      flushWaveCount: this.flushWaveCount,
+    } as const;
   }
 
   public setUrgentReads(active: boolean): void {
