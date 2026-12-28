@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { evaluatePressureCurve, hexToRgb, perspectiveShapeOutline, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
+import { colorDistanceRgba, SparseSelectionMask, SPARSE_MASK_PIXEL_THRESHOLD, selectionMaskView, sparseMaskData, evaluatePressureCurve, hexToRgb, perspectiveShapeOutline, rasterizeLassoMask, type LayerModel, type SelectionSnapshot, type ToolType } from '@atelier/shared';
 import { useI18n } from '../../../context/I18nContext';
 import { ClipboardStore } from '../../../services/clipboardStore';
 import type { SelectionMode } from '../ToolOptionsBar';
@@ -79,7 +79,7 @@ export function useSelectionTools(ctx: ToolContext) {
     if (quickMaskActiveRef.current) {
       brushRendererRef.current?.setSelectionMask(null, null);
     } else {
-      brushRendererRef.current?.setSelectionMask(engine.getMaskArray(), engine.getMaskGraphic());
+      brushRendererRef.current?.setSelectionMask(engine.getMaskData(), engine.getMaskGraphic());
     }
     setHasSelectionState(engine.hasSelection());
     if (lastMaskRef.current !== engine.getMaskArray()) {
@@ -244,7 +244,7 @@ export function useSelectionTools(ctx: ToolContext) {
     const w = Math.min(canvas.width, b.maxX + 1) - x;
     const h = Math.min(canvas.height, b.maxY + 1) - y;
     if (w <= 0 || h <= 0) return null;
-    return { layer, item, te, mask: mask.data, x, y, w, h };
+    return { layer, item, te, mask: selectionMaskView(mask), x, y, w, h };
   };
 
   /** 複製: the selected pixels of the active layer go to the clipboard */
@@ -454,7 +454,7 @@ export function useSelectionTools(ctx: ToolContext) {
     if (!m.activePixelCount) return;
     const b = m.bounds;
     deleteSelection('套索擦除', {
-      layer, item, te, mask: m.data,
+      layer, item, te, mask: selectionMaskView(m),
       x: b.minX, y: b.minY, w: Math.min(canvas.width, b.maxX + 1) - b.minX, h: Math.min(canvas.height, b.maxY + 1) - b.minY,
     });
   };
@@ -504,7 +504,7 @@ export function useSelectionTools(ctx: ToolContext) {
       ctx.warn(t.selectionPlus.notEditable);
       return;
     }
-    const band = selectionStrokeMask(mask.data, canvas.width, canvas.height, mask.bounds, opts.width, opts.position);
+    const band = selectionStrokeMask(selectionMaskView(mask), canvas.width, canvas.height, mask.bounds, opts.width, opts.position);
     if (!band) return;
     const layerId = layer.id;
     const coords = te.getDirtyTilesForBounds(band.x, band.y, band.x + band.w - 1, band.y + band.h - 1);
@@ -569,11 +569,24 @@ export function useSelectionTools(ctx: ToolContext) {
   const renameSelectionSlot = (id: string, name: string) => { if (canvasId) void changeSelectionSlots(savedSelections.rename(canvasId, id, name), t.selectionPlus.renameSlot); };
   const moveSelectionSlot = (id: string, by: -1 | 1) => { if (canvasId) void changeSelectionSlots(savedSelections.move(canvasId, id, by), t.selectionPlus.slots); };
 
-  /** The active layer's pixels (premultiplied), or null with a notice */
-  const activePixels = async (layer: LayerModel | null = ctx.activeLayerRef.current): Promise<Uint8Array | null> => {
+  // Read at most one strip at a time, including the premultiplied source pixels.
+  const layerCoverage = async (layer: LayerModel | null, alphaAt: (px: Uint8Array, i: number) => number) => {
     const lm = layerManagerRef.current;
     if (!layer || !lm?.getLayerItem(layer.id) || !canvas) return null;
-    return (await lm.readAsync(layer.id, [{ x: 0, y: 0, w: canvas.width, h: canvas.height }]))[0];
+    const { width, height } = canvas;
+    const version = lm.getLayerVersion(layer.id);
+    const sparse = width * height > SPARSE_MASK_PIXEL_THRESHOLD ? new SparseSelectionMask(width, height) : null;
+    const step = sparse ? Math.min(256, Math.max(1, Math.floor(1048576 / width))) : height;
+    for (let y = 0; y < height; y += step) {
+      const h = Math.min(step, height - y);
+      const [px] = await lm.readAsync(layer.id, [{ x: 0, y, w: width, h }]);
+      if (lm !== layerManagerRef.current || lm.getLayerVersion(layer.id) !== version) return null;
+      const strip = new Uint8Array(width * h);
+      for (let i = 0; i < strip.length; i++) strip[i] = alphaAt(px, i * 4);
+      if (!sparse) return strip;
+      sparse.writeRect(0, y, width, h, strip);
+    }
+    return sparse;
   };
 
   /** 依顏色範圍選取: every pixel of the active layer close to the main colour (容差 = the wand's) */
@@ -581,18 +594,16 @@ export function useSelectionTools(ctx: ToolContext) {
     const engine = selectionEngineRef.current;
     if (!engine) return;
     const before = engine.exportSnapshot();
-    const px = await activePixels();
-    if (!px) return;
     const target = hexToRgb(ctx.brushProps.color);
     const tol = Math.max(1, wandTolerance);
-    const out = new Uint8Array(px.length / 4);
-    for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+    const out = await layerCoverage(ctx.activeLayerRef.current, (px, i) => {
       const a = px[i + 3];
-      if (a < 8) continue;
-      const k = 255 / a; // un-premultiply before comparing colours
+      if (a < 8) return 0;
+      const k = 255 / a;
       const d = Math.max(Math.abs(px[i] * k - target.r), Math.abs(px[i + 1] * k - target.g), Math.abs(px[i + 2] * k - target.b));
-      if (d <= tol) out[j] = a;
-    }
+      return d <= tol ? a : 0;
+    });
+    if (!out) return;
     engine.applyMask(out, selectionModeFor(e));
     syncSelection();
     pushSelectionUndo(before, '色彩範圍選取');
@@ -604,10 +615,8 @@ export function useSelectionTools(ctx: ToolContext) {
     const engine = selectionEngineRef.current;
     if (!engine) return;
     const before = engine.exportSnapshot();
-    const px = await activePixels(layer);
-    if (!px) return;
-    const out = new Uint8Array(px.length / 4);
-    for (let j = 0; j < out.length; j++) out[j] = px[j * 4 + 3];
+    const out = await layerCoverage(layer, (px, i) => px[i + 3]);
+    if (!out) return;
     // Ctrl is the gesture itself here, so only Shift changes the mode
     engine.applyMask(out, e.shiftKey ? 'add' : 'replace');
     syncSelection();
@@ -667,11 +676,30 @@ export function useSelectionTools(ctx: ToolContext) {
     const current = () => wandSeq.current === seq && selectionEngineRef.current === engine &&
       layerManagerRef.current === lm && versionOf() === version;
     const read = (rects: Rect[]) => isGroup ? lm.readGroupRegionsAsync(layer.id, rects) : lm.readAsync(layer.id, rects);
-    const apply = (mask: Uint8Array, count: number, bounds: { minX: number; minY: number; maxX: number; maxY: number }) => {
+    const apply = (mask: Uint8Array | SparseSelectionMask, count: number, bounds: { minX: number; minY: number; maxX: number; maxY: number }) => {
       if (!current()) return;
       withSelectionUndo(t.tools.magicWand, () => engine.applyWandMask(
-        { width: W, height: H, data: mask, activePixelCount: count, bounds }, tolerance, contiguous, mode, options));
+        mask instanceof SparseSelectionMask ? sparseMaskData(mask) : { width: W, height: H, data: mask, activePixelCount: count, bounds }, tolerance, contiguous, mode, options));
     };
+    if (!contiguous && W * H > SPARSE_MASK_PIXEL_THRESHOLD) {
+      void (async () => {
+        const [seed] = await read([{ x: lx, y: ly, w: 1, h: 1 }]);
+        const mask = new SparseSelectionMask(W, H);
+        const step = Math.max(1, Math.floor(1048576 / W));
+        for (let y = 0; y < H && current(); y += step) {
+          const h = Math.min(step, H - y);
+          const [px] = await read([{ x: 0, y, w: W, h }]);
+          const strip = new Uint8Array(W * h);
+          for (let i = 0; i < strip.length; i++) {
+            const j = i * 4;
+            if (colorDistanceRgba(px[j], px[j + 1], px[j + 2], px[j + 3], seed[0], seed[1], seed[2], seed[3]) <= tolerance) strip[i] = 255;
+          }
+          mask.writeRect(0, y, W, h, strip);
+        }
+        if (current()) apply(mask, mask.getActivePixelCount(), mask.getBounds());
+      })();
+      return;
+    }
     if (!contiguous) {
       void read([{ x: 0, y: 0, w: W, h: H }]).then(([pixels]) => {
         if (current()) withSelectionUndo(t.tools.magicWand, () => engine.selectWand(pixels, lx, ly, tolerance, false, mode, options));
@@ -694,11 +722,12 @@ export function useSelectionTools(ctx: ToolContext) {
       const fill = await tiledBucketFill(W, H, [{ x: lx, y: ly }], tolerance, 0, false,
         async (rect) => (await read([rect]))[0], current, { isRectEmpty });
       if (!fill || !current()) return;
-      const mask = new Uint8Array(W * H);
+      const mask = W * H > SPARSE_MASK_PIXEL_THRESHOLD ? new SparseSelectionMask(W, H) : new Uint8Array(W * H);
       const { minX, minY, maxX, maxY } = fill.bounds;
       let count = 0;
       if (fill.coversCanvas) {
-        mask.fill(255);
+        if (mask instanceof SparseSelectionMask) mask.fillRect(0, 0, W, H, 255);
+        else mask.fill(255);
         count = W * H;
       } else {
         for (let ty = Math.floor(minY / ts) * ts; ty <= maxY; ty += ts) {
@@ -706,6 +735,10 @@ export function useSelectionTools(ctx: ToolContext) {
             const rect = { x: tx, y: ty, w: Math.min(ts, W - tx), h: Math.min(ts, H - ty) };
             if (fill.isRectEmpty(rect)) continue;
             const tile = fill.maskFor(rect);
+            if (mask instanceof SparseSelectionMask) {
+              mask.writeRect(tx, ty, rect.w, rect.h, tile);
+              continue;
+            }
             for (let row = 0; row < rect.h; row++) {
               const from = row * rect.w;
               const to = (ty + row) * W + tx;

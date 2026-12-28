@@ -1,3 +1,5 @@
+import { selectionMaskView } from '@atelier/shared';
+import { paintGradientTiles } from '../../../engine/rasterToolPixels';
 import { useRef, useState } from 'react';
 import { Container, Graphics } from 'pixi.js';
 import { getTileBounds, perspectiveShapeOutline, quadMapper, type TileData, type ToolType } from '@atelier/shared';
@@ -482,7 +484,9 @@ export function useShapeTools(ctx: ToolContext) {
           }
           const beforeRaw = await lm.readTilesAsync(layerId, dirtyCoords);
           if (!stillHere()) return null;
-          const afterRaw = await calculateGradientTiles(beforeRaw, {
+          // The indexed sparse view stays on this thread. Worker messages require cloneable data.
+          const paint = maskData?.sparse ? paintGradientTiles : calculateGradientTiles;
+          const afterRaw = await paint(beforeRaw, {
             rays: startSyms.map((start, i) => ({ start, end: endSyms[i] ?? { x: endX, y: endY } })),
             type: gradientConfig.shape,
             stops: resolvedStops,
@@ -492,7 +496,7 @@ export function useShapeTools(ctx: ToolContext) {
             opacity: effectiveOpacity,
             tileSize: te.tileSize,
             canvasWidth: canvas.width,
-            mask: maskData?.data,
+            mask: maskData ? selectionMaskView(maskData) : undefined,
           });
           if (!stillHere()) return null;
           lm.applyTiles(layerId, afterRaw);

@@ -1,4 +1,6 @@
-import { decompressTileBuffer, evaluateDynamicChannel, type BrushDynamicChannel, type SelectionMaskData, type SelectionSnapshot } from '@atelier/shared';
+import {
+  SparseSelectionMask, SPARSE_MASK_PIXEL_THRESHOLD, sparseMaskData, restoreSparseSnapshot,
+  readSelectionMaskRect, featherDenseMask, decompressTileBuffer, evaluateDynamicChannel, type BrushDynamicChannel, type SelectionMaskData, type SelectionSnapshot } from '@atelier/shared';
 
 export type SelectionCombineOpMode = 'replace' | 'add' | 'subtract' | 'intersect';
 
@@ -65,6 +67,14 @@ export function combineSelectionMasks(
 ): SelectionMaskData {
   const w = next.width;
   const h = next.height;
+  if (w * h > SPARSE_MASK_PIXEL_THRESHOLD) {
+    const b = next.sparse ?? SparseSelectionMask.fromDense(next.data, w, h);
+    if (mode === 'replace' || !prev?.activePixelCount) {
+      return sparseMaskData(mode === 'subtract' ? new SparseSelectionMask(w, h) : b.clone());
+    }
+    const a = prev.sparse ?? SparseSelectionMask.fromDense(prev.data, w, h);
+    return sparseMaskData(a.combine(b, mode));
+  }
   if (mode === 'replace' || !prev || prev.activePixelCount === 0) {
     if (mode === 'subtract') {
       return {
@@ -131,6 +141,9 @@ export function combineSelectionMasks(
 
 /** A saved selection as a whole-canvas mask; what lies outside a canvas that is smaller now is cut off */
 export function expandSelectionSnapshot(snap: SelectionSnapshot, width: number, height: number): SelectionMaskData {
+  if (width * height > SPARSE_MASK_PIXEL_THRESHOLD || snap.width * snap.height > SPARSE_MASK_PIXEL_THRESHOLD) {
+    return sparseMaskData(restoreSparseSnapshot(snap, width, height));
+  }
   const full = new Uint8Array(width * height);
   const { minX, minY, maxX, maxY } = snap.bounds;
   const bw = Math.max(1, maxX - minX + 1);
@@ -166,11 +179,17 @@ export function rasterizeRectMask(
   canvasWidth: number,
   canvasHeight: number,
 ): SelectionMaskData {
-  const data = new Uint8Array(canvasWidth * canvasHeight);
+
   const x0 = Math.max(0, Math.floor(x));
   const y0 = Math.max(0, Math.floor(y));
   const x1 = Math.min(canvasWidth, Math.floor(x + width));
   const y1 = Math.min(canvasHeight, Math.floor(y + height));
+  if (canvasWidth * canvasHeight > SPARSE_MASK_PIXEL_THRESHOLD) {
+    const sparse = new SparseSelectionMask(canvasWidth, canvasHeight);
+    sparse.fillRect(x0, y0, x1 - x0, y1 - y0, 255);
+    return sparseMaskData(sparse);
+  }
+  const data = new Uint8Array(canvasWidth * canvasHeight);
   if (x1 <= x0 || y1 <= y0) {
     return {
       width: canvasWidth,
@@ -201,6 +220,18 @@ export function rasterizeEllipseMask(
   canvasHeight: number,
   antialias = false,
 ): SelectionMaskData {
+  if (canvasWidth * canvasHeight > SPARSE_MASK_PIXEL_THRESHOLD) {
+    const sparse = new SparseSelectionMask(canvasWidth, canvasHeight);
+    const left = Math.max(0, Math.floor(x)), right = Math.min(canvasWidth, Math.ceil(x + width));
+    const bottom = Math.min(canvasHeight, Math.ceil(y + height));
+    if (right > left) for (let top = Math.max(0, Math.floor(y)); top < bottom;) {
+      const h = Math.min(256 - top % 256, bottom - top);
+      const strip = rasterizeEllipseMask(x - left, y - top, width, height, right - left, h, antialias);
+      sparse.writeRect(left, top, right - left, h, strip.data);
+      top += h;
+    }
+    return sparseMaskData(sparse);
+  }
   const data = new Uint8Array(canvasWidth * canvasHeight);
   const rx = width / 2;
   const ry = height / 2;
@@ -310,6 +341,7 @@ export function computeMaskBoundsAndCountInRect(
 
 export function applySelectionPostProcess(mask: SelectionMaskData, featherRadius: number): SelectionMaskData {
   if (!(featherRadius >= 1) || !Number.isFinite(featherRadius) || mask.activePixelCount <= 0) return mask;
+  if (mask.sparse) return sparseMaskData(mask.sparse.feather(featherRadius));
   const r = Math.round(featherRadius);
   const { data, width, height, bounds } = mask;
   const pad = r * 3;
@@ -330,18 +362,7 @@ export function readMaskSubRect(
   height: number,
 ): Uint8Array | null {
   if (!mask || mask.activePixelCount <= 0) return null;
-  const out = new Uint8Array(width * height);
-  for (let row = 0; row < height; row++) {
-    const sy = y + row;
-    if (sy < 0 || sy >= mask.height) continue;
-    const srcStart = sy * mask.width + x;
-    const dstStart = row * width;
-    const copyLen = Math.min(width, Math.max(0, mask.width - x));
-    if (copyLen > 0 && x >= 0) {
-      out.set(mask.data.subarray(srcStart, srcStart + copyLen), dstStart);
-    }
-  }
-  return out;
+  return readSelectionMaskRect(mask, x, y, width, height);
 }
 
 /**
@@ -362,6 +383,17 @@ export function applyMaskRectPatch(
   patch: Uint8Array,
   mode: SelectionCombineOpMode = 'replace',
 ): SelectionMaskData {
+  if (canvasWidth * canvasHeight > SPARSE_MASK_PIXEL_THRESHOLD) {
+    const sparse = prev?.sparse?.clone() ?? (prev ? SparseSelectionMask.fromDense(prev.data, canvasWidth, canvasHeight)
+      : new SparseSelectionMask(canvasWidth, canvasHeight));
+    if (mode === 'replace') sparse.writeRect(x, y, width, height, patch);
+    else for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+      const a = sparse.get(x + i, y + j), b = patch[j * width + i];
+      sparse.set(x + i, y + j, mode === 'add' ? Math.max(a, b)
+        : mode === 'intersect' ? Math.min(a, b) : Math.round(a * (1 - b / 255)));
+    }
+    return sparseMaskData(sparse);
+  }
   const full = prev && prev.activePixelCount > 0 ? new Uint8Array(prev.data) : new Uint8Array(canvasWidth * canvasHeight);
   for (let row = 0; row < height; row++) {
     const gy = y + row;
@@ -388,120 +420,4 @@ export function applyMaskRectPatch(
 }
 
 /** 3-pass separable box blur approximating Gaussian feathering (ROI-scoped, row-major cache-friendly) */
-export function featherMaskBuffer(
-  data: Uint8Array,
-  width: number,
-  height: number,
-  radius: number,
-  bounds?: { minX: number; minY: number; maxX: number; maxY: number },
-): Uint8Array {
-  const r = Math.round(radius);
-  if (r < 1 || width <= 0 || height <= 0) return data.slice();
-
-  const pad = r * 3;
-  const x0 = bounds ? Math.max(0, bounds.minX - pad) : 0;
-  const y0 = bounds ? Math.max(0, bounds.minY - pad) : 0;
-  const x1 = bounds ? Math.min(width - 1, bounds.maxX + pad) : width - 1;
-  const y1 = bounds ? Math.min(height - 1, bounds.maxY + pad) : height - 1;
-  if (x1 < x0 || y1 < y0) return new Uint8Array(width * height);
-
-  const rw = x1 - x0 + 1;
-  const rh = y1 - y0 + 1;
-  const roiLen = rw * rh;
-  let src = new Float32Array(roiLen);
-  let dst = new Float32Array(roiLen);
-
-  // Copy ROI from full mask
-  for (let y = 0; y < rh; y++) {
-    const srcOff = (y0 + y) * width + x0;
-    const dstOff = y * rw;
-    for (let x = 0; x < rw; x++) {
-      src[dstOff + x] = data[srcOff + x];
-    }
-  }
-
-  const win = 2 * r + 1;
-  const inv = 1 / win;
-  const colSum = new Float32Array(rw);
-  const maxX = rw - 1;
-  const maxY = rh - 1;
-
-  for (let passIdx = 0; passIdx < 3; passIdx++) {
-    // Horizontal pass (row-major)
-    for (let y = 0; y < rh; y++) {
-      const row = y * rw;
-      const firstVal = src[row];
-      let sum = firstVal * (r + 1);
-      for (let k = 1; k <= r; k++) {
-        sum += src[row + (k < rw ? k : maxX)];
-      }
-      if (rw > win + 1) {
-        // Left clamped edge: x in [0, r]
-        for (let x = 0; x <= r; x++) {
-          dst[row + x] = sum * inv;
-          sum += src[row + x + r + 1] - firstVal;
-        }
-        // Unclamped interior: x in [r + 1, rw - r - 2]
-        const midEnd = rw - r - 1;
-        for (let x = r + 1; x < midEnd; x++) {
-          dst[row + x] = sum * inv;
-          sum += src[row + x + r + 1] - src[row + x - r];
-        }
-        // Right clamped edge: x in [rw - r - 1, rw - 1]
-        const lastVal = src[row + maxX];
-        for (let x = midEnd; x < rw; x++) {
-          dst[row + x] = sum * inv;
-          sum += lastVal - src[row + x - r];
-        }
-      } else {
-        for (let x = 0; x < rw; x++) {
-          dst[row + x] = sum * inv;
-          const addX = x + r + 1 < rw ? x + r + 1 : maxX;
-          const subX = x - r > 0 ? x - r : 0;
-          sum += src[row + addX] - src[row + subX];
-        }
-      }
-    }
-
-    // Swap: dst -> src for vertical pass
-    let tmp = src;
-    src = dst;
-    dst = tmp;
-
-    // Vertical pass (row-major rolling column sums for sequential L1/L2 cache access)
-    for (let x = 0; x < rw; x++) {
-      colSum[x] = src[x] * (r + 1);
-    }
-    for (let k = 1; k <= r; k++) {
-      const kr = (k < rh ? k : maxY) * rw;
-      for (let x = 0; x < rw; x++) {
-        colSum[x] += src[kr + x];
-      }
-    }
-    for (let y = 0; y < rh; y++) {
-      const dstRow = y * rw;
-      const addRow = (y + r + 1 < rh ? y + r + 1 : maxY) * rw;
-      const subRow = (y - r > 0 ? y - r : 0) * rw;
-      for (let x = 0; x < rw; x++) {
-        dst[dstRow + x] = colSum[x] * inv;
-        colSum[x] += src[addRow + x] - src[subRow + x];
-      }
-    }
-
-    // Swap: dst -> src for next iteration / output
-    tmp = src;
-    src = dst;
-    dst = tmp;
-  }
-
-  const out = new Uint8Array(width * height);
-  for (let y = 0; y < rh; y++) {
-    const srcOff = y * rw;
-    const dstOff = (y0 + y) * width + x0;
-    for (let x = 0; x < rw; x++) {
-      const v = Math.round(src[srcOff + x]);
-      out[dstOff + x] = v <= 0 ? 0 : v >= 255 ? 255 : v;
-    }
-  }
-  return out;
-}
+export const featherMaskBuffer = featherDenseMask;

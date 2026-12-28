@@ -98,7 +98,7 @@ export function useLiquifyTool(ctx: ToolContext, selectedLayerIdsRef?: { readonl
     const dy = local.y - prev.y;
     lastLiquifyPosRef.current = { x: local.x, y: local.y };
 
-    const selMask = selectionEngineRef.current?.getMaskData()?.data;
+    const selMask = selectionEngineRef.current?.getMaskArray() ?? undefined;
     let stepBounds: Bounds | null = null;
     const mergeBounds = (b: Bounds | null) => {
       if (!b) return;

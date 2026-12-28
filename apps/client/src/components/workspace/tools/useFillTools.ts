@@ -1,3 +1,4 @@
+import { getSelectionMaskAlpha, type SelectionMaskData } from '@atelier/shared';
 import { useEffect, useRef, useState } from 'react';
 import { loadReferenceLayerIds, referenceLayersKey } from '../../../engine/color/eyedropperSample';
 import { BufferImageSource, Container, Graphics, RenderTexture, Sprite, Texture, type RenderOptions } from 'pixi.js';
@@ -369,7 +370,7 @@ export function useFillTools(ctx: ToolContext) {
     const coords = te.getDirtyTilesForBounds(x, y, x + w, y + h);
     const lm = layerManagerRef.current;
     const layerId = layer.id;
-    const selMask = sel.hasSelection() ? sel.getMaskArray() : null;
+    const selMask = sel.hasSelection() ? sel.getMaskData() : null;
     // Read without stalling (a sparse layer stays sparse), fill on the CPU, write back; in order
     commitInOrder(
       () => lm.readAsync(layerId, [{ x, y, w, h }]).then(([px]) => {
@@ -399,15 +400,13 @@ export function useFillTools(ctx: ToolContext) {
       },
     );
 
-    const cw = canvas.width;
     function fillLasso(px: Uint8Array, locked: boolean) {
       const rgb = hexToRgb(props.color);
       const seedCoverage = ring && !locked ? new Uint8Array(w * h) : undefined;
       let erased = false;
       for (let row = 0; row < maskHeight; row++) {
         for (let col = 0; col < maskWidth; col++) {
-          const ci = (maskY + row) * cw + maskX + col;
-          const m = (coverage[row * maskWidth + col] / 255) * props.opacity * ((selMask?.[ci] ?? 255) / 255);
+          const m = (coverage[row * maskWidth + col] / 255) * props.opacity * ((selMask ? getSelectionMaskAlpha(selMask, maskX + col, maskY + row) : 255) / 255);
           if (m <= 0) continue;
           const p = (maskY - y + row) * w + maskX - x + col;
           const i = p * 4;
@@ -427,7 +426,7 @@ export function useFillTools(ctx: ToolContext) {
         if (filled && selMask) {
           for (let row = 0; row < h; row++) {
             for (let col = 0; col < w; col++) {
-              const s = selMask[(y + row) * cw + (x + col)] / 255;
+              const s = getSelectionMaskAlpha(selMask, x + col, y + row) / 255;
               if (s >= 1) continue;
               const i = (row * w + col) * 4;
               for (let k = 0; k < 4; k++) px[i + k] = Math.round(filled[i + k] + (px[i + k] - filled[i + k]) * s);
@@ -511,7 +510,7 @@ export function useFillTools(ctx: ToolContext) {
     const w = maxX - x + 1, h = maxY - y + 1;
     if (lm.deviceProfile.isConstrained && w * h > 4_194_304) return true;
     const selection = selectionEngineRef.current;
-    const selectionMask = selection?.hasSelection() ? selection.getMaskArray() : null;
+    const selectionMask = selection?.hasSelection() ? selection.getMaskData() : null;
     const rgb = hexToRgb(props.color);
     const reference = bucketReference === 'none' ? 'current' : bucketReference;
     const isTargetReady = () => layerManagerRef.current === lm && lm.getLayerItem(layerId) === item && canEditPixels(item.model);
@@ -548,7 +547,7 @@ export function useFillTools(ctx: ToolContext) {
         for (let col = mask.bounds.minX; col <= mask.bounds.maxX; col++) {
           const i = row * w + col;
           if (!mask.data[i]) continue;
-          const coverage = selectionMask?.[(y + row) * width + x + col] ?? 255;
+          const coverage = selectionMask ? getSelectionMaskAlpha(selectionMask, x + col, y + row) : 255;
           if (!coverage || !blendFillPixel(editPixels, i * 4, rgb, opacity * coverage / 255, alphaLocked)) continue;
           left = Math.min(left, col);
           right = Math.max(right, col);
@@ -1003,8 +1002,8 @@ export function useFillTools(ctx: ToolContext) {
     const fillBody = async () => {
       if (layerManagerRef.current !== lm) return null;
       const selection = sel?.hasSelection() ? sel.getSelection() : null;
-      const selectionMask = selection ? sel?.getMaskArray() : null;
-      if (reference !== 'none' && selectionMask && !selectionMask[clickY * W + clickX]) return null;
+      const selectionMask = selection ? sel?.getMaskData() : null;
+      if (reference !== 'none' && selectionMask && !getSelectionMaskAlpha(selectionMask, clickX, clickY)) return null;
       const source = bucketRegionSource(lm, layerId, activeItem, { x: clickX, y: clickY }, wrap, W, H, overrides.reference);
       let region: BucketRegion | null = null;
       // Gap closing can change connectivity and expansion can grow beyond the flood. The live
@@ -1145,7 +1144,7 @@ export function useFillTools(ctx: ToolContext) {
               for (let col = 0; col < rect.w; col++) {
                 const i = row * rect.w + col;
                 const pos = (rect.y + row) * W + rect.x + col;
-                const alpha = Math.min(coverage?.[i] ?? maskArray?.[pos] ?? 255, selectionMask?.[pos] ?? 255) * opacity / 255;
+                const alpha = Math.min(coverage?.[i] ?? maskArray?.[pos] ?? 255, selectionMask ? getSelectionMaskAlpha(selectionMask, pos % W, Math.floor(pos / W)) : 255) * opacity / 255;
                 if (alpha <= 0) continue;
                 if (erase ? eraseFillPixel(after, i * 4, alpha) : blendFillPixel(after, i * 4, rgb, alpha, alphaLocked)) changed = true;
               }
@@ -1188,7 +1187,7 @@ export function useFillTools(ctx: ToolContext) {
         for (let py = 0; py < patchH; py++) {
           for (let px = 0; px < patchW; px++) {
             const pos = (minY + py) * W + minX + px;
-            const coverage = Math.min(coverageMask?.[py * patchW + px] ?? maskArray?.[pos] ?? 255, selectionMask?.[pos] ?? 255);
+            const coverage = Math.min(coverageMask?.[py * patchW + px] ?? maskArray?.[pos] ?? 255, selectionMask ? getSelectionMaskAlpha(selectionMask, pos % W, Math.floor(pos / W)) : 255);
             if (!coverage) continue;
             const index = (py * patchW + px) * 4;
             img.data[index] = rgb.r;
@@ -1249,7 +1248,7 @@ export function useFillTools(ctx: ToolContext) {
    * with `alpha` × coverage, used by the spreading fill.
    */
   const regionPicture = (
-    region: BucketRegion, bounds: BucketRegion['bounds'], selectionMask: Uint8Array | null,
+    region: BucketRegion, bounds: BucketRegion['bounds'], selectionMask: SelectionMaskData | null,
     color: string, alpha: number, W: number, H: number, seed: Point, maxSide = 1024,
   ) => {
     const { minX, minY, maxX, maxY } = bounds;
@@ -1296,7 +1295,7 @@ export function useFillTools(ctx: ToolContext) {
         coverage = typeof entry.mask === 'number' ? entry.mask
           : entry.mask[(y - entry.rect.y) * entry.rect.w + x - entry.rect.x];
       }
-      if (selectionMask) coverage = Math.min(coverage, selectionMask[y * W + x]);
+      if (selectionMask) coverage = Math.min(coverage, getSelectionMaskAlpha(selectionMask, x, y));
       return coverage;
     };
     for (let py = 0; py < ph; py++) {
@@ -1326,7 +1325,7 @@ export function useFillTools(ctx: ToolContext) {
   /** Reveal the region on screen, then hold the last frame until the actual pixels take its place. */
   const startFillSpread = (
     lm: BucketLayerManager, layerId: string, seed: Point, bounds: BucketRegion['bounds'], region: BucketRegion,
-    selectionMask: Uint8Array | null, color: string, opacity: number, W: number, H: number,
+    selectionMask: SelectionMaskData | null, color: string, opacity: number, W: number, H: number,
     initialVersion: number, onFirstFrame: () => void,
   ) => {
     const vp = viewportRef.current;

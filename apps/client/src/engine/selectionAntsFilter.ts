@@ -1,3 +1,4 @@
+import type { SelectionMaskData, SparseSelectionMask } from '@atelier/shared';
 import { defaultFilterVert, Filter, GlProgram, UniformGroup } from 'pixi.js';
 
 export type SelectionBounds = { minX: number; minY: number; maxX: number; maxY: number };
@@ -37,7 +38,9 @@ export function shouldRebuildSelectionWindow(
     || (cached.maxY < bounds.maxY && viewport.maxY + dy >= cached.maxY);
 }
 
-export function buildSelectionMaskBuffer(data: Uint8Array, rowWidth: number, win: SelectionMaskWindow, quickMask = false) {
+export function buildSelectionMaskBuffer(mask: Uint8Array | SelectionMaskData | SparseSelectionMask, rowWidth: number, win: SelectionMaskWindow, quickMask = false) {
+  const sparse = mask instanceof Uint8Array ? undefined : 'get' in mask ? mask : mask.sparse;
+  const data = mask instanceof Uint8Array ? mask : 'data' in mask ? mask.data : undefined;
   const { minX, minY, maxX, maxY, stride } = win;
   const width = Math.ceil((maxX - minX + 1) / stride);
   const height = Math.ceil((maxY - minY + 1) / stride);
@@ -46,14 +49,15 @@ export function buildSelectionMaskBuffer(data: Uint8Array, rowWidth: number, win
   for (let y = minY; y <= maxY; y += stride) {
     const endY = Math.min(y + stride, maxY + 1);
     for (let x = minX; x <= maxX; x += stride, k += 4) {
-      let cov = data[y * rowWidth + x];
-      if (stride > 1 && (quickMask || !cov)) {
+      let cov = sparse ? sparse.get(x, y) : data![y * rowWidth + x];
+      if (stride > 1 && (quickMask || !cov) && cov !== 255 &&
+          (!sparse || sparse.uniform(x, y, Math.min(stride, maxX + 1 - x), endY - y) !== 0)) {
         const endX = Math.min(x + stride, maxX + 1);
         // Binary max pooling can stop as soon as any coverage is found.
         rows: for (let j = y; j < endY; j++) {
           const row = j * rowWidth;
           for (let i = x; i < endX; i++) {
-            cov = Math.max(cov, data[row + i]);
+            cov = Math.max(cov, sparse ? sparse.get(i, j) : data![row + i]);
             if (cov === 255 || (!quickMask && cov)) break rows;
           }
         }

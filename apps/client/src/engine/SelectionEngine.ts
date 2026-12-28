@@ -15,7 +15,8 @@ import {
 import {
   compressTileBuffer,
   contractSelectionMask,
-  decompressTileBuffer,
+  SPARSE_MASK_PIXEL_THRESHOLD, SparseSelectionMask, sparseMaskData,
+  selectionMaskView, getSelectionMaskAlpha, sparseSnapshot,
   expandSelectionMask,
   floodFillMagicWand,
   offsetPolygon,
@@ -59,7 +60,7 @@ export class SelectionEngine {
   private activeSelection: SelectionArea | null = null;
   private activeMaskData: SelectionMaskData | null = null;
   private quickMaskMode = false;
-  private quickMaskBuf: Uint8Array | null = null;
+  private quickMaskBuf: Uint8Array | SparseSelectionMask | null = null;
   private quickMaskBefore: SelectionSnapshot | null = null;
   private quickMaskLast: { x: number; y: number; r: number } | null = null;
   private quickMaskAntiAlias = true;
@@ -162,7 +163,7 @@ export class SelectionEngine {
   }
 
   public getMaskArray(): Uint8Array | null {
-    return this.activeMaskData ? this.activeMaskData.data : null;
+    return this.activeMaskData ? selectionMaskView(this.activeMaskData) : null;
   }
 
   public hasSelection(): boolean {
@@ -175,7 +176,7 @@ export class SelectionEngine {
     const px = Math.floor(x);
     const py = Math.floor(y);
     if (px < 0 || py < 0 || px >= mask.width || py >= mask.height) return false;
-    return mask.data[py * mask.width + px] > 0;
+    return getSelectionMaskAlpha(mask, px, py) > 0;
   }
 
   public getMaskGraphic(): Graphics | null {
@@ -204,7 +205,7 @@ export class SelectionEngine {
       const py = Math.floor(y + dy);
       for (let dx = -r; dx <= r; dx += step) {
         const px = Math.floor(x + dx);
-        const selected = px >= 0 && py >= 0 && px < mask.width && py < mask.height && mask.data[py * mask.width + px] > 0;
+        const selected = px >= 0 && py >= 0 && px < mask.width && py < mask.height && getSelectionMaskAlpha(mask, px, py) > 0;
         if (selected) inside = true;
         else outside = true;
         if (inside && outside) return true;
@@ -240,6 +241,17 @@ export class SelectionEngine {
       return;
     }
     const { width, height, data, bounds } = mask;
+    if (mask.sparse) {
+      const prev = this.activeSelection;
+      const shifted = sparseMaskData(mask.sparse.translated(ox, oy));
+      if (!shifted.activePixelCount) return this.clearSelection();
+      this.activeMaskData = shifted;
+      this.activeSelection = prev
+        ? { ...prev, points: prev.points.map(p => ({ x: p.x + ox, y: p.y + oy })), bounds: shifted.bounds }
+        : { type: 'lasso', points: [], bounds: shifted.bounds };
+      this.renderActiveSelection();
+      return;
+    }
     const next = new Uint8Array(width * height);
     const minX = Math.max(0, bounds.minX + ox);
     const maxX = Math.min(width - 1, bounds.maxX + ox);
@@ -364,7 +376,8 @@ export class SelectionEngine {
       x,
       y,
       tolerance,
-      contiguous
+      contiguous,
+      this.largeCanvas,
     );
     return this.applyWandMask(rawMask, tolerance, contiguous, mode, options);
   }
@@ -409,6 +422,7 @@ export class SelectionEngine {
     const { minX, minY, maxX, maxY } = mask.bounds;
     const bw = Math.max(1, maxX - minX + 1);
     const bh = Math.max(1, maxY - minY + 1);
+    if (mask.sparse) return sparseSnapshot(mask.sparse);
     const crop = new Uint8Array(bw * bh);
     for (let y = 0; y < bh; y++) {
       const srcOff = (minY + y) * mask.width + minX;
@@ -438,12 +452,38 @@ export class SelectionEngine {
     this.renderActiveSelection();
   }
 
+  public importSnapshot(snap: SelectionSnapshot | null, mode: SelectionCombineMode = 'replace') {
+    this.restoreSnapshot(snap, mode);
+  }
+
+  public selectAll() {
+    return this.selectRect(0, 0, this.canvasWidth, this.canvasHeight);
+  }
+
+  public setRectSelection(...args: Parameters<SelectionEngine['selectRect']>) { return this.selectRect(...args); }
+  public setEllipseSelection(...args: Parameters<SelectionEngine['selectEllipse']>) { return this.selectEllipse(...args); }
+  public setLassoSelection(...args: Parameters<SelectionEngine['selectPolygon']>) { return this.selectPolygon(...args); }
+
+  private get largeCanvas() {
+    return this.canvasWidth * this.canvasHeight > SPARSE_MASK_PIXEL_THRESHOLD;
+  }
+
+  private commitSparse(sparse: SparseSelectionMask, mode: SelectionCombineMode = 'replace') {
+    const next = sparseMaskData(sparse);
+    const mask = mode === 'replace' ? next : this.combine(next, mode);
+    if (!mask.activePixelCount) return this.clearSelection();
+    this.activeMaskData = mask;
+    this.activeSelection = { type: 'lasso', points: [], bounds: mask.bounds };
+    this.renderActiveSelection();
+  }
+
   /**
    * Expands the active selection mask outward by radius pixels
    */
   public expandSelection(radius: number = 3) {
     if (!this.activeMaskData || this.activeMaskData.activePixelCount === 0) return;
 
+    if (this.activeMaskData.sparse) return this.commitSparse(this.activeMaskData.sparse.morph(Math.max(0, radius)));
     const b = this.activeMaskData.bounds;
     const expandedData = expandSelectionMask(
       this.activeMaskData.data,
@@ -493,6 +533,7 @@ export class SelectionEngine {
   public contractSelection(radius: number = 3) {
     if (!this.activeMaskData || this.activeMaskData.activePixelCount === 0) return;
 
+    if (this.activeMaskData.sparse) return this.commitSparse(this.activeMaskData.sparse.morph(-Math.max(0, radius)));
     const b = this.activeMaskData.bounds;
     const contractedData = contractSelectionMask(
       this.activeMaskData.data,
@@ -554,6 +595,7 @@ export class SelectionEngine {
   public invertSelection() {
     const w = this.canvasWidth;
     const h = this.canvasHeight;
+    if (this.largeCanvas) return this.commitSparse((this.activeMaskData?.sparse ?? new SparseSelectionMask(w, h)).invert());
     const prev = this.activeMaskData?.data;
     const data = new Uint8Array(w * h);
     let count = 0;
@@ -583,9 +625,11 @@ export class SelectionEngine {
   }
 
   /** Replaces / adds to / subtracts from / intersects the selection with a whole-canvas coverage map (0–255 per pixel) */
-  public applyMask(data: Uint8Array, mode: SelectionCombineMode = 'replace') {
+  public applyMask(data: Uint8Array | SparseSelectionMask, mode: SelectionCombineMode = 'replace') {
     const w = this.canvasWidth;
     const h = this.canvasHeight;
+    if (data instanceof SparseSelectionMask) return this.commitSparse(data.clone(), mode);
+    if (this.largeCanvas) return this.commitSparse(SparseSelectionMask.fromDense(data, w, h), mode);
     let count = 0;
     let minX = w, minY = h, maxX = -1, maxY = -1;
     for (let y = 0; y < h; y++) {
@@ -802,6 +846,7 @@ export class SelectionEngine {
     const mask = this.activeMaskData;
     const r = Math.round(radius);
     if (!mask || mask.activePixelCount <= 0 || r < 1) return;
+    if (mask.sparse) return this.commitSparse(mask.sparse.feather(r));
     const pad = r * 3;
     const data = featherMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r, mask.bounds);
     const next = computeMaskBoundsAndCountInRect(data, this.canvasWidth, this.canvasHeight, {
@@ -824,6 +869,7 @@ export class SelectionEngine {
     const mask = this.activeMaskData;
     const r = Math.round(radius);
     if (!mask || mask.activePixelCount <= 0 || r < 1) return;
+    if (mask.sparse) return this.commitSparse(mask.sparse.feather(Math.min(64, r), true));
     const pad = r * 3;
     const data = smoothMaskBuffer(mask.data, this.canvasWidth, this.canvasHeight, r, mask.bounds);
     const next = computeMaskBoundsAndCountInRect(data, this.canvasWidth, this.canvasHeight, {
@@ -842,13 +888,13 @@ export class SelectionEngine {
   }
 
   // 選取筆 / 選取橡皮擦: paint the selection with a round tip, merged in on release
-  private brushMask: Uint8Array | null = null;
+  private brushMask: Uint8Array | SparseSelectionMask | null = null;
   private brushLast: { x: number; y: number } | null = null;
   private brushRadius = 10;
   private brushAdds = true;
 
   public startBrush(x: number, y: number, radius: number, adds: boolean) {
-    this.brushMask = new Uint8Array(this.canvasWidth * this.canvasHeight);
+    this.brushMask = this.largeCanvas ? new SparseSelectionMask(this.canvasWidth, this.canvasHeight) : new Uint8Array(this.canvasWidth * this.canvasHeight);
     this.brushRadius = Math.max(1, radius);
     this.brushAdds = adds;
     this.brushLast = null;
@@ -866,7 +912,10 @@ export class SelectionEngine {
       const cy = from.y + ((y - from.y) * s) / steps;
       for (let py = Math.max(0, Math.floor(cy - r)); py <= Math.min(this.canvasHeight - 1, Math.ceil(cy + r)); py++) {
         for (let px = Math.max(0, Math.floor(cx - r)); px <= Math.min(this.canvasWidth - 1, Math.ceil(cx + r)); px++) {
-          if ((px - cx) ** 2 + (py - cy) ** 2 <= r * r) mask[py * this.canvasWidth + px] = 255;
+          if ((px - cx) ** 2 + (py - cy) ** 2 <= r * r) {
+            if (mask instanceof SparseSelectionMask) mask.set(px, py, 255);
+            else mask[py * this.canvasWidth + px] = 255;
+          }
         }
       }
       this.selectionGraphic.circle(cx, cy, r).fill({ color: this.brushAdds ? 0x3b82f6 : 0xef4444, alpha: 0.18 });
@@ -951,7 +1000,7 @@ export class SelectionEngine {
     this.qmH = 0;
   }
 
-  private syncQuickMaskCanvasRect(buf: Uint8Array, cx0: number, cy0: number, cx1: number, cy1: number): void {
+  private syncQuickMaskCanvasRect(buf: Uint8Array | SparseSelectionMask, cx0: number, cy0: number, cx1: number, cy1: number): void {
     if (!this.qmCtx || !this.qmImgData || !this.qmTexture) return;
     const w = this.canvasWidth;
     const h = this.canvasHeight;
@@ -971,7 +1020,7 @@ export class SelectionEngine {
       const dstRow = oy * ovW * 4;
       for (let ox = ox0; ox <= ox1; ox++) {
         const sx = Math.min(w - 1, ox * stride);
-        const cov = buf[srcRow + sx];
+        const cov = buf instanceof SparseSelectionMask ? buf.get(sx, sy) : buf[srcRow + sx];
         const k = dstRow + ox * 4;
         if (cov > 0) {
           const a = Math.max(1, Math.round((cov * 122) / 255));
@@ -995,7 +1044,7 @@ export class SelectionEngine {
     this.qmRafId = null;
     const rect = this.qmDirtyRect;
     this.qmDirtyRect = null;
-    const buf = this.quickMaskBuf ?? this.activeMaskData?.data ?? null;
+    const buf = this.quickMaskBuf ?? this.activeMaskData?.sparse ?? this.activeMaskData?.data ?? null;
     if (!rect || !buf || !this.qmTexture) return;
     this.syncQuickMaskCanvasRect(buf, rect.x0, rect.y0, rect.x1, rect.y1);
     if (this.selectionOverlaySprite.texture !== this.qmTexture) {
@@ -1021,8 +1070,10 @@ export class SelectionEngine {
   ): void {
     this.quickMaskBefore = this.exportSnapshot();
     const total = this.canvasWidth * this.canvasHeight;
-    const existing = this.activeMaskData && this.activeMaskData.data.length === total ? this.activeMaskData : null;
-    this.quickMaskBuf = existing ? new Uint8Array(existing.data) : new Uint8Array(total);
+    const existing = this.activeMaskData && this.activeMaskData.width === this.canvasWidth && this.activeMaskData.height === this.canvasHeight ? this.activeMaskData : null;
+    this.quickMaskBuf = this.largeCanvas
+      ? existing?.sparse?.clone() ?? new SparseSelectionMask(this.canvasWidth, this.canvasHeight)
+      : existing ? new Uint8Array(existing.data) : new Uint8Array(total);
     this.qmActiveCount = existing ? existing.activePixelCount : 0;
     this.qmMinX = existing ? existing.bounds.minX : this.canvasWidth;
     this.qmMinY = existing ? existing.bounds.minY : this.canvasHeight;
@@ -1101,7 +1152,7 @@ export class SelectionEngine {
             strength = falloff * falloff * (3 - 2 * falloff) * op;
           }
           const idx = row + px;
-          const cur = buf[idx];
+          const cur = buf instanceof SparseSelectionMask ? buf.get(px, py) : buf[idx];
           if (adds) {
             const target = cur + Math.round((255 - cur) * strength);
             const clamped = target > 255 ? 255 : target;
@@ -1113,14 +1164,16 @@ export class SelectionEngine {
                 if (py < this.qmMinY) this.qmMinY = py;
                 if (py > this.qmMaxY) this.qmMaxY = py;
               }
-              buf[idx] = clamped;
+              if (buf instanceof SparseSelectionMask) buf.set(px, py, clamped);
+              else buf[idx] = clamped;
             }
           } else if (cur > 0) {
             const target = Math.round(cur * (1 - strength));
             const clamped = target < 0 ? 0 : target;
             if (clamped < cur) {
               if (clamped === 0) this.qmActiveCount = Math.max(0, this.qmActiveCount - 1);
-              buf[idx] = clamped;
+              if (buf instanceof SparseSelectionMask) buf.set(px, py, clamped);
+              else buf[idx] = clamped;
             }
           }
         }
@@ -1130,7 +1183,8 @@ export class SelectionEngine {
 
     if (this.qmActiveCount > 0 && this.qmMaxX >= this.qmMinX && this.qmMaxY >= this.qmMinY) {
       const bounds = { minX: this.qmMinX, minY: this.qmMinY, maxX: this.qmMaxX, maxY: this.qmMaxY };
-      this.activeMaskData = { width: w, height: h, data: buf, bounds, activePixelCount: this.qmActiveCount };
+      this.activeMaskData = { width: w, height: h, bounds, activePixelCount: this.qmActiveCount,
+        ...(buf instanceof SparseSelectionMask ? { sparse: buf, data: new Uint8Array(0) } : { data: buf }) };
       this.activeSelection = { type: 'lasso', points: [], bounds };
     } else if (this.qmActiveCount === 0) {
       this.activeMaskData = null;
@@ -1175,7 +1229,14 @@ export class SelectionEngine {
     this.quickMaskBefore = null;
     this.quickMaskLast = null;
     // Only tighten bounds once at stroke end when erasing (avoids full-canvas scan on every pointermove)
-    if (buf && wasErasing && this.activeMaskData) {
+    if (buf instanceof SparseSelectionMask) {
+      if (this.activeMaskData) {
+        this.activeMaskData = sparseMaskData(buf);
+        this.activeSelection = { type: 'lasso', points: [], bounds: this.activeMaskData.bounds };
+      }
+      if (!this.qmTexture || !this.activeMaskData) this.renderActiveSelection();
+      else this.onStageChange?.();
+    } else if (buf && wasErasing && this.activeMaskData) {
       const prev = this.activeMaskData.bounds;
       const tightened = computeMaskBoundsAndCountInRect(
         buf,
@@ -1380,7 +1441,7 @@ export class SelectionEngine {
 
     // Fast path for Quick Mask: reuse persistent CanvasSource texture with zero GPU alloc/destroy churn
     if (this.quickMaskMode && this.ensureQuickMaskSurface() && this.qmTexture) {
-      this.syncQuickMaskCanvasRect(mask.data, 0, 0, mask.width - 1, mask.height - 1);
+      this.syncQuickMaskCanvasRect(mask.sparse ?? mask.data, 0, 0, mask.width - 1, mask.height - 1);
       this.selectionOverlaySprite.texture = this.qmTexture;
       this.selectionOverlaySprite.position.set(0, 0);
       this.selectionOverlaySprite.scale.set(this.qmStride);
@@ -1390,7 +1451,7 @@ export class SelectionEngine {
 
     const win = computeSelectionMaskWindow(mask.bounds, this.quickMaskMode ? null : this.viewportBounds);
     if (!win) return;
-    const buffer = buildSelectionMaskBuffer(mask.data, mask.width, win, this.quickMaskMode);
+    const buffer = buildSelectionMaskBuffer(mask, mask.width, win, this.quickMaskMode);
     this.selectionOverlaySprite.texture = new Texture({
       source: new BufferImageSource({
         ...buffer,

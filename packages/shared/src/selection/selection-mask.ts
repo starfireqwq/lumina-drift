@@ -1,3 +1,4 @@
+import { SparseSelectionMask, SPARSE_MASK_PIXEL_THRESHOLD } from './sparse-selection-mask';
 /**
  * Professional Selection Mask Engine (Lasso & Magic Wand)
  *
@@ -13,10 +14,63 @@
 export interface SelectionMaskData {
   width: number;
   height: number;
-  // 1 byte per pixel: 255 for selected, 0 for unselected
+  // Dense coverage (0..255), or an empty buffer when sparse is present.
   data: Uint8Array;
+  sparse?: SparseSelectionMask;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
   activePixelCount: number;
+}
+
+export function sparseMaskData(sparse: SparseSelectionMask): SelectionMaskData {
+  const { width, height } = sparse;
+  const bounds = sparse.getBounds(), activePixelCount = sparse.getActivePixelCount();
+  if (width * height <= SPARSE_MASK_PIXEL_THRESHOLD) return { width, height, bounds, activePixelCount, data: sparse.toDense() };
+  return { width, height, bounds, activePixelCount, data: new Uint8Array(0), sparse };
+}
+
+export function getSelectionMaskAlpha(mask: SelectionMaskData, x: number, y: number): number {
+  if (x < 0 || y < 0 || x >= mask.width || y >= mask.height) return 0;
+  return mask.sparse?.get(x, y) ?? mask.data[y * mask.width + x];
+}
+
+export function readSelectionMaskRect(mask: SelectionMaskData, x: number, y: number, w: number, h: number, out?: Uint8Array): Uint8Array {
+  if (mask.sparse) return mask.sparse.readRect(x, y, w, h, out);
+  const dst = out ? out.fill(0, 0, w * h) : new Uint8Array(w * h);
+  const l = Math.max(x, 0), r = Math.min(x + w, mask.width);
+  if (r > l) for (let j = Math.max(y, 0); j < Math.min(y + h, mask.height); j++) {
+    dst.set(mask.data.subarray(j * mask.width + l, j * mask.width + r), (j - y) * w + l - x);
+  }
+  return dst;
+}
+
+// Legacy pixel tools index a read-only mask by linear offset. Keep identity stable for stale-work checks.
+const views = new WeakMap<SparseSelectionMask, Uint8Array>();
+export function selectionMaskView(mask: SelectionMaskData): Uint8Array {
+  const { sparse, width, height } = mask;
+  if (!sparse) return mask.data;
+  const cached = views.get(sparse);
+  if (cached) return cached;
+  const length = width * height;
+  const view = new Proxy(new Uint8Array(0), {
+    get(target, key) {
+      if (key === 'length' || key === 'byteLength') return length;
+      if (key === 'subarray' || key === 'slice') return (start = 0, end = length) => {
+        const a = Math.min(length, Math.max(0, start < 0 ? length + start : start));
+        const b = Math.min(length, Math.max(a, end < 0 ? length + end : end));
+        if (b - a > 134_217_728) throw new RangeError('Mask slice too large');
+        const data = new Uint8Array(b - a);
+        for (let i = a; i < b; i++) data[i - a] = sparse.get(i % width, Math.floor(i / width));
+        return data;
+      };
+      if (typeof key === 'string' && Number.isInteger(+key)) {
+        const i = +key;
+        return i >= 0 && i < length ? sparse.get(i % width, Math.floor(i / width)) : undefined;
+      }
+      return Reflect.get(target, key, target);
+    },
+  });
+  views.set(sparse, view);
+  return view;
 }
 
 /**
@@ -49,12 +103,13 @@ export function rasterizeLassoMask(
   height: number,
   antialias = false,
 ): SelectionMaskData {
-  const mask = new Uint8Array(width * height);
+  const sparse = width * height > SPARSE_MASK_PIXEL_THRESHOLD ? new SparseSelectionMask(width, height) : undefined;
+  const mask = new Uint8Array(sparse ? 0 : width * height);
   if (points.length < 3) {
     return {
       width,
       height,
-      data: mask,
+      data: mask, ...(sparse ? { sparse } : {}),
       bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
       activePixelCount: 0,
     };
@@ -77,12 +132,23 @@ export function rasterizeLassoMask(
     return {
       width,
       height,
-      data: mask,
+      data: mask, ...(sparse ? { sparse } : {}),
       bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
       activePixelCount: 0,
     };
   }
 
+  if (sparse) {
+    // Limit supersampling scratch to one tile row. Compact solid interiors as strips finish.
+    const w = maxX - minX + 1;
+    for (let y = minY; y <= maxY;) {
+      const h = Math.min(256 - y % 256, maxY - y + 1);
+      const strip = rasterizeLassoMask(points.map(p => ({ x: p.x - minX, y: p.y - y })), w, h, antialias);
+      sparse.writeRect(minX, y, w, h, strip.data);
+      y += h;
+    }
+    return sparseMaskData(sparse);
+  }
   if (antialias) {
     const intersections: number[] = [];
     const bounds = { minX: width, minY: height, maxX: -1, maxY: -1 };
@@ -121,7 +187,7 @@ export function rasterizeLassoMask(
       }
     }
     return {
-      width, height, data: mask, activePixelCount,
+      width, height, data: mask, ...(sparse ? { sparse } : {}), activePixelCount,
       bounds: activePixelCount ? bounds : { minX: 0, minY: 0, maxX: 0, maxY: 0 },
     };
   }
@@ -141,7 +207,7 @@ export function rasterizeLassoMask(
   return {
     width,
     height,
-    data: mask,
+    data: mask, ...(sparse ? { sparse } : {}),
     bounds: { minX, minY, maxX, maxY },
     activePixelCount: activeCount,
   };
@@ -186,9 +252,12 @@ export function floodFillMagicWand(
   startX: number,
   startY: number,
   tolerance: number = 32,
-  contiguous: boolean = true
+  contiguous: boolean = true,
+  allowSparse = false,
 ): SelectionMaskData {
-  const mask = new Uint8Array(width * height);
+  // Bucket-fill callers still consume dense buffers. Only selection tools opt in.
+  const sparse = allowSparse && width * height > SPARSE_MASK_PIXEL_THRESHOLD ? new SparseSelectionMask(width, height) : undefined;
+  const mask = new Uint8Array(sparse ? 0 : width * height);
   const cx = Math.max(0, Math.min(width - 1, Math.round(startX)));
   const cy = Math.max(0, Math.min(height - 1, Math.round(startY)));
 
@@ -221,7 +290,8 @@ export function floodFillMagicWand(
       );
 
       if (dist <= tolerance) {
-        mask[i] = 255;
+        if (sparse) sparse.set(i % width, Math.floor(i / width), 255);
+        else mask[i] = 255;
         activeCount++;
         const x = i % width;
         const y = Math.floor(i / width);
@@ -233,18 +303,24 @@ export function floodFillMagicWand(
     }
   } else {
     // Contiguous: 4-way BFS Queue Flood Fill
-    const visited = new Uint8Array(width * height);
-    const queue = new Int32Array(width * height * 2);
-    let head = 0;
-    let tail = 0;
-
-    queue[tail++] = cx;
-    queue[tail++] = cy;
-    visited[cy * width + cx] = 1;
-
-    while (head < tail) {
-      const x = queue[head++];
-      const y = queue[head++];
+    const seen = sparse ? new SparseSelectionMask(width, height) : null;
+    const visited = new Uint8Array(seen ? 0 : width * height);
+    const queue: number[] = [];
+    const enqueue = (x: number, y: number) => {
+      const i = y * width + x;
+      if (seen ? seen.get(x, y) : visited[i]) return;
+      if (seen) seen.set(x, y, 255);
+      else visited[i] = 1;
+      queue.push(i);
+    };
+    enqueue(cx, cy);
+    for (let head = 0; head < queue.length;) {
+      const index = queue[head++];
+      const x = index % width, y = Math.floor(index / width);
+      if (head === 65536) {
+        queue.splice(0, head);
+        head = 0;
+      }
 
       const offset = (y * width + x) * 4;
       const dist = colorDistanceRgba(
@@ -259,7 +335,8 @@ export function floodFillMagicWand(
       );
 
       if (dist <= tolerance) {
-        mask[y * width + x] = 255;
+        if (sparse) sparse.set(x, y, 255);
+        else mask[y * width + x] = 255;
         activeCount++;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -267,30 +344,15 @@ export function floodFillMagicWand(
         if (y > maxY) maxY = y;
 
         // Check 4 neighbors: North, South, West, East
-        if (y > 0 && visited[(y - 1) * width + x] === 0) {
-          visited[(y - 1) * width + x] = 1;
-          queue[tail++] = x;
-          queue[tail++] = y - 1;
-        }
-        if (y < height - 1 && visited[(y + 1) * width + x] === 0) {
-          visited[(y + 1) * width + x] = 1;
-          queue[tail++] = x;
-          queue[tail++] = y + 1;
-        }
-        if (x > 0 && visited[y * width + (x - 1)] === 0) {
-          visited[y * width + (x - 1)] = 1;
-          queue[tail++] = x - 1;
-          queue[tail++] = y;
-        }
-        if (x < width - 1 && visited[y * width + (x + 1)] === 0) {
-          visited[y * width + (x + 1)] = 1;
-          queue[tail++] = x + 1;
-          queue[tail++] = y;
-        }
+        if (y > 0) enqueue(x, y - 1);
+        if (y < height - 1) enqueue(x, y + 1);
+        if (x > 0) enqueue(x - 1, y);
+        if (x < width - 1) enqueue(x + 1, y);
       }
     }
   }
 
+  if (sparse) return sparseMaskData(sparse);
   return {
     width,
     height,
@@ -491,7 +553,7 @@ export function contractSelectionMask(
  * If pixel is outside mask, returns 0.0 (strictly restricted/blocked).
  */
 export function getSelectionMaskFactor(
-  mask: Uint8Array | null,
+  mask: Uint8Array | SelectionMaskData | null,
   x: number,
   y: number,
   width: number,
@@ -501,5 +563,5 @@ export function getSelectionMaskFactor(
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   if (ix < 0 || ix >= width || iy < 0 || iy >= height) return 0.0;
-  return mask[iy * width + ix] / 255.0;
+  return (mask instanceof Uint8Array ? mask[iy * width + ix] : getSelectionMaskAlpha(mask, ix, iy)) / 255.0;
 }

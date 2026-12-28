@@ -42,6 +42,7 @@ export * from './brush/brush-assets';
 export * from './brush/brush-pack-reader';
 export * from './brush/brush-spacing';
 export * from './selection/selection-mask';
+export * from './selection/sparse-selection-mask';
 export * from './selection/color-range';
 export * from './filters/blend-modes';
 export * from './filters/shader-sources';

@@ -31,7 +31,7 @@ import {
   isEngineV3Active,
   nextStrokeVelocity,
   normalizeBrushEngineV3,
-  getSelectionMaskFactor,
+  getSelectionMaskFactor, type SelectionMaskData,
   hasActiveColorDynamics,
   hexToRgb,
   MIN_BRUSH_SPACING,
@@ -405,7 +405,7 @@ export class BrushRenderer {
   private maskGraphic: Graphics | null = null;
 
   // Active selection mask for clamping brush rendering
-  private activeSelectionMask: Uint8Array | null = null;
+  private activeSelectionMask: Uint8Array | SelectionMaskData | null = null;
   private infiniteMode = false;
   private canvasWidth: number = 2048;
   private canvasHeight: number = 2048;
@@ -597,7 +597,7 @@ export class BrushRenderer {
     this.infiniteMode = enabled;
   }
 
-  public setSelectionMask(mask: Uint8Array | null, maskGraphic?: Graphics | null) {
+  public setSelectionMask(mask: Uint8Array | SelectionMaskData | null, maskGraphic?: Graphics | null) {
     this.activeSelectionMask = mask;
     if (maskGraphic !== undefined) {
       this.setMaskGraphic(maskGraphic);
@@ -2317,13 +2317,15 @@ export class BrushRenderer {
         this.maskUploadBytes = new Uint8Array(needed);
       }
       const maskBytes = this.maskUploadBytes.subarray(0, needed);
-      const sel = this.activeSelectionMask;
+      const mask = this.activeSelectionMask;
+      const local = mask instanceof Uint8Array ? undefined : mask.sparse?.readRect(bx, by, bw, bh);
+      const sel = mask instanceof Uint8Array ? mask : mask.data;
       const cw = this.canvasWidth;
       for (let ry = 0; ry < bh; ry++) {
         const srcRow = (by + ry) * cw + bx;
         const dstRow = ry * bw * 4;
         for (let rx = 0; rx < bw; rx++) {
-          const m = sel[srcRow + rx];
+          const m = local ? local[ry * bw + rx] : sel[srcRow + rx];
           const k = dstRow + rx * 4;
           maskBytes[k] = m;
           maskBytes[k + 1] = m;

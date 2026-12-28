@@ -1,7 +1,7 @@
 import {
   compressTileBuffer,
   contractSelectionMask,
-  decompressTileBuffer,
+  sparseSnapshot, sparseMaskData, SparseSelectionMask, SPARSE_MASK_PIXEL_THRESHOLD,
   expandSelectionMask,
   rasterizeLassoMask,
   type SelectionMaskData,
@@ -9,7 +9,7 @@ import {
 } from '@atelier/shared';
 import type { SelectionEngine } from '../engine/SelectionEngine';
 import {
-  applyMaskRectPatch,
+  applyMaskRectPatch, expandSelectionSnapshot,
   combineSelectionMasks,
   computeMaskBoundsAndCount,
   featherMaskBuffer,
@@ -112,6 +112,7 @@ export function createHeadlessSelectionBridge(canvasWidth: number, canvasHeight:
     }),
     captureSnapshot: (): SelectionSnapshot | null => {
       if (!mask || mask.activePixelCount <= 0) return null;
+      if (mask.sparse) return sparseSnapshot(mask.sparse);
       const { minX, minY, maxX, maxY } = mask.bounds;
       const bw = Math.max(1, maxX - minX + 1);
       const bh = Math.max(1, maxY - minY + 1);
@@ -135,17 +136,7 @@ export function createHeadlessSelectionBridge(canvasWidth: number, canvasHeight:
         mask = null;
         return;
       }
-      const full = new Uint8Array(canvasWidth * canvasHeight);
-      const { minX, minY, maxX, maxY } = snap.bounds;
-      const bw = Math.max(1, maxX - minX + 1);
-      const bh = Math.max(1, maxY - minY + 1);
-      const raw = snap.compression === 'lz4' ? decompressTileBuffer(snap.data, 'lz4', bw * bh) : snap.data;
-      const copyW = Math.min(bw, Math.max(0, canvasWidth - minX));
-      const copyH = Math.min(bh, Math.max(0, canvasHeight - minY));
-      for (let y = 0; y < copyH; y++) {
-        full.set(raw.subarray(y * bw, y * bw + copyW), (minY + y) * canvasWidth + minX);
-      }
-      mask = computeMaskBoundsAndCount(full, canvasWidth, canvasHeight);
+      commitMask(expandSelectionSnapshot(snap, canvasWidth, canvasHeight));
     },
     readMaskRect: (rect) => readMaskSubRect(mask, rect.x, rect.y, rect.width, rect.height),
     writeMaskRect: (rect, data, mode) => {
@@ -167,6 +158,9 @@ export function createHeadlessSelectionBridge(canvasWidth: number, canvasHeight:
       mask = null;
     },
     invert: () => {
+      if (canvasWidth * canvasHeight > SPARSE_MASK_PIXEL_THRESHOLD) {
+        return commitMask(sparseMaskData((mask?.sparse ?? new SparseSelectionMask(canvasWidth, canvasHeight)).invert()));
+      }
       const data = new Uint8Array(canvasWidth * canvasHeight);
       if (!mask || mask.activePixelCount === 0) {
         data.fill(255);
@@ -177,16 +171,19 @@ export function createHeadlessSelectionBridge(canvasWidth: number, canvasHeight:
     },
     expand: (radius) => {
       if (!mask || mask.activePixelCount === 0) return;
+      if (mask.sparse) return commitMask(sparseMaskData(mask.sparse.morph(Math.max(0, radius))));
       const expanded = expandSelectionMask(mask.data, canvasWidth, canvasHeight, radius, mask.bounds);
       commitMask(computeMaskBoundsAndCount(expanded, canvasWidth, canvasHeight));
     },
     contract: (radius) => {
       if (!mask || mask.activePixelCount === 0) return;
+      if (mask.sparse) return commitMask(sparseMaskData(mask.sparse.morph(-Math.max(0, radius))));
       const contracted = contractSelectionMask(mask.data, canvasWidth, canvasHeight, radius, mask.bounds);
       commitMask(computeMaskBoundsAndCount(contracted, canvasWidth, canvasHeight));
     },
     feather: (radius) => {
       if (!mask || mask.activePixelCount === 0) return;
+      if (mask.sparse) return commitMask(sparseMaskData(mask.sparse.feather(radius)));
       const feathered = featherMaskBuffer(mask.data, canvasWidth, canvasHeight, radius);
       commitMask(computeMaskBoundsAndCount(feathered, canvasWidth, canvasHeight));
     },

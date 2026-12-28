@@ -10872,7 +10872,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   });
   const foilLayer = useFoilLayer({
     layersRef, activeLayerRef, layerManagerRef, scopedUndoRef, userRef, t, warn, onCreateLayer, onSelectLayer, canManageLayer, isMine: madeByMe,
-    selectionMask: () => selectionEngineRef.current?.getMaskData() ?? null,
+    selectionMask: () => {
+      const engine = selectionEngineRef.current;
+      const mask = engine?.getMaskData();
+      return mask?.sparse ? { ...mask, data: engine!.getMaskArray()! } : mask ?? null;
+    },
     updateLayerProps: updateLayerPropsFromPanel, waitForLayerItem, commitTilePatch, updateUndoRedoState, asOneStep, trackAutoActionEdit,
   });
   const m4Tools = useM4ToolsBridge({

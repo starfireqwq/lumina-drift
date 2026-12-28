@@ -1,3 +1,4 @@
+import { getSelectionMaskAlpha, SPARSE_MASK_PIXEL_THRESHOLD, SparseSelectionMask } from '@atelier/shared';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Container, Matrix, RenderTexture, Sprite, Texture } from 'pixi.js';
 import type { LayerModel, LiveAffine, SelectionSnapshot, VectorStroke } from '@atelier/shared';
@@ -273,7 +274,7 @@ export function useTransformTool(
       }
       sctx.putImageData(simg, 0, 0);
     }
-    const mask = sel ? selectionEngineRef.current!.getMaskData()?.data : null;
+    const mask = sel ? selectionEngineRef.current!.getMaskData() : null;
 
     transformMaskCanvasRef.current = null;
     if (mask) {
@@ -286,7 +287,7 @@ export function useTransformTool(
         for (let col = 0; col < w; col++) {
           const i = (row * w + col) * 4;
           mimg.data[i] = mimg.data[i + 1] = mimg.data[i + 2] = 255;
-          mimg.data[i + 3] = mask[(y + row) * canvas.width + (x + col)];
+          mimg.data[i + 3] = getSelectionMaskAlpha(mask, x + col, y + row);
         }
       }
       mctx.putImageData(mimg, 0, 0);
@@ -297,7 +298,7 @@ export function useTransformTool(
       const img = ctx.getImageData(0, 0, w, h);
       for (let row = 0; row < h; row++) {
         for (let col = 0; col < w; col++) {
-          const m = mask[(y + row) * canvas.width + (x + col)] / 255;
+          const m = getSelectionMaskAlpha(mask, x + col, y + row) / 255;
           const i = (row * w + col) * 4;
           img.data[i + 3] = img.data[i + 3] * m;
           for (let c = 0; c < 4; c++) layerPixels[i + c] = layerPixels[i + c] * (1 - m);
@@ -371,7 +372,7 @@ export function useTransformTool(
     if (!bounds) return false;
     const rect = transformRect(bounds, width, height, Boolean(sel));
     const { x, y, w, h } = rect;
-    const selectionMask = sel ? selection?.getMaskData()?.data : null;
+    const selectionMask = sel ? selection?.getMaskData() : null;
     // Without a selection each child is lifted only over its own content, so a large folder whose
     // children each cover part of the canvas does not need one full-box copy per child.
     // Masks stay box-sized: the compositor aligns a mask with its parent's origin.
@@ -408,7 +409,7 @@ export function useTransformTool(
         for (let col = 0; col < w; col++) {
           const index = (row * w + col) * 4;
           coverage[index] = coverage[index + 1] = coverage[index + 2] = 255;
-          coverage[index + 3] = selectionMask[(y + row) * width + x + col];
+          coverage[index + 3] = getSelectionMaskAlpha(selectionMask, x + col, y + row);
         }
       }
       paint.putImageData(image, 0, 0);
@@ -532,9 +533,8 @@ export function useTransformTool(
           const pPx = pImg.data;
 
           for (let row = 0; row < h; row++) {
-            const srcRow = (minY + row) * mask.width;
             for (let col = 0; col < w; col++) {
-              const cov = mask.data[srcRow + minX + col];
+              const cov = getSelectionMaskAlpha(mask, minX + col, minY + row);
               if (!cov) continue;
               const k = (row * w + col) * 4;
               mPx[k] = mPx[k + 1] = mPx[k + 2] = 255;
@@ -1389,6 +1389,14 @@ export function useTransformTool(
     c2d.setTransform(place.a, place.b, place.c, place.d, place.tx - x, place.ty - y);
     c2d.drawImage(maskCanvas, -maskCanvas.width / 2, -maskCanvas.height / 2);
     const px = c2d.getImageData(0, 0, w, h).data;
+    if (canvas.width * canvas.height > SPARSE_MASK_PIXEL_THRESHOLD) {
+      const sparse = new SparseSelectionMask(canvas.width, canvas.height);
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        sparse.set(x + i, y + j, px[(j * w + i) * 4 + 3]);
+      }
+      selection.applyMask(sparse);
+      return selection.hasSelection();
+    }
     const coverage = new Uint8Array(canvas.width * canvas.height);
     for (let row = 0; row < h; row++) {
       const offset = (y + row) * canvas.width + x;
