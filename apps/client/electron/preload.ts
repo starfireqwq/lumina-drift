@@ -137,7 +137,7 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     vectorsJson: string;
     animationJson: string;
     projectJson: string;
-    changedLayers: Array<{ layerId: string; tiles: Array<{ col: number; row: number; width: number; height: number; compression: 'raw' | 'lz4' | 'ltile'; data: Uint8Array }> }>;
+    changedLayers: Array<{ layerId: string; tiles: Array<{ col: number; row: number; width: number; height: number; bitDepth?: 8 | 16; compression: 'raw' | 'lz4' | 'ltile'; data: Uint8Array }> }>;
     reuseLayerIds?: string[];
     expectedSourceFingerprint?: string;
     extraEntries?: Array<{ name: string; data: Uint8Array | string; compression: 'STORE' | 'DEFLATE' }>;

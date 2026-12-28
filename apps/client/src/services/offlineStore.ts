@@ -136,6 +136,7 @@ function slimOfflineOpPayload(payload: any): any {
           row: t.row,
           width: t.width,
           height: t.height,
+          ...(t.bitDepth === 16 ? { bitDepth: 16 as const } : {}),
           compression: t.compression || 'lz4',
           data,
           byteLength: data.byteLength,
@@ -1031,6 +1032,8 @@ class OfflineSessionStoreImpl {
       id: canvasId,
       ownerId: LOCAL_ARTIST_ID,
       title: dto.title?.trim() || '未命名畫布',
+      ...(dto.colorDepth === 16 ? { colorDepth: 16 as const } : {}),
+      ...(dto.colorSpace === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
       canvasMode: dto.canvasMode === 'infinite' ? 'infinite' : 'fixed',
       ...(dto.exportFrame !== undefined ? { exportFrame: dto.exportFrame } : {}),
       width: canvasDimension(dto.width),
@@ -1093,7 +1096,7 @@ class OfflineSessionStoreImpl {
    * with one synchronous batch and schedules a single deferred IndexedDB persistence write.
    */
   public async bulkRestoreProject(params: {
-    canvas: { canvasMode?: CanvasModel['canvasMode']; exportFrame?: InfiniteExportFrame | null; title: string; width: number; height: number; dpi?: number; bgColor?: string; unit?: CanvasModel['unit'] };
+    canvas: { colorDepth?: CanvasModel['colorDepth']; colorSpace?: CanvasModel['colorSpace']; canvasMode?: CanvasModel['canvasMode']; exportFrame?: InfiniteExportFrame | null; title: string; width: number; height: number; dpi?: number; bgColor?: string; unit?: CanvasModel['unit'] };
     layers: LayerModel[];
     tilesByOldLayerId: Map<string, TileData[]>;
     vectorsByOldLayerId?: Record<string, VectorStroke[]>;
@@ -1105,6 +1108,8 @@ class OfflineSessionStoreImpl {
       id: canvasId,
       ownerId: LOCAL_ARTIST_ID,
       title: params.canvas.title?.trim() || '未命名畫布',
+      ...(params.canvas.colorDepth === 16 ? { colorDepth: 16 as const } : {}),
+      ...(params.canvas.colorSpace === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
       canvasMode: params.canvas.canvasMode === 'infinite' ? 'infinite' : 'fixed',
       ...(params.canvas.exportFrame !== undefined ? { exportFrame: params.canvas.exportFrame } : {}),
       width: canvasDimension(params.canvas.width),

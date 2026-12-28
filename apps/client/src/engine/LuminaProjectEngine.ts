@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import {
   CANVAS_MIN_DIMENSION, CANVAS_MAX_DIMENSION, INFINITE_WORLD_COORD_LIMIT, type CanvasMode, type InfiniteExportFrame,
+  isLTile16Data, type CanvasColorDepth, type CanvasColorSpace,
   attachmentHashesOf,
   CanvasModel,
   DEFAULT_TILE_SIZE,
@@ -106,10 +107,12 @@ export interface LuminaProjectMeta {
   schemaVersion: number;
   appVersion: string;
   format: 'lumina-drift-project';
-  pixelEncoding?: 'png' | 'ltiles-v1' | 'ltiles-v2' | 'ltiles-v3';
+  pixelEncoding?: 'png' | 'ltiles-v1' | 'ltiles-v2' | 'ltiles-v3' | 'ltiles-v4';
   createdAt: number;
   updatedAt: number;
   canvas: {
+    colorDepth?: CanvasColorDepth;
+    colorSpace?: CanvasColorSpace;
     canvasMode?: CanvasMode;
     exportFrame?: InfiniteExportFrame | null;
     id: string;
@@ -427,7 +430,7 @@ function canvasGridMeta(canvasId: string): Pick<LuminaProjectMeta, 'canvasGrid' 
 
 type ProjectCanvas = CanvasModel & { exportFrame?: InfiniteExportFrame | null };
 
-function canvasFields(canvas: Pick<ProjectCanvas, 'canvasMode' | 'exportFrame'>) {
+function canvasFields(canvas: Pick<ProjectCanvas, 'colorDepth' | 'colorSpace' | 'canvasMode' | 'exportFrame'>) {
   const mode = canvas.canvasMode;
   const frame = canvas.exportFrame;
   const limit = INFINITE_WORLD_COORD_LIMIT;
@@ -435,6 +438,8 @@ function canvasFields(canvas: Pick<ProjectCanvas, 'canvasMode' | 'exportFrame'>)
     && frame.width > 0 && frame.height > 0 && frame.x >= -limit && frame.y >= -limit
     && frame.x + frame.width <= limit && frame.y + frame.height <= limit;
   return {
+    ...(canvas.colorDepth === 16 ? { colorDepth: 16 as const } : {}),
+    ...(canvas.colorSpace === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
     ...(mode === 'infinite' || mode === 'fixed' ? { canvasMode: mode } : {}),
     ...(frame === null ? { exportFrame: null } : valid && frame
       ? { exportFrame: { x: frame.x, y: frame.y, width: frame.width, height: frame.height } } : {}),
@@ -445,15 +450,19 @@ function decodeProjectTiles(bytes: Uint8Array) {
   try { return decodeLayerTilesBinary(bytes); }
   catch (error) {
     if (error instanceof UnsupportedLuminaTileVersionError) {
-      throw new Error('LUMINA_UNSUPPORTED_TILE_VERSION: 此檔案包含新版流光的無限畫布／圖塊資料，請更新流光至最新版本。');
+      throw new Error('LUMINA_UNSUPPORTED_TILE_VERSION: 此檔案包含新版流光的高色深／無限畫布／圖塊資料，請更新流光至最新版本。');
     }
     throw error;
   }
 }
 
 function noteSignedTiles(meta: LuminaProjectMeta, tiles: TileData[]) {
-  if (meta.pixelEncoding !== 'ltiles-v3' && tiles.some(t => t.col < 0 || t.row < 0)) {
-    meta.pixelEncoding = 'ltiles-v3';
+  if (tiles.some(t => t.bitDepth === 16 || (t.compression === 'ltile' && t.data instanceof Uint8Array && isLTile16Data(t.data)))) {
+    meta.pixelEncoding = 'ltiles-v4';
+    meta.canvas.colorDepth = 16;
+  }
+  if (tiles.some(t => t.col < 0 || t.row < 0)) {
+    if (meta.pixelEncoding !== 'ltiles-v4') meta.pixelEncoding = 'ltiles-v3';
     meta.canvas.canvasMode = 'infinite';
   }
 }
@@ -468,7 +477,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
     schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : LUMINA_SCHEMA_VERSION,
     appVersion: typeof raw.appVersion === 'string' ? raw.appVersion : LUMINA_APP_VERSION,
     format: 'lumina-drift-project',
-    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' || raw.pixelEncoding === 'ltiles-v2' || raw.pixelEncoding === 'ltiles-v3'
+    ...(raw.pixelEncoding === 'png' || raw.pixelEncoding === 'ltiles-v1' || raw.pixelEncoding === 'ltiles-v2' || raw.pixelEncoding === 'ltiles-v3' || raw.pixelEncoding === 'ltiles-v4'
       ? { pixelEncoding: raw.pixelEncoding }
       : {}),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
@@ -663,8 +672,10 @@ export class LuminaProjectEngine {
     history?: LuminaHistoryReport;
     snapshotsLeftOut?: number;
   }> {
-    if (!fastAccess && (canvas.canvasMode === 'infinite' || canvas.width > 32767 || canvas.height > 32767 || canvas.width * canvas.height > 268_435_456)) {
-      if (!OfflineSessionStore.isOfflineCanvas(canvas.id)) throw new Error('大型或無限畫布需要圖塊資料才能完整儲存。');
+    if (!fastAccess && (canvas.colorDepth === 16 || canvas.canvasMode === 'infinite' || canvas.width > 32767 || canvas.height > 32767 || canvas.width * canvas.height > 268_435_456)) {
+      if (!OfflineSessionStore.isOfflineCanvas(canvas.id)) {
+        throw new Error(canvas.colorDepth === 16 ? '高色深畫布需要圖塊資料才能完整儲存。' : '大型或無限畫布需要圖塊資料才能完整儲存。');
+      }
       const { bundle } = await OfflineSessionStore.getSnapshot(canvas.id);
       const snapshots = new Map(bundle.layers.map(layer => [layer.layerId, layer]));
       fastAccess = {
@@ -717,7 +728,7 @@ export class LuminaProjectEngine {
       schemaVersion: LUMINA_SCHEMA_VERSION,
       appVersion: LUMINA_APP_VERSION,
       format: 'lumina-drift-project',
-      ...(fastAccess ? { pixelEncoding: canvas.canvasMode === 'infinite' ? 'ltiles-v3' as const : 'ltiles-v2' as const } : {}),
+      ...(fastAccess ? { pixelEncoding: canvas.colorDepth === 16 ? 'ltiles-v4' as const : canvas.canvasMode === 'infinite' ? 'ltiles-v3' as const : 'ltiles-v2' as const } : {}),
       createdAt: canvas.createdAt || now,
       updatedAt: now,
       canvas: {
@@ -1528,7 +1539,7 @@ export class LuminaProjectEngine {
         schemaVersion: LUMINA_SCHEMA_VERSION,
         appVersion: LUMINA_APP_VERSION,
         format: 'lumina-drift-project',
-        pixelEncoding: canvas.canvasMode === 'infinite' ? 'ltiles-v3' : 'ltiles-v2',
+        pixelEncoding: canvas.colorDepth === 16 ? 'ltiles-v4' : canvas.canvasMode === 'infinite' ? 'ltiles-v3' : 'ltiles-v2',
         createdAt: canvas.createdAt || now,
         updatedAt: now,
         canvas: {
@@ -1660,6 +1671,7 @@ export class LuminaProjectEngine {
               row: t.row,
               width: t.width,
               height: t.height,
+              ...(t.bitDepth === 16 ? { bitDepth: 16 as const } : {}),
               compression: t.compression as 'raw' | 'lz4' | 'ltile',
               data: t.data as Uint8Array,
             })),

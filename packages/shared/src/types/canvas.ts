@@ -4,6 +4,8 @@ import {
   RoomDefaultGuestRole,
   BlendMode,
   CanvasMemberModel,
+  CanvasColorDepth,
+  CanvasColorSpace,
   CanvasMode,
   CanvasModel,
   CanvasRole,
@@ -22,6 +24,8 @@ export const INFINITE_TILE_COORD_LIMIT = 4096;
 export const INFINITE_WORLD_COORD_LIMIT = INFINITE_TILE_COORD_LIMIT * 256;
 
 export interface CreateCanvasDto {
+  colorDepth?: CanvasColorDepth;
+  colorSpace?: CanvasColorSpace;
   canvasMode?: CanvasMode;
   visibility?: RoomVisibility;
   tags?: string[];
@@ -41,6 +45,7 @@ export interface CreateCanvasDto {
 }
 
 export interface UpdateCanvasDto {
+  colorSpace?: CanvasColorSpace;
   visibility?: RoomVisibility;
   tags?: string[];
   maxMembers?: number;

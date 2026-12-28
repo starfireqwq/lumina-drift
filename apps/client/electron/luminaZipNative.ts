@@ -5,6 +5,7 @@ import zlib from 'node:zlib';
 const LTIL_MAGIC = 0x4c49544c; // 'LTIL'
 const LTIL_V2 = 2;
 const LTIL_V3 = 3;
+const LTIL_V4 = 4;
 const LTIL_HEADER_SIZE = 10;
 const LTIL_TILE_HEADER_SIZE = 13;
 const LTIL_TILE_HEADER_SIZE_V3 = 17;
@@ -15,12 +16,16 @@ const KIND_LZ4 = 1;
 const KIND_SOLID = 2;
 const KIND_GRAY8_UP_DEFLATE = 3;
 const KIND_RGBA_SUB_DEFLATE = 4;
+const KIND_RAW16 = 16;
+const KIND_SOLID16 = 17;
+const KIND_RGBA16_SPLIT_SUB_DEFLATE = 18;
 
 const ZIP_LOCAL_SIG = 0x04034b50;
 const ZIP_CENTRAL_SIG = 0x02014b50;
 const ZIP_EOCD_SIG = 0x06054b50;
 
 export interface NativeTileInput {
+  bitDepth?: 8 | 16;
   col: number;
   row: number;
   width: number;
@@ -211,7 +216,7 @@ interface EncodedTile {
 
 const SHARED_SCRATCH = new Uint8Array(MAX_TILE_SIDE * MAX_TILE_SIDE * 4);
 
-/** Encodes a layer's tiles into `.ltiles` v2 using native C++ zlib (level 1). Already-`ltile` tiles are zero-recompressed. */
+/** Encodes a layer's tiles into `.ltiles` v2–v4 using native C++ zlib (level 1). Already-`ltile` tiles are zero-recompressed. */
 export function encodeLayerTilesV2Native(tiles: readonly NativeTileInput[]): Uint8Array {
   const entries: EncodedTile[] = [];
   for (const tile of tiles) {
@@ -227,6 +232,17 @@ export function encodeLayerTilesV2Native(tiles: readonly NativeTileInput[]): Uin
 
     if (compression === 'ltile') {
       const kind = data[0];
+      if (kind === KIND_RAW16 || kind === KIND_SOLID16 || kind === KIND_RGBA16_SPLIT_SUB_DEFLATE) {
+        const payload = data.subarray(1);
+        if (!payload.length || (kind === KIND_SOLID16 && payload.length !== 8) ||
+            (kind === KIND_RAW16 && payload.length !== width * height * 8)) {
+          throw new Error('Invalid RGBA16 ltile');
+        }
+        if (kind === KIND_SOLID16 && !payload.some(Boolean)) continue;
+        entries.push({ col, row, width, height, kind, payload });
+        continue;
+      }
+      if (tile.bitDepth === 16) throw new Error('Invalid RGBA16 ltile');
       if (kind === KIND_SOLID && data.length === 5) {
         if (data[1] === 0 && data[2] === 0 && data[3] === 0 && data[4] === 0) continue;
         entries.push({ col, row, width, height, kind, payload: data.subarray(1, 5) });
@@ -241,6 +257,32 @@ export function encodeLayerTilesV2Native(tiles: readonly NativeTileInput[]): Uin
         continue;
       }
       throw new Error('Invalid ltile payload');
+    }
+
+    if (tile.bitDepth === 16) {
+      const length = width * height * 8;
+      const raw = compression === 'lz4' ? decompressLz4FrameFast(data, length) : data;
+      if (raw.length !== length) throw new Error('Invalid raw16 tile length');
+      let i = 8;
+      while (i < length && raw[i] === raw[i - 8]) i++;
+      if (i === length) {
+        const payload = raw.subarray(0, 8);
+        if (payload.some(Boolean)) entries.push({ col, row, width, height, kind: KIND_SOLID16, payload });
+        continue;
+      }
+      // Read LE channels directly. Each byte plane has its own four-channel predictor.
+      const filtered = new Uint8Array(length);
+      const channels = length / 2;
+      for (let j = 0; j < channels; j++) {
+        const k = j * 2;
+        filtered[j] = raw[k + 1] - (j < 4 ? 0 : raw[k - 7]);
+        filtered[channels + j] = raw[k] - (j < 4 ? 0 : raw[k - 8]);
+      }
+      const compressed = zlib.deflateRawSync(filtered, { level: 1 });
+      entries.push(compressed.length < length
+        ? { col, row, width, height, kind: KIND_RGBA16_SPLIT_SUB_DEFLATE, payload: compressed }
+        : { col, row, width, height, kind: KIND_RAW16, payload: raw });
+      continue;
     }
 
     const expectedLen = width * height * 4;
@@ -309,18 +351,19 @@ export function encodeLayerTilesV2Native(tiles: readonly NativeTileInput[]): Uin
     }
   }
 
-  const needsV3 = entries.some(e => e.col < 0 || e.row < 0 || e.col > 0xffff || e.row > 0xffff);
-  const tileHeaderSize = needsV3 ? LTIL_TILE_HEADER_SIZE_V3 : LTIL_TILE_HEADER_SIZE;
+  const has16 = entries.some(e => e.kind === KIND_RAW16 || e.kind === KIND_SOLID16 || e.kind === KIND_RGBA16_SPLIT_SUB_DEFLATE);
+  const signed = has16 || entries.some(e => e.col < 0 || e.row < 0 || e.col > 0xffff || e.row > 0xffff);
+  const tileHeaderSize = signed ? LTIL_TILE_HEADER_SIZE_V3 : LTIL_TILE_HEADER_SIZE;
   let totalBytes = LTIL_HEADER_SIZE;
   for (const e of entries) totalBytes += tileHeaderSize + e.payload.byteLength;
   const out = new Uint8Array(totalBytes);
   const view = new DataView(out.buffer);
   view.setUint32(0, LTIL_MAGIC, true);
-  view.setUint16(4, needsV3 ? LTIL_V3 : LTIL_V2, true);
+  view.setUint16(4, has16 ? LTIL_V4 : signed ? LTIL_V3 : LTIL_V2, true);
   view.setUint32(6, entries.length, true);
   let offset = LTIL_HEADER_SIZE;
   for (const e of entries) {
-    if (needsV3) {
+    if (signed) {
       view.setInt32(offset, e.col, true);
       view.setInt32(offset + 4, e.row, true);
       offset += 8;
@@ -530,14 +573,15 @@ export async function writeLuminaZipNative(req: NativeLuminaSaveRequest): Promis
     if (!projEntry) return { saved: false, needsFullSave: true };
     try {
       const projMeta = JSON.parse(readZipEntryBuffer(sourceBuf, projEntry, 1024 * 1024).toString('utf8'));
-      // Force full upgrade if the existing file on disk is neither ltiles-v2 nor ltiles-v3
-      if (projMeta?.pixelEncoding !== 'ltiles-v2' && projMeta?.pixelEncoding !== 'ltiles-v3') {
+      const nextMeta = JSON.parse(req.projectJson);
+      if (!['ltiles-v2', 'ltiles-v3', 'ltiles-v4'].includes(projMeta?.pixelEncoding) ||
+          (projMeta?.canvas?.colorDepth ?? 8) !== (nextMeta?.canvas?.colorDepth ?? 8)) {
         return { saved: false, needsFullSave: true };
       }
     } catch {
       return { saved: false, needsFullSave: true };
     }
-    // Verify every requested reuse layer exists as a valid STORE ltiles v2 entry
+    // Verify every requested reuse layer exists as a valid STORE ltiles v2–v4 entry
     for (const layerId of reuseIds) {
       const entryName = `tiles/layer_${layerId}.ltiles`;
       const info = sourceEntries.get(entryName);
@@ -546,7 +590,7 @@ export async function writeLuminaZipNative(req: NativeLuminaSaveRequest): Promis
       }
       const magic = sourceBuf.readUInt32LE(info.dataOffset);
       const ver = sourceBuf.readUInt16LE(info.dataOffset + 4);
-      if (magic !== LTIL_MAGIC || (ver !== LTIL_V2 && ver !== LTIL_V3)) {
+      if (magic !== LTIL_MAGIC || (ver !== LTIL_V2 && ver !== LTIL_V3 && ver !== LTIL_V4)) {
         return { saved: false, needsFullSave: true };
       }
     }

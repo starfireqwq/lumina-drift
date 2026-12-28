@@ -65,7 +65,7 @@ export function decompressTileBuffer(
 export function ensureNetworkTile(tile: TileData): TileData {
   if (tile.compression !== 'ltile') return tile;
   const bytes = tile.data instanceof Uint8Array ? tile.data : new Uint8Array(0);
-  const expected = tile.width * tile.height * 4;
+  const expected = tile.width * tile.height * (tile.bitDepth === 16 ? 8 : 4);
   if (expected <= 0 || bytes.byteLength === 0) return tile;
   const raw = decodeLTileSync(bytes, expected);
   const { compression, data } = compressTileBuffer(raw, 'lz4');

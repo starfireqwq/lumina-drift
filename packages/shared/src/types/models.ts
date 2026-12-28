@@ -308,6 +308,8 @@ export interface RoomBannedUserInfo {
 }
 
 export type CanvasMode = 'fixed' | 'infinite';
+export type CanvasColorDepth = 8 | 16;
+export type CanvasColorSpace = 'srgb' | 'display-p3';
 
 export interface InfiniteExportFrame {
   x: number;
@@ -317,6 +319,8 @@ export interface InfiniteExportFrame {
 }
 
 export interface CanvasModel {
+  colorDepth?: CanvasColorDepth;
+  colorSpace?: CanvasColorSpace;
   canvasMode?: CanvasMode;
   visibility?: RoomVisibility;
   tags?: string[];

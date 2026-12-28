@@ -40,6 +40,7 @@ export interface TileCoord {
 }
 
 export interface TileData {
+  bitDepth?: 8 | 16;
   col: number;
   row: number;
   width: number;
