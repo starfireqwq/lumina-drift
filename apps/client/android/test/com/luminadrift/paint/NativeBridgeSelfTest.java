@@ -464,7 +464,7 @@ public final class NativeBridgeSelfTest {
             }
         } finally { server.stop(); }
         try (java.net.ServerSocket tcp = new java.net.ServerSocket();
-             java.net.DatagramSocket freed = new java.net.DatagramSocket(new java.net.InetSocketAddress(ip, udp))) {
+             java.net.DatagramSocket freed = bindReleasedUdpPort(ip, udp)) {
             tcp.setReuseAddress(true);
             tcp.bind(new java.net.InetSocketAddress(ip, port));
             check(tcp.isBound() && freed.isBound() && server.port() == 0, "LAN released ports");
@@ -475,6 +475,22 @@ public final class NativeBridgeSelfTest {
                     "LAN UDP bind failure preserves TCP");
             } finally { fallback.stop(); }
         }
+    }
+
+    private static java.net.DatagramSocket bindReleasedUdpPort(String ip, int port)
+            throws java.net.SocketException, InterruptedException {
+        java.net.InetSocketAddress address = new java.net.InetSocketAddress(ip, port);
+        long deadline = System.nanoTime() + 1_000_000_000L;
+        java.net.BindException firstFailure = null;
+        do {
+            try {
+                return new java.net.DatagramSocket(address);
+            } catch (java.net.BindException failure) {
+                if (firstFailure == null) firstFailure = failure;
+            }
+            Thread.sleep(10);
+        } while (System.nanoTime() - deadline < 0);
+        throw firstFailure;
     }
 
     static void bridgeServer() throws Exception {
