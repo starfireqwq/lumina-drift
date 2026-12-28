@@ -8,6 +8,7 @@ import agPsd, {
 } from 'ag-psd';
 import { psdToLuminaAdjustment } from './psdAdjustmentMapping';
 import { renderPsdPreviewDataUrl } from './psdTileDecoder';
+import { extractPsd16LayerTiles } from './psd16BitCodec';
 import { mapPsdLayerColorToHex } from './psdTileExporter';
 import { readPsdEffects } from './psdLayerEffects';
 import { projectIoWorkerClient } from './projectIoWorkerClient';
@@ -316,6 +317,8 @@ export async function unpackPsdProject(
         if (node.rawData && (node.right ?? 0) > left && (node.bottom ?? 0) > top) {
           addTileProvider(id, async () => {
             const pixels = getLayerImageData(node);
+            if (psd.bitsPerChannel === 16 && pixels?.data instanceof Uint16Array)
+              return extractPsd16LayerTiles(pixels, { ...tileOptions, left, top });
             return pixels ? projectIoWorkerClient.extractPsdLayerTiles(pixels, { ...tileOptions, left, top }, signal) : [];
           }, retainRawData(node));
         }
@@ -364,6 +367,8 @@ export async function unpackPsdProject(
     );
     addTileProvider(id, async () => {
       const pixels = getCompositeImageData(psd);
+      if (psd.bitsPerChannel === 16 && pixels?.data instanceof Uint16Array)
+        return extractPsd16LayerTiles(pixels, tileOptions);
       return pixels ? projectIoWorkerClient.extractPsdLayerTiles(pixels, { ...tileOptions, left: 0, top: 0 }, signal) : [];
     }, releaseComposite);
   }
@@ -394,7 +399,9 @@ export async function unpackPsdProject(
       format: 'lumina-drift-project',
       createdAt: now,
       updatedAt: now,
+      ...(psd.bitsPerChannel === 16 ? { pixelEncoding: 'ltiles-v4' as const } : {}),
       canvas: {
+        ...(psd.bitsPerChannel === 16 ? { colorDepth: 16 as const } : {}),
         id: canvasId,
         title,
         width,

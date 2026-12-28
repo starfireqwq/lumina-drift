@@ -14,11 +14,14 @@ import {
   type CmykSeparationResult,
   type CmykTacStats,
   type VectorStroke,
+  type TileData,
 } from '@atelier/shared';
 import JSZip from 'jszip';
 import { writePsd, Psd, Layer as PsdLayer } from 'ag-psd';
 
-import { encodeRasterPng, type RasterImage } from './rasterPng';
+import { encodeRasterPng, encodeRasterPng16, type RasterImage } from './rasterPng';
+import { compositeTiles16ToRgba16, encodePsd16, type CompositeLayer16 } from './psd16BitCodec';
+import { ditherRgba16ToRgba8 } from './color/highColorDepth';
 import { canEmbedIccInRgbImage, embedIccInJpeg, embedIccInPng, type IccEmbedChoice } from './color/iccEmbed';
 import {
   embedDpiInBmp,
@@ -429,7 +432,54 @@ export type ExportFormat =
 export const gifDelay = (before: number, hold: number, fps: number): number =>
   (Math.round(((before + hold) * 100) / fps) - Math.round((before * 100) / fps)) * 10;
 
+type RasterExport16 = {
+  layers: CompositeLayer16[]; width: number; height: number; bgColor?: string | null;
+};
+
 export class ExportEngine {
+  static async exportPng16FromTiles({
+    layers, width, height, bgColor, colorSpace,
+  }: RasterExport16 & { colorSpace?: 'srgb' | 'display-p3' }): Promise<Blob> {
+    const data = compositeTiles16ToRgba16(layers, width, height, bgColor);
+    const png = await encodeRasterPng16({ width, height, data, colorSpace });
+    return new Blob([png.slice()], { type: 'image/png' });
+  }
+
+  static async exportPsd16FromTiles({ layers, width, height, bgColor, dpi, iccProfile }: {
+    layers: Array<{ layer: LayerModel; tiles: TileData[] }>; width: number; height: number;
+    bgColor?: string | null; dpi?: number; iccProfile?: Uint8Array;
+  }): Promise<Blob> {
+    const raster = layers.filter(({ layer }) => layer.layerType === 'raster')
+      .sort((a, b) => a.layer.sortOrder - b.layer.sortOrder);
+    const compositeStraight16 = compositeTiles16ToRgba16(raster.map(({ layer, tiles }) => ({
+      tiles, opacity: layer.opacity, visible: layer.isVisible,
+    })), width, height, bgColor);
+    const bytes = encodePsd16({
+      width, height, compositeStraight16, dpi, iccProfile,
+      layers: raster.map(({ layer, tiles }) => ({
+        name: layer.name, width, height, hidden: !layer.isVisible, opacity: layer.opacity,
+        blendMode: mapToPsdBlendMode(layer.blendMode), clipping: layer.clipToBelow,
+        data: compositeTiles16ToRgba16([{ tiles, opacity: 1, visible: true }], width, height),
+      })),
+    });
+    return new Blob([bytes.slice()], { type: 'image/psd' });
+  }
+
+  static async exportDitheredPng8FromTiles16({ layers, width, height, bgColor }: RasterExport16): Promise<Blob> {
+    const rgba = compositeTiles16ToRgba16(layers, width, height, bgColor);
+    // The dither helper caps RGB at alpha. Quantize straight RGB with an opaque cap.
+    const alpha = new Uint8Array(width * height);
+    for (let i = 3; i < rgba.length; i += 4) {
+      alpha[(i - 3) / 4] = Math.round(rgba[i] / 257);
+      rgba[i] = 65535;
+    }
+    const data = new Uint8ClampedArray(rgba.length);
+    ditherRgba16ToRgba8(rgba, width, height, new Uint8Array(data.buffer));
+    for (let i = 3; i < data.length; i += 4) data[i] = alpha[(i - 3) / 4];
+    const png = await encodeRasterPng({ width, height, data });
+    return new Blob([png.slice()], { type: 'image/png' });
+  }
+
   public static exportSvg(
     layers: ReadonlyArray<LayerModel>,
     vectorStrokes: Record<string, VectorStroke[] | undefined>,
