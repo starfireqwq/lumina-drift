@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type DeformAnimMeta,
   type DeformPinRest,
@@ -6,6 +6,7 @@ import {
   normalizeDeformGridSize,
   upsertDeformKeyframe,
 } from '@atelier/shared';
+import { useI18n } from '../context/I18nContext';
 
 export interface DeformKeyframeOverlayProps {
   meta: DeformAnimMeta;
@@ -18,12 +19,40 @@ export interface DeformKeyframeOverlayProps {
   onCommitMeta: (next: DeformAnimMeta) => void;
   onAddPinAt?: (x: number, y: number) => void;
   onDeletePin?: (pinId: string) => void;
+  addPinMode?: boolean;
+  selectedPinId?: string | null;
+  onSelectPin?: (pinId: string | null) => void;
 }
 
-type DragState =
+const EDITABLE_TARGET = 'input, select, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+const NON_CANVAS_TARGET = `[data-deform-overlay-control], [data-tool-window], button, ${EDITABLE_TARGET}`;
+const PIN_TAP_SLOP = 8;
+
+export function shouldHandleOverlayDoubleClick(
+  event: Pick<MouseEvent, 'clientX' | 'clientY' | 'composedPath'>,
+  bounds: Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>,
+  surface: EventTarget,
+): boolean {
+  const { clientX, clientY } = event;
+  if (clientX < bounds.left || clientX >= bounds.right || clientY < bounds.top || clientY >= bounds.bottom) return false;
+
+  // The hit may be the viewport itself. Only inspect controls on the path inside it.
+  const path = event.composedPath();
+  const surfaceIndex = path.indexOf(surface);
+  return surfaceIndex >= 0 && !path.slice(0, surfaceIndex).some((node) =>
+    'matches' in node && typeof node.matches === 'function' && node.matches(NON_CANVAS_TARGET),
+  );
+}
+
+export function computeDeleteButtonPos(center: { x: number; y: number }, rotation: number) {
+  return { x: center.x - 24 * Math.cos(rotation), y: center.y - 24 * Math.sin(rotation) };
+}
+
+type DragState = { pointerId: number } & (
   | { kind: 'pin'; pinId: string; startCx: number; startCy: number; origDx: number; origDy: number }
   | { kind: 'pin-rot'; pinId: string; centerX: number; centerY: number; startAngle: number; origRot: number }
-  | { kind: 'grid'; index: number; startCx: number; startCy: number; origDx: number; origDy: number };
+  | { kind: 'grid'; index: number; startCx: number; startCy: number; origDx: number; origDy: number }
+);
 
 export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
   meta,
@@ -34,12 +63,27 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
   onCommitMeta,
   onAddPinAt,
   onDeletePin,
+  addPinMode = false,
+  selectedPinId: controlledPinId,
+  onSelectPin,
 }) => {
-  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const { t } = useI18n();
+  const [localPinId, setLocalPinId] = useState<string | null>(null);
+  const selectedPinId = controlledPinId === undefined ? localPinId : controlledPinId;
+  const selectPin = useCallback((pinId: string | null) => {
+    if (controlledPinId === undefined) setLocalPinId(pinId);
+    onSelectPin?.(pinId);
+  }, [controlledPinId, onSelectPin]);
   const [draftMeta, setDraftMeta] = useState<DeformAnimMeta | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const activePointersRef = useRef(new Set<number>());
+  const pinTapRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
 
   const activeMeta = draftMeta ?? meta;
+  const canEditPins = canEdit && activeMeta.mode === 'puppet';
+  const placingPins = canEditPins && addPinMode && Boolean(onAddPinAt);
+  const pins: DeformPinRest[] = activeMeta.pins ?? [];
   const evaluated = useMemo(
     () => evaluateDeformKeyframeAt(activeMeta, currentFrame),
     [activeMeta, currentFrame]
@@ -111,7 +155,7 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
     setDraftMeta(applyDraft(drag, x, y));
@@ -119,23 +163,81 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
 
   const handlePointerUp = (e: React.PointerEvent) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    const { x, y } = screenToCanvas(e.clientX, e.clientY);
-    const committed = applyDraft(drag, x, y);
     dragRef.current = null;
     setDraftMeta(null);
-    onCommitMeta(committed);
-  };
-
-  const handleBackdropDoubleClick = (e: React.MouseEvent) => {
-    if (!canEdit || activeMeta.mode !== 'puppet' || !onAddPinAt) return;
-    e.stopPropagation();
+    if (e.type === 'pointercancel' && drag.kind !== 'grid') return;
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
-    onAddPinAt(x, y);
+    const moved = drag.kind === 'pin-rot'
+      ? Math.atan2(y - drag.centerY, x - drag.centerX) !== drag.startAngle
+      : x !== drag.startCx || y !== drag.startCy;
+    if (drag.kind === 'grid' || moved) onCommitMeta(applyDraft(drag, x, y));
   };
 
-  const pins: DeformPinRest[] = activeMeta.pins ?? [];
+  useEffect(() => {
+    if (!canEditPins || !onAddPinAt) return;
+    const handleDoubleClick = (event: MouseEvent) => {
+      const overlay = overlayRef.current;
+      const surface = overlay?.closest('.atelier-canvas-viewport') ?? overlay?.parentElement;
+      if (!overlay || !surface || dragRef.current || event.button !== 0) return;
+      if (!shouldHandleOverlayDoubleClick(event, overlay.getBoundingClientRect(), surface)) return;
+      const { x, y } = screenToCanvas(event.clientX, event.clientY);
+      onAddPinAt(x, y);
+    };
+    window.addEventListener('dblclick', handleDoubleClick, true);
+    return () => window.removeEventListener('dblclick', handleDoubleClick, true);
+  }, [canEditPins, onAddPinAt, screenToCanvas]);
+
+  useEffect(() => {
+    if (!placingPins) return;
+    const activePointers = activePointersRef.current;
+    const onDown = (event: PointerEvent) => {
+      activePointers.add(event.pointerId);
+      if (activePointers.size > 1) pinTapRef.current = null;
+    };
+    const onEnd = (event: PointerEvent) => {
+      activePointers.delete(event.pointerId);
+      if (event.type === 'pointercancel' && pinTapRef.current?.pointerId === event.pointerId) pinTapRef.current = null;
+    };
+    const reset = () => {
+      activePointers.clear();
+      pinTapRef.current = null;
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      window.removeEventListener('blur', reset);
+      reset();
+    };
+  }, [placingPins]);
+
+  const deletePin = useCallback((pinId: string) => {
+    if (!canEditPins || !onDeletePin || pins.length <= 1) return;
+    onDeletePin(pinId);
+    if (selectedPinId === pinId) selectPin(null);
+  }, [canEditPins, onDeletePin, pins.length, selectedPinId, selectPin]);
+
+  useEffect(() => {
+    if (!canEditPins || !onDeletePin || pins.length <= 1 || !pins.some((pin) => pin.id === selectedPinId)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!selectedPinId || dragRef.current || event.defaultPrevented || event.repeat ||
+        (event.key !== 'Delete' && event.key !== 'Backspace')) return;
+      if (event.target instanceof Element && (event.target.closest(EDITABLE_TARGET) ||
+        (event.target instanceof HTMLElement && event.target.isContentEditable))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      deletePin(selectedPinId);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [canEditPins, deletePin, onDeletePin, pins, selectedPinId]);
+
   const meshPoints = useMemo(() => {
     if (activeMeta.mode !== 'mesh') return [];
     const pts: Array<{ index: number; col: number; row: number; cx: number; cy: number; sx: number; sy: number }> = [];
@@ -157,14 +259,51 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
 
   return (
     <div
+      ref={overlayRef}
       data-testid="deform-keyframe-overlay"
       className="pointer-events-none absolute inset-0 z-[24] overflow-hidden select-none"
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onDoubleClick={handleBackdropDoubleClick}
     >
       <svg className="h-full w-full overflow-visible">
+        {placingPins && (
+          <rect
+            data-testid="deform-add-pin-backdrop"
+            data-deform-overlay-control=""
+            width="100%"
+            height="100%"
+            fill="transparent"
+            className="pointer-events-auto cursor-crosshair"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (e.button !== 0 || !e.isPrimary || dragRef.current || activePointersRef.current.size !== 1) return;
+              pinTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              e.stopPropagation();
+              const tap = pinTapRef.current;
+              if (tap?.pointerId === e.pointerId && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > PIN_TAP_SLOP) {
+                pinTapRef.current = null;
+              }
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              const tap = pinTapRef.current;
+              if (tap?.pointerId !== e.pointerId) return;
+              pinTapRef.current = null;
+              if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > PIN_TAP_SLOP) return;
+              const { x, y } = screenToCanvas(e.clientX, e.clientY);
+              onAddPinAt?.(x, y);
+            }}
+            onPointerCancel={(e) => e.stopPropagation()}
+            onLostPointerCapture={(e) => {
+              e.stopPropagation();
+              if (pinTapRef.current?.pointerId === e.pointerId) pinTapRef.current = null;
+            }}
+          />
+        )}
         {activeMeta.mode === 'mesh' &&
           meshPoints.map((pt) => {
             const stride = cols + 1;
@@ -213,6 +352,7 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                 (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
                 const start = screenToCanvas(e.clientX, e.clientY);
                 dragRef.current = {
+                  pointerId: e.pointerId,
                   kind: 'grid',
                   index: pt.index,
                   startCx: start.x,
@@ -234,8 +374,9 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
             const rotR = 26;
             const rx = sp.x + Math.cos(d.rotation) * rotR;
             const ry = sp.y + Math.sin(d.rotation) * rotR;
+            const deletePos = computeDeleteButtonPos(sp, d.rotation);
             return (
-              <g key={pin.id}>
+              <g key={pin.id} data-deform-overlay-control="">
                 {selected && (
                   <>
                     <line
@@ -257,9 +398,11 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                       onPointerDown={(e) => {
                         if (!canEdit) return;
                         e.stopPropagation();
+                        if (e.button !== 0 || !e.isPrimary || dragRef.current) return;
                         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
                         const start = screenToCanvas(e.clientX, e.clientY);
                         dragRef.current = {
+                          pointerId: e.pointerId,
                           kind: 'pin-rot',
                           pinId: pin.id,
                           centerX: cx,
@@ -283,10 +426,12 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                   onPointerDown={(e) => {
                     if (!canEdit) return;
                     e.stopPropagation();
-                    setSelectedPinId(pin.id);
+                    if (e.button !== 0 || !e.isPrimary || dragRef.current) return;
+                    selectPin(pin.id);
                     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
                     const start = screenToCanvas(e.clientX, e.clientY);
                     dragRef.current = {
+                      pointerId: e.pointerId,
                       kind: 'pin',
                       pinId: pin.id,
                       startCx: start.x,
@@ -299,10 +444,32 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                     if (!canEdit || !onDeletePin) return;
                     e.preventDefault();
                     e.stopPropagation();
-                    onDeletePin(pin.id);
+                    deletePin(pin.id);
                   }}
                 />
                 <circle cx={sp.x} cy={sp.y} r={2} fill="#111827" />
+                {selected && canEdit && onDeletePin && pins.length > 1 && (
+                  <g
+                    data-testid="deform-pin-delete-btn"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={t.deformAnim.deletePin}
+                    className="pointer-events-auto cursor-pointer"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      if (e.button === 0 && e.isPrimary) deletePin(pin.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' && e.key !== ' ') return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      deletePin(pin.id);
+                    }}
+                  >
+                    <circle cx={deletePos.x} cy={deletePos.y} r={10} fill="#b91c1c" stroke="#fff" strokeWidth={1.5} />
+                    <text x={deletePos.x} y={deletePos.y} textAnchor="middle" dominantBaseline="central" fill="#fff" fontSize={15} pointerEvents="none">×</text>
+                  </g>
+                )}
               </g>
             );
           })}

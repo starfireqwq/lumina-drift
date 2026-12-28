@@ -359,6 +359,7 @@ import { SelectionAdvancedPopover } from './workspace/SelectionAdvancedPopover';
 import type { SnapRect } from '../utils/transformSnap';
 import { selectionFrame } from '../utils/layerAlign';
 import { useCanvasPointer } from './workspace/tools/useCanvasPointer';
+import { isPressureTouchAsStylus, isTabletEraser } from '../engine/tabletInput';
 import { findContentBounds } from '../utils/pixelBounds';
 import { VectorEditResult } from '../engine/VectorEngine';
 import {
@@ -499,6 +500,7 @@ import {
   createQuadrupedRigTemplate,
   type DeformAnimMeta,
   type DeformAnimMode,
+  type DeformPinRest,
   detectDeformShapeChange,
   evaluateCameraFrame,
   type MotionBlurMeta,
@@ -634,7 +636,7 @@ const DeformKeyframeOverlay = lazy(() => import('./DeformKeyframeOverlay').then(
 const SkeletonRigWindow = lazy(() => import('./SkeletonRigWindow').then((m) => ({ default: m.SkeletonRigWindow })));
 const SkeletonRigOverlay = lazy(() => import('./SkeletonRigOverlay').then((m) => ({ default: m.SkeletonRigOverlay })));
 const MotionBlurWindow = lazy(() => import('./MotionBlurWindow').then((m) => ({ default: m.MotionBlurWindow })));
-import { buildAndStoreDeformAttachment, getCachedDeformMesh, rebuildPuppetWeightsAndStore } from '../engine/deformMeshAttachments';
+import { buildAndStoreDeformAttachment, loadDeformMesh, rebuildPuppetWeightsAndStore } from '../engine/deformMeshAttachments';
 import { bakeDeformFrames, rgbaToCanvas } from '../engine/deformBake';
 import { buildAndStoreRigSkin, getCachedRigSkin, recomputeAndStoreRigSkinWeights } from '../engine/rigSkinAttachments';
 import { bakeRigFrames } from '../engine/rigBake';
@@ -1375,6 +1377,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [xsheetOpen, setXsheetOpen] = useState(false);
   const [deformWindowOpen, setDeformWindowOpen] = useState(false);
+  const [deformAddPinMode, setDeformAddPinMode] = useState(false);
+  const [deformSelectedPinId, setDeformSelectedPinId] = useState<string | null>(null);
+  const deformPinSessionRef = useRef(0);
+  const deformPinEditsRef = useRef(new Map<string, Promise<void>>());
   const [rigWindowOpen, setRigWindowOpen] = useState(false);
   const [motionBlurWindowOpen, setMotionBlurWindowOpen] = useState(false);
   const [rigMode, setRigMode] = useState<RigToolMode>('pose');
@@ -10005,6 +10011,34 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return full;
   };
 
+  const activeDeformMeta = activeLayer?.meta?.deformAnim;
+  const deformPinLayerId = deformWindowOpen && isAnimationTimelineOpen && !canvasFullscreen &&
+    activeLayer && activeDeformMeta?.enabled && activeDeformMeta.mode === 'puppet' && canManageLayer(activeLayer)
+    ? activeLayer.id : null;
+
+  useLayoutEffect(() => {
+    setDeformAddPinMode(false);
+    setDeformSelectedPinId(null);
+    return () => { deformPinSessionRef.current++; };
+  }, [canvas?.id, deformPinLayerId]);
+
+  const activeDeformPins = activeDeformMeta?.pins;
+  useEffect(() => {
+    setDeformSelectedPinId((id) => id && activeDeformPins?.some((pin) => pin.id === id) ? id : null);
+  }, [activeDeformPins]);
+
+  useEffect(() => {
+    if (!deformAddPinMode) return;
+    const exitPinPlacement = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setDeformAddPinMode(false);
+    };
+    window.addEventListener('keydown', exitPinPlacement, true);
+    return () => window.removeEventListener('keydown', exitPinPlacement, true);
+  }, [deformAddPinMode]);
+
   const commitLayerMetaUndo = (layerId: string, patch: Partial<LayerMeta>, desc: string, groupId?: string) => {
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !canManageLayer(target)) return;
@@ -10024,7 +10058,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ...(groupId ? { groupId } : {}),
     });
     updateUndoRedoState();
-    sendLayerProps?.(layerId, { meta: metaAfter });
+    return sendLayerProps?.(layerId, { meta: metaAfter });
   };
 
   const handleEnableOrRebuildDeform = async (
@@ -10068,26 +10102,57 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
   };
 
-  const handleAddDeformPin = async (layerId: string, x: number, y: number) => {
-    const target = layersRef.current.find((l) => l.id === layerId);
-    const meta = target?.meta?.deformAnim;
-    if (!target || !meta || meta.mode !== 'puppet' || !canManageLayer(target)) return;
-    const mesh = getCachedDeformMesh(meta.meshHash);
-    if (!mesh) return;
-    const nextPins = [...(meta.pins ?? []), { id: `pin-${Date.now().toString(36)}`, restX: x, restY: y, weight: 1 }];
-    const { meshHash } = await rebuildPuppetWeightsAndStore(mesh, nextPins, meta.bounds);
-    commitLayerMetaUndo(layerId, { deformAnim: { ...meta, meshHash, pins: nextPins } }, t.deformAnim.title);
+  const queueDeformPinEdit = (
+    layerId: string,
+    edit: (pins: DeformPinRest[]) => DeformPinRest[] | null,
+    updateSelection: (selected: string | null) => string | null,
+  ) => {
+    const session = deformPinSessionRef.current;
+    const canvasId = canvas?.id;
+    const pendingEdits = deformPinEditsRef.current;
+    const pending = (pendingEdits.get(layerId) ?? Promise.resolve()).then(async () => {
+      if (!sendLayerProps || canvasMetaRef.current?.id !== canvasId) return;
+      const target = layersRef.current.find((layer) => layer.id === layerId);
+      const meta = target?.meta?.deformAnim;
+      if (!target || !meta?.enabled || meta.mode !== 'puppet' || !canManageLayerRef.current(target)) return;
+      const nextPins = edit(meta.pins ?? []);
+      if (!nextPins) return;
+      const mesh = await loadDeformMesh(meta.meshHash);
+      if (!mesh) return;
+      const { meshHash } = await rebuildPuppetWeightsAndStore(mesh, nextPins, meta.bounds);
+
+      const latestLayer = layersRef.current.find((layer) => layer.id === layerId);
+      const latest = latestLayer?.meta?.deformAnim;
+      if (canvasMetaRef.current?.id !== canvasId || !latestLayer || !canManageLayerRef.current(latestLayer) ||
+        !latest?.enabled || latest.mode !== 'puppet' || latest.meshHash !== meta.meshHash) return;
+      await commitLayerMetaUndo(layerId, { deformAnim: { ...latest, meshHash, pins: nextPins } }, t.deformAnim.title);
+
+      // The next edit must read the saved pins, including in rooms that receive updates asynchronously.
+      const applied = await waitForLayerState(() => {
+        const saved = layersRef.current.find((layer) => layer.id === layerId)?.meta?.deformAnim;
+        const savedPins = saved?.pins;
+        return saved?.meshHash === meshHash && savedPins?.length === nextPins.length &&
+          savedPins.every((pin, index) => pin.id === nextPins[index].id);
+      });
+      if (applied && session === deformPinSessionRef.current) setDeformSelectedPinId(updateSelection);
+    }).catch((error: unknown) => {
+      console.error('Deform pin edit failed:', error);
+    }).finally(() => {
+      if (pendingEdits.get(layerId) === pending) pendingEdits.delete(layerId);
+    });
+    pendingEdits.set(layerId, pending);
   };
 
-  const handleDeleteDeformPin = async (layerId: string, pinId: string) => {
-    const target = layersRef.current.find((l) => l.id === layerId);
-    const meta = target?.meta?.deformAnim;
-    if (!target || !meta || meta.mode !== 'puppet' || !canManageLayer(target)) return;
-    const mesh = getCachedDeformMesh(meta.meshHash);
-    const nextPins = (meta.pins ?? []).filter((p) => p.id !== pinId);
-    if (!mesh || nextPins.length === 0) return;
-    const { meshHash } = await rebuildPuppetWeightsAndStore(mesh, nextPins, meta.bounds);
-    commitLayerMetaUndo(layerId, { deformAnim: { ...meta, meshHash, pins: nextPins } }, t.deformAnim.title);
+  const handleAddDeformPin = (layerId: string, x: number, y: number) => {
+    const id = `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    queueDeformPinEdit(layerId, (pins) => [...pins, { id, restX: x, restY: y, weight: 1 }], () => id);
+  };
+
+  const handleDeleteDeformPin = (layerId: string, pinId: string) => {
+    queueDeformPinEdit(layerId, (pins) => {
+      if (pins.length <= 1 || !pins.some((pin) => pin.id === pinId)) return null;
+      return pins.filter((pin) => pin.id !== pinId);
+    }, (selected) => selected === pinId ? null : selected);
   };
 
   const handleBakeDeformToCels = async (layerId: string, startFrame: number, endFrame: number) => {
@@ -11814,10 +11879,106 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
   });
   const { handlePointerDown, handlePointerMove, handlePointerUp } = pointer;
+  const deformCanvasPressRef = useRef<{
+    down: React.PointerEvent<HTMLDivElement>;
+    timer?: number;
+    touchTapDeadline: number | null;
+  } | null>(null);
+  const clearDeformCanvasPress = useCallback(() => {
+    const press = deformCanvasPressRef.current;
+    window.clearTimeout(press?.timer);
+    deformCanvasPressRef.current = null;
+    return press;
+  }, []);
+  useLayoutEffect(() => {
+    const cancelDeferredPress = () => {
+      if (deformCanvasPressRef.current?.touchTapDeadline === null) clearDeformCanvasPress();
+    };
+    window.addEventListener('blur', cancelDeferredPress);
+    return () => {
+      window.removeEventListener('blur', cancelDeferredPress);
+      cancelDeferredPress();
+    };
+  }, [canvas?.id, deformPinLayerId, deformAddPinMode, currentTool, activePluginToolKey, isCanvasPresented, clearDeformCanvasPress]);
+
+  const deferDeformCanvasPress = (event: React.PointerEvent<HTMLDivElement>) => {
+    const isTouch = event.pointerType === 'touch';
+    const pending = deformCanvasPressRef.current;
+    if (pending && pending.down.pointerId !== event.pointerId) {
+      clearDeformCanvasPress();
+      if (isTouch && pending.down.pointerType === 'touch' && pending.touchTapDeadline === null) {
+        // Register the first pressure contact before the second enters the pinch recognizer.
+        handlePointerDown(pending.down);
+      }
+      return false;
+    }
+    if (!deformPinLayerId || deformAddPinMode || event.button !== 0 || pointer.isSpacePressedRef.current ||
+      currentTool === 'hand' || isPopupPointerBlocked() || toolCtx.canvasPick?.isOpen() ||
+      (isTouch && (!event.isPrimary || pointer.hasActivePointer()))) return false;
+
+    const pixelTool = isBrushTool(currentTool) || LIQUIFY_TOOLS.includes(currentTool) ||
+      currentTool === 'bucket' || currentTool === 'paint_unfilled' || currentTool === 'gradient';
+    if (pixelTool && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && !isTouch) return false;
+    if (!pixelTool && !activePluginTool && !SHAPE_TOOLS.includes(currentTool) &&
+      currentTool !== 'vector_pen' && currentTool !== 'vector_eraser' &&
+      !isTabletEraser(event.nativeEvent, true)) return false;
+    const control = (event.target as Element | null)?.closest?.(
+      '[data-deform-overlay-control], [data-tool-window], [data-transform-overlay], [data-canvas-resize-overlay], button, input, select, textarea, [contenteditable], [role="textbox"], [role="dialog"], [role="menu"]',
+    );
+    if (control && event.currentTarget.contains(control)) return false;
+
+    const touchGestures = isTouch && !isPressureTouchAsStylus(event.nativeEvent) ? getTouchGestureSettings() : null;
+    if (touchGestures && touchGestures.singleFingerMode !== 'draw') return false;
+
+    const press: NonNullable<typeof deformCanvasPressRef.current> = {
+      // React clears currentTarget after dispatch. Retain the original coordinates and native pressure sample.
+      down: { ...event, currentTarget: event.currentTarget, preventDefault: () => {} },
+      touchTapDeadline: touchGestures ? event.timeStamp + touchGestures.longPressDelayMs : null,
+    };
+    deformCanvasPressRef.current = press;
+    // Finger drawing already waits for movement inside the touch gesture recognizer.
+    if (touchGestures) return false;
+
+    if (isTouch || event.pointerType === 'pen') event.preventDefault();
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+    press.timer = window.setTimeout(() => {
+      if (deformCanvasPressRef.current !== press) return;
+      clearDeformCanvasPress();
+      if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
+      handlePointerDown(press.down);
+    }, 550);
+    return true;
+  };
+
+  const moveCanvasPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    const press = deformCanvasPressRef.current;
+    if (press?.down.pointerId === event.pointerId) {
+      const touchGesture = press.touchTapDeadline !== null;
+      const distance = Math.hypot(event.clientX - press.down.clientX, event.clientY - press.down.clientY);
+      const moved = touchGesture ? distance > 10 : distance >= 5;
+      if (moved) {
+        clearDeformCanvasPress();
+        if (!touchGesture && (event.buttons & 1)) handlePointerDown(press.down);
+      } else if (!touchGesture) {
+        updateBrushCursor(event.clientX, event.clientY);
+        return;
+      }
+    }
+    handlePointerMove(event);
+  };
+
   const finishCanvasPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.type === 'pointerup') onboardingEvents.dispatchEvent(new Event('canvas-pointer-up'));
     autoActionPointersRef.current.delete(event.pointerId);
-    if (!autoActionBusyRef.current && !webglRecoveryCanvasIdRef.current && !canvasBusyLock.isLocked()) handlePointerUp(event);
+    const press = deformCanvasPressRef.current?.down.pointerId === event.pointerId ? clearDeformCanvasPress() : null;
+    if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
+    const shortTap = press && event.type === 'pointerup' &&
+      (press.touchTapDeadline === null || event.timeStamp < press.touchTapDeadline);
+    if (shortTap) setDeformSelectedPinId(null);
+    if (press?.touchTapDeadline === null) return;
+    // Retire a short finger tap without triggering the recognizer's paint-on-release path.
+    const cancelTouchTap = press && (shortTap || event.type !== 'pointerup');
+    handlePointerUp(cancelTouchTap ? { ...event, type: 'pointercancel' } : event);
   };
   const { blockCanvasInputDuringBusy: blockCanvasInputDuringAutoAction } = useWorkspaceBusyLockGuard({
     autoActionBusyRef,
@@ -11828,13 +11989,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       pluginToolControllerRef.current.cancelStroke();
       pointer.isSpacePressedRef.current = false;
       pointer.reset();
+      clearDeformCanvasPress();
       autoActionPointersRef.current.clear();
       setIsDesktopPopupOpen(false);
       setIsRadialMenuOpen(false);
       animProKeysRef.current.endScrub();
       animEngineRef.current?.pause();
       setImageDragOver(false);
-    }, [pointer]),
+    }, [pointer, clearDeformCanvasPress]),
   });
 
   const convertingRef = useRef(false);
@@ -13356,13 +13518,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   if (!selectionEngineRef.current?.hasSelection() || (p && canvas && (p.x < 0 || p.y < 0 || p.x >= canvas.width || p.y >= canvas.height)))
                     warn(t.infiniteCanvas.tool, 4500);
                 }
-                handlePointerDown(event);
+                if (!deferDeformCanvasPress(event)) handlePointerDown(event);
               }}
               onPointerMove={(event) => {
                 if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
                 lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
                 if (event.buttons && selectionEngineRef.current?.hasSelection()) selectionEngineRef.current.markInteractive();
-                handlePointerMove(event);
+                moveCanvasPointer(event);
               }}
               onPointerUp={finishCanvasPointer}
               onPointerLeave={(event) => {
@@ -13372,6 +13534,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               }}
               onPointerCancel={finishCanvasPointer}
               onLostPointerCapture={(event) => {
+                if (deformCanvasPressRef.current?.down.pointerId === event.pointerId) finishCanvasPointer(event);
                 autoActionPointersRef.current.delete(event.pointerId);
                 if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) pointer.handleLostPointerCapture(event);
               }}
@@ -13911,6 +14074,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                           {deformWindowOpen && activeLayer?.meta?.deformAnim?.enabled && (
                             <Suspense fallback={null}>
                               <DeformKeyframeOverlay
+                                key={activeLayer.id}
                                 meta={activeLayer.meta.deformAnim}
                                 currentFrame={animFrame}
                                 canvasWidth={canvas.width}
@@ -13918,6 +14082,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                                 canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                                 screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
                                 canEdit={canManageLayer(activeLayer)}
+                                addPinMode={deformAddPinMode}
+                                selectedPinId={deformSelectedPinId}
+                                onSelectPin={setDeformSelectedPinId}
                                 onCommitMeta={(next) => commitLayerMetaUndo(activeLayer.id, { deformAnim: next }, t.deformAnim.title)}
                                 onAddPinAt={(x, y) => void handleAddDeformPin(activeLayer.id, x, y)}
                                 onDeletePin={(pinId) => void handleDeleteDeformPin(activeLayer.id, pinId)}
@@ -14640,6 +14807,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onClose={() => setDeformWindowOpen(false)}
                         activeLayer={activeLayer ?? null}
                         canEdit={Boolean(activeLayer && canManageLayer(activeLayer))}
+                        addPinMode={deformAddPinMode}
+                        onToggleAddPinMode={deformPinLayerId ? setDeformAddPinMode : undefined}
+                        selectedPinId={deformSelectedPinId}
+                        onDeleteSelectedPin={deformPinLayerId && deformSelectedPinId
+                          ? () => handleDeleteDeformPin(deformPinLayerId, deformSelectedPinId)
+                          : undefined}
                         currentFrame={animFrame}
                         timelineEndFrame={Math.max(0, animTimelineLength - 1)}
                         shapeChanged={Boolean(activeLayer && deformShapeChangedIds.has(activeLayer.id))}

@@ -7515,6 +7515,12 @@ export interface Translations {
     updateKeyframe: string;
     deleteKeyframe: string;
     puppetHint: string;
+    addPinMode: string;
+    addPinModeActive: string;
+    deletePin: string;
+    minOnePinHint: string;
+    pinCount: string;
+    selectPinHint: string;
     meshHint: string;
     bakeToCels: string;
     baking: string;

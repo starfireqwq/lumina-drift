@@ -25,6 +25,7 @@ import {
 import { useI18n } from '../context/I18nContext';
 import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { ToolWindow } from './workspace/ToolWindow';
+import { usePhoneLayout } from './workspace/dockStore';
 
 export interface DeformAnimationWindowProps {
   open: boolean;
@@ -34,6 +35,10 @@ export interface DeformAnimationWindowProps {
   currentFrame: number;
   timelineEndFrame: number;
   shapeChanged?: boolean;
+  addPinMode?: boolean;
+  onToggleAddPinMode?: (next: boolean) => void;
+  selectedPinId?: string | null;
+  onDeleteSelectedPin?: () => void;
   onGoToFrame: (frame: number) => void;
   onEnableOrRebuild: (mode: DeformAnimMode, opts: { gridCols?: number; gridRows?: number; preservePins?: boolean }) => Promise<void>;
   onUpdateDeformMeta: (next: DeformAnimMeta | null) => void;
@@ -51,6 +56,10 @@ export const DeformAnimationWindow: React.FC<DeformAnimationWindowProps> = ({
   currentFrame,
   timelineEndFrame,
   shapeChanged = false,
+  addPinMode = false,
+  onToggleAddPinMode,
+  selectedPinId,
+  onDeleteSelectedPin,
   onGoToFrame,
   onEnableOrRebuild,
   onUpdateDeformMeta,
@@ -58,6 +67,7 @@ export const DeformAnimationWindow: React.FC<DeformAnimationWindowProps> = ({
   bakeProgress = null,
 }) => {
   const { t } = useI18n();
+  const isPhone = usePhoneLayout();
   const td = t.deformAnim;
   const [selectedMode, setSelectedMode] = useState<DeformAnimMode>('puppet');
   const [gridSize, setGridSize] = useState(4);
@@ -73,6 +83,13 @@ export const DeformAnimationWindow: React.FC<DeformAnimationWindowProps> = ({
     Boolean(activeLayer.meta?.camera);
 
   const meta = activeLayer?.meta?.deformAnim ?? null;
+  const pins = meta?.pins ?? [];
+  const showPinActions = !isUnsupported && meta?.enabled && meta.mode === 'puppet';
+  const compactPinPlacement = isPhone && showPinActions && addPinMode;
+  const hasSelectedPin = pins.some((pin) => pin.id === selectedPinId);
+  const deletePinHint = !canEdit ? td.noPermission
+    : pins.length <= 1 ? td.minOnePinHint
+    : hasSelectedPin ? td.deletePin : td.selectPinHint;
   const keyframes = meta?.keyframes ?? [];
   const activeKf = keyframes.find((k) => k.frame === currentFrame) ?? null;
   const prevKf = [...keyframes].reverse().find((k) => k.frame < currentFrame) ?? null;
@@ -152,10 +169,46 @@ export const DeformAnimationWindow: React.FC<DeformAnimationWindowProps> = ({
       id="deform-anim-window"
       title={td.title}
       onClose={onClose}
+      closeOnEsc={!addPinMode}
+      fitViewport
       initial={{ x: -24, y: 80, w: 296, h: 0 }}
       dataAttributes={{ 'data-testid': 'deform-anim-window' }}
     >
       <div className="flex flex-col gap-2.5 p-2.5 text-xs text-neutral-200">
+        {showPinActions && (
+          <div className="flex flex-col gap-1.5 rounded-lg border border-neutral-800 bg-neutral-900/70 p-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1" role="status">
+              <span>{td.pinCount.replace('{n}', String(pins.length))}</span>
+              {addPinMode && <span className="text-amber-200">{td.addPinModeActive}</span>}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="deform-add-pin-mode-btn"
+                aria-pressed={addPinMode}
+                disabled={!canEdit || busy || !onToggleAddPinMode}
+                onClick={() => onToggleAddPinMode?.(!addPinMode)}
+                className={`inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded border px-2 py-1 text-[11px] disabled:opacity-50 ${
+                  addPinMode ? 'border-amber-400 bg-amber-500/20 text-amber-200' : 'border-neutral-700 bg-neutral-800 hover:bg-neutral-700'
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                {td.addPinMode}
+              </button>
+              <button
+                type="button"
+                data-testid="deform-delete-pin-btn"
+                disabled={!canEdit || busy || !onDeleteSelectedPin || pins.length <= 1 || !hasSelectedPin}
+                title={deletePinHint}
+                onClick={onDeleteSelectedPin}
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                {td.deletePin}
+              </button>
+            </div>
+          </div>
+        )}
         {isUnsupported ? (
           <div
             data-testid="deform-unsupported-notice"
@@ -163,7 +216,7 @@ export const DeformAnimationWindow: React.FC<DeformAnimationWindowProps> = ({
           >
             {td.unsupportedLayer}
           </div>
-        ) : (
+        ) : !compactPinPlacement && (
           <>
             {shapeChanged && meta?.enabled && (
               <div
