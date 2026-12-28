@@ -910,6 +910,8 @@ export const zhTW: Translations = {
   },
 
   infiniteCanvas: {
+    expand: '展開無限畫布控制列',
+    collapse: '收起無限畫布控制列',
     fixed: '固定尺寸',
     infinite: '無限畫布',
     description: '往任何方向延伸作畫，只有畫過的區域佔用圖像記憶體。可用輸出框匯出局部，或隨時一鍵轉為固定尺寸。',

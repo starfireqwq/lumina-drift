@@ -910,6 +910,8 @@ export const jaJP: Translations = {
   },
 
   infiniteCanvas: {
+    expand: '無限キャンバス操作バーを展開',
+    collapse: '無限キャンバス操作バーを折りたたむ',
     fixed: '固定サイズ',
     infinite: '無限キャンバス',
     description: 'どの方向にも描き広げられます。画像メモリを使うのは描画した部分だけです。枠内を書き出したり、いつでも固定サイズに変換したりできます。',

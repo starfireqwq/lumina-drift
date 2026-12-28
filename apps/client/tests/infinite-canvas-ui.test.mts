@@ -2,7 +2,35 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { INFINITE_WORLD_COORD_LIMIT as LIMIT } from '@atelier/shared';
 import { computeInfiniteNavigatorBounds, type WorldRect } from '../src/utils/navigatorMath.ts';
-import { computeConvertToFixedParams, normalizeExportFrame } from '../src/components/workspace/InfiniteCanvasControls.tsx';
+import {
+  computeConvertToFixedParams, normalizeExportFrame, readInfiniteToolbarExpanded, writeInfiniteToolbarExpanded,
+} from '../src/components/workspace/InfiniteCanvasControls.tsx';
+
+test('infinite toolbar starts collapsed and remembers both states', () => {
+  const items = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => { items.set(key, value); },
+  };
+  assert.equal(readInfiniteToolbarExpanded(storage), false);
+  for (const expanded of [true, false]) {
+    writeInfiniteToolbarExpanded(expanded, storage);
+    assert.equal(items.get('infinite-toolbar-expanded'), String(expanded));
+    assert.equal(readInfiniteToolbarExpanded(storage), expanded);
+  }
+  items.set('infinite-toolbar-expanded', 'invalid');
+  assert.equal(readInfiniteToolbarExpanded(storage), false);
+});
+
+test('infinite toolbar tolerates missing or inaccessible storage', () => {
+  const denied = () => { throw new Error('Storage unavailable'); };
+  assert.equal(readInfiniteToolbarExpanded(), false);
+  assert.equal(readInfiniteToolbarExpanded(null), false);
+  assert.equal(readInfiniteToolbarExpanded({ getItem: denied }), false);
+  assert.doesNotThrow(() => writeInfiniteToolbarExpanded(true));
+  assert.doesNotThrow(() => writeInfiniteToolbarExpanded(false, null));
+  assert.doesNotThrow(() => writeInfiniteToolbarExpanded(true, { setItem: denied }));
+});
 
 function contains(rect: WorldRect, x: number, y: number) {
   assert.ok(rect.x < x && x < rect.x + rect.width);

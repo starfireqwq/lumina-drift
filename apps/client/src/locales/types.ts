@@ -889,6 +889,8 @@ export interface Translations {
   };
 
   infiniteCanvas: {
+    expand: string;
+    collapse: string;
     fixed: string;
     infinite: string;
     description: string;

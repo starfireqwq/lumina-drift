@@ -1,9 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CANVAS_MIN_DIMENSION as MIN, CANVAS_MAX_DIMENSION as MAX,
   INFINITE_WORLD_COORD_LIMIT as LIMIT, type InfiniteExportFrame,
 } from '@atelier/shared';
-import { Crosshair, Frame, Grid3X3, Maximize2, Crop, LocateFixed } from 'lucide-react';
+import { ChevronUp, Crosshair, Frame, Grid3X3, Maximize2, Crop, LocateFixed } from 'lucide-react';
 import type { CanvasViewport, ViewportState } from '../../engine/Viewport';
 import { canvasPointToScreen, screenPointToCanvas, type WorldRect } from '../../utils/navigatorMath';
 import { useI18n } from '../../context/I18nContext';
@@ -94,9 +94,51 @@ interface ToolbarProps extends ViewProps {
   onConvert: () => void;
 }
 
+const toolbarKey = 'infinite-toolbar-expanded';
+
+function getToolbarStorage(): Storage | null {
+  try { return window.localStorage; } catch { return null; }
+}
+
+export function readInfiniteToolbarExpanded(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  try { return storage?.getItem(toolbarKey) === 'true'; } catch { return false; }
+}
+
+export function writeInfiniteToolbarExpanded(expanded: boolean, storage?: Pick<Storage, 'setItem'> | null): void {
+  try { storage?.setItem(toolbarKey, String(expanded)); } catch { /* Keep the in-memory preference. */ }
+}
+
 export function InfiniteCanvasToolbar(props: ToolbarProps) {
   const { t: { infiniteCanvas: labels } } = useI18n();
   const { state, width, height, viewWidth, viewHeight, frame, onFrame } = props;
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(() => readInfiniteToolbarExpanded(getToolbarStorage()));
+  const changeExpanded = React.useCallback((next: boolean) => {
+    setExpanded(next);
+    writeInfiniteToolbarExpanded(next, getToolbarStorage());
+  }, []);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      changeExpanded(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && toolbar.current?.contains(target)) return;
+      if (target instanceof Element && target.closest('[data-corner]')) return;
+      changeExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [expanded, changeExpanded]);
+
   const center = screenPointToCanvas(viewWidth / 2, viewHeight / 2, state, width, height);
   const place = (w: number, h: number) => onFrame(visibleFrame({
     x: center.x - w / 2, y: center.y - h / 2, width: w, height: h,
@@ -107,24 +149,34 @@ export function InfiniteCanvasToolbar(props: ToolbarProps) {
       onClick={action}>{icon}</button>
   );
   return (
-    <div className={`absolute left-1/2 z-30 flex max-w-[96%] -translate-x-1/2 select-none flex-col items-center gap-1 text-xs text-white ${props.topRowOccupied ? 'top-14' : 'top-3 max-sm:top-12'}`}
+    <div ref={toolbar} className={`absolute z-30 flex w-max max-w-[96%] select-none flex-col items-center gap-1 text-xs text-white ${expanded ? 'left-1/2 -translate-x-1/2' : 'right-3 sm:left-3 sm:right-auto'} ${props.topRowOccupied ? 'top-14' : 'top-3 max-sm:top-14'}`}
       onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
-      <div className="flex max-w-full items-center rounded-full bg-neutral-900/95 px-2 py-1 shadow-lg">
-        <span className="shrink-0 text-indigo-300" title={labels.infinite}>∞ <span className="max-sm:hidden">{labels.infinite}</span></span>
-        <span className="mx-1 min-w-0 truncate font-mono text-[10px]">({Math.round(center.x)}, {Math.round(center.y)})</span>
-        {button('infinite-grid-toggle', labels.grid, <Grid3X3 />, props.onGrid, props.grid)}
-        {button('infinite-origin-btn', labels.origin, <Crosshair />, props.onOrigin)}
-        {button('infinite-fit-content-btn', labels.fit, <Maximize2 />, props.onFit)}
-        {button('infinite-export-frame-toggle', labels.frame, <Frame />, frame ? props.onDisableFrame : () => place(1920, 1080), !!frame)}
-        {button('infinite-convert-fixed-btn', labels.convert, <Crop />, props.onConvert)}
-      </div>
-      {frame && <div className="flex items-center rounded-xl bg-neutral-900/95 px-1 shadow-lg">
-        {[[1920, 1080], [2048, 2048], [2480, 3508]].map(([w, h]) =>
-          <button key={w} type="button" className="whitespace-nowrap rounded-lg px-1.5 py-2 text-[11px] hover:bg-white/15"
-            onClick={() => place(w, h)}>{w}×{h}</button>)}
-        {button('infinite-frame-center', labels.center, <LocateFixed />, () => place(frame.width, frame.height))}
-      </div>}
+      {!expanded ? (
+        <button type="button" data-testid="infinite-toolbar-toggle" aria-expanded={false}
+          aria-label={labels.expand} title={labels.expand} onClick={() => changeExpanded(true)}
+          className="relative flex size-8 items-center justify-center rounded-full bg-neutral-900/80 text-lg text-indigo-300 shadow-lg hover:bg-neutral-900">
+          ∞
+          {frame && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-indigo-400" />}
+        </button>
+      ) : <>
+        <div className="flex max-w-full items-center rounded-full bg-neutral-900/95 px-2 py-1 shadow-lg">
+          <span className="shrink-0 whitespace-nowrap text-indigo-300" title={labels.infinite}>∞ <span className="max-sm:hidden">{labels.infinite}</span></span>
+          <span className="mx-1.5 shrink-0 whitespace-nowrap font-mono text-[10px]">({Math.round(center.x)}, {Math.round(center.y)})</span>
+          {button('infinite-grid-toggle', labels.grid, <Grid3X3 />, props.onGrid, props.grid)}
+          {button('infinite-origin-btn', labels.origin, <Crosshair />, props.onOrigin)}
+          {button('infinite-fit-content-btn', labels.fit, <Maximize2 />, props.onFit)}
+          {button('infinite-export-frame-toggle', labels.frame, <Frame />, frame ? props.onDisableFrame : () => place(1920, 1080), !!frame)}
+          {button('infinite-convert-fixed-btn', labels.convert, <Crop />, props.onConvert)}
+          {button('infinite-toolbar-collapse', labels.collapse, <ChevronUp />, () => changeExpanded(false))}
+        </div>
+        {frame && <div className="flex max-w-full flex-wrap items-center justify-center rounded-xl bg-neutral-900/95 px-1 shadow-lg">
+          {[[1920, 1080], [2048, 2048], [2480, 3508]].map(([w, h]) =>
+            <button key={w} type="button" className="whitespace-nowrap rounded-lg px-1.5 py-2 text-[11px] hover:bg-white/15"
+              onClick={() => place(w, h)}>{w}×{h}</button>)}
+          {button('infinite-frame-center', labels.center, <LocateFixed />, () => place(frame.width, frame.height))}
+        </div>}
+      </>}
     </div>
   );
 }

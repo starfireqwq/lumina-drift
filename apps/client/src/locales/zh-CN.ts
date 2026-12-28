@@ -910,6 +910,8 @@ export const zhCN: Translations = {
   },
 
   infiniteCanvas: {
+    expand: '展开无限画布控制栏',
+    collapse: '收起无限画布控制栏',
     fixed: '固定尺寸',
     infinite: '无限画布',
     description: '向任意方向延伸绘画，只有画过的区域占用图像内存。可用导出框导出局部，或随时一键转为固定尺寸。',

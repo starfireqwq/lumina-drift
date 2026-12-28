@@ -910,6 +910,8 @@ export const enUS: Translations = {
   },
 
   infiniteCanvas: {
+    expand: 'Expand infinite canvas controls',
+    collapse: 'Collapse infinite canvas controls',
     fixed: 'Fixed size',
     infinite: 'Infinite canvas',
     description: 'Draw in any direction. Only painted areas use pixel memory. Export a frame or switch to a fixed size at any time.',
