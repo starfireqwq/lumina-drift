@@ -143,7 +143,7 @@
     if (!configPromise) {
       configPromise = nativeFetch(`${BRIDGE}config`, { cache: 'no-store' })
         .then((response) => response.json().then((body) => {
-          if (!response.ok || body.error || !body.port || !body.token) throw new Error(body.error || '本機傳輸通道無法使用。');
+          if (!response.ok || body.error || (!body.port && !body.hasNativeSave) || !body.token) throw new Error(body.error || '本機傳輸通道無法使用。');
           return body;
         }))
         .catch((error) => {
@@ -190,29 +190,136 @@
       // Progress UI must never break the save.
     }
   });
+  const isNetworkTransportError = (error) => error instanceof TypeError
+    || /Failed to fetch|Load failed|NetworkError/i.test(String(error?.message || error));
+  const toFriendlySaveError = (error) => {
+    if (!isNetworkTransportError(error)) return error;
+    const friendly = new Error('本機存檔通道無法連線。此功能為純本機存檔，無需聯網。請確認系統、VPN 或代理軟體未阻擋本機連線後再試。');
+    friendly.luminaSaveErrorCode = 'LOOPBACK_BLOCKED';
+    return friendly;
+  };
+  const nativeSave = (config, method, ...args) => {
+    const raw = window.__luminaNativeSave[method](config.token, ...args);
+    const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (result?.error) throw new Error(result.error);
+    return result;
+  };
+  const withTransportFallback = async (config, request, fallback, loopback) => {
+    if (loopback && !config.port) {
+      if (window.__luminaNativeSave) return fallback();
+      throw toFriendlySaveError(new TypeError());
+    }
+    try {
+      return await request();
+    } catch (error) {
+      if (!isNetworkTransportError(error)) throw error;
+      if (loopback && !lanOpen) {
+        await unlockLan(new URL('http://127.0.0.1:' + config.port)).catch(() => {});
+        try {
+          return await request();
+        } catch (retryError) {
+          if (!isNetworkTransportError(retryError)) throw retryError;
+        }
+      }
+      if (!window.__luminaNativeSave) throw toFriendlySaveError(error);
+      return fallback();
+    }
+  };
+  const sameOrigin = async (path) => readJson(await nativeFetch(BRIDGE + path, { cache: 'no-store' }));
+  const waitForPicker = (config, ticket, useNative) => new Promise((resolve, reject) => {
+    let timer;
+    let finished = false;
+    const poll = () => useNative ? nativeSave(config, 'pollPrepare', ticket)
+      : withTransportFallback(config, () => sameOrigin('save-poll?ticket=' + encodeURIComponent(ticket)),
+        () => nativeSave(config, 'pollPrepare', ticket), false);
+    const finish = (result, error) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      window.removeEventListener('lumina-native-save-prepared', onPrepared);
+      if (error) reject(error);
+      else resolve(result);
+    };
+    const onPrepared = ({ detail }) => {
+      if (detail?.ticket !== ticket) return;
+      finish(detail, detail.error ? new Error(detail.error) : null);
+      // Consume the terminal ticket even when the event wins the race.
+      Promise.resolve().then(poll).catch(() => {});
+    };
+    const check = async () => {
+      if (finished) return;
+      try {
+        const result = await poll();
+        if (finished) return;
+        if (result.pending) timer = setTimeout(check, 800);
+        else finish(result);
+      } catch (error) {
+        finish(null, error);
+      }
+    };
+    window.addEventListener('lumina-native-save-prepared', onPrepared);
+    timer = setTimeout(check, 800);
+  });
+  const prepareSave = async (config, blob, payload) => {
+    const name = payload.defaultName || 'artwork.lumina';
+    const params = new URLSearchParams({ name, size: String(blob.size) });
+    if (payload.existingFilePath) params.set('existing', payload.existingFilePath);
+    if (payload.onlyExisting) params.set('onlyExisting', '1');
+    let useNative = false;
+    const prepared = await withTransportFallback(config, () => config.hasBridgePrepare
+      ? sameOrigin('save-prepare?' + params)
+      : bridgeRequest('/v1/save/prepare?' + params, { method: 'POST' }), () => {
+      useNative = true;
+      return nativeSave(config, 'prepare', name, payload.existingFilePath || '', Boolean(payload.onlyExisting), blob.size);
+    }, !config.hasBridgePrepare);
+    return prepared.pending ? waitForPicker(config, prepared.ticket, useNative) : prepared;
+  };
+  const transferViaNativeChunks = async (config, session, blob) => {
+    const chunkSize = 256 * 1024;
+    for (let offset = 0; offset < blob.size; offset += chunkSize) {
+      const bytes = new Uint8Array(await blob.slice(offset, offset + chunkSize).arrayBuffer());
+      let chunk = '';
+      for (let i = 0; i < bytes.length; i += 8192) {
+        chunk += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      }
+      nativeSave(config, 'writeChunk', session, chunk, blob.size);
+    }
+    const result = nativeSave(config, 'commit', session, blob.size);
+    return { saved: Boolean(result.saved), filePath: result.filePath };
+  };
   let saving = false;
   const save = async (blob, payload = {}) => {
     if (saving) throw new Error('請等待目前的檔案儲存完成。');
     saving = true;
     let session;
+    let config;
     try {
-      const params = new URLSearchParams({ name: payload.defaultName || 'artwork.lumina', size: String(blob.size) });
-      if (payload.existingFilePath) params.set('existing', payload.existingFilePath);
-      if (payload.onlyExisting) params.set('onlyExisting', '1');
-      const prepared = await bridgeRequest(`/v1/save/prepare?${params}`, { method: 'POST' });
+      config = await loadConfig();
+      const prepared = await prepareSave(config, blob, payload);
       if (!prepared.session) return { saved: false };
       session = prepared.session;
       if (typeof payload.onProgress === 'function') progressListeners.set(session, payload.onProgress);
-      const result = await bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, {
+      const result = await withTransportFallback(config, () => bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: blob,
-      });
-      session = undefined;
+      }), () => transferViaNativeChunks(config, session, blob), true);
+      if (result.saved) session = undefined;
       return { saved: Boolean(result.saved), filePath: result.filePath };
+    } catch (error) {
+      throw toFriendlySaveError(error);
     } finally {
       if (session) {
-        bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, { method: 'DELETE' }).catch(() => {});
+        const discardHttp = () => bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, { method: 'DELETE' }).catch(() => {});
+        if (window.__luminaNativeSave?.discard) {
+          try {
+            nativeSave(config, 'discard', session);
+          } catch {
+            if (config.port) void discardHttp();
+          }
+        } else if (config.port) {
+          void discardHttp();
+        }
       }
       progressListeners.clear();
       saving = false;
@@ -322,10 +429,14 @@
   const saveDownload = async (href, defaultName) => {
     try {
       const response = await nativeFetch(href);
-      await save(await response.blob(), { defaultName: defaultName || 'artwork.png' });
+      if (!response.ok) throw new TypeError();
+      const blob = await response.blob();
+      await save(blob, { defaultName: defaultName || 'artwork.png' });
     } catch (error) {
+      const friendly = toFriendlySaveError(error);
+      const message = friendly instanceof Error ? friendly.message : String(friendly);
       window.dispatchEvent(new CustomEvent('lumina-native-download-error', {
-        detail: error instanceof Error ? error.message : String(error),
+        detail: friendly?.luminaSaveErrorCode ? { code: friendly.luminaSaveErrorCode, message } : message,
       }));
     }
   };

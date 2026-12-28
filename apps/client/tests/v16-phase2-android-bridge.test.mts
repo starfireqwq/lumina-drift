@@ -115,6 +115,9 @@ function loadBridge(options: {
   token?: string;
   onPut?: (session: string, win: any) => void;
   storedServer?: string;
+  hasBridgePrepare?: boolean;
+  request?: (url: URL, init: RequestInit, win: any) => Response | Promise<Response> | undefined;
+  timer?: (callback: () => void, ms: number) => unknown;
 } = {}): Harness {
   const code = fs.readFileSync(path.join(androidDir, 'android-bridge.js'), 'utf8');
   const win: any = new EventTarget();
@@ -136,10 +139,13 @@ function loadBridge(options: {
   win.fetch = async (input: any, init: any = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url, win.location.href);
     harness.fetches.push(`${init.method || 'GET'} ${url.href}`);
+    const intercepted = options.request?.(url, init, win);
+    if (intercepted) return intercepted;
+    if (url.protocol === 'blob:') return fetch(url);
     if (url.origin === ORIGIN && url.pathname.startsWith('/__lumina/bridge/')) {
       const name = url.pathname.slice('/__lumina/bridge/'.length);
       harness.bridgeCalls.push(`${name}${url.search}`);
-      if (name === 'config') return json(200, { version: 1, port: options.port ?? 1, token: options.token ?? 'x' });
+      if (name === 'config') return json(200, { version: 1, port: options.port ?? 1, token: options.token ?? 'x', hasBridgePrepare: options.hasBridgePrepare });
       if (name === 'storage') return json(200, { path: '/data/user/0/com.luminadrift.paint/app_webview/Default/IndexedDB' });
       if (name === 'network') {
         const target = new URL(url.searchParams.get('url') || '');
@@ -175,8 +181,19 @@ function loadBridge(options: {
   win.WebSocket = FakeWebSocket;
   const documentStub = new EventTarget();
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const run = new Function('window', 'document', 'XMLHttpRequest', 'ProgressEvent', 'alert', code);
-  run(win, documentStub, FakeXHR, FakeProgressEvent, () => {});
+  class FakeAnchor {
+    href = '';
+    download = '';
+    isConnected = false;
+    hasAttribute(name: string) { return name === 'download'; }
+    click() { throw new Error('Download was not intercepted'); }
+  }
+  win.HTMLAnchorElement = FakeAnchor;
+  win.btoaCalls = 0;
+  win.btoa = () => { win.btoaCalls++; throw new Error('Unexpected Base64 conversion'); };
+  const run = new Function('window', 'document', 'XMLHttpRequest', 'ProgressEvent', 'alert',
+    'HTMLAnchorElement', 'btoa', 'setTimeout', code);
+  run(win, documentStub, FakeXHR, FakeProgressEvent, () => {}, FakeAnchor, win.btoa, options.timer ?? setTimeout);
   return harness;
 }
 
@@ -224,6 +241,162 @@ test('Android JS bridge: close and storage go through same-origin endpoints', as
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(h.bridgeCalls.includes(`close?error=${encodeURIComponent('尚未儲存')}`));
   assert.equal(h.promptCalls, 0);
+});
+
+function clickDownload(win: any, data: Blob) {
+  const anchor = new win.HTMLAnchorElement();
+  anchor.download = 'test.png';
+  anchor.href = URL.createObjectURL(data);
+  anchor.click();
+  URL.revokeObjectURL(anchor.href);
+}
+
+function blockLoopback(url: URL) {
+  if (url.hostname === '127.0.0.1') throw new TypeError('Failed to fetch');
+  return undefined;
+}
+
+test('Blocked loopback falls back to lossless native chunks for project and anchor saves', { timeout: 5000 }, async () => {
+  const h = loadBridge({ request: blockLoopback });
+  const win = h.window;
+  const data = Uint8Array.from({ length: 640 * 1024 + 17 }, (_, i) => i & 255);
+  const errors: unknown[] = [];
+  const chunks: Buffer[] = [];
+  const files: Buffer[] = [];
+  const progress: number[] = [];
+  let done!: () => void;
+  const downloaded = new Promise<void>((resolve) => { done = resolve; });
+  win.addEventListener('lumina-native-download-error', (event: CustomEvent) => errors.push(event.detail));
+  const report = (phase: string, count: number) => win.dispatchEvent(new CustomEvent('lumina-native-save-progress', {
+    detail: { session: 'test-session', phase, done: count, total: data.length },
+  }));
+  win.__luminaNativeSave = {
+    prepare(token: string) {
+      assert.equal(token, 'x');
+      return JSON.stringify({ ready: true, session: 'test-session' });
+    },
+    writeChunk(token: string, id: string, chunk: string, total: number) {
+      assert.deepEqual([token, id, total], ['x', 'test-session', data.length]);
+      assert.ok(chunk.length <= 256 * 1024);
+      chunks.push(Buffer.from(chunk, 'latin1'));
+      report('receive', chunks.reduce((n, part) => n + part.length, 0));
+      return '{}';
+    },
+    commit(token: string, id: string, size: number) {
+      assert.deepEqual([token, id, size, chunks.length], ['x', 'test-session', data.length, 3]);
+      files.push(Buffer.concat(chunks.splice(0)));
+      report('write', size);
+      if (files.length === 2) setImmediate(done);
+      return JSON.stringify({ saved: true, filePath: 'content://saved' });
+    },
+  };
+  const result = await win.atelierMobile.saveLuminaFile({ data, onProgress: (p: { percent: number }) => progress.push(p.percent) });
+  assert.deepEqual(result, { saved: true, filePath: 'content://saved' });
+  clickDownload(win, new Blob([data]));
+  await downloaded;
+  assert.equal(files.length, 2);
+  for (const file of files) assert.equal(Buffer.compare(file, data), 0);
+  assert.deepEqual(progress, [20, 40, 50, 100]);
+  assert.deepEqual(errors, []);
+  assert.equal(h.promptCalls + win.btoaCalls, 0);
+  assert.equal(h.bridgeCalls.filter((call) => call.startsWith('network?')).length, 1);
+  assert.equal(h.fetches.filter((call) => call.startsWith('POST ')).length, 3);
+});
+
+test('Prepared session survives blocked PUT retry and native failure discards staging', async () => {
+  const h = loadBridge({
+    hasBridgePrepare: true,
+    request(url) {
+      if (url.pathname.endsWith('/save-prepare')) return Response.json({ ready: true, session: 'selected' });
+      return blockLoopback(url);
+    },
+  });
+  const calls: string[] = [];
+  let fail = false;
+  h.window.__luminaNativeSave = {
+    writeChunk(token: string, session: string, chunk: string) {
+      assert.deepEqual([token, session, chunk], ['x', 'selected', 'abc']);
+      calls.push('chunk');
+      return JSON.stringify(fail ? { error: '儲存空間不足' } : {});
+    },
+    commit(token: string, session: string, size: number) {
+      assert.deepEqual([token, session, size], ['x', 'selected', 3]);
+      calls.push('commit');
+      return JSON.stringify({ saved: true, filePath: 'content://selected' });
+    },
+    discard(token: string, session: string) {
+      calls.push('discard ' + token + ' ' + session);
+      return '{}';
+    },
+  };
+  const save = () => h.window.atelierMobile.saveLuminaFile({ data: new Blob(['abc']) });
+  assert.equal((await save()).filePath, 'content://selected');
+  assert.equal(h.fetches.filter((call) => call.startsWith('PUT ') && call.endsWith('/selected')).length, 2);
+  assert.equal(h.bridgeCalls.filter((call) => call.startsWith('network?')).length, 1);
+  fail = true;
+  await assert.rejects(save, /儲存空間不足/);
+  assert.deepEqual(calls, ['chunk', 'commit', 'chunk', 'discard x selected']);
+});
+
+for (const notify of [true, false]) {
+  test('Same-origin SAF waits beyond 35 seconds via ' + (notify ? 'event' : 'poll'), async () => {
+    let elapsed = 0;
+    let polls = 0;
+    let written: Blob | undefined;
+    const data = Uint8Array.from([0, 127, 128, 255]);
+    const h = loadBridge({
+      hasBridgePrepare: true,
+      timer(callback, ms) {
+        assert.equal(ms, 800);
+        elapsed += ms;
+        if (elapsed > 40000) throw new Error('Picker never resolved');
+        return setImmediate(() => {
+          if (notify && elapsed === 36000) {
+            h.window.dispatchEvent(new CustomEvent('lumina-native-save-prepared', {
+              detail: { ticket: 'ticket', session: 'selected' },
+            }));
+          }
+          callback();
+        });
+      },
+      request(url, init) {
+        if (url.pathname === '/__lumina/bridge/save-prepare') {
+          assert.equal(elapsed, 0);
+          assert.equal(url.searchParams.get('size'), '4');
+          return Response.json({ pending: true, ticket: 'ticket' });
+        }
+        if (url.pathname === '/__lumina/bridge/save-poll') {
+          assert.equal(url.searchParams.get('ticket'), 'ticket');
+          polls++;
+          return Response.json(!notify && elapsed >= 36000 ? { ready: true, session: 'selected' } : { pending: true });
+        }
+        if (url.hostname === '127.0.0.1') {
+          assert.equal(init.method, 'PUT');
+          assert.equal(url.pathname, '/v1/save/selected');
+          written = init.body as Blob;
+          return Response.json({ saved: true, filePath: 'content://selected' });
+        }
+        return undefined;
+      },
+    });
+    assert.equal((await h.window.atelierMobile.saveLuminaFile({ data })).saved, true);
+    assert.equal(elapsed, 36000);
+    assert.ok(polls >= 44);
+    assert.ok(written);
+    assert.deepEqual(new Uint8Array(await written.arrayBuffer()), data);
+  });
+}
+
+test('Blocked loopback with no native fallback emits a local-only download error', { timeout: 5000 }, async () => {
+  const h = loadBridge({ request: blockLoopback });
+  const error = new Promise<{ code: string; message: string }>((resolve) => {
+    h.window.addEventListener('lumina-native-download-error', (event: CustomEvent) => resolve(event.detail), { once: true });
+  });
+  clickDownload(h.window, new Blob(['test']));
+  const detail = await error;
+  assert.equal(detail.code, 'LOOPBACK_BLOCKED');
+  assert.match(detail.message, /純本機存檔/);
+  assert.doesNotMatch(detail.message, /Failed to fetch/i);
 });
 
 async function startJavaServer(folder: string): Promise<{ child: ChildProcessWithoutNullStreams; port: number; token: string; lines: string[] }> {

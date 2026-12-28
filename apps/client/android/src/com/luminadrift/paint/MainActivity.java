@@ -25,6 +25,7 @@ import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -38,6 +39,7 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -82,6 +84,8 @@ public final class MainActivity extends Activity {
         files = new ProjectFiles(this);
         bridge = new LocalBridgeServer(ORIGIN, files, this::postSaveProgress, MAX_SAVE_BYTES);
         bridge.start();
+        files.setPrepareListener((ticket, session, canceled, error) ->
+            runOnUiThread(() -> evaluate(NativeEvents.savePreparedScript(ticket, session, canceled, error))));
         // Wrap WebView inside a padded FrameLayout because WebView ignores View.setPadding() for HTML viewport bounds;
         // on Android 15+ (edge-to-edge) this keeps the status bar, camera cutout, and nav bar clear of app buttons.
         FrameLayout root = new FrameLayout(this);
@@ -133,6 +137,7 @@ public final class MainActivity extends Activity {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
+        web.addJavascriptInterface(new NativeSaveJsBridge(), "__luminaNativeSave");
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -256,15 +261,80 @@ public final class MainActivity extends Activity {
         web.loadUrl(ORIGIN + "/assets/index.html");
     }
 
-    /** Same-origin control endpoints served by the WebView itself (never reachable from other apps). */
+    private String startSave(String name, String existing, boolean onlyExisting, long size) {
+        if (size < 0 || size > MAX_SAVE_BYTES) return "{\"error\":\"檔案大小超出本機儲存限制。\"}";
+        return files.startPrepareJson(name, existing, onlyExisting, size);
+    }
+
+    private interface SaveAction {
+        String run() throws Exception;
+    }
+
+    private final class NativeSaveJsBridge {
+        private String authorized(String token, SaveAction action) {
+            if (token == null || !MessageDigest.isEqual(bridge.token().getBytes(StandardCharsets.UTF_8),
+                    token.getBytes(StandardCharsets.UTF_8))) return "{\"error\":\"Invalid token\"}";
+            try {
+                return action.run();
+            } catch (Exception error) {
+                return "{\"error\":" + NativeEvents.quote(String.valueOf(error.getMessage())) + "}";
+            }
+        }
+
+        @JavascriptInterface public String prepare(String token, String name, String existing, boolean onlyExisting, long size) {
+            return authorized(token, () -> startSave(name, existing, onlyExisting, size));
+        }
+
+        @JavascriptInterface public String pollPrepare(String token, String ticket) {
+            return authorized(token, () -> files.pollPrepareJson(ticket));
+        }
+
+        @JavascriptInterface public String writeChunk(String token, String session, String latin1Chunk, long totalSize) {
+            return authorized(token, () -> {
+                if (totalSize < 0 || totalSize > MAX_SAVE_BYTES || latin1Chunk.length() > 256 * 1024)
+                    throw new Exception("儲存資料長度異常。");
+                files.appendChunk(session, latin1Chunk.getBytes(StandardCharsets.ISO_8859_1), totalSize,
+                    (phase, done, total) -> postSaveProgress(session, phase, done, total));
+                return "{\"ok\":true}";
+            });
+        }
+
+        @JavascriptInterface public String commit(String token, String session, long expectedSize) {
+            return authorized(token, () -> {
+                String path = files.commitStaged(session, expectedSize,
+                    (phase, done, total) -> postSaveProgress(session, phase, done, total));
+                return "{\"saved\":true,\"filePath\":" + NativeEvents.quote(path) + "}";
+            });
+        }
+
+        @JavascriptInterface public String discard(String token, String session) {
+            return authorized(token, () -> {
+                files.discard(session);
+                return "{\"ok\":true}";
+            });
+        }
+    }
+
+    /** Same-origin control endpoints served by the WebView itself. */
     private WebResourceResponse bridgeEndpoint(String name, Uri uri) {
         try {
             switch (name) {
                 case "config": {
-                    int port = bridge.awaitPort(3000);
-                    if (port <= 0) return json(503, "{\"error\":\"本機傳輸通道無法啟動。\"}");
-                    return json(200, "{\"version\":1,\"port\":" + port + ",\"token\":" + NativeEvents.quote(bridge.token()) + "}");
+                    int port;
+                    try {
+                        port = bridge.awaitPort(3000);
+                    } catch (Exception unavailable) {
+                        // The token and native save interface remain usable without a listening socket.
+                        port = 0;
+                    }
+                    return json(200, "{\"version\":1,\"port\":" + port + ",\"token\":" + NativeEvents.quote(bridge.token())
+                        + ",\"hasBridgePrepare\":true,\"hasNativeSave\":true}");
                 }
+                case "save-prepare":
+                    return json(200, startSave(uri.getQueryParameter("name"), uri.getQueryParameter("existing"),
+                        "1".equals(uri.getQueryParameter("onlyExisting")), Long.parseLong(uri.getQueryParameter("size"))));
+                case "save-poll":
+                    return json(200, files.pollPrepareJson(uri.getQueryParameter("ticket")));
                 case "storage":
                     return json(200, "{\"path\":" + NativeEvents.quote(getDataDir() + "/app_webview/Default/IndexedDB") + "}");
                 case "network": {

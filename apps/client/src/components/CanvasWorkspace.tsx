@@ -13592,6 +13592,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       <Suspense fallback={null}>
                         <PuppetWarpOverlay
                           isActive
+                          isTimelineOpen={isAnimationTimelineOpen}
+                          onSwitchToDeformAnimation={() => {
+                            cancelTransform();
+                            setDeformWindowOpen(true);
+                            if (activeLayer && canManageLayer(activeLayer) && !activeLayer.meta?.deformAnim?.enabled) {
+                              void handleEnableOrRebuildDeform(activeLayer.id, 'puppet', {});
+                            }
+                          }}
                           onChangeMode={setDistortMode}
                           sourceCanvas={transform.puppetSourceCanvas}
                           initialBounds={meshWarpInitialBoundsRef.current}

@@ -86,6 +86,11 @@ public final class NativeBridgeSelfTest {
         check(NativeEvents.lowMemoryScript().contains("android-low-memory"), "low memory source");
         check(NativeEvents.pauseScript().contains("lumina-app-pause") && NativeEvents.pauseScript().contains("pagehide"), "pause script");
         check(NativeEvents.quote("a\"b\\c\n</script> ").equals("\"a\\\"b\\\\c\\n\\u003c/script\\u003e\\u2028\""), "quote escapes");
+        String prepared = NativeEvents.savePreparedScript("t", "abc", false, null);
+        check(prepared.contains("lumina-native-save-prepared") && prepared.contains("\"ticket\":\"t\"")
+            && prepared.contains("\"session\":\"abc\""), "prepared save event");
+        check(NativeEvents.savePreparedScript("t", null, true, null).contains("\"canceled\":true"), "picker canceled");
+        check(NativeEvents.savePreparedScript("t", null, false, "a\"b").contains("\"error\":\"a\\\"b\""), "picker error escaped");
         String progress = NativeEvents.progressScript("abc", "write", 50, 100);
         check(progress.contains("\"session\":\"abc\"") && progress.contains("\"done\":50") && progress.contains("\"total\":100"), "progress detail");
     }

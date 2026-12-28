@@ -12,12 +12,18 @@ export function AtelierDialogHost() {
   const [rendered, setRendered] = useState(active);
   useLayoutEffect(() => {
     const showNativeDownloadError = (event: Event) => {
-      const message: unknown = (event as CustomEvent<unknown>).detail;
-      if (typeof message === 'string') void atelierAlert(message, { tone: 'danger', targetWindow: null });
+      const detail = (event as CustomEvent<string | { code?: string; message?: string }>).detail;
+      const message = typeof detail === 'string' ? detail : detail?.message;
+      const blocked = typeof detail === 'object' && detail?.code === 'LOOPBACK_BLOCKED';
+      if (blocked || /Failed to fetch/i.test(message ?? '')) {
+        void atelierAlert(t.dialog.androidLocalSaveFailed, { tone: 'danger', targetWindow: null });
+      } else if (typeof message === 'string') {
+        void atelierAlert(message, { tone: 'danger', targetWindow: null });
+      }
     };
     window.addEventListener('lumina-native-download-error', showNativeDownloadError);
     return () => window.removeEventListener('lumina-native-download-error', showNativeDownloadError);
-  }, []);
+  }, [t.dialog.androidLocalSaveFailed]);
   useLayoutEffect(() => {
     if (!rendered && active) setRendered(active);
   }, [active, rendered]);

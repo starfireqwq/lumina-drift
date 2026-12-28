@@ -108,6 +108,7 @@ export const enUS: Translations = {
   },
 
   dialog: {
+    androidLocalSaveFailed: 'Saving happens entirely on this device and needs no internet connection. Your system, VPN, or proxy may be blocking the local loopback connection. Try again or temporarily disable your VPN or proxy and retry.',
     confirmTitle: 'Confirm action',
     alertTitle: 'Notice',
     dangerTitle: 'Warning',
@@ -660,6 +661,8 @@ export const enUS: Translations = {
     cancel: 'Cancel',
   },
   puppetWarp: {
+    deformAnimShortcut: 'Deform Keyframes',
+    deformAnimHint: 'Static one-shot warp; switch to Deform Keyframes to animate',
     title: 'Puppet Warp',
     mode: 'Transform Mode',
     perspective: 'Perspective',

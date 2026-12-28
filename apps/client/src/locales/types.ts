@@ -76,6 +76,7 @@ export interface Translations {
   };
 
   dialog: {
+    androidLocalSaveFailed: string;
     confirmTitle: string;
     alertTitle: string;
     dangerTitle: string;
@@ -639,6 +640,8 @@ export interface Translations {
     cancel: string;
   };
   puppetWarp: {
+    deformAnimShortcut: string;
+    deformAnimHint: string;
     title: string;
     mode: string;
     perspective: string;

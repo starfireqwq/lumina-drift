@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { Check, Grid3X3, RefreshCw, Trash2, X } from 'lucide-react';
+import { Check, Film, Grid3X3, RefreshCw, Trash2, X } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import {
   attachPinToMesh,
@@ -24,6 +24,8 @@ interface Point { x: number; y: number }
 
 interface PuppetWarpOverlayProps {
   isActive: boolean;
+  isTimelineOpen?: boolean;
+  onSwitchToDeformAnimation?: () => void;
   onChangeMode: (mode: DistortMode | 'transform') => void;
   sourceCanvas: HTMLCanvasElement | null;
   initialBounds: Bounds;
@@ -56,6 +58,7 @@ const hasDeformation = (pins: readonly PuppetPin[]) =>
   pins.some((pin) => pin.x !== pin.restX || pin.y !== pin.restY || pin.rotation !== 0);
 
 export function PuppetWarpOverlay({
+  isTimelineOpen, onSwitchToDeformAnimation,
   isActive, onChangeMode, sourceCanvas, initialBounds, canvasWidth, canvasHeight, onApply, onCancel, canvasToScreen, screenToCanvas,
 }: PuppetWarpOverlayProps) {
   const { t } = useI18n();
@@ -402,6 +405,12 @@ export function PuppetWarpOverlay({
           onClick={() => updatePins(pendingPins.current.map((pin) => ({ ...pin, x: pin.restX, y: pin.restY, rotation: 0 })))}>
           <RefreshCw />{t.common.reset}
         </button>
+        {isTimelineOpen && onSwitchToDeformAnimation && (
+          <button type="button" className="atelier-btn atelier-btn--ghost shrink-0 whitespace-nowrap"
+            data-testid="puppet-warp-to-deform-anim" title={labels.deformAnimHint} onClick={onSwitchToDeformAnimation}>
+            <Film />{labels.deformAnimShortcut}
+          </button>
+        )}
         <button type="button" className="atelier-btn atelier-btn--primary" disabled={!mesh} onClick={apply}>
           <Check />{t.common.apply}<kbd className="atelier-kbd hidden md:inline">Enter</kbd>
         </button>

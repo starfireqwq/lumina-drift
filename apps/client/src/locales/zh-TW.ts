@@ -108,6 +108,7 @@ export const zhTW: Translations = {
   },
 
   dialog: {
+    androidLocalSaveFailed: '這是純本機存檔，無需聯網。系統、VPN 或代理軟體可能阻擋了裝置內部的本機連線。請重試，或暫時關閉 VPN／代理軟體後再試。',
     confirmTitle: '確認操作',
     alertTitle: '提示',
     dangerTitle: '警告',
@@ -660,6 +661,8 @@ export const zhTW: Translations = {
     cancel: '取消',
   },
   puppetWarp: {
+    deformAnimShortcut: '變形關鍵影格',
+    deformAnimHint: '此為單次靜態操控變形；要製作動畫請改用「變形關鍵影格」',
     title: '操控變形',
     mode: '變形模式',
     perspective: '遠近歪斜',

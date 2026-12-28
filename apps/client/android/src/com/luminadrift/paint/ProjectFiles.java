@@ -43,8 +43,11 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
         final Uri uri;
         final File transfer;
         boolean used;
+        final long expectedSize;
+        long stagedBytes;
 
-        Session(Uri uri, File transfer) {
+        Session(Uri uri, File transfer, long expectedSize) {
+            this.expectedSize = expectedSize;
             this.uri = uri;
             this.transfer = transfer;
         }
@@ -56,24 +59,82 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
         if (stale != null) for (File file : stale) file.delete();
     }
 
-    @Override public String prepare(String name, String existing, boolean onlyExisting, long size) throws Exception {
-        File cache = activity.getCacheDir();
-        if (size > 0 && cache.getUsableSpace() < size + STAGING_RESERVE_BYTES) {
+    interface PrepareListener {
+        void onPrepared(String ticket, String session, boolean canceled, String error);
+    }
+
+    private static final class PrepareState {
+        volatile String result;
+    }
+
+    private final ConcurrentHashMap<String, PrepareState> tickets = new ConcurrentHashMap<>();
+    private volatile PrepareListener prepareListener;
+
+    void setPrepareListener(PrepareListener listener) {
+        prepareListener = listener;
+    }
+
+    private Uri resolveTarget(String existing, boolean onlyExisting, long size) throws Exception {
+        if (size > 0 && activity.getCacheDir().getUsableSpace() - STAGING_RESERVE_BYTES < size) {
             throw new Exception("裝置儲存空間不足，無法暫存這個檔案。");
         }
-        Uri target = null;
         if (existing != null && !existing.isEmpty()) {
             Uri parsed = Uri.parse(existing);
-            if (isWritable(parsed)) target = parsed;
+            if (isWritable(parsed)) return parsed;
         }
-        if (target == null) {
-            if (onlyExisting) throw new Exception("上次的儲存位置已無法存取，請另存新檔。");
-            target = pick(name == null || name.isEmpty() ? "artwork.lumina" : name);
-            if (target == null) return null;
-        }
+        if (onlyExisting) throw new Exception("上次的儲存位置已無法存取，請另存新檔。");
+        return null;
+    }
+
+    private String createSession(Uri target, long size) {
         String id = newId();
-        sessions.put(id, new Session(target, new File(cache, "project-transfer-" + id)));
+        sessions.put(id, new Session(target, new File(activity.getCacheDir(), "project-transfer-" + id), size));
         return id;
+    }
+
+    @Override public String prepare(String name, String existing, boolean onlyExisting, long size) throws Exception {
+        Uri target = resolveTarget(existing, onlyExisting, size);
+        if (target == null) target = pick(name).get();
+        return target == null ? null : createSession(target, size);
+    }
+
+    private static String ready(String session) {
+        return "{\"ready\":true,\"session\":" + NativeEvents.quote(session) + "}";
+    }
+
+    private static String failure(String message) {
+        return "{\"error\":" + NativeEvents.quote(message == null ? "無法準備儲存位置。" : message) + "}";
+    }
+
+    String startPrepareJson(String name, String existing, boolean onlyExisting, long size) {
+        try {
+            Uri target = resolveTarget(existing, onlyExisting, size);
+            if (target != null) return ready(createSession(target, size));
+            String ticket = newId();
+            PrepareState state = new PrepareState();
+            tickets.put(ticket, state);
+            pick(name).whenComplete((uri, cause) -> {
+                if (!tickets.containsKey(ticket)) return;
+                String session = uri == null ? null : createSession(uri, size);
+                String error = cause == null ? null : String.valueOf(cause.getMessage());
+                boolean canceled = cause == null && uri == null;
+                state.result = error != null ? failure(error) : canceled ? "{\"ready\":true,\"canceled\":true}" : ready(session);
+                PrepareListener listener = prepareListener;
+                if (listener != null) listener.onPrepared(ticket, session, canceled, error);
+            });
+            return "{\"pending\":true,\"ticket\":" + NativeEvents.quote(ticket) + "}";
+        } catch (Exception error) {
+            return failure(error.getMessage());
+        }
+    }
+
+    String pollPrepareJson(String ticket) {
+        PrepareState state = ticket == null ? null : tickets.get(ticket);
+        if (state == null) return failure("儲存工作已失效，請重新儲存。");
+        String result = state.result;
+        if (result == null) return "{\"pending\":true}";
+        tickets.remove(ticket, state);
+        return result;
     }
 
     private boolean isWritable(Uri uri) {
@@ -81,12 +142,21 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
             .anyMatch(permission -> permission.isWritePermission() && permission.getUri().equals(uri));
     }
 
-    private Uri pick(String name) throws Exception {
+    private CompletableFuture<Uri> pick(String requestedName) {
+        String name = requestedName == null || requestedName.isEmpty() ? "artwork.lumina" : requestedName;
         final CompletableFuture<Uri> future = new CompletableFuture<>();
         synchronized (this) {
-            if (picking != null) throw new Exception("請等待目前的儲存完成。");
+            if (picking != null) {
+                future.completeExceptionally(new Exception("請等待目前的儲存完成。"));
+                return future;
+            }
             picking = future;
         }
+        future.whenComplete((uri, error) -> {
+            synchronized (this) {
+                if (picking == future) picking = null;
+            }
+        });
         activity.runOnUiThread(() -> {
             try {
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -100,16 +170,7 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
                 future.completeExceptionally(error);
             }
         });
-        try {
-            return future.get();
-        } catch (ExecutionException error) {
-            Throwable cause = error.getCause();
-            throw cause instanceof Exception ? (Exception) cause : new Exception(String.valueOf(cause));
-        } finally {
-            synchronized (this) {
-                if (picking == future) picking = null;
-            }
-        }
+        return future;
     }
 
     static boolean isSupportedProjectFileName(String name) {
@@ -159,20 +220,67 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
     }
 
     @Override public String store(String id, InputStream body, long length, LocalBridgeServer.Progress progress) throws Exception {
-        Session session = sessions.get(id);
-        if (session == null) throw new Exception("儲存工作已失效，請重新儲存。");
+        Session session = requireSession(id);
         synchronized (session) {
-            if (session.used) throw new Exception("儲存工作已在進行中。");
+            if (session.used || session.stagedBytes != 0) throw new Exception("儲存工作已在進行中。");
             session.used = true;
         }
         try {
+            if (session.expectedSize >= 0 && length != session.expectedSize) throw new Exception("儲存資料長度異常。");
             // 1) Stage the streamed bytes in the private cache (original document untouched on failure).
             try (FileOutputStream out = new FileOutputStream(session.transfer)) {
                 long received = copy(body, out, length, "receive", progress);
                 out.getFD().sync();
                 if (received != length) throw new Exception("檔案傳輸中斷，原檔案未被修改。");
             }
-            // 2) Write the destination Uri on the serialized SAF writer thread.
+            return writeStaged(session, length, progress);
+        } finally {
+            sessions.remove(id);
+            session.transfer.delete();
+        }
+    }
+
+    private Session requireSession(String id) throws Exception {
+        Session session = sessions.get(id);
+        if (session == null) throw new Exception("儲存工作已失效，請重新儲存。");
+        return session;
+    }
+
+    void appendChunk(String id, byte[] data, long total, LocalBridgeServer.Progress progress) throws Exception {
+        Session session = requireSession(id);
+        synchronized (session) {
+            if (session.used || total != session.expectedSize || data.length > total - session.stagedBytes) throw new Exception("儲存資料長度異常。");
+            try (FileOutputStream out = new FileOutputStream(session.transfer, true)) {
+                out.write(data);
+            }
+            session.stagedBytes += data.length;
+            progress.report("receive", session.stagedBytes, total);
+        }
+    }
+
+    String commitStaged(String id, long expectedLength, LocalBridgeServer.Progress progress) throws Exception {
+        Session session = requireSession(id);
+        synchronized (session) {
+            if (session.used) throw new Exception("儲存工作已在進行中。");
+            session.used = true;
+        }
+        try {
+            if (session.expectedSize != expectedLength || session.stagedBytes != expectedLength
+                    || session.transfer.length() != expectedLength) {
+                throw new Exception("檔案傳輸中斷，原檔案未被修改。");
+            }
+            try (FileOutputStream out = new FileOutputStream(session.transfer, true)) {
+                out.getFD().sync();
+            }
+            return writeStaged(session, expectedLength, progress);
+        } finally {
+            sessions.remove(id);
+            session.transfer.delete();
+        }
+    }
+
+    private String writeStaged(Session session, long length, LocalBridgeServer.Progress progress) throws Exception {
+        try {
             Future<String> write = writer.submit(() -> {
                 try (InputStream in = new FileInputStream(session.transfer);
                      OutputStream out = activity.getContentResolver().openOutputStream(session.uri, "wt")) {
@@ -182,15 +290,10 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
                 }
                 return session.uri.toString();
             });
-            try {
-                return write.get();
-            } catch (ExecutionException error) {
-                Throwable cause = error.getCause();
-                throw cause instanceof Exception ? (Exception) cause : new Exception(String.valueOf(cause));
-            }
-        } finally {
-            sessions.remove(id);
-            session.transfer.delete();
+            return write.get();
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            throw cause instanceof Exception ? (Exception) cause : new Exception(String.valueOf(cause));
         }
     }
 
@@ -212,7 +315,8 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
         Session session = sessions.get(id);
         if (session == null) return;
         synchronized (session) {
-            if (session.used) return; // store() cleans up its own session
+            if (session.used) return;
+            session.used = true;
         }
         sessions.remove(id);
         session.transfer.delete();
@@ -233,6 +337,8 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
             picking = null;
         }
         if (future != null) future.completeExceptionally(new Exception("App closed before the save finished."));
+        prepareListener = null;
+        tickets.clear();
         writer.shutdownNow();
         for (Session session : sessions.values()) session.transfer.delete();
         sessions.clear();

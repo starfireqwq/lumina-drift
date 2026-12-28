@@ -20,6 +20,7 @@ final class NativeEvents {
     static final int TRIM_MEMORY_COMPLETE = 80;
 
     static final String MEMORY_PRESSURE_EVENT = "lumina-memory-pressure";
+    static final String SAVE_PREPARED_EVENT = "lumina-native-save-prepared";
     static final String SAVE_PROGRESS_EVENT = "lumina-native-save-progress";
     static final String APP_PAUSE_EVENT = "lumina-app-pause";
     static final String APP_RESUME_EVENT = "lumina-app-resume";
@@ -62,6 +63,11 @@ final class NativeEvents {
 
     static String resumeScript() {
         return dispatch(APP_RESUME_EVENT, "{\"reason\":\"android-resume\"}");
+    }
+
+    static String savePreparedScript(String ticket, String session, boolean canceled, String error) {
+        return dispatch(SAVE_PREPARED_EVENT, "{\"ticket\":" + quote(ticket) + ",\"session\":" + quote(session)
+            + ",\"canceled\":" + canceled + ",\"error\":" + quote(error) + "}");
     }
 
     static String progressScript(String session, String phase, long done, long total) {

@@ -108,6 +108,7 @@ export const zhCN: Translations = {
   },
 
   dialog: {
+    androidLocalSaveFailed: '这是纯本机存档，无需联网。系统、VPN 或代理软件可能阻止了设备内部的本机连接。请重试，或暂时关闭 VPN 或代理软件后再试。',
     confirmTitle: '确认操作',
     alertTitle: '提示',
     dangerTitle: '警告',
@@ -660,6 +661,8 @@ export const zhCN: Translations = {
     cancel: '取消',
   },
   puppetWarp: {
+    deformAnimShortcut: '变形关键帧',
+    deformAnimHint: '此为单次静态操控变形；要制作动画请改用「变形关键帧」',
     title: '操控变形',
     mode: '变形模式',
     perspective: '透视扭曲',

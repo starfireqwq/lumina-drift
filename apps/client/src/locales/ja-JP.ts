@@ -108,6 +108,7 @@ export const jaJP: Translations = {
   },
 
   dialog: {
+    androidLocalSaveFailed: '保存は端末内で完結し、インターネット接続は不要です。システム、VPN、プロキシが端末内の通信を遮断している可能性があります。もう一度試すか、VPN やプロキシを一時的にオフにして再試行してください。',
     confirmTitle: '操作の確認',
     alertTitle: 'お知らせ',
     dangerTitle: '警告',
@@ -660,6 +661,8 @@ export const jaJP: Translations = {
     cancel: 'キャンセル',
   },
   puppetWarp: {
+    deformAnimShortcut: '変形キーフレーム',
+    deformAnimHint: '静的な一回限りの変形です。アニメーションには「変形キーフレーム」を使用してください',
     title: 'パペットワープ',
     mode: '変形モード',
     perspective: '遠近法',
