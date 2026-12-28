@@ -19,6 +19,8 @@ import {
   CanvasSnapshotBundle,
   clampDpi,
   CreateCanvasDto,
+  CANVAS_MIN_DIMENSION,
+  CANVAS_MAX_DIMENSION,
   DEFAULT_TILE_SIZE,
   getCanvasRoleCapabilities,
   normalizeHexColor,
@@ -80,6 +82,7 @@ const toCanvasModel = ({ canvas, group }: {
   const roomPassHash = group ? group.roomPassHash : canvas.roomPassHash;
   return {
     ...record,
+    canvasMode: canvas.canvasMode === 'infinite' ? 'infinite' : 'fixed',
     visibility,
     accessMode: visibility === 'whitelist' ? 'whitelist' : roomPassHash ? 'password' : 'invite',
     roomPassHash,
@@ -245,6 +248,7 @@ export async function createCanvas(userId: string, dto: CreateCanvasDto): Promis
       title: (typeof dto.title === 'string' && dto.title.trim()) || '未命名畫布',
       width,
       height,
+      canvasMode: dto.canvasMode === 'infinite' ? 'infinite' : 'fixed',
       dpi: clampDpi(dto.dpi),
       bgColor: dto.bgColor || '#FFFFFF',
       accessMode: resolvedAccessMode,
@@ -646,9 +650,9 @@ export function incrementCanvasSeq(canvasId: string): number {
 }
 
 function assertCanvasSize(width: number, height: number) {
-  const ok = (n: number) => Number.isInteger(n) && n >= 64 && n <= 16384;
+  const ok = (n: number) => Number.isInteger(n) && n >= CANVAS_MIN_DIMENSION && n <= CANVAS_MAX_DIMENSION;
   if (!ok(width) || !ok(height)) {
-    throw new Error('畫布尺寸必須介於 64x64 至 16384x16384 像素之間');
+    throw new Error('畫布尺寸必須介於 64x64 至 32768x32768 像素之間');
   }
 }
 
@@ -684,7 +688,8 @@ export function resizeCanvasWithShift(
   offsetX: number = 0,
   offsetY: number = 0,
   dpi?: number,
-  restore?: { cutId: string; ids?: Record<string, string> }
+  restore?: { cutId: string; ids?: Record<string, string> },
+  convertToFixed?: boolean,
 ): ResizeCanvasResult {
   assertCanvasSize(width, height);
   const ox = Math.trunc(offsetX);
@@ -700,7 +705,9 @@ export function resizeCanvasWithShift(
   const now = Date.now();
   const restoring = restore && cuts.get(restore.cutId)?.canvasId === canvasId ? cuts.get(restore.cutId)!.cut : undefined;
   let cutId: string | undefined;
-  const needsContentShift = Boolean(restoring) || ox !== 0 || oy !== 0 || width < prev.width || height < prev.height;
+  const converting = convertToFixed === true && prev.canvasMode === 'infinite';
+  const resizeValues = { width, height, dpi: nextDpi, updatedAt: now, ...(converting ? { canvasMode: 'fixed' } : {}) };
+  const needsContentShift = converting || Boolean(restoring) || ox !== 0 || oy !== 0 || width < prev.width || height < prev.height;
   const metaMoved = moveLayersMeta(canvasId, { dx: ox, dy: oy, from: prev, to: { width, height } });
   let contentShifted = needsContentShift && metaMoved;
 
@@ -737,7 +744,7 @@ export function resizeCanvasWithShift(
         }
         cutId = keepCut(canvasId, takeCanvasCut(folded, prev, { width, height, offsetX: ox, offsetY: oy }));
         const newSeq = sqlite.transaction(() => {
-          db.update(canvases).set({ width, height, dpi: nextDpi, updatedAt: now }).where(eq(canvases.id, canvasId)).run();
+          db.update(canvases).set(resizeValues).where(eq(canvases.id, canvasId)).run();
           return incrementCanvasSeq(canvasId);
         })();
         const bundle: CanvasSnapshotBundle = {
@@ -753,14 +760,14 @@ export function resizeCanvasWithShift(
         saveSnapshot(canvasId, newSeq, bundle);
         contentShifted = true;
       } else {
-        db.update(canvases).set({ width, height, dpi: nextDpi, updatedAt: now }).where(eq(canvases.id, canvasId)).run();
+        db.update(canvases).set(resizeValues).where(eq(canvases.id, canvasId)).run();
       }
     } else {
       // Legacy fallback: canvas contains pre-tile samplePoints ops
       const base = loadLatestBundle(snapshots);
-      shiftLegacyOpsSince(canvasId, base ? base.seq : 0, ox, oy, width, height);
+      shiftLegacyOpsSince(canvasId, base ? base.seq : 0, ox, oy, width, height, converting);
       const newSeq = sqlite.transaction(() => {
-        db.update(canvases).set({ width, height, dpi: nextDpi, updatedAt: now }).where(eq(canvases.id, canvasId)).run();
+        db.update(canvases).set(resizeValues).where(eq(canvases.id, canvasId)).run();
         return base ? incrementCanvasSeq(canvasId) : prev.latestSeq;
       })();
       if (base) {
@@ -782,12 +789,7 @@ export function resizeCanvasWithShift(
     }
   } else {
     db.update(canvases)
-      .set({
-        width,
-        height,
-        dpi: nextDpi,
-        updatedAt: now,
-      })
+      .set(resizeValues)
       .where(eq(canvases.id, canvasId))
       .run();
   }

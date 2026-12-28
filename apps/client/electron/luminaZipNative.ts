@@ -4,8 +4,10 @@ import zlib from 'node:zlib';
 
 const LTIL_MAGIC = 0x4c49544c; // 'LTIL'
 const LTIL_V2 = 2;
+const LTIL_V3 = 3;
 const LTIL_HEADER_SIZE = 10;
 const LTIL_TILE_HEADER_SIZE = 13;
+const LTIL_TILE_HEADER_SIZE_V3 = 17;
 const MAX_TILE_SIDE = 256;
 
 const KIND_RAW = 0;
@@ -216,7 +218,7 @@ export function encodeLayerTilesV2Native(tiles: readonly NativeTileInput[]): Uin
     const { col, row, width, height, compression } = tile;
     const data = tile.data instanceof Uint8Array ? tile.data : new Uint8Array(tile.data as ArrayBufferLike);
     if (
-      !Number.isInteger(col) || !Number.isInteger(row) || col < 0 || row < 0 || col > 0xffff || row > 0xffff ||
+      !Number.isInteger(col) || !Number.isInteger(row) || col < -0x80000000 || row < -0x80000000 || col > 0x7fffffff || row > 0x7fffffff ||
       !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
       width > MAX_TILE_SIDE || height > MAX_TILE_SIDE || !data.length
     ) {
@@ -307,22 +309,31 @@ export function encodeLayerTilesV2Native(tiles: readonly NativeTileInput[]): Uin
     }
   }
 
+  const needsV3 = entries.some(e => e.col < 0 || e.row < 0 || e.col > 0xffff || e.row > 0xffff);
+  const tileHeaderSize = needsV3 ? LTIL_TILE_HEADER_SIZE_V3 : LTIL_TILE_HEADER_SIZE;
   let totalBytes = LTIL_HEADER_SIZE;
-  for (const e of entries) totalBytes += LTIL_TILE_HEADER_SIZE + e.payload.byteLength;
+  for (const e of entries) totalBytes += tileHeaderSize + e.payload.byteLength;
   const out = new Uint8Array(totalBytes);
   const view = new DataView(out.buffer);
   view.setUint32(0, LTIL_MAGIC, true);
-  view.setUint16(4, LTIL_V2, true);
+  view.setUint16(4, needsV3 ? LTIL_V3 : LTIL_V2, true);
   view.setUint32(6, entries.length, true);
   let offset = LTIL_HEADER_SIZE;
   for (const e of entries) {
-    view.setUint16(offset, e.col, true);
-    view.setUint16(offset + 2, e.row, true);
-    view.setUint16(offset + 4, e.width, true);
-    view.setUint16(offset + 6, e.height, true);
-    view.setUint8(offset + 8, e.kind);
-    view.setUint32(offset + 9, e.payload.byteLength, true);
-    offset += LTIL_TILE_HEADER_SIZE;
+    if (needsV3) {
+      view.setInt32(offset, e.col, true);
+      view.setInt32(offset + 4, e.row, true);
+      offset += 8;
+    } else {
+      view.setUint16(offset, e.col, true);
+      view.setUint16(offset + 2, e.row, true);
+      offset += 4;
+    }
+    view.setUint16(offset, e.width, true);
+    view.setUint16(offset + 2, e.height, true);
+    view.setUint8(offset + 4, e.kind);
+    view.setUint32(offset + 5, e.payload.byteLength, true);
+    offset += 9;
     out.set(e.payload, offset);
     offset += e.payload.byteLength;
   }
@@ -519,8 +530,8 @@ export async function writeLuminaZipNative(req: NativeLuminaSaveRequest): Promis
     if (!projEntry) return { saved: false, needsFullSave: true };
     try {
       const projMeta = JSON.parse(readZipEntryBuffer(sourceBuf, projEntry, 1024 * 1024).toString('utf8'));
-      // Force full upgrade if the existing file on disk is not yet ltiles-v2
-      if (projMeta?.pixelEncoding !== 'ltiles-v2') {
+      // Force full upgrade if the existing file on disk is neither ltiles-v2 nor ltiles-v3
+      if (projMeta?.pixelEncoding !== 'ltiles-v2' && projMeta?.pixelEncoding !== 'ltiles-v3') {
         return { saved: false, needsFullSave: true };
       }
     } catch {
@@ -535,7 +546,7 @@ export async function writeLuminaZipNative(req: NativeLuminaSaveRequest): Promis
       }
       const magic = sourceBuf.readUInt32LE(info.dataOffset);
       const ver = sourceBuf.readUInt16LE(info.dataOffset + 4);
-      if (magic !== LTIL_MAGIC || ver !== LTIL_V2) {
+      if (magic !== LTIL_MAGIC || (ver !== LTIL_V2 && ver !== LTIL_V3)) {
         return { saved: false, needsFullSave: true };
       }
     }

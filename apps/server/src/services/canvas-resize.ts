@@ -130,7 +130,7 @@ export function shiftLayerSnapshot(
     const iy1 = Math.min(newHeight, dy0 + srcTile.height);
     if (ix0 >= ix1 || iy0 >= iy1) continue;
 
-    if (offsetX === 0 && offsetY === 0) {
+    if (offsetX === 0 && offsetY === 0 && srcTile.col >= 0 && srcTile.row >= 0) {
       const tb = getTileBounds(srcTile.col, srcTile.row, tileSize, newWidth, newHeight);
       if (
         tb.width === srcTile.width &&
@@ -240,9 +240,10 @@ export function shiftLegacyOpsSince(
   offsetX: number,
   offsetY: number,
   newWidth: number,
-  newHeight: number
+  newHeight: number,
+  forceClip = false,
 ): void {
-  if (offsetX === 0 && offsetY === 0) return;
+  if (!forceClip && offsetX === 0 && offsetY === 0) return;
   const rows = db
     .select()
     .from(canvasOps)

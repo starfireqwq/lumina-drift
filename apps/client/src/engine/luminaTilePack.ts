@@ -16,8 +16,10 @@ import {
 const MAGIC = 0x4c49544c; // LTIL, little endian
 const VERSION_V1 = 1;
 const VERSION_V2 = 2;
+const VERSION_V3 = 3;
 const HEADER_SIZE = 10;
 const TILE_HEADER_SIZE = 13;
+const TILE_HEADER_SIZE_V3 = 17;
 
 interface EncodedTileEntry {
   col: number;
@@ -28,37 +30,57 @@ interface EncodedTileEntry {
   payload: Uint8Array;
 }
 
+export class UnsupportedLuminaTileVersionError extends Error {
+  readonly version: number;
+
+  constructor(version: number) {
+    super(`Unsupported Lumina tile version ${version}. Please update Lumina Drift.`);
+    this.name = 'UnsupportedLuminaTileVersionError';
+    this.version = version;
+  }
+}
+
 function validateTileCoords(col: number, row: number, width: number, height: number) {
   if (
-    ![col, row, width, height].every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff) ||
-    !width || !height || width > DEFAULT_TILE_SIZE || height > DEFAULT_TILE_SIZE
+    ![col, row, width, height].every(Number.isInteger) ||
+    col < -0x80000000 || row < -0x80000000 || col > 0x7fffffff || row > 0x7fffffff ||
+    width < 1 || height < 1 || width > DEFAULT_TILE_SIZE || height > DEFAULT_TILE_SIZE
   ) {
     throw new Error('Invalid Lumina layer tile');
   }
 }
 
 function serializeTileEntries(entries: readonly EncodedTileEntry[], version: number): Uint8Array {
+  const needsV3 = entries.some(e => e.col < 0 || e.row < 0 || e.col > 0xffff || e.row > 0xffff);
+  const tileHeaderSize = needsV3 ? TILE_HEADER_SIZE_V3 : TILE_HEADER_SIZE;
   let length = HEADER_SIZE;
   for (const e of entries) {
     if (!e.payload.length || e.payload.length > 0xffffffff) {
       throw new Error('Invalid Lumina layer tile');
     }
-    length += TILE_HEADER_SIZE + e.payload.length;
+    length += tileHeaderSize + e.payload.length;
   }
   const bytes = new Uint8Array(length);
   const view = new DataView(bytes.buffer);
   view.setUint32(0, MAGIC, true);
-  view.setUint16(4, version, true);
+  view.setUint16(4, needsV3 ? VERSION_V3 : version, true);
   view.setUint32(6, entries.length, true);
   let offset = HEADER_SIZE;
   for (const e of entries) {
-    view.setUint16(offset, e.col, true);
-    view.setUint16(offset + 2, e.row, true);
-    view.setUint16(offset + 4, e.width, true);
-    view.setUint16(offset + 6, e.height, true);
-    view.setUint8(offset + 8, e.kind);
-    view.setUint32(offset + 9, e.payload.length, true);
-    offset += TILE_HEADER_SIZE;
+    if (needsV3) {
+      view.setInt32(offset, e.col, true);
+      view.setInt32(offset + 4, e.row, true);
+      offset += 8;
+    } else {
+      view.setUint16(offset, e.col, true);
+      view.setUint16(offset + 2, e.row, true);
+      offset += 4;
+    }
+    view.setUint16(offset, e.width, true);
+    view.setUint16(offset + 2, e.height, true);
+    view.setUint8(offset + 4, e.kind);
+    view.setUint32(offset + 5, e.payload.byteLength, true);
+    offset += 9;
     bytes.set(e.payload, offset);
     offset += e.payload.length;
   }
@@ -248,24 +270,28 @@ export function decodeLayerTilesBinary(packed: Uint8Array): TileData[] {
     throw new Error('Invalid Lumina layer tile header');
   }
   const version = view.getUint16(4, true);
-  if (version !== VERSION_V1 && version !== VERSION_V2) {
+  if (version > VERSION_V3) throw new UnsupportedLuminaTileVersionError(version);
+  const signed = version === VERSION_V3;
+  const tileHeaderSize = signed ? TILE_HEADER_SIZE_V3 : TILE_HEADER_SIZE;
+  if (version < VERSION_V1) {
     throw new Error('Invalid Lumina layer tile header');
   }
   const count = view.getUint32(6, true);
-  if (count > Math.floor((bytes.length - HEADER_SIZE) / TILE_HEADER_SIZE)) {
+  if (count > Math.floor((bytes.length - HEADER_SIZE) / tileHeaderSize)) {
     throw new Error('Truncated Lumina layer tile table');
   }
   const tiles: TileData[] = [];
   let offset = HEADER_SIZE;
   for (let i = 0; i < count; i++) {
-    if (offset + TILE_HEADER_SIZE > bytes.length) throw new Error('Truncated Lumina layer tile');
-    const col = view.getUint16(offset, true);
-    const row = view.getUint16(offset + 2, true);
-    const width = view.getUint16(offset + 4, true);
-    const height = view.getUint16(offset + 6, true);
-    const kind = view.getUint8(offset + 8);
-    const byteLength = view.getUint32(offset + 9, true);
-    offset += TILE_HEADER_SIZE;
+    if (offset + tileHeaderSize > bytes.length) throw new Error('Truncated Lumina layer tile');
+    const col = signed ? view.getInt32(offset, true) : view.getUint16(offset, true);
+    const row = signed ? view.getInt32(offset + 4, true) : view.getUint16(offset + 2, true);
+    offset += signed ? 8 : 4;
+    const width = view.getUint16(offset, true);
+    const height = view.getUint16(offset + 2, true);
+    const kind = view.getUint8(offset + 4);
+    const byteLength = view.getUint32(offset + 5, true);
+    offset += 9;
     if (
       !width || !height || width > DEFAULT_TILE_SIZE || height > DEFAULT_TILE_SIZE ||
       !byteLength || offset + byteLength > bytes.length
@@ -280,20 +306,20 @@ export function decodeLayerTilesBinary(packed: Uint8Array): TileData[] {
     } else if (kind === LTILE_KIND_LZ4) {
       const data = bytes.slice(offset, offset + byteLength);
       tiles.push({ col, row, width, height, compression: 'lz4', byteLength, data });
-    } else if (version === VERSION_V2 && kind === LTILE_KIND_SOLID) {
+    } else if (version >= VERSION_V2 && kind === LTILE_KIND_SOLID) {
       if (byteLength !== 4) throw new Error('Invalid Lumina layer tile payload');
       const data = new Uint8Array(5);
       data[0] = LTILE_KIND_SOLID;
       data.set(bytes.subarray(offset, offset + 4), 1);
       tiles.push({ col, row, width, height, compression: 'ltile', byteLength: 5, data });
-    } else if (version === VERSION_V2 && kind === LTILE_KIND_GRAY8_UP_DEFLATE) {
+    } else if (version >= VERSION_V2 && kind === LTILE_KIND_GRAY8_UP_DEFLATE) {
       const data = new Uint8Array(3 + byteLength);
       data[0] = LTILE_KIND_GRAY8_UP_DEFLATE;
       data[1] = width & 0xff;
       data[2] = width >>> 8;
       data.set(bytes.subarray(offset, offset + byteLength), 3);
       tiles.push({ col, row, width, height, compression: 'ltile', byteLength: data.byteLength, data });
-    } else if (version === VERSION_V2 && kind === LTILE_KIND_RGBA_SUB_DEFLATE) {
+    } else if (version >= VERSION_V2 && kind === LTILE_KIND_RGBA_SUB_DEFLATE) {
       const data = new Uint8Array(1 + byteLength);
       data[0] = LTILE_KIND_RGBA_SUB_DEFLATE;
       data.set(bytes.subarray(offset, offset + byteLength), 1);

@@ -1,3 +1,4 @@
+import { INFINITE_TILE_COORD_LIMIT } from '../types/canvas';
 import { TileCoord } from '../types/tiles';
 
 export const DEFAULT_TILE_SIZE = 256;
@@ -39,6 +40,29 @@ export function getTileBounds(
   return { x, y, width, height };
 }
 
+export const INFINITE_MIN_TILE_COORD = -INFINITE_TILE_COORD_LIMIT;
+export const INFINITE_MAX_TILE_COORD = INFINITE_TILE_COORD_LIMIT - 1;
+
+export function isValidTileCoord(col: number, row: number, cols: number, rows: number, infinite = false): boolean {
+  if (!Number.isInteger(col) || !Number.isInteger(row)) return false;
+  return infinite
+    ? col >= INFINITE_MIN_TILE_COORD && col <= INFINITE_MAX_TILE_COORD &&
+      row >= INFINITE_MIN_TILE_COORD && row <= INFINITE_MAX_TILE_COORD
+    : col >= 0 && row >= 0 && col < cols && row < rows;
+}
+
+export function getTileBoundsForMode(
+  col: number, row: number, tileSize: number, canvasWidth: number, canvasHeight: number, infinite = false
+) {
+  if (!infinite) return getTileBounds(col, row, tileSize, canvasWidth, canvasHeight);
+  const side = isValidTileCoord(col, row, 0, 0, true) ? tileSize : 0;
+  return { x: col * tileSize, y: row * tileSize, width: side, height: side };
+}
+
+function clampInfinite(n: number): number {
+  return Math.max(INFINITE_MIN_TILE_COORD, Math.min(INFINITE_MAX_TILE_COORD, n));
+}
+
 export function pointToTile(x: number, y: number, tileSize: number = DEFAULT_TILE_SIZE): TileCoord {
   return {
     col: Math.floor(x / tileSize),
@@ -53,14 +77,15 @@ export function getDirtyTilesForBoundingBox(
   maxY: number,
   tileSize: number,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  infinite = false
 ): TileCoord[] {
   const { cols, rows } = getGridDimensions(canvasWidth, canvasHeight, tileSize);
 
-  const startCol = Math.max(0, Math.min(cols - 1, Math.floor(minX / tileSize)));
-  const endCol = Math.max(0, Math.min(cols - 1, Math.floor(maxX / tileSize)));
-  const startRow = Math.max(0, Math.min(rows - 1, Math.floor(minY / tileSize)));
-  const endRow = Math.max(0, Math.min(rows - 1, Math.floor(maxY / tileSize)));
+  const startCol = infinite ? clampInfinite(Math.floor(minX / tileSize)) : Math.max(0, Math.min(cols - 1, Math.floor(minX / tileSize)));
+  const endCol = infinite ? clampInfinite(Math.floor(maxX / tileSize)) : Math.max(0, Math.min(cols - 1, Math.floor(maxX / tileSize)));
+  const startRow = infinite ? clampInfinite(Math.floor(minY / tileSize)) : Math.max(0, Math.min(rows - 1, Math.floor(minY / tileSize)));
+  const endRow = infinite ? clampInfinite(Math.floor(maxY / tileSize)) : Math.max(0, Math.min(rows - 1, Math.floor(maxY / tileSize)));
 
   const dirty: TileCoord[] = [];
   for (let r = startRow; r <= endRow; r++) {
@@ -77,7 +102,8 @@ export function getDirtyTilesForRadius(
   radius: number,
   tileSize: number,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  infinite = false
 ): TileCoord[] {
   return getDirtyTilesForBoundingBox(
     x - radius,
@@ -86,7 +112,8 @@ export function getDirtyTilesForRadius(
     y + radius,
     tileSize,
     canvasWidth,
-    canvasHeight
+    canvasHeight,
+    infinite
   );
 }
 
@@ -95,7 +122,8 @@ export function getDirtyTilesForPoints(
   defaultRadius: number,
   tileSize: number,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  infinite = false
 ): TileCoord[] {
   if (points.length === 0) return [];
 
@@ -105,10 +133,10 @@ export function getDirtyTilesForPoints(
   const maxCol = Math.ceil(canvasWidth / tileSize) - 1;
   const maxRow = Math.ceil(canvasHeight / tileSize) - 1;
   const addBox = (x: number, y: number, r: number) => {
-    const c0 = Math.max(0, Math.floor((x - r) / tileSize));
-    const c1 = Math.min(maxCol, Math.floor((x + r) / tileSize));
-    const r0 = Math.max(0, Math.floor((y - r) / tileSize));
-    const r1 = Math.min(maxRow, Math.floor((y + r) / tileSize));
+    const c0 = infinite ? clampInfinite(Math.floor((x - r) / tileSize)) : Math.max(0, Math.floor((x - r) / tileSize));
+    const c1 = infinite ? clampInfinite(Math.floor((x + r) / tileSize)) : Math.min(maxCol, Math.floor((x + r) / tileSize));
+    const r0 = infinite ? clampInfinite(Math.floor((y - r) / tileSize)) : Math.max(0, Math.floor((y - r) / tileSize));
+    const r1 = infinite ? clampInfinite(Math.floor((y + r) / tileSize)) : Math.min(maxRow, Math.floor((y + r) / tileSize));
     for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) seen.set(`${col}_${row}`, { col, row });
   };
   const radiusOf = (pt: { radius?: number }) => (pt.radius !== undefined ? pt.radius : defaultRadius);

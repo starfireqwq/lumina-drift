@@ -7,6 +7,7 @@ import {
   CreateLayerDto,
   LayerModel,
   SetLayerPermissionDto,
+  isValidTileCoord,
   TileData,
   UpdateLayerDto,
   UserPayload,
@@ -240,9 +241,10 @@ export const layerRoutes: FastifyPluginAsync = async (fastify) => {
         if (vectors === undefined && (!Array.isArray(input) || input.length === 0 || input.length > 256)) {
           return reply.code(400).send({ error: '需要 1–256 個圖塊' });
         }
+        const infinite = getCanvasById(id)?.canvasMode === 'infinite';
         const tiles: TileData[] = [];
         for (const t of input ?? []) {
-          const ok = t && Number.isInteger(t.col) && Number.isInteger(t.row) && t.col >= 0 && t.row >= 0
+          const ok = t && isValidTileCoord(t.col, t.row, Infinity, Infinity, infinite)
             && Number.isInteger(t.width) && Number.isInteger(t.height) && t.width > 0 && t.height > 0 && t.width <= MAX_TILE && t.height <= MAX_TILE
             && (t.compression === 'lz4' || t.compression === 'raw') && typeof t.data === 'string';
           if (!ok) return reply.code(400).send({ error: '圖塊格式不正確' });

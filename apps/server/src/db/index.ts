@@ -47,6 +47,7 @@ export function initDatabase() {
     );
 
     CREATE TABLE IF NOT EXISTS canvases (
+      canvas_mode     TEXT NOT NULL DEFAULT 'fixed',
       id              TEXT PRIMARY KEY,
       owner_id        TEXT NOT NULL REFERENCES users(id),
       title           TEXT NOT NULL,
@@ -144,6 +145,7 @@ export function initDatabase() {
   const canvasColumns = sqlite.pragma('table_info(canvases)') as Array<{ name: string }>;
   // Never infer public visibility from legacy invite access.
   for (const definition of [
+    "canvas_mode TEXT NOT NULL DEFAULT 'fixed'",
     "visibility TEXT NOT NULL DEFAULT 'unlisted'",
     "tags TEXT NOT NULL DEFAULT '[]'",
     "max_members INTEGER NOT NULL DEFAULT 6",

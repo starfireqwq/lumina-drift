@@ -62,6 +62,9 @@ import {
   RoomTimerState,
   RoomTimerUpdatePayload,
   sanitizeViewportCamera,
+  type CanvasMode,
+  INFINITE_TILE_COORD_LIMIT,
+  isValidTileCoord,
   TileBase,
   TileData,
   TilePatchPacket,
@@ -1345,6 +1348,25 @@ export class RealtimeRoomManager {
     }
 
     let payload = data.payload;
+    const patchData = payload as (Partial<TilePatchPacket> & { tileBases?: TileBase[]; inkTiles?: TileData[] }) | null;
+    // Ordinary fixed-room coordinates are valid in both modes, so avoid a DB read on that path.
+    let infinite: boolean | undefined;
+    const invalid = (tile: Pick<TileData, 'col' | 'row'>) => {
+      if (!tile || !Number.isInteger(tile.col) || !Number.isInteger(tile.row)) return true;
+      if (isValidTileCoord(tile.col, tile.row, INFINITE_TILE_COORD_LIMIT, INFINITE_TILE_COORD_LIMIT)) return false;
+      infinite ??= getCanvasById(data.canvasId)?.canvasMode === 'infinite';
+      // REST historically accepts all nonnegative integer coordinates on fixed canvases.
+      const limit = origin.socketId ? 0x10000 : Infinity;
+      return !isValidTileCoord(tile.col, tile.row, limit, limit, infinite);
+    };
+    if ([patchData?.tiles, patchData?.inkTiles, patchData?.tileBases].some(group => Array.isArray(group) && group.some(invalid)) ||
+        (Array.isArray(patchData?.historyTiles) && patchData.historyTiles.some(pair => !pair || invalid(pair.from) || invalid(pair.to)))) {
+      origin.reject({
+        type: 'OP_REJECTED', canvasId: data.canvasId, layerId: data.layerId,
+        clientSeq: data.clientSeq, clientOpId, reason: '圖塊座標超出畫布允許範圍。',
+      });
+      return null;
+    }
     if (upperOp === 'TILE_PATCH' && payload && typeof payload === 'object') {
       const patch = payload as TilePatchPacket;
       if (patch.historyTiles !== undefined) {
@@ -1914,8 +1936,16 @@ export class RealtimeRoomManager {
   }
 
   /** Tells everyone in the room (the resizer's other tabs too) to rebuild the canvas at its new size */
-  public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false, offset?: { x: number; y: number }) {
+  public broadcastCanvasResized(canvasId: string, width: number, height: number, shifted: boolean = false, offset?: { x: number; y: number }, canvasMode?: CanvasMode) {
     for (const layer of getLayersByCanvasId(canvasId)) this.tileMerger.forgetLayer(layer.id);
+    if (canvasMode) {
+      this.io.to(`canvas_${canvasId}`).emit('canvas_resized', {
+        canvasId, width, height, canvasMode,
+        ...(shifted ? { shifted: true } : {}),
+        ...(offset && (offset.x || offset.y) ? { offsetX: offset.x, offsetY: offset.y } : {}),
+      });
+      return;
+    }
     broadcastCanvasResizedEvent(this.io, canvasId, width, height, shifted, offset);
   }
 

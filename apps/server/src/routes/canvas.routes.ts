@@ -630,10 +630,17 @@ const canvasEndpoints: FastifyPluginAsync = async (fastify) => {
     }
   );
 
-  // PATCH /api/canvases/:id/resize - Resize canvas dimensions (with optional content offset anchor and DPI)
-  fastify.patch<{ Params: { id: string }; Body: { width: number; height: number; offsetX?: number; offsetY?: number; dpi?: number; restore?: { cutId: string; ids?: Record<string, string> } } }>(
-    '/:id/resize',
+  // PATCH or POST /api/canvases/:id/resize - Resize canvas dimensions (with optional content offset anchor and DPI)
+  fastify.route<{
+    Params: { id: string };
+    Body: {
+      width: number; height: number; convertToFixed?: boolean; offsetX?: number; offsetY?: number;
+      dpi?: number; restore?: { cutId: string; ids?: Record<string, string> };
+    };
+  }>(
     {
+      method: ['PATCH', 'POST'],
+      url: '/:id/resize',
       preHandler: [fastify.authenticate],
       handler: async (request, reply) => {
         const { id } = request.params;
@@ -651,7 +658,7 @@ const canvasEndpoints: FastifyPluginAsync = async (fastify) => {
           return reply.code(403).send({ error: '僅擁有者或管理員可調整畫布尺寸' });
         }
 
-        const { width, height, offsetX = 0, offsetY = 0, dpi, restore } = request.body || {};
+        const { width, height, offsetX = 0, offsetY = 0, dpi, restore, convertToFixed } = request.body || {};
         if (!width || !height) {
           return reply.code(400).send({ error: '必須提供寬度與高度' });
         }
@@ -661,11 +668,12 @@ const canvasEndpoints: FastifyPluginAsync = async (fastify) => {
 
         try {
           const { canvas: updated, contentShifted, metaMoved, cutId } = resizeCanvasWithShift(id, width, height, offsetX, offsetY, dpi,
-            typeof restore?.cutId === 'string' ? restore : undefined);
+            typeof restore?.cutId === 'string' ? restore : undefined, convertToFixed);
           if (metaMoved) {
             fastify.roomManager.broadcastLayers(id);
           }
-          fastify.roomManager.broadcastCanvasResized(id, updated.width, updated.height, contentShifted, { x: offsetX, y: offsetY });
+          fastify.roomManager.broadcastCanvasResized(id, updated.width, updated.height, contentShifted, { x: offsetX, y: offsetY },
+            canvas.canvasMode !== updated.canvasMode ? updated.canvasMode : undefined);
           return reply.send({ canvas: toPublic(updated), shifted: contentShifted, ...(cutId ? { cutId } : {}) });
         } catch (err: any) {
           return reply.code(400).send({ error: err.message });

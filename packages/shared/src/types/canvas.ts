@@ -4,6 +4,7 @@ import {
   RoomDefaultGuestRole,
   BlendMode,
   CanvasMemberModel,
+  CanvasMode,
   CanvasModel,
   CanvasRole,
   LayerACLMode,
@@ -15,7 +16,13 @@ import {
 } from './models';
 import type { CanvasUnit } from '../canvas/canvas-units';
 
+export const CANVAS_MIN_DIMENSION = 64;
+export const CANVAS_MAX_DIMENSION = 32768;
+export const INFINITE_TILE_COORD_LIMIT = 4096;
+export const INFINITE_WORLD_COORD_LIMIT = INFINITE_TILE_COORD_LIMIT * 256;
+
 export interface CreateCanvasDto {
+  canvasMode?: CanvasMode;
   visibility?: RoomVisibility;
   tags?: string[];
   maxMembers?: number;

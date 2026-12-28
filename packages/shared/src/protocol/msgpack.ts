@@ -6,7 +6,7 @@ import { AtelierPacket } from '../types/protocol';
  * socket.io sends every tile as its own binary attachment and the stock parser drops the entire
  * connection above 10 of them, so any op touching more than 10 tiles (a long stroke, a fill, a
  * transform, a filter) was lost for everyone and never saved. Server AND client must use this.
- * 4096 = 64x64 tiles, a full repaint of the largest canvas (16384px).
+ * 16384 = 128x128 tiles, a full repaint of the largest canvas (32768px).
  * Takes the parser module as an argument so this package needs no socket.io dependency.
  */
 export function tileSocketParser<P extends { Decoder: new (...args: any[]) => any }>(parser: P): P {
@@ -14,7 +14,7 @@ export function tileSocketParser<P extends { Decoder: new (...args: any[]) => an
     ...parser,
     Decoder: class extends parser.Decoder {
       constructor(..._args: any[]) {
-        super({ maxAttachments: 4096 });
+        super({ maxAttachments: 16384 });
       }
     },
   };

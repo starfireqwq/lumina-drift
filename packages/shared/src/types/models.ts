@@ -307,7 +307,17 @@ export interface RoomBannedUserInfo {
   bannedBy?: string;
 }
 
+export type CanvasMode = 'fixed' | 'infinite';
+
+export interface InfiniteExportFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface CanvasModel {
+  canvasMode?: CanvasMode;
   visibility?: RoomVisibility;
   tags?: string[];
   maxMembers?: number;
