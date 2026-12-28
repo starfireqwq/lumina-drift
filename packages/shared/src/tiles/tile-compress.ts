@@ -1,6 +1,7 @@
 import * as lz4 from 'lz4js';
-import { TileCompression, type TileData } from '../types/tiles';
+import type { TileCompression, TileData } from '../types/tiles';
 import { decodeLTileSync } from './ltile-codec';
+import { wasmLz4CompressFrame, wasmLz4DecompressFrame } from './tile-wasm-simd';
 
 /**
  * Compresses raw RGBA pixel byte buffer using LZ4 or passes through raw
@@ -11,7 +12,7 @@ export function compressTileBuffer(
 ): { compression: TileCompression; data: Uint8Array } {
   if (format === 'lz4') {
     try {
-      const compressed = lz4.compress(rgba);
+      const compressed = wasmLz4CompressFrame(rgba) ?? lz4.compress(rgba);
       return { compression: 'lz4', data: compressed };
     } catch (err) {
       console.warn('[TileCompress] LZ4 compression failed, falling back to raw:', err);
@@ -46,6 +47,8 @@ export function decompressTileBuffer(
     try {
       // lz4.decompress() without a size allocates the frame's upper bound first: 8 MB for every 256 KB tile
       if (expectedLength) {
+        const decoded = wasmLz4DecompressFrame(data, expectedLength, out);
+        if (decoded) return decoded;
         const dst = out && out.length >= expectedLength ? out : new Uint8Array(expectedLength);
         const size = lz4.decompressFrame(data, dst);
         return size === dst.length ? dst : dst.subarray(0, size);

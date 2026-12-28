@@ -1,4 +1,5 @@
 import { inflateRawSync } from './raw-inflate';
+import { wasmFilterRgbaSub, wasmUnfilterRgbaSub } from './tile-wasm-simd';
 
 /**
  * Compact lossless tile encoding (`compression: 'ltile'`) shared between `.ltiles` v2–v4
@@ -221,6 +222,8 @@ export function unfilterGray8UpToRgba(filtered: Uint8Array, width: number, heigh
 
 /** Applies 4-byte horizontal PNG Sub delta filter to RGBA pixels. */
 export function filterRgbaSub(rgba: Uint8Array): Uint8Array {
+  const result = wasmFilterRgbaSub(rgba);
+  if (result) return result;
   const len = rgba.length;
   const out = new Uint8Array(len);
   if (len === 0) return out;
@@ -236,6 +239,8 @@ export function filterRgbaSub(rgba: Uint8Array): Uint8Array {
 
 /** Reverses 4-byte horizontal Sub delta filter in-place or into `dst`. */
 export function unfilterRgbaSub(filtered: Uint8Array, dst: Uint8Array): Uint8Array {
+  const result = wasmUnfilterRgbaSub(filtered, dst);
+  if (result) return result;
   const len = filtered.length;
   if (len === 0) return dst;
   dst[0] = filtered[0];
