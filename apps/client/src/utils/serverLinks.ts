@@ -1,3 +1,17 @@
+// Keep the authority checks in sync with the signaling worker's isSafePublicHttpsUrl.
+export function normalizePublicHttpsOrigin(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^https:\/\/[^/]/i.test(value)
+    || /[\s\\?#\u0000-\u001f\u007f]/.test(value) || value.split('/')[2].includes('@')) return null;
+  try {
+    const parsed = new URL(value);
+    const { hostname, protocol, username, password } = parsed;
+    if (protocol !== 'https:' || username || password || hostname.length > 253
+      || /(?:^|\.)(?:localhost|local|internal|localdomain|lan|home\.arpa)$/i.test(hostname)
+      || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) return null;
+    return parsed.origin;
+  } catch { return null; }
+}
+
 export function parseServerLink(raw: string): URL | null {
   const value = raw.trim();
   if (!value || /[\s\\]/.test(value)) return null;

@@ -3,6 +3,7 @@ import type { CanvasModel } from '@atelier/shared';
 import { HostAuthoritySequencer, type P2PStarPacket } from '../src/engine/p2p/p2pStarProtocol.ts';
 import { P2PStarSession, type P2PCanvasBridge } from '../src/engine/p2p/P2PStarSession.ts';
 import { tunnelLobbyPublisher } from '../src/services/tunnelLobbyPublisher.ts';
+import { normalizePublicHttpsOrigin } from '../src/utils/serverLinks.ts';
 import assert from 'node:assert/strict';
 import workerMod, { PublicLobbyDO, SignalRoomDO, type Env } from '../../../infra/p2p-signaling-worker/worker.ts';
 const worker = ('default' in workerMod ? (workerMod as { default: typeof workerMod }).default : workerMod) as typeof workerMod;
@@ -353,6 +354,45 @@ test('guest follows the host permission list and keeps the kick reason after lea
   assert.equal(guest.getSnapshot().kickedReason?.reason, 'kicked');
   guest.clearKickedReason();
   assert.equal(guest.getSnapshot().kickedReason, null);
+});
+
+test('public HTTPS origins strip paths and reject unsafe lobby addresses', () => {
+  assert.equal(normalizePublicHttpsOrigin('https://draw.example.com'), 'https://draw.example.com');
+  assert.equal(normalizePublicHttpsOrigin('HTTPS://DRAW.EXAMPLE.COM:443/room'), 'https://draw.example.com');
+  assert.equal(normalizePublicHttpsOrigin('https://draw.example.com:8443/'), 'https://draw.example.com:8443');
+  for (const value of [
+    null, 42, '', 'http://draw.example.com', 'https://localhost', 'https://127.0.0.1',
+    'https://192.168.1.5', 'https://[::1]', 'https://server', 'https://draw.local',
+    'https://draw.lan', 'https://draw.internal', 'https://draw.localdomain', 'https://draw.home.arpa',
+    'https://user:pass@draw.example.com', 'https://@draw.example.com', ' https://draw.example.com',
+    'https://draw.example.com/a b', 'https://draw.example.com/\n', 'https://draw.example.com/\\room',
+    'https://draw.example.com?x', 'https://draw.example.com/#room',
+  ]) assert.equal(normalizePublicHttpsOrigin(value), null, String(value));
+});
+
+test('stopping the built-in tunnel leaves external HTTPS listings published', async t => {
+  const calls: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(new Request(url, init));
+    return Response.json({ ok: true });
+  });
+  const publisher = tunnelLobbyPublisher;
+  const externalUrl = 'https://draw.example.com:8443';
+  const builtInCanvas = { ...canvas, id: 'canvas_2' };
+  const params = { signalingUrl: signaling, onlineCount: 1, hostName: 'Host' };
+  try {
+    assert.ok(await publisher.publishRoom({ ...params, canvas, serverUrl: externalUrl, fromBuiltInTunnel: false }));
+    assert.ok(await publisher.publishRoom({ ...params, canvas: builtInCanvas, serverUrl: tunnel.serverUrl, fromBuiltInTunnel: true }));
+    assert.equal(publisher.getPublishedUrl(builtInCanvas.id), tunnel.serverUrl);
+    await publisher.unpublishBuiltInTunnelRooms();
+    assert.equal(publisher.getPublishedUrl(builtInCanvas.id), null);
+    assert.equal(publisher.getPublishedUrl(canvas.id), externalUrl);
+    assert.deepEqual(publisher.getSnapshot().publishedCanvasIds, [canvas.id]);
+    assert.deepEqual(calls.map(r => r.method), ['POST', 'POST', 'DELETE']);
+    assert.equal(calls[2].headers.get('X-Host-Peer-Id'), (await calls[1].json()).hostPeerId);
+  } finally {
+    await publisher.unpublishAll();
+  }
 });
 
 test('publisher renews every 45 seconds and withdraws after pending metadata updates', async t => {

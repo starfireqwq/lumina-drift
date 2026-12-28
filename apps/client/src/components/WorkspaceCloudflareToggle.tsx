@@ -198,7 +198,7 @@ export function WorkspaceCloudflareToggle({
     try {
       if (url) {
         if (!(await bridge.stopTunnel())) throw new Error(t.gateway.tunnelStopFailed);
-        void tunnelLobbyPublisher.unpublishAll();
+        void tunnelLobbyPublisher.unpublishBuiltInTunnelRooms();
         setUrl(null);
         setShareOpen(false);
       } else {

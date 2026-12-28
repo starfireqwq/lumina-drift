@@ -4475,6 +4475,10 @@ export interface Translations {
     customTopicLimitHint: string;
     tunnelPublishTitle: string;
     tunnelPublishDesc: string;
+    publishUrlLabel: string;
+    publishUrlInvalidHint: string;
+    publishCurrentUrlPrefix: string;
+    publishUrlPlaceholder: string;
     tunnelPublishBtn: string;
     tunnelUnpublishBtn: string;
     tunnelPublishedBadge: string;

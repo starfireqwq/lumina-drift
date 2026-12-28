@@ -461,7 +461,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     try {
       if (tunnelUrl) {
         if (await tunnelBridge.stopTunnel()) {
-          void tunnelLobbyPublisher.unpublishAll();
+          void tunnelLobbyPublisher.unpublishBuiltInTunnelRooms();
           setTunnelUrl(null);
         }
         else setTunnelError(t.gateway.tunnelStopFailed);

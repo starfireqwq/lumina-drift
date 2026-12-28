@@ -5,6 +5,7 @@ import { announceTunnelPublicRoom, withdrawTunnelPublicRoom } from '../engine/p2
 interface PublishParams {
   signalingUrl?: string;
   serverUrl: string;
+  fromBuiltInTunnel?: boolean;
   canvas: CanvasModel;
   hostName: string;
   onlineCount: number;
@@ -32,6 +33,11 @@ class TunnelLobbyPublisher {
 
   isPublished(canvasId: string): boolean {
     return (this.rooms.get(canvasId)?.expiresAt ?? 0) > Date.now();
+  }
+
+  getPublishedUrl(canvasId: string): string | null {
+    const room = this.rooms.get(canvasId);
+    return room && room.expiresAt > Date.now() ? room.serverUrl : null;
   }
 
   private emit(lastError: string | null): void {
@@ -77,15 +83,16 @@ class TunnelLobbyPublisher {
   publishRoom(params: PublishParams): Promise<boolean> {
     const id = params.canvas.id;
     const signalingUrl = getEffectiveSignalingUrl(params.signalingUrl);
+    const fromBuiltInTunnel = params.fromBuiltInTunnel ?? false;
     const current = this.rooms.get(id);
-    if (current?.signalingUrl === signalingUrl) {
-      Object.assign(current, params, { signalingUrl });
+    if (current?.signalingUrl === signalingUrl && current.serverUrl === params.serverUrl) {
+      Object.assign(current, params, { signalingUrl, fromBuiltInTunnel });
       return this.renew(id, current);
     }
     if (current) void this.unpublishRoom(id);
     const hostPeerId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('');
-    const room = { ...params, signalingUrl, hostPeerId, expiresAt: 0 };
+    const room = { ...params, signalingUrl, fromBuiltInTunnel, hostPeerId, expiresAt: 0 };
     this.rooms.set(id, room);
     return this.renew(id, room);
   }
@@ -109,6 +116,12 @@ class TunnelLobbyPublisher {
     if (!await job) this.emit('公開大廳撤回失敗');
   }
 
+  async unpublishBuiltInTunnelRooms(): Promise<void> {
+    await Promise.all([...this.rooms]
+      .filter(([, room]) => room.fromBuiltInTunnel === true)
+      .map(([id]) => this.unpublishRoom(id)));
+  }
+
   async unpublishAll(): Promise<void> {
     await Promise.all([...this.rooms.keys()].map(id => this.unpublishRoom(id)));
   }
@@ -120,7 +133,7 @@ if (typeof window !== 'undefined') {
     atelierDesktop?: { server?: { onTunnelStatus?: (cb: (url: string | null) => void) => () => void } };
   }).atelierDesktop;
   desktop?.server?.onTunnelStatus?.(url => {
-    if (!url) void tunnelLobbyPublisher.unpublishAll();
+    if (!url) void tunnelLobbyPublisher.unpublishBuiltInTunnelRooms();
   });
   window.addEventListener('beforeunload', () => void tunnelLobbyPublisher.unpublishAll());
   window.addEventListener('offline', () => void tunnelLobbyPublisher.unpublishAll());

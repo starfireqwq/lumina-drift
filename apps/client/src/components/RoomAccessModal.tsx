@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useCloudflareTunnel } from '../context/useCloudflareTunnel';
 import { tunnelLobbyPublisher } from '../services/tunnelLobbyPublisher';
-import { isLoopbackServer } from '../utils/serverLinks';
+import { isLoopbackServer, normalizePublicHttpsOrigin } from '../utils/serverLinks';
 import { ApiService } from '../services/api';
 import { useI18n } from '../context/I18nContext';
 
@@ -132,9 +132,23 @@ export const RoomAccessModal: React.FC<RoomAccessModalProps> = ({ canvas, onClos
   const { user } = useAuth();
   const { members: onlineMembers, serverUrl } = useSocket();
   const { url: tunnelUrl, bridge } = useCloudflareTunnel(true);
-  const { publishedCanvasIds } = React.useSyncExternalStore(tunnelLobbyPublisher.subscribe, tunnelLobbyPublisher.getSnapshot);
-  const published = publishedCanvasIds.includes(canvas.id);
-  const canPublish = tunnelUrl && (!serverUrl || isLoopbackServer(serverUrl) || serverUrl === tunnelUrl);
+  React.useSyncExternalStore(tunnelLobbyPublisher.subscribe, tunnelLobbyPublisher.getSnapshot);
+  const publishedUrl = tunnelLobbyPublisher.getPublishedUrl(canvas.id);
+  const published = !!publishedUrl;
+  const localServer = !serverUrl || isLoopbackServer(serverUrl);
+  const builtInUrl = tunnelUrl && (localServer || serverUrl === tunnelUrl)
+    ? normalizePublicHttpsOrigin(tunnelUrl) : null;
+  const automaticUrl = builtInUrl ?? normalizePublicHttpsOrigin(serverUrl);
+  const [savedUrl] = useState(() => {
+    if (publishedUrl || tunnelUrl || automaticUrl) return null;
+    try { return normalizePublicHttpsOrigin(localStorage.getItem('atelier_public_share_url')); }
+    catch { return null; }
+  });
+  const [customPublishUrl, setCustomPublishUrl] = useState<string | null>(null);
+  const inputUrl = customPublishUrl ?? automaticUrl ?? savedUrl ?? '';
+  const effectivePublishUrl = inputUrl ? normalizePublicHttpsOrigin(inputUrl) : automaticUrl;
+  const invalidPublishUrl = !!inputUrl && !effectivePublishUrl;
+  const isUsingBuiltInTunnel = !!builtInUrl && effectivePublishUrl === builtInUrl;
   const [detail, setDetail] = useState(canvas);
   const [settings, setSettings] = useState(() => roomSettings(canvas));
   const [title, setTitle] = useState(canvas.title);
@@ -218,17 +232,22 @@ export const RoomAccessModal: React.FC<RoomAccessModalProps> = ({ canvas, onClos
       onUpdated(updated);
       if (settings.visibility !== 'public') {
         void tunnelLobbyPublisher.unpublishRoom(canvas.id);
-      } else if (publish && tunnelUrl && canPublish) {
+      } else if (publish && effectivePublishUrl) {
         // Saving can outlast a tunnel shutdown or URL rotation.
-        if (bridge?.getTunnelStatus && (await bridge.getTunnelStatus()).url !== tunnelUrl) {
+        if (isUsingBuiltInTunnel && bridge?.getTunnelStatus && (await bridge.getTunnelStatus()).url !== tunnelUrl) {
           setError(p.tunnelNotRunningHint);
           return;
         }
         const ok = await tunnelLobbyPublisher.publishRoom({
-          canvas: updated, serverUrl: tunnelUrl, hostName: user?.displayName || canvas.ownerId,
+          canvas: updated, serverUrl: effectivePublishUrl, fromBuiltInTunnel: isUsingBuiltInTunnel,
+          hostName: user?.displayName || canvas.ownerId,
           onlineCount: Math.max(1, onlineMembers.length),
         });
         if (!ok) setError(p.actionFailed);
+        else if (localServer && customPublishUrl && !isUsingBuiltInTunnel) {
+          try { localStorage.setItem('atelier_public_share_url', effectivePublishUrl); }
+          catch { /* Storage may be unavailable even after a successful listing. */ }
+        }
         return;
       } else if (tunnelLobbyPublisher.isPublished(canvas.id)) {
         tunnelLobbyPublisher.updateRoomMeta(canvas.id, { canvas: updated });
@@ -323,16 +342,27 @@ export const RoomAccessModal: React.FC<RoomAccessModalProps> = ({ canvas, onClos
             {settings.visibility === 'public' && (
               <section className="space-y-2 rounded-lg border border-cyan-800 bg-cyan-950/30 p-3">
                 <h3 className="font-semibold text-cyan-100">{p.tunnelPublishTitle}</h3>
-                <p>{canPublish ? p.tunnelPublishDesc : p.tunnelNotRunningHint}</p>
-                {published && <p role="status" className="text-emerald-300">{p.tunnelPublishedBadge}</p>}
-                {(canPublish || published) && (
-                  <button type="button" data-tunnel-publish-btn="" disabled={!published && !title.trim()}
-                    className={action + ' bg-cyan-900'} onClick={() => published
-                      ? runAction(() => tunnelLobbyPublisher.unpublishRoom(canvas.id), p.actionFailed)
-                      : saveSettings(true)}>
-                    {published ? p.tunnelUnpublishBtn : p.tunnelPublishBtn}
-                  </button>
+                <p>{published || inputUrl || automaticUrl ? p.tunnelPublishDesc : p.tunnelNotRunningHint}</p>
+                {publishedUrl ? (
+                  <p role="status" className="text-emerald-300">
+                    {p.tunnelPublishedBadge}
+                    <span className="block truncate" title={publishedUrl}>{p.publishCurrentUrlPrefix} {publishedUrl}</span>
+                  </p>
+                ) : (
+                  <label className="block">{p.publishUrlLabel}
+                    <input data-public-publish-url-input="" inputMode="url" autoCapitalize="none" spellCheck={false}
+                      className="atelier-field mt-1 w-full min-w-0 p-2" value={inputUrl}
+                      placeholder={automaticUrl ?? p.publishUrlPlaceholder} aria-invalid={invalidPublishUrl}
+                      onChange={e => setCustomPublishUrl(e.target.value)} />
+                    {invalidPublishUrl && <span role="alert" className="block text-red-300">{p.publishUrlInvalidHint}</span>}
+                  </label>
                 )}
+                <button type="button" data-tunnel-publish-btn="" disabled={!published && (!title.trim() || !effectivePublishUrl)}
+                  className={action + ' bg-cyan-900'} onClick={() => published
+                    ? runAction(() => tunnelLobbyPublisher.unpublishRoom(canvas.id), p.actionFailed)
+                    : saveSettings(true)}>
+                  {published ? p.tunnelUnpublishBtn : p.tunnelPublishBtn}
+                </button>
               </section>
             )}
             {(settings.requireApproval || knocks.length > 0) && <section className="space-y-2">
