@@ -1,4 +1,4 @@
-import { Container, Matrix, RenderTexture, Renderer, Sprite } from 'pixi.js';
+import { type Container, type Matrix, RenderTexture, type Renderer, Sprite } from 'pixi.js';
 import type { LayerModel } from '@atelier/shared';
 import {
   ColdTileSwapManager,
@@ -10,6 +10,7 @@ import {
 } from '../ColdTileDiskSwap';
 
 export type RenderPipelineMode = 'local' | 'multiplayer';
+export const MULTIPLAYER_REMOTE_COOLDOWN_MS = 2_500;
 
 export interface StackCacheState {
   activeId: string | null;
@@ -41,6 +42,30 @@ export interface SandwichLayerRef {
   version: number;
   stackRevision: number;
   maskFilters?: Map<string, unknown> | null;
+}
+
+// The cache sprites flank the live container, so only its outer runs can move.
+export function findCacheableSandwichRuns<T extends SandwichLayerRef>(
+  below: readonly T[],
+  above: readonly T[],
+  canBake: (item: T) => boolean,
+  options?: { activeClipToBelow?: boolean; allowAbove?: boolean },
+): { belowRun: T[]; aboveRun: T[] } {
+  let end = 0;
+  if (!below[0]?.model.clipToBelow) {
+    while (end < below.length && canBake(below[end])) end++;
+    // Keep the entire base and clip chain live if any child stays live.
+    while (end > 0 && (end === below.length ? options?.activeClipToBelow : below[end].model.clipToBelow)) end--;
+  }
+  let start = above.length;
+  if (options?.allowAbove !== false) {
+    while (start > 0 && canBake(above[start - 1])) start--;
+    while (start < above.length && above[start].model.clipToBelow) start++;
+  }
+  return {
+    belowRun: end >= 2 ? below.slice(0, end) : [],
+    aboveRun: above.length - start >= 2 ? above.slice(start) : [],
+  };
 }
 
 export interface SandwichSyncHost {
@@ -209,6 +234,8 @@ export class SandwichCacheController {
       active: cachedBelowCount + cachedAboveCount > 0,
       cachedBelowCount,
       cachedAboveCount,
+      belowRunCount: this.stackCache.belowIds.length,
+      aboveRunCount: this.stackCache.aboveIds.length,
       hits: this.stackCache.hits,
       rebuilds: this.stackCache.rebuilds,
       mode: this.renderPipelineMode,
@@ -404,6 +431,7 @@ export class SandwichCacheController {
           item.stackRevision,
           d.alpha,
           item.model.blendMode,
+          item.model.clipToBelow,
           d.visible,
           item.rt ? item.sprite.texture.uid : 0,
           item.gpu?.size ?? 0,
@@ -425,7 +453,7 @@ export class SandwichCacheController {
     const active = host.activeId ? host.layersMap.get(host.activeId) : undefined;
     const multiplayerBypass =
       this.renderPipelineMode === 'multiplayer' &&
-      (host.isConstrainedDevice || performance.now() - this.lastRemoteActivityAt < 10_000);
+      performance.now() - this.lastRemoteActivityAt < MULTIPLAYER_REMOTE_COOLDOWN_MS;
     if (
       !this.sandwichCacheEnabled ||
       multiplayerBypass ||
@@ -439,7 +467,6 @@ export class SandwichCacheController {
       !active?.shown ||
       active.adjust ||
       active.display.parent !== host.layersContainer ||
-      active.model.clipToBelow ||
       host.rootContainer.getGlobalAlpha() !== 1 ||
       host.rootContainer.getGlobalTint() !== 0xffffff
     ) {
@@ -454,13 +481,17 @@ export class SandwichCacheController {
     if (layers.length < minLayerCount) return this.deactivate();
     layers.sort((a, b) => a.display.zIndex - b.display.zIndex);
     const index = layers.indexOf(active);
-    if (index < 0 || layers[index + 1]?.model.clipToBelow) return this.deactivate();
+    if (index < 0) return this.deactivate();
     const below = layers.slice(0, index);
     const above = layers.slice(index + 1);
     const canBake = (item: SandwichLayerRef) =>
       (!item.rt || item.ppClean) && item.model.blendMode === 'normal' && !item.maskFilters?.size;
-    const hasBelow = below.length >= 2 && below.every(canBake);
-    const hasAbove = above.length >= 2 && above.every(canBake);
+    const { belowRun, aboveRun } = findCacheableSandwichRuns(below, above, canBake, {
+      activeClipToBelow: active.model.clipToBelow,
+      allowAbove: !host.isConstrainedDevice,
+    });
+    const hasBelow = belowRun.length > 0;
+    const hasAbove = aboveRun.length > 0;
     if (!hasBelow && !hasAbove) return this.deactivate();
 
     const { width: screenW, height: screenH } = host.renderer.screen;
@@ -493,10 +524,10 @@ export class SandwichCacheController {
 
     const sampling = `${viewKey}:${useMips}:${host.magFilter}`;
     const belowSig = hasBelow
-      ? `${sampling}:${this.segmentSignature(below, host.layersMap, host.stackFilterRevision)}`
+      ? `${sampling}:${this.segmentSignature(belowRun, host.layersMap, host.stackFilterRevision)}`
       : '';
     const aboveSig = hasAbove
-      ? `${sampling}:${this.segmentSignature(above, host.layersMap, host.stackFilterRevision)}`
+      ? `${sampling}:${this.segmentSignature(aboveRun, host.layersMap, host.stackFilterRevision)}`
       : '';
     const rebuildBelow =
       hasBelow && (cache.belowSig !== belowSig || (useMips && !fastMip && !this.stackBelowSharp));
@@ -513,11 +544,11 @@ export class SandwichCacheController {
       const transform = world.clone().scale(cache.scaleX, cache.scaleY);
       try {
         if (rebuildBelow) {
-          this.bakeSegment(host, below, true, transform);
+          this.bakeSegment(host, belowRun, true, transform);
           this.stackBelowSharp = !fastMip;
         }
         if (rebuildAbove) {
-          this.bakeSegment(host, above, false, transform);
+          this.bakeSegment(host, aboveRun, false, transform);
           this.stackAboveSharp = !fastMip;
         }
       } catch (error) {
@@ -535,16 +566,16 @@ export class SandwichCacheController {
       if (hasBelow) {
         // Keep backgroundGraphic & paperCheckerGraphic permanently renderable beneath belowCacheSprite
         // so paper background can never flash or disappear across zoom/cache transitions.
-        for (const item of below) hide(item.display);
+        for (const item of belowRun) hide(item.display);
         this.belowCacheSprite!.visible = true;
       }
       if (hasAbove) {
-        for (const item of above) hide(item.display);
+        for (const item of aboveRun) hide(item.display);
         this.aboveCacheSprite!.visible = true;
       }
       cache.activeId = host.activeId;
-      cache.belowIds = hasBelow ? below.map((item) => item.model.id) : [];
-      cache.aboveIds = hasAbove ? above.map((item) => item.model.id) : [];
+      cache.belowIds = belowRun.map((item) => item.model.id);
+      cache.aboveIds = aboveRun.map((item) => item.model.id);
       cache.belowSig = belowSig;
       cache.aboveSig = aboveSig;
     }

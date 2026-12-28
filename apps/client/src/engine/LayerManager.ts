@@ -2004,7 +2004,7 @@ export class LayerManager {
         activeId: this.activeId,
         destroyed: this.destroyed,
         wrapAroundEnabled: this.wrapAroundEnabled,
-        stackCacheSuspended: this.infinite ? 1 : this.stackCacheSuspended,
+        stackCacheSuspended: this.stackCacheSuspended,
         adjustmentCount: this.adjustmentOrder.length,
         hasFilterOverlay: Boolean(this.filterOverlaySprite) || this.transformPreview !== null,
         hasIsolatedGroups: this.isolatedGroups.size > 0,

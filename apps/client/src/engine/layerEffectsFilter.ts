@@ -556,7 +556,7 @@ export class LayerEffectsFilter extends Filter {
   private readonly stopListening: () => void;
   private currentKey = '';
   private basePadding = 0;
-  private needs = { distance: false, shapes: false, bleed: false, edge: false, gaps: false, heights: false, foilHeights: false };
+  private needs = { distance: false, distanceForFinal: false, shapes: false, bleed: false, edge: false, gaps: false, heights: false, foilHeights: false };
   private refContainer: Container | null = null;
 
   constructor(
@@ -642,10 +642,11 @@ export class LayerEffectsFilter extends Filter {
     if (key === this.currentKey) return;
     this.currentKey = key;
     this.effects = effects;
-    this.basePadding = computeLayerEffectsPadding(effects);
 
     const u = this.fxUniforms.uniforms;
     const active = hasActiveLayerEffects(effects);
+    // followZoomPadding reads this value directly, including when effects are disabled.
+    this.basePadding = active ? computeLayerEffectsPadding(effects) : 0;
     const on = <T extends { enabled: boolean; opacity: number }>(fx: T | null | undefined): T | null =>
       (active && fx?.enabled && fx.opacity > 0 ? fx : null);
 
@@ -759,11 +760,13 @@ export class LayerEffectsFilter extends Filter {
     const edgeReach = Math.max(bevel?.size ?? 0, raised?.reliefSize ?? 0, ...chokes);
     for (const pass of [this.edgeColumn, this.edge]) pass.group.uniforms.uReach = Math.ceil(edgeReach) + 2;
     this.needs = {
-      edge: edgeReach > 0,
+      edge: edgeReach > 0 && Boolean(inShadow || inGlow || bevel || raised),
       gaps: Boolean(inShadow || inGlow),
       heights: Boolean(bevel),
       foilHeights: Boolean(raised),
       distance: reach > 0,
+      // Only the solid border branch samples distanceAt in the final fragment.
+      distanceForFinal: Boolean(b && !watercolor && b.width > 0),
       shapes: Boolean(s || g || watercolor),
       bleed: Boolean(watercolor && layerEffectBlurRadius(b.watercolorBlur ?? 3) > 0),
     };
@@ -790,32 +793,46 @@ export class LayerEffectsFilter extends Filter {
 
   public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
     this.placement.place(filterManager, input, this.fxUniforms, this.passes.map(({ group }) => group));
-    const made: Texture[] = [];
-    const run = (from: Texture, passes: readonly CanvasPassFilter[]): Texture => {
-      let current = from;
+    const live = new Set<Texture>();
+    const release = (tex: Texture) => {
+      if (live.delete(tex)) TexturePool.returnTexture(tex);
+    };
+    const run = (passes: readonly CanvasPassFilter[]): Texture => {
+      let current = input;
       for (const pass of passes) {
         const next = TexturePool.getSameSizeTexture(input);
+        live.add(next);
         filterManager.applyFilter(pass, current, next, true);
-        if (current !== from) TexturePool.returnTexture(current);
+        if (current !== input) release(current);
         current = next;
       }
-      made.push(current);
       return current;
     };
-    const distance = this.needs.distance ? run(input, [this.column, this.distance]).source : EMPTY;
-    this.resources.uDistance = this.across.resources.uDistance = distance;
-    this.resources.uShapes = this.needs.shapes ? run(input, [this.across, this.down]).source : EMPTY;
-    this.resources.uBleed = this.needs.bleed ? run(input, this.bleeds).source : EMPTY;
-    const edge = this.needs.edge ? run(input, [this.edgeColumn, this.edge]).source : EMPTY;
-    for (const pass of [this.gaps, ...this.heights, ...this.foilHeights]) pass.resources.uEdge = edge;
-    this.resources.uGaps = this.needs.gaps ? run(input, [this.gaps, this.gapsDown]).source : EMPTY;
-    this.resources.uHeights = this.needs.heights ? run(input, this.heights).source : EMPTY;
-    this.resources.uFoilHeights = this.needs.foilHeights ? run(input, this.foilHeights).source : EMPTY;
-    filterManager.applyFilter(this, input, output, clearMode);
-    this.resources.uDistance = this.across.resources.uDistance = EMPTY;
-    this.resources.uShapes = this.resources.uBleed = this.resources.uGaps = this.resources.uHeights = this.resources.uFoilHeights = EMPTY;
-    for (const pass of [this.gaps, ...this.heights, ...this.foilHeights]) pass.resources.uEdge = EMPTY;
-    for (const texture of made) TexturePool.returnTexture(texture);
+    const edgeReaders = [this.gaps, ...this.heights, ...this.foilHeights];
+    try {
+      const distance = this.needs.distance ? run([this.column, this.distance]) : null;
+      this.across.resources.uDistance = distance?.source ?? EMPTY;
+      this.resources.uDistance = this.needs.distanceForFinal ? distance?.source ?? EMPTY : EMPTY;
+      this.resources.uShapes = this.needs.shapes ? run([this.across, this.down]).source : EMPTY;
+      this.across.resources.uDistance = EMPTY;
+      if (distance && !this.needs.distanceForFinal) release(distance);
+
+      this.resources.uBleed = this.needs.bleed ? run(this.bleeds).source : EMPTY;
+      const edge = this.needs.edge ? run([this.edgeColumn, this.edge]) : null;
+      for (const pass of edgeReaders) pass.resources.uEdge = edge?.source ?? EMPTY;
+      this.resources.uGaps = this.needs.gaps ? run([this.gaps, this.gapsDown]).source : EMPTY;
+      this.resources.uHeights = this.needs.heights ? run(this.heights).source : EMPTY;
+      this.resources.uFoilHeights = this.needs.foilHeights ? run(this.foilHeights).source : EMPTY;
+      for (const pass of edgeReaders) pass.resources.uEdge = EMPTY;
+      if (edge) release(edge);
+
+      filterManager.applyFilter(this, input, output, clearMode);
+    } finally {
+      this.resources.uDistance = this.across.resources.uDistance = EMPTY;
+      this.resources.uShapes = this.resources.uBleed = this.resources.uGaps = this.resources.uHeights = this.resources.uFoilHeights = EMPTY;
+      for (const pass of edgeReaders) pass.resources.uEdge = EMPTY;
+      for (const texture of live) release(texture);
+    }
   }
 
   public override destroy(): void {
