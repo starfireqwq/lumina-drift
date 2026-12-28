@@ -14,6 +14,7 @@ import { videoOf } from './engine/video/videoLayer';
 import { ApiService } from './services/api';
 import { ownTilePatchConfirmation } from './engine/p2p/p2pStarProtocol';
 import { OfflineSessionStore } from './services/offlineStore';
+import { cloudSyncEngine } from './services/cloudSync/cloudSyncEngine';
 import { sessionJournal } from './services/sessionJournal';
 import { backupReminder } from './services/backupReminder';
 import { webAppStore } from './services/webAppStore';
@@ -48,7 +49,7 @@ import { P2PRoomStatusBanner } from './components/P2PRoomStatusBanner';
 import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import { AtelierModal } from './components/AtelierModal';
 import { AtelierDialogHost } from './components/AtelierDialogHost';
-import { atelierAlert, atelierConfirm } from './components/atelierDialogStore';
+import { atelierAlert, atelierChoose, atelierConfirm } from './components/atelierDialogStore';
 import type { CanvasCommandPaletteBridge, CanvasPluginAccess, CanvasProjectAccess } from './components/CanvasWorkspace';
 import { getSharedAutoActionStore, type AutoActionParams } from './engine/ActionRecorder';
 import { currentTranslations, type CommandPaletteCoreCommandId } from './locales';
@@ -426,6 +427,7 @@ const AppContent: React.FC = () => {
   const layersRef = useRef<LayerModel[]>(layers);
   layersRef.current = layers;
   const closedOfflineTabsRef = useRef<Set<string>>(loadClosedOfflineCanvasIds());
+  const closingOfflineTabsRef = useRef(new Set<string>());
   const [canvasForAccessModal, setCanvasForAccessModal] = useState<CanvasModel | null>(null);
   const uncloseOfflineCanvas = useCallback((canvasId: string | null | undefined) => {
     if (!canvasId || !canvasId.startsWith('local_')) return;
@@ -1497,22 +1499,56 @@ const AppContent: React.FC = () => {
   };
 
   const handleCloseOfflineCanvas = async (canvas: CanvasModel) => {
-    if (!OfflineSessionStore.isOfflineMode() || !OfflineSessionStore.isOfflineCanvas(canvas.id)) return;
-    await OfflineSessionStore.flushPendingWrites().catch(console.error);
-    const nextId = activeCanvasId === canvas.id ? resolveNextCanvasAfterClose(canvases, canvas.id) : null;
-    closedOfflineTabsRef.current.add(canvas.id);
-    openedProjectPathByCanvasIdRef.current.delete(canvas.id);
-    saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
-    const remaining = canvases.filter((c) => c.id !== canvas.id);
-    setCanvases(remaining);
-    if (activeCanvasId === canvas.id) {
-      if (nextId) {
-        joinCanvas(nextId);
-      } else {
-        clearActiveCanvas();
-        returningToGateway.current = true;
-        setShowGateway(true);
+    const canvasId = canvas.id;
+    const closing = closingOfflineTabsRef.current;
+    if (!OfflineSessionStore.isOfflineMode() || !OfflineSessionStore.isOfflineCanvas(canvasId) || closing.has(canvasId)) return;
+    closing.add(canvasId);
+    try {
+      const access = projectAccessRef.current;
+      if (access?.ready && access.canvasId === canvasId) await access.flushEdits();
+      await OfflineSessionStore.flushPendingWrites();
+
+      if (await cloudSyncEngine.shouldPromptSyncOnClose(canvas.id)) {
+        const choice = await atelierChoose(t.settings.cloudSyncClosePrompt, {
+          title: t.settings.tabCloudSync,
+          confirmLabel: t.settings.cloudSyncCloseNow,
+          otherLabel: t.settings.cloudSyncCloseSkip,
+        });
+        if (choice === null) return;
+        if (choice === 'confirm') {
+          const result = await cloudSyncEngine.pushCanvas(canvas.id);
+          if (result.conflictCopyFileName) {
+            await atelierAlert(`${t.settings.cloudSyncCloseConflict}\n${result.conflictCopyFileName}`, { title: t.settings.tabCloudSync });
+          }
+        }
       }
+
+      const openCanvases = canvasesRef.current;
+      if (!OfflineSessionStore.isOfflineMode() || !openCanvases.some((item) => item.id === canvasId)) return;
+      const wasActive = getActiveCanvasId() === canvasId;
+      const nextId = wasActive ? resolveNextCanvasAfterClose(openCanvases, canvasId) : null;
+      closedOfflineTabsRef.current.add(canvasId);
+      openedProjectPathByCanvasIdRef.current.delete(canvasId);
+      saveClosedOfflineCanvasIds(closedOfflineTabsRef.current);
+      const remaining = openCanvases.filter((item) => item.id !== canvasId);
+      canvasesRef.current = remaining;
+      setCanvases(remaining);
+      if (wasActive) {
+        if (nextId) {
+          joinCanvas(nextId);
+        } else {
+          clearActiveCanvas();
+          returningToGateway.current = true;
+          setShowGateway(true);
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error && error.message
+        ? `${t.settings.cloudSyncCloseFailed}\n${error.message}`
+        : t.settings.cloudSyncCloseFailed;
+      await atelierAlert(message, { title: t.settings.tabCloudSync, tone: 'danger' });
+    } finally {
+      closing.delete(canvasId);
     }
   };
 

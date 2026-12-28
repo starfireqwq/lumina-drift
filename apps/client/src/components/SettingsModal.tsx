@@ -12,6 +12,7 @@ import {
   Activity,
   AlertCircle,
   Check,
+  Cloud,
   Cpu,
   Crosshair,
   Download,
@@ -194,6 +195,7 @@ import {
 } from '../utils/serverLinks';
 
 import { OnboardingSettingsSection } from './onboarding/OnboardingSettingsSection';
+import { CloudSyncPanel } from './cloudSync/CloudSyncPanel';
 
 const SETTINGS_TAB_ICONS = {
   general: Sun,
@@ -206,6 +208,7 @@ const SETTINGS_TAB_ICONS = {
   performance: Activity,
   server: Server,
   onboarding: GraduationCap,
+  'cloud-sync': Cloud,
 } satisfies Record<SettingsTab, typeof Sun>;
 
 /**
@@ -2170,6 +2173,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </section>
               <div data-settings-section="touch-tool-strip"><TouchToolStripSection /></div>
+            </div>
+          )}
+
+          {activeTab === 'cloud-sync' && (
+            <div data-settings-section="cloud-sync" className="min-w-0">
+              <CloudSyncPanel variant="settings" />
             </div>
           )}
 

@@ -24,9 +24,10 @@ const expectedSections = {
   performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview', 'selection-ants', 'diagnostics'],
   server: ['server-url', 'web-portal', 'turn'],
   onboarding: ['onboarding-guide'],
+  'cloud-sync': ['cloud-sync'],
 };
 
-test('the ten settings tabs have unique, localized search destinations', () => {
+test('the settings tabs have unique, localized search destinations', () => {
   assert.deepEqual(SETTINGS_TAB_IDS, Object.keys(expectedSections));
   const modal = readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8');
   const anchors = Array.from(modal.matchAll(/data-settings-section="([a-z0-9-]+)"/g), ([, id]) => id);
@@ -56,6 +57,7 @@ test('global search ranks the intended setting first for Chinese and English que
     ['快捷鍵', 'shortcuts', 'shortcuts'],
     ['VRAM', 'performance', 'resource-monitor'],
     ['TURN', 'server', 'turn'],
+    ['WebDAV', 'cloud-sync', 'cloud-sync'],
     ['  ＣＯＬＯＲＤＲＯＰ　gap  ', 'drawing', 'colordrop'],
   ] as const;
   for (const locale of [zhTW, zhCN, enUS, jaJP]) {
@@ -69,7 +71,7 @@ test('global search ranks the intended setting first for Chinese and English que
   }
 });
 
-test('initial tab accepts all ten IDs and sends unknown and legacy values to general', () => {
+test('initial tab accepts all settings tab IDs and sends unknown and legacy values to general', () => {
   for (const tab of SETTINGS_TAB_IDS) assert.equal(resolveInitialSettingsTab(tab), tab);
   for (const tab of [undefined, null, '', 'guide', 'unknown', 'constructor', '__proto__']) {
     assert.equal(resolveInitialSettingsTab(tab), 'general');

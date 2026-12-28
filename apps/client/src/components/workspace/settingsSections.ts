@@ -11,6 +11,7 @@ export const SETTINGS_TAB_LABELS = {
   performance: 'tabPerformance',
   server: 'tabServer',
   onboarding: 'tabOnboarding',
+  'cloud-sync': 'tabCloudSync',
 } as const satisfies Record<string, keyof Translations['settings']>;
 
 export type SettingsTab = keyof typeof SETTINGS_TAB_LABELS;
@@ -107,6 +108,8 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
       keywords: ['web portal', 'HTTPS tunnel', 'Cloudflare', '入口網址', '入口网址', 'ポータル'] },
     { id: 'turn', tab: 'server', title: t.p2p.turnSectionTitle, description: t.p2p.turnSectionDesc,
       keywords: ['TURN', 'STUN', 'P2P', 'ICE', 'signaling', '訊號伺服器', '信令服务器', 'シグナリング'] },
+    { id: 'cloud-sync', tab: 'cloud-sync', title: s.tabCloudSync, description: s.cloudSyncSearchDesc,
+      keywords: ['cloud sync', 'WebDAV', 'Google Drive', 'sync folder', '雲端同步', '云端同步', '同步資料夾', '同步文件夹', 'クラウド同期', '同期フォルダー'] },
   ];
 }
 

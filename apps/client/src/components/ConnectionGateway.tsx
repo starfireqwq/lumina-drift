@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Check, ChevronDown, ChevronRight, Cloud, Copy, DoorOpen, Eye, EyeOff, Folder, FolderOpen, Globe, Lock, LogIn, Network, Palette, Plus, QrCode as QrIcon, RefreshCw, Search, X,
 } from 'lucide-react';
@@ -9,6 +9,7 @@ import { RoomSettingsFields, roomSettings } from './RoomAccessModal';
 import type { CanvasModel, RoomVisibility, RoomDefaultGuestRole } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { GalleryStacksSection } from './GalleryStacksSection';
+import { CloudSyncPanel } from './cloudSync/CloudSyncPanel';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { CanvasSizeNote, WebAppHomeCards } from './WebAppNotes';
 import { isFixedWebApp } from '../utils/webApp';
@@ -133,6 +134,10 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     setNickname((prev) => (isDefaultLocalArtistName(prev) ? formatLocalArtistDisplayName(user?.displayName, language) : prev));
   }, [language, user?.displayName]);
   const [remember, setRemember] = useState(!isDesktop);
+  const galleryId = useId();
+  const [galleryTab, setGalleryTab] = useState<'local' | 'cloud'>('local');
+  const [cloudGalleryOpened, setCloudGalleryOpened] = useState(false);
+  const [galleryRevision, setGalleryRevision] = useState(0);
   const [recentCanvases, setRecentCanvases] = useState<CanvasModel[]>([]);
   const [offlineThumbnails, setOfflineThumbnails] = useState<Record<string, string>>({});
   const [failedPreviews, setFailedPreviews] = useState<Record<string, boolean>>({});
@@ -153,18 +158,33 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
       setOfflineThumbnails((prev) => ({ ...prev, ...kept }));
     }).catch((error) => console.warn('[Gateway] Failed to load offline canvases:', error));
     return () => { active = false; };
-  }, [gatewayMode, thumbnails]);
+  }, [gatewayMode, galleryRevision, thumbnails]);
   // A canvas saved without a thumbnail gets one when its card comes into view, one canvas at a time
   const thumbnailQueue = useRef<Promise<void>>(Promise.resolve());
-  const askedThumbnails = useRef(new Set<string>());
+  const askedThumbnails = useRef(new Map<string, symbol>());
   const makeThumbnail = useCallback((canvasId: string) => {
     if (askedThumbnails.current.has(canvasId)) return;
-    askedThumbnails.current.add(canvasId);
+    const request = Symbol();
+    askedThumbnails.current.set(canvasId, request);
     thumbnailQueue.current = thumbnailQueue.current.then(async () => {
+      if (askedThumbnails.current.get(canvasId) !== request) return;
       const thumbnail = await OfflineSessionStore.getThumbnail(canvasId);
-      if (thumbnail) setOfflineThumbnails((prev) => ({ ...prev, [canvasId]: thumbnail }));
+      if (thumbnail && askedThumbnails.current.get(canvasId) === request) {
+        setOfflineThumbnails((prev) => ({ ...prev, [canvasId]: thumbnail }));
+      }
     }).catch((error) => console.warn('[Gateway] Failed to draw a thumbnail:', error));
   }, []);
+  const refreshPulledCanvas = useCallback((canvasId: string) => {
+    askedThumbnails.current.delete(canvasId);
+    const thumbnail = OfflineSessionStore.keptThumbnail(canvasId) ?? '';
+    setOfflineThumbnails((prev) => ({ ...prev, [canvasId]: thumbnail }));
+    if (!thumbnail) makeThumbnail(canvasId);
+    setGalleryRevision((revision) => revision + 1);
+  }, [makeThumbnail]);
+  const selectGalleryTab = (tab: typeof galleryTab) => {
+    if (tab === 'cloud') setCloudGalleryOpened(true);
+    setGalleryTab(tab);
+  };
 
   // Where the server is (advanced)
   const [where, setWhere] = useState<Where>(() => noOwnServer ? 'internet' : !initialServerUrl || (workspaceIsLocal && isDesktop) ? 'here' : 'internet');
@@ -373,6 +393,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
   const [resumeRetry, setResumeRetry] = useState(0);
   const [resumeLeaving, setResumeLeaving] = useState(false);
   const lastVisitKey = lastVisit ? `${lastVisit.mode}|${lastVisit.server ?? ''}|${lastVisit.canvasId}` : '';
+  const offlineResumeRevision = lastVisit?.mode === 'offline' ? galleryRevision : 0;
   const resumeFromList = lastVisit?.mode === 'online' && gatewayMode === 'online' && !connectionError
     && normalizeServer(target) === lastVisit.server;
   useEffect(() => {
@@ -413,7 +434,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
       controller.abort();
       clearTimeout(timer);
     };
-  }, [lastVisitKey, resumeFromList, resumeRetry]);
+  }, [lastVisitKey, offlineResumeRevision, resumeFromList, resumeRetry]);
   const listRoom = resumeFromList && rooms ? rooms.find((r) => r.id === lastVisit!.canvasId) : undefined;
   const resume: ResumeCheck = resumeFromList
     ? rooms ? (listRoom ? { status: 'ready', room: listRoom } : { status: 'gone' })
@@ -985,22 +1006,72 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
         </section>
 
         {gatewayMode === 'offline' ? (
-          <section className="atelier-gateway-card space-y-3 rounded-2xl border border-cyan-500/30 bg-neutral-900/70 p-4">
-            {/* The gallery first: earlier canvases, project stacks & custom canvas presets */}
-            <GalleryStacksSection
-              canvases={recentCanvases}
-              thumbnails={{ ...(thumbnails ?? {}), ...offlineThumbnails }}
-              onNeedThumbnail={makeThumbnail}
-              onOpenCanvas={(id) => startSoloOffline(id)}
-              onApplyPresetSize={(w, h) => {
-                setPreset('custom');
-                setCustomWidth(String(w));
-                setCustomHeight(String(h));
+          <section className="atelier-gateway-card min-w-0 space-y-3 rounded-2xl border border-cyan-500/30 bg-neutral-900/70 p-4">
+            <div
+              role="tablist"
+              aria-label={t.settings.cloudSyncGalleryTabs}
+              className="grid grid-cols-2 gap-1 rounded-lg bg-neutral-950/60 p-1"
+              onKeyDown={(event) => {
+                let nextTab: typeof galleryTab;
+                switch (event.key) {
+                  case 'ArrowLeft':
+                  case 'ArrowRight': nextTab = galleryTab === 'local' ? 'cloud' : 'local'; break;
+                  case 'Home': nextTab = 'local'; break;
+                  case 'End': nextTab = 'cloud'; break;
+                  default: return;
+                }
+                event.preventDefault();
+                selectGalleryTab(nextTab);
+                event.currentTarget.querySelector<HTMLButtonElement>(`[data-gallery-tab="${nextTab}"]`)?.focus();
               }}
-              currentWidth={size.w}
-              currentHeight={size.h}
-              currentDpi={300}
-            />
+            >
+              {(['local', 'cloud'] as const).map((id) => (
+                <button
+                  key={id}
+                  id={`${galleryId}-${id}-tab`}
+                  type="button"
+                  role="tab"
+                  data-gallery-tab={id}
+                  aria-selected={galleryTab === id}
+                  aria-controls={`${galleryId}-${id}-panel`}
+                  tabIndex={galleryTab === id ? 0 : -1}
+                  onClick={() => selectGalleryTab(id)}
+                  className="min-h-11 min-w-0 rounded-md px-2 py-1.5 text-xs font-semibold text-neutral-300 hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 aria-selected:bg-cyan-950 aria-selected:text-cyan-100"
+                >
+                  {id === 'local' ? t.settings.cloudSyncGalleryLocal : t.settings.tabCloudSync}
+                </button>
+              ))}
+            </div>
+            <div id={`${galleryId}-local-panel`} role="tabpanel" aria-labelledby={`${galleryId}-local-tab`} hidden={galleryTab !== 'local'}>
+              <GalleryStacksSection
+                canvases={recentCanvases}
+                thumbnails={{ ...(thumbnails ?? {}), ...offlineThumbnails }}
+                onNeedThumbnail={makeThumbnail}
+                onOpenCanvas={startSoloOffline}
+                onApplyPresetSize={(w, h) => {
+                  setPreset('custom');
+                  setCustomWidth(String(w));
+                  setCustomHeight(String(h));
+                }}
+                currentWidth={size.w}
+                currentHeight={size.h}
+                currentDpi={300}
+              />
+            </div>
+            <div
+              id={`${galleryId}-cloud-panel`}
+              role="tabpanel"
+              aria-labelledby={`${galleryId}-cloud-tab`}
+              hidden={galleryTab !== 'cloud'}
+              className="min-w-0"
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+              }}
+            >
+              {cloudGalleryOpened && (
+                <CloudSyncPanel variant="gallery" onPulled={refreshPulledCanvas} onOpenCanvas={startSoloOffline} />
+              )}
+            </div>
             <label className="block space-y-1">
               <span className="text-xs font-semibold text-neutral-200">{t.gateway.roomName}</span>
               <input
