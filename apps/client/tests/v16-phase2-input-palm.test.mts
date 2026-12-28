@@ -144,13 +144,14 @@ test('predicted overlay: drawn on its own container and cleared on the following
   // Frame N (same frame as the pointer event): still visible so it gets painted.
   frames.shift()!();
   assert.equal(overlay.isVisible, true);
-  // A newer prediction arrives before frame N+1: the stale clear must not hide it.
+  // A newer prediction arrives before frame N+1: renews the single pending timer without clearing.
   overlay.show({ x: 16, y: 0 }, [{ x: 24, y: 0 }], { color: '#ff0000', size: 8, opacity: 1 });
-  frames.shift()!(); // stale second-level callback from the first show
-  assert.equal(overlay.isVisible, true, 'newer prediction survives the stale clear');
-  frames.shift()!(); // first-level of the second show
-  frames.shift()!(); // second-level of the second show → clears
+  assert.equal(frames.length, 1, 'renewed prediction reuses the single scheduled frame');
+  frames.shift()!(); // tick 1 of renewed prediction -> still visible
+  assert.equal(overlay.isVisible, true, 'newer prediction survives the first frame');
+  frames.shift()!(); // tick 2 of renewed prediction -> clears
   assert.equal(overlay.isVisible, false);
+  assert.equal(frames.length, 0);
   overlay.destroy();
 });
 

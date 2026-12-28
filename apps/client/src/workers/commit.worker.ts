@@ -155,6 +155,14 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
     });
     self.postMessage({ id: data.id, result: rings }, { transfer: rings.flatMap((p) => (p ? [p.buffer] : [])) });
   } catch (error) {
+    if (data.kind === 'compress') {
+      const returnedRaw = data.tiles.map((t) => t.raw);
+      const transfer = returnedRaw
+        .filter((buf) => buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength && buf.byteLength > 0)
+        .map((buf) => buf.buffer as ArrayBuffer);
+      self.postMessage({ id: data.id, error: String(error), returnedRaw }, { transfer });
+      return;
+    }
     self.postMessage({ id: data.id, error: String(error) });
   }
 };

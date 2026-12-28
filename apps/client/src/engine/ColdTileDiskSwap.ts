@@ -340,6 +340,7 @@ export class ColdTileSwapManager {
   private evictionErrors = 0;
   private restoreErrors = 0;
   private inFlightWrites = 0;
+  private failedKeys = new Set<string>();
   private inFlightReads = new Map<string, Promise<Uint8Array | null>>();
   private enforcingPromise: Promise<number> | null = null;
   private disposed = false;
@@ -503,6 +504,12 @@ export class ColdTileSwapManager {
     }
   }
 
+  getTileSwapState(tile: SwappableColdTile | null | undefined): 'resident' | 'swapped' | 'restoring' | 'failed' {
+    if (!tile?.swapKey || !isSwappedColdTile(tile)) return 'resident';
+    if (this.inFlightReads.has(tile.swapKey)) return 'restoring';
+    return this.failedKeys.has(tile.swapKey) ? 'failed' : 'swapped';
+  }
+
   /**
    * Losslessly restores a swapped cold tile back into RAM (`tile.data`).
    * Concurrent calls for the same tile share a single in-flight read.
@@ -513,13 +520,19 @@ export class ColdTileSwapManager {
       tile.lastAccessMs = performance.now();
       return true;
     }
-    if (this.disposed || !this.backend || !tile.swapKey) return false;
+    if (this.disposed || !tile.swapKey) return false;
 
     const swapKey = tile.swapKey;
+    this.failedKeys.delete(swapKey);
+    if (!this.backend) {
+      this.failedKeys.add(swapKey);
+      return false;
+    }
     const expectedBytes = tile.swappedBytes ?? 0;
     let pending = this.inFlightReads.get(swapKey);
     if (!pending) {
-      pending = this.backend.get(swapKey).catch(() => null);
+      const backend = this.backend;
+      pending = Promise.resolve().then(() => backend.get(swapKey)).catch(() => null);
       this.inFlightReads.set(swapKey, pending);
     }
 
@@ -532,25 +545,25 @@ export class ColdTileSwapManager {
       }
     }
 
+    if (this.disposed) return false;
+    if (tile.swapKey !== swapKey) return !tile.swapKey && tile.data === bytes;
     if (!bytes || (expectedBytes > 0 && bytes.byteLength !== expectedBytes)) {
+      this.failedKeys.add(swapKey);
       this.restoreErrors++;
       return false;
     }
 
-    // Only mutate if still referencing the same swapKey
-    if (tile.swapKey === swapKey) {
-      tile.data = bytes;
-      delete tile.swapKey;
-      delete tile.swappedBytes;
-      tile.lastAccessMs = performance.now();
-      const recorded = this.swappedIndex.get(swapKey);
-      if (recorded !== undefined) {
-        this.swappedBytes = Math.max(0, this.swappedBytes - recorded);
-        this.swappedIndex.delete(swapKey);
-      }
-      this.totalRestores++;
-      void this.backend?.delete(swapKey);
+    tile.data = bytes;
+    delete tile.swapKey;
+    delete tile.swappedBytes;
+    tile.lastAccessMs = performance.now();
+    const recorded = this.swappedIndex.get(swapKey);
+    if (recorded !== undefined) {
+      this.swappedBytes = Math.max(0, this.swappedBytes - recorded);
+      this.swappedIndex.delete(swapKey);
     }
+    this.totalRestores++;
+    void this.backend?.delete(swapKey);
     return true;
   }
 
@@ -572,6 +585,7 @@ export class ColdTileSwapManager {
   forgetTile(tile: SwappableColdTile | null | undefined): void {
     if (!tile?.swapKey) return;
     const swapKey = tile.swapKey;
+    this.failedKeys.delete(swapKey);
     delete tile.swapKey;
     delete tile.swappedBytes;
     const recorded = this.swappedIndex.get(swapKey);
@@ -613,6 +627,7 @@ export class ColdTileSwapManager {
     this.swappedIndex.clear();
     this.swappedBytes = 0;
     this.inFlightReads.clear();
+    this.failedKeys.clear();
     if (this.backend) {
       try {
         await this.backend.clear();

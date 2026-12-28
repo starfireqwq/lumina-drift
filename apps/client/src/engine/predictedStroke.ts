@@ -6,7 +6,7 @@ import { Container, Sprite, type Texture } from 'pixi.js';
  * Chromium reports up to a few `getPredictedEvents()` samples ahead of the latest real pointer
  * position. Drawing the first (at most two) of them on a purely local PixiJS container hides about
  * one frame of input latency. The overlay never touches layer tiles, undo history or multiplayer
- * packets: it is cleared on the next animation frame and redrawn from the next real pointer event.
+ * packets: it is cleared after two animation ticks and redrawn from the next real pointer event.
  */
 
 export const PREDICTED_STROKE_KEY = 'atelier_predicted_stroke_v1';
@@ -157,12 +157,13 @@ export function predictedDabPositions(from: CanvasPoint, points: readonly Canvas
 
 /**
  * Local-only PixiJS overlay (`predictedStrokeContainer`) in canvas coordinates. Each `show()`
- * replaces the previous prediction and schedules a clear for the next animation frame.
+ * replaces the previous prediction and schedules a clear after two animation ticks.
  */
 export class PredictedStrokeOverlay {
   readonly container = new Container();
   private readonly sprites: Sprite[] = [];
-  private generation = 0;
+  private clearPending = false;
+  private clearTicksRemaining = 0;
   private visibleCount = 0;
   private destroyed = false;
 
@@ -170,7 +171,7 @@ export class PredictedStrokeOverlay {
     private readonly getTipTexture: () => Texture,
     private readonly requestRender: () => void = () => {},
     private readonly scheduleFrame: FrameScheduler = (cb) =>
-      (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => cb()) : setTimeout(cb, 16)),
+      (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : setTimeout(cb, 16)),
   ) {
     this.container.label = 'predictedStrokeContainer';
     this.container.eventMode = 'none';
@@ -213,20 +214,29 @@ export class PredictedStrokeOverlay {
       sprite.tint = tint;
       sprite.alpha = alpha;
     }
-    for (let i = positions.length; i < this.sprites.length; i++) this.sprites[i].visible = false;
+    for (let i = positions.length; i < this.visibleCount; i++) this.sprites[i].visible = false;
     this.visibleCount = positions.length;
     this.container.visible = true;
+    // Allow one paint before expiry. A new prediction renews the same pending tick.
+    this.clearTicksRemaining = 2;
+    if (!this.clearPending) {
+      this.clearPending = true;
+      this.scheduleFrame(this.tickClear);
+    }
     this.requestRender();
-    // Pointer events run before this frame's animation callbacks, so a single requestAnimationFrame
-    // would clear the prediction before it is painted. The second frame clears it unless a newer
-    // prediction (from the next real pointer event) replaced it meanwhile.
-    const generation = ++this.generation;
-    this.scheduleFrame(() => this.scheduleFrame(() => {
-      if (this.generation === generation) this.clear();
-    }));
   }
 
+  private readonly tickClear = () => {
+    if (this.clearTicksRemaining > 0 && --this.clearTicksRemaining > 0) {
+      this.scheduleFrame(this.tickClear);
+      return;
+    }
+    this.clearPending = false;
+    if (!this.destroyed) this.clear();
+  };
+
   clear(): void {
+    this.clearTicksRemaining = 0;
     if (!this.container.visible && this.visibleCount === 0) return;
     for (const sprite of this.sprites) sprite.visible = false;
     this.visibleCount = 0;
@@ -236,6 +246,8 @@ export class PredictedStrokeOverlay {
 
   destroy(): void {
     this.destroyed = true;
+    this.clearTicksRemaining = 0;
+    this.visibleCount = 0;
     this.container.destroy({ children: true });
     this.sprites.length = 0;
   }

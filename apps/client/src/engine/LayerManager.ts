@@ -117,6 +117,8 @@ import {
   type CpuTile,
 } from './layerManager/tilePixelCodec';
 export type { LayerContextRecoverySnapshot } from './LayerContextRecovery';
+import { classifyColdTileAccess, collectPrefetchTileCoords, PendingDiskPatchQueue, type ReheatTileStatus } from './layerManager/coldTileSafety';
+import { computeAdaptiveHydrateBudgetMs, computeDiskRestoreConcurrency, HydrateFrameTracker, sortHydrateTilesByPriority } from './layerManager/hydrateBudget';
 export type { ColdTileSwapStats } from './ColdTileDiskSwap';
 export type RenderPipelineMode = 'local' | 'multiplayer';
 
@@ -293,7 +295,13 @@ export interface NavigatorPreviewOptions {
 type ThumbSize = ReturnType<typeof computeProportionalThumbSize>;
 type ThumbVersion = ThumbSize & { version: number };
 
+type DiskDraw = { sprite: Sprite; target: RenderTexture; ink?: StrokeInk };
+type DiskPatch = DiskDraw | { x: number; y: number; w: number; h: number; pixels: Uint8Array | null };
+type DiskEdit = { cpu: CpuTile; lastDraw?: DiskDraw };
+
 class LayerItem implements PixiLayerItem {
+  diskEdits?: Map<string, DiskEdit>;
+  diskCommit?: (cancelled: boolean) => void;
   readonly display = new Container();
   readonly sprite = new Sprite();
   /** Holds the sprites of its pixels: the display, or a container nobody sees while a video picture stands in */
@@ -588,7 +596,9 @@ export class LayerManager {
   /** True during bulk initial snapshot/op replay: defers mipmaps, sparse previews, hydrate ticks, and navigator readbacks */
   private replaying = false;
   private hydrateProgressAt = 0;
-  private hydrateUpload: (() => void) | null = null;
+  private hydrateUpload: FrameRequestCallback | null = null;
+  private readonly hydrateFrames = new HydrateFrameTracker();
+  private hydrateFocus?: { col: number; row: number; dx: number; dy: number };
   private hydrateLayerOffset = 0;
   private hydrateRaf = 0;
   private hydrateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2323,13 +2333,14 @@ export class LayerManager {
           if (item.destroyed || this.layersMap.get(item.model.id) !== item || !item.gpu || item.coldTiles.get(key) !== cpu) {
             continue;
           }
+          if (isSwappedColdTile(cpu) || item.diskEdits?.has(key)) continue;
           if (entry !== null && entry !== undefined) {
             if (!this.hasHydrateBudget()) {
               budgetExhausted = true;
               break;
             }
             const raw = typeof entry === 'number' ? solidPixels(cpu.w * cpu.h * 4, entry) : entry;
-            this.uploadColdTile(item, key, col, row, cpu, raw);
+            if (!this.uploadColdTile(item, key, col, row, cpu, raw)) continue;
             if (item.model.layerType === 'mask') {
               item.version++;
               maskUpdated = true;
@@ -2402,7 +2413,7 @@ export class LayerManager {
     return true;
   }
 
-  private *coldTilesInView(item: LayerItem, margin: number): Generator<HydrateTile> {
+  private *coldTilesInView(item: LayerItem, margin: number, prioritize = false): Generator<HydrateTile> {
     if (!item.coldTiles.size) return;
     const bounds = this.viewBounds;
     const c0 = bounds ? Math.max(this.minTile, Math.ceil((bounds.x0 - margin) / TS) - 1) : this.minTile;
@@ -2411,6 +2422,35 @@ export class LayerManager {
     const r1 = bounds ? Math.min(this.maxRow, Math.floor((bounds.y1 + margin) / TS)) : this.maxRow;
     if (c0 > c1 || r0 > r1) return;
     const area = (c1 - c0 + 1) * (r1 - r0 + 1);
+    if (prioritize && (margin === 0 || margin === TS)) {
+      const focus = this.hydrateFocus;
+      const near = focus && focus.col >= c0 - 0.5 && focus.col <= c1 + 0.5 &&
+        focus.row >= r0 - 0.5 && focus.row <= r1 + 0.5;
+      const x = near ? focus.col : (c0 + c1) / 2;
+      const y = near ? focus.row : (r0 + r1) / 2;
+      const ordered = (tiles: HydrateTile[]) =>
+        sortHydrateTilesByPriority(tiles, x, y, near ? focus.dx : 0, near ? focus.dy : 0);
+      // A dense viewport can fill the batch locally without scanning the whole layer.
+      const radius = area > 256 && item.coldTiles.size > HYDRATE_BATCH_SIZE ? 6 : 0;
+      const close: HydrateTile[] = [];
+      if (radius) {
+        for (let row = Math.max(r0, Math.ceil(y - radius)); row <= Math.min(r1, y + radius); row++) {
+          for (let col = Math.max(c0, Math.ceil(x - radius)); col <= Math.min(c1, x + radius); col++) {
+            if ((col - x) ** 2 + (row - y) ** 2 > radius ** 2) continue;
+            const key = keyOf(col, row);
+            const cpu = item.coldTiles.get(key);
+            if (cpu) close.push({ item, key, cpu, col, row });
+          }
+        }
+        yield* ordered(close);
+      }
+      const rest: HydrateTile[] = [];
+      for (const tile of this.coldTilesInView(item, margin)) {
+        if (!radius || (tile.col - x) ** 2 + (tile.row - y) ** 2 > radius ** 2) rest.push(tile);
+      }
+      yield* ordered(rest);
+      return;
+    }
     if (item.coldTiles.size <= area) {
       for (const [key, cpu] of item.coldTiles) {
         const [col, row] = key.split('_').map(Number);
@@ -2458,13 +2498,19 @@ export class LayerManager {
         const start = this.hydrateLayerOffset % layers.length;
         const order = [...layers.slice(start), ...layers.slice(0, start)];
         let pending = order.map((item, index) => ({
-          index, tiles: isGlobal ? this.globalColdTiles(item) : this.coldTilesInView(item, margin),
+          index, tiles: isGlobal ? this.globalColdTiles(item) : this.coldTilesInView(item, margin, true),
         }));
         while (pending.length) {
           const nextRound: typeof pending = [];
           for (const entry of pending) {
             const tile = entry.tiles.next();
             if (tile.done) continue;
+            const { item, key, cpu } = tile.value;
+            if (item.diskEdits?.has(key) || (isSwappedColdTile(cpu) &&
+              this.sandwichCache.getColdTileSwap().getTileSwapState(cpu) === 'failed')) {
+              nextRound.push(entry);
+              continue;
+            }
             batch.push(tile.value);
             if (batch.length === HYDRATE_BATCH_SIZE) {
               this.hydrateLayerOffset = (start + entry.index + 1) % layers.length;
@@ -2488,9 +2534,10 @@ export class LayerManager {
     return !this.deviceProfile.isConstrained && performance.now() >= this.loadAheadPausedUntil && this.hasTileBudget(0.82);
   }
 
-  private pumpHydrate = () => {
+  private pumpHydrate = (now: number) => {
     this.hydrateRaf = 0;
     if (this.destroyed || this.isContextLost() || this.deferHydrateWhileDrawing(this.pumpHydrate)) return;
+    const interval = this.hydrateFrames.record(now);
     const { tiles: batch, isGlobal } = this.collectHydrateBatch();
     if (!batch.length) return;
     if (!isGlobal && !this.hasHydrateBudget()) {
@@ -2507,7 +2554,8 @@ export class LayerManager {
       this.hydrateUpload = null;
     };
     const restoreSwapped = batch.some(({ cpu }) => isSwappedColdTile(cpu))
-      ? this.sandwichCache.getColdTileSwap().restoreTiles(batch.map(({ cpu }) => cpu))
+      ? this.sandwichCache.getColdTileSwap().restoreTiles(batch.map(({ cpu }) => cpu),
+        computeDiskRestoreConcurrency(this.deviceProfile.isConstrained, interval))
       : Promise.resolve(0);
     void restoreSwapped
       .then(() => {
@@ -2518,12 +2566,18 @@ export class LayerManager {
       if (!current() || !raws) return;
       this.hydrateProgressAt = performance.now();
       let index = 0;
-      const upload = () => {
+      const upload = (frameTime: number) => {
         if (!current()) return;
         this.hydrateRaf = 0;
         if (this.deferHydrateWhileDrawing(upload)) return;
         this.hydrateProgressAt = performance.now();
-        const deadline = this.hydrateProgressAt + STEP_BUDGET_MS;
+        const atlas = this.atlas.stats();
+        const deadline = this.hydrateProgressAt + computeAdaptiveHydrateBudgetMs({
+          frameIntervalMs: this.hydrateFrames.record(frameTime),
+          isConstrained: this.deviceProfile.isConstrained,
+          isActivelyDrawing: this.isActivelyDrawing(),
+          gpuPressureRatio: Math.max(atlas.slots / this.softGpuTileLimit, atlas.activeBytes / this.softGpuByteLimit),
+        });
         let changed = false;
         let maskUpdated = false;
         do {
@@ -2532,7 +2586,7 @@ export class LayerManager {
           if (
             item.destroyed || this.layersMap.get(item.model.id) !== item || !item.gpu ||
             (!item.shown && !this.keepWarm(item)) ||
-            item.coldTiles.get(key) !== cpu
+            item.coldTiles.get(key) !== cpu || isSwappedColdTile(cpu) || item.diskEdits?.has(key)
           ) continue;
           const inView = this.isTileInView(col, row);
           if (raw && !(inView ? this.hasHydrateBudget() : this.hasGlobalHydrateBudget())) {
@@ -2544,7 +2598,7 @@ export class LayerManager {
           }
           const hadPreview = this.sparsePreviews.has(item);
           if (raw) {
-            this.uploadColdTile(item, key, col, row, cpu, raw);
+            if (!this.uploadColdTile(item, key, col, row, cpu, raw)) continue;
             if (item.model.layerType === 'mask') {
               item.version++;
               maskUpdated = true;
@@ -2572,29 +2626,166 @@ export class LayerManager {
     });
   };
 
-  /** Restores an offscreen-evicted CPU tile back into its warm GPU atlas slot */
+  private readonly diskPatches = new PendingDiskPatchQueue<DiskPatch>();
+
+  public prefetchColdTilesNear(layerId: string, worldX: number, worldY: number, radiusPx = 512): void {
+    const item = this.layersMap.get(layerId);
+    if (!item || item.rt || this.destroyed || item.destroyed) return;
+    const col = worldX / TS - 0.5, row = worldY / TS - 0.5;
+    const prev = this.hydrateFocus;
+    if (!prev || col !== prev.col || row !== prev.row) {
+      this.hydrateFocus = { col, row, dx: prev ? col - prev.col : 0, dy: prev ? row - prev.row : 0 };
+    }
+    const cold = item.gpu ? item.coldTiles : item.cpu;
+    if (!cold?.size) return;
+    const coords = collectPrefetchTileCoords(Math.floor(worldX / TS), Math.floor(worldY / TS),
+      Math.min(2, Math.max(1, Math.ceil(radiusPx / TS))), (c, r) => this.isValidTile(c, r),
+      (c, r) => isSwappedColdTile(cold.get(keyOf(c, r))));
+    const swap = this.sandwichCache.getColdTileSwap();
+    for (const { col, row } of coords) void swap.restoreTile(cold.get(keyOf(col, row)));
+  }
+
   private reheatTile(item: LayerItem, col: number, row: number): GpuTile | undefined {
-    if (!this.isValidTile(col, row)) return undefined;
+    return this.reheatTileStatus(item, col, row).tile;
+  }
+
+  private reheatTileStatus(item: LayerItem, col: number, row: number): { status: ReheatTileStatus; tile?: GpuTile } {
+    if (!this.isValidTile(col, row) || this.isContextLost()) return { status: 'failed' };
     const key = keyOf(col, row);
     const existing = item.gpu?.get(key);
     if (existing) {
       existing.lastSeenMs = performance.now();
-      return existing;
+      return { status: 'hit', tile: existing };
     }
     const cpu = item.coldTiles.get(key);
-    if (!cpu) return undefined;
+    const pending = item.diskEdits?.get(key);
+    if (pending && pending.cpu === cpu) return { status: 'pending_disk' };
+    if (pending) this.clearDiskEdits(item, key);
+    if (!cpu) return { status: 'empty' };
     if (isSwappedColdTile(cpu)) {
-      void this.sandwichCache.getColdTileSwap().restoreTile(cpu).then((ok) => {
-        if (ok && !this.destroyed && !item.destroyed) this.scheduleHydrate();
+      const swap = this.sandwichCache.getColdTileSwap();
+      const status = classifyColdTileAccess(false, cpu, swap.getTileSwapState(cpu));
+      if (status !== 'pending_disk') return { status: 'failed' };
+      const edit: DiskEdit = { cpu };
+      (item.diskEdits ??= new Map()).set(key, edit);
+      void swap.restoreTile(cpu).then((ok) => {
+        if (item.diskEdits?.get(key) !== edit) return;
+        const live = !this.destroyed && !item.destroyed && this.layersMap.get(item.model.id) === item;
+        const replay = live && ok && item.coldTiles.get(key) === cpu && !isSwappedColdTile(cpu) && !this.isContextLost();
+        this.finishDiskEdit(item, key, edit, replay ? { col, row } : undefined);
+        if (live && !this.isContextLost()) {
+          if (ok) this.scheduleHydrate();
+          this.onStageChange?.();
+        }
       });
-      return undefined;
+      return { status };
     }
     cpu.lastAccessMs = performance.now();
     const raw = decodeTile(cpu, SCRATCH);
-    const tile = raw && !isEmpty(raw) ? this.uploadColdTile(item, key, col, row, cpu, raw) : undefined;
-    if (this.isContextLost()) return undefined;
+    if (!raw) return { status: 'failed' };
+    const tile = this.uploadColdTile(item, key, col, row, cpu, raw);
+    if (!tile || this.isContextLost()) return { status: 'failed' };
     this.removeColdTile(item, key, col, row, cpu);
-    return tile;
+    return { status: 'hit', tile };
+  }
+
+  private previewDiskDraw(item: LayerItem, key: string, container: Container, col: number, row: number, ink?: StrokeInk) {
+    const edit = item.diskEdits!.get(key)!;
+    let draw = edit.lastDraw;
+    // Erase and alpha-lock need coverage on transparent scratch, then their original blend on the base.
+    const mode = container.children[0]?.blendMode;
+    const coverage = mode !== undefined && (mode === 'erase' || String(mode) === 'source-atop') &&
+      container.children.every(c => c.blendMode === mode);
+    const blend = coverage ? mode : 'normal';
+    const clear = !draw || draw.ink !== ink || draw.sprite.blendMode !== blend;
+    if (!draw || clear) {
+      const { w, h } = this.tileSize(col, row);
+      const target = RenderTexture.create({ width: w, height: h, resolution: 1 });
+      const sprite = new Sprite(target);
+      sprite.position.set(col * TS, row * TS);
+      sprite.blendMode = blend;
+      item.pixels.addChild(sprite);
+      draw = edit.lastDraw = { sprite, target, ink };
+      this.diskPatches.enqueue(item.model.id, key, edit.cpu, draw);
+    }
+    if (coverage) for (const child of container.children) child.blendMode = 'normal';
+    try {
+      this.renderer.render({ container, target: draw.target, clear, clearColor: [0, 0, 0, 0],
+        transform: new Matrix().translate(-col * TS, -row * TS) });
+    } finally {
+      if (coverage) for (const child of container.children) child.blendMode = mode;
+    }
+  }
+
+  private finishDiskEdit(item: LayerItem, key: string, edit: DiskEdit, replay?: TileCoord) {
+    item.diskEdits!.delete(key);
+    const patches = this.diskPatches.takeIfMatching(item.model.id, key, edit.cpu);
+    try {
+      if (!replay || !patches.length) return;
+      const { col, row } = replay;
+      const tile = this.reheatTile(item, col, row);
+      if (!tile) return;
+      this.detachIfPendingAfter(item, tile);
+      this.backup(item, key, tile);
+      if (!item.bak?.has(key)) return;
+      item.cleanCache.delete(key);
+      for (const patch of patches) {
+        if ('pixels' in patch) {
+          this.writeTilePixels(tile, patch.pixels, patch.x, patch.y, patch.w, patch.h);
+        } else {
+          patch.sprite.removeFromParent();
+          const holder = new Container();
+          holder.addChild(patch.sprite);
+          try {
+            this.atlas.draw(tile.slot, holder, col * TS, row * TS);
+            if (patch.ink) this.drawStrokeInk(patch.ink, holder, col, row);
+          } finally { holder.destroy(); }
+        }
+      }
+      this.markGutterNeighbors(item, col, row, tile);
+    } finally {
+      for (const patch of patches) {
+        if ('sprite' in patch) {
+          patch.sprite.destroy();
+          patch.target.destroy(true);
+        }
+      }
+      if (!item.diskEdits?.size && item.diskCommit) {
+        // Finish any synchronous remote replacement before reading stroke coordinates.
+        const commit = item.diskCommit;
+        queueMicrotask(() => {
+          if (item.diskCommit === commit && !item.diskEdits?.size) {
+            this.finishDiskCommit(item, this.destroyed || item.destroyed || this.layersMap.get(item.model.id) !== item);
+          }
+        });
+      }
+    }
+  }
+
+  private clearDiskEdits(item: LayerItem, key?: string) {
+    if (key === undefined) this.finishDiskCommit(item, true);
+    if (!item.diskEdits?.size) return;
+    if (key !== undefined) {
+      const edit = item.diskEdits.get(key);
+      if (edit) this.finishDiskEdit(item, key, edit);
+      return;
+    }
+    for (const [k, edit] of item.diskEdits) this.finishDiskEdit(item, k, edit);
+    this.diskPatches.clearLayer(item.model.id);
+  }
+
+  // A commit reads its sparse coordinates and frees backups synchronously.
+  public deferDiskCommit(layerId: string, finish: (cancelled: boolean) => void): boolean {
+    const item = this.layersMap.get(layerId);
+    if (!item?.diskEdits?.size || !this.diskPatches.hasPending(layerId)) return false;
+    item.diskCommit = finish;
+    return true;
+  }
+
+  private finishDiskCommit(item: LayerItem, cancelled: boolean) {
+    const finish = item.diskCommit;
+    item.diskCommit = undefined;
+    finish?.(cancelled);
   }
 
   private uploadColdTile(item: LayerItem, key: string, col: number, row: number, cpu: CpuTile, raw: Uint8Array) {
@@ -2818,6 +3009,7 @@ export class LayerManager {
   }
 
   private dropBackups(item: LayerItem) {
+    this.clearDiskEdits(item);
     const bak = item.bak;
     item.bak = null;
     item.bakClean = null;
@@ -3016,7 +3208,13 @@ export class LayerManager {
         const key = keyOf(col, row);
         let t = gpu.get(key);
         if (!t && item.coldTiles.has(key) && overlaps) {
-          t = this.reheatTile(item, col, row);
+          const access = this.reheatTileStatus(item, col, row);
+          if (access.status === 'pending_disk') {
+            this.previewDiskDraw(item, key, container, col, row, ink);
+            continue;
+          }
+          if (access.status === 'failed') continue;
+          t = access.tile;
         }
         if (!t) {
           if (!overlaps) continue; // only its gutter: no tile for that
@@ -3203,6 +3401,7 @@ export class LayerManager {
     const out: Uint8Array[] = rects.map((r) => new Uint8Array(Math.max(0, r.w * r.h * 4)));
     const groups = new Map<RenderTexture, Array<{ ri: number; dx: number; dy: number; rect: Rect }>>();
     const liveSlots = new Set<Slot>();
+    const diskReads: Promise<void>[] = [];
     let readsBackup = false;
     rects.forEach((r, ri) => {
       if (r.w <= 0 || r.h <= 0) return;
@@ -3219,22 +3418,33 @@ export class LayerManager {
           const ix1 = Math.min(r.x + r.w, tx + TS);
           const iy1 = Math.min(r.y + r.h, ty + TS);
           if (!slot) {
-             const cold = hasBak ? clean : clean ?? item.coldTiles.get(key) ?? (!item.gpu ? item.cpu?.get(key) : undefined);
+            const cold = hasBak ? clean : clean ?? item.coldTiles.get(key) ?? (!item.gpu ? item.cpu?.get(key) : undefined);
             if (!cold) continue;
-            const src = decodeTile(cold);
-            if (!src) continue;
-             const sw = Math.min(ix1, tx + cold.w) - ix0;
-             const sh = Math.min(iy1, ty + cold.h) - iy0;
-             if (sw <= 0 || sh <= 0) continue;
-            const dst = out[ri];
-             if (ix0 === tx && iy0 === ty && ix0 === r.x && iy0 === r.y &&
-                 sw === r.w && sh === r.h && r.w === cold.w && r.h === cold.h) {
-               dst.set(src.subarray(0, dst.length));
-            } else {
+            const sw = Math.min(ix1, tx + cold.w) - ix0;
+            const sh = Math.min(iy1, ty + cold.h) - iy0;
+            if (sw <= 0 || sh <= 0) continue;
+            const copy = (src: Uint8Array) => {
+              const dst = out[ri];
+              if (ix0 === tx && iy0 === ty && ix0 === r.x && iy0 === r.y &&
+                  sw === r.w && sh === r.h && sw === cold.w && sh === cold.h) {
+                dst.set(src.subarray(0, dst.length));
+                return;
+              }
               for (let y = 0; y < sh; y++) {
                 const srcOff = ((iy0 - ty + y) * cold.w + (ix0 - tx)) * 4;
                 dst.set(src.subarray(srcOff, srcOff + sw * 4), ((iy0 - r.y + y) * r.w + (ix0 - r.x)) * 4);
               }
+            };
+            if (isSwappedColdTile(cold)) {
+              diskReads.push(this.sandwichCache.getColdTileSwap().restoreTile(cold).then(ok => {
+                const src = ok && !isSwappedColdTile(cold) && decodeTile(cold);
+                if (!src) throw new Error('Cold tile read failed: ' + key);
+                copy(src);
+              }));
+            } else {
+              const src = decodeTile(cold);
+              if (src) copy(src);
+              else diskReads.push(Promise.reject(new Error('Invalid cold tile: ' + key)));
             }
             continue;
           }
@@ -3247,7 +3457,7 @@ export class LayerManager {
         }
       }
     });
-    if (groups.size === 0) return Promise.resolve(out);
+    if (groups.size === 0) return diskReads.length ? Promise.all(diskReads).then(() => out) : Promise.resolve(out);
     const id = item.model.id;
     this.pendingReadCount++;
     if (readsBackup) {
@@ -3256,7 +3466,7 @@ export class LayerManager {
     if (liveSlots.size > 0) this.acquireAfterSlots(id, liveSlots);
     // Every read is queued now (before anything frees or reuses these slots), then awaited
     const reads = [...groups].map(([tex, parts]) => reader(tex, parts.map((p) => p.rect)).then((pxs) => ({ parts, pxs })));
-    return Promise.all(reads).then((results) => {
+    const gpuRead = Promise.all(reads).then((results) => {
       for (const { parts, pxs } of results) {
         parts.forEach((p, i) => {
           const rw = rects[p.ri].w;
@@ -3292,6 +3502,7 @@ export class LayerManager {
       }
       if (liveSlots.size > 0) this.releaseAfterSlots(id, liveSlots);
     });
+    return diskReads.length ? Promise.all([gpuRead, ...diskReads]).then(() => out) : gpuRead;
   }
 
   /**
@@ -3336,7 +3547,7 @@ export class LayerManager {
     const cached = item.gpu
       ? item.cleanCache.get(key) ?? item.coldTiles.get(key)
       : item.cpu?.get(key);
-    if (!cached || cached.w !== tile.width || cached.h !== tile.height || cached.compression !== tile.compression) return false;
+    if (!cached || isSwappedColdTile(cached) || !cached.data.byteLength || cached.w !== tile.width || cached.h !== tile.height || cached.compression !== tile.compression) return false;
     const bytes = normalizeTileBytes(tile.data);
     return cached.data.length === bytes.length && cached.data.every((value, index) => value === bytes[index]);
   }
@@ -3354,7 +3565,7 @@ export class LayerManager {
         clean = item.cleanCache.get(key) ?? item.coldTiles.get(key);
         if (clean === undefined && !item.gpu?.has(key) && !item.cpu?.has(key)) clean = null;
       }
-      if (clean === undefined) {
+      if (clean === undefined || isSwappedColdTile(clean) || (clean && !clean.data.byteLength)) {
         missing.push({ col, row });
       } else if (clean === null) {
         const { w, h } = this.tileSize(col, row);
@@ -3546,7 +3757,6 @@ export class LayerManager {
       return;
     }
     if (!item.gpu) this.stageColdLayer(item);
-    const gpu = item.gpu!;
     this.touch(item);
     for (let row = Math.max(this.minTile, Math.floor(y / TS)); row <= Math.min(this.maxRow, Math.floor((y + h - 1) / TS)); row++) {
       for (let col = Math.max(this.minTile, Math.floor(x / TS)); col <= Math.min(this.maxCol, Math.floor((x + w - 1) / TS)); col++) {
@@ -3563,7 +3773,16 @@ export class LayerManager {
           if (isEmpty(sub)) sub = null;
         }
         const key = keyOf(col, row);
-        let t = gpu.get(key) ?? this.reheatTile(item, col, row);
+        const access = this.reheatTileStatus(item, col, row);
+        if (access.status === 'pending_disk') {
+          const edit = item.diskEdits!.get(key)!;
+          edit.lastDraw = undefined;
+          this.diskPatches.enqueue(item.model.id, key, edit.cpu,
+            { x: ix0 - tx, y: iy0 - ty, w: sw, h: sh, pixels: sub?.slice() ?? null });
+          continue;
+        }
+        if (access.status === 'failed') continue;
+        let t = access.tile;
         if (!t) {
           if (!sub) continue; // transparent onto nothing
           this.backup(item, key, undefined);
@@ -3836,7 +4055,7 @@ export class LayerManager {
     entries.forEach(([key, t], i) => {
       const [col, row] = key.split('_').map(Number);
       if (!this.isValidTile(col, row)) return;
-      if ((!this.allowFullCanvasTextures && !this.hasTileBudget(0.8)) || (viewCullWarm && !this.isTileInView(col, row))) {
+      if (isSwappedColdTile(t) || (!this.allowFullCanvasTextures && !this.hasTileBudget(0.8)) || (viewCullWarm && !this.isTileInView(col, row))) {
         item.coldTiles.set(key, t);
         return;
       }
@@ -3995,6 +4214,7 @@ export class LayerManager {
       const key = keyOf(t.col, t.row);
       const { w, h } = this.tileSize(t.col, t.row);
       if (!Number.isInteger(t.col) || !Number.isInteger(t.row) || t.width > w || t.height > h) continue;
+      this.clearDiskEdits(item, key);
       const prev = cold.get(key);
       if (prev?.swapKey) this.sandwichCache.getColdTileSwap().forgetTile(prev);
       if (this.infinite && t.compression === 'raw' && isEmpty(normalizeTileBytes(t.data))) cold.delete(key);
@@ -4145,6 +4365,7 @@ export class LayerManager {
         const raw = resolveRaw(t, !common && !activeBak ? SCRATCH : undefined);
         if (!raw) continue;
 
+        this.clearDiskEdits(item, key);
         let tile = item.gpu.get(key);
         const coldBefore = !tile ? item.coldTiles.get(key) : undefined;
         let finalRaw: Uint8Array = raw;
@@ -4257,6 +4478,7 @@ export class LayerManager {
       return;
     }
 
+    this.clearDiskEdits(item);
     item.coldTiles.clear();
     item.cleanCache.clear();
     const cpu = item.cpu ?? (item.cpu = new Map());
@@ -5227,6 +5449,7 @@ export class LayerManager {
     if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item) return;
+    this.finishDiskCommit(item, false);
     if (!item.rt) {
       this.dropBackups(item);
     } else if (!item.pp) {
@@ -5257,6 +5480,7 @@ export class LayerManager {
     if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item) return;
+    this.clearDiskEdits(item);
     if (!item.rt) {
       this.restoreBackups(item);
     } else {
@@ -6916,6 +7140,7 @@ export class LayerManager {
     if (this.isContextLost()) return;
     const item = this.layersMap.get(layerId);
     if (!item) return;
+    this.clearDiskEdits(item);
     this.flushPendingReads();
     item.version++;
     if (item.rt) {
@@ -7741,6 +7966,7 @@ export class LayerManager {
   }
 
   private destroyItem(item: LayerItem) {
+    this.clearDiskEdits(item);
     this.flushPendingReads();
     this.dropPicture(item);
     if (this.filterOverlayLayerId === item.model.id) this.setFilterOverlay(null);
@@ -7987,6 +8213,7 @@ export class LayerManager {
     if (!this.contextRecovery.lost && this.isContextLost()) this.handleContextLost();
     this.flushPendingReads();
     this.destroyed = true;
+    for (const item of this.layersMap.values()) this.clearDiskEdits(item);
     this.stopBackgroundWork();
     this.thumbnailService.destroy(this.contextRecovery.lost);
     if (this.contextRecovery.lost) {

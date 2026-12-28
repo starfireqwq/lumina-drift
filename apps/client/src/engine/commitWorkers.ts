@@ -13,8 +13,9 @@ const pool: Worker[] = [];
 const pending = new Map<number, Pending>();
 let nextId = 1;
 let broken = typeof Worker === 'undefined';
-/** A worker has answered: from then on big inputs are handed over (transferred) instead of copied */
+/** A worker has answered: large compression batches can transfer whole buffers instead of copying */
 let proven = false;
+const TRANSFER_MIN_TILES = 5;
 
 function workers(): Worker[] {
   if (broken) return [];
@@ -23,12 +24,15 @@ function workers(): Worker[] {
     try {
       for (let i = 0; i < size; i++) {
         const w = new Worker(new URL('../workers/commit.worker.ts', import.meta.url), { type: 'module' });
-        w.onmessage = ({ data }: MessageEvent<{ id: number; result?: unknown; error?: string }>) => {
+        w.onmessage = ({ data }: MessageEvent<{ id: number; result?: unknown; error?: string; returnedRaw?: Uint8Array[] }>) => {
           const p = pending.get(data.id);
           if (!p) return;
           pending.delete(data.id);
-          if (data.error) p.reject(new Error(data.error));
-          else {
+          if (data.error) {
+            const err = new Error(data.error) as Error & { returnedRaw?: Uint8Array[] };
+            if (data.returnedRaw) err.returnedRaw = data.returnedRaw;
+            p.reject(err);
+          } else {
             proven = true;
             p.resolve(data.result);
           }
@@ -54,7 +58,12 @@ function run<T>(worker: Worker, message: Record<string, unknown>, transfer: Tran
   const id = nextId++;
   return new Promise<T>((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    worker.postMessage({ ...message, id }, transfer);
+    try {
+      worker.postMessage({ ...message, id }, transfer);
+    } catch (err) {
+      pending.delete(id);
+      reject(err);
+    }
   });
 }
 
@@ -111,25 +120,79 @@ const ringHere = (r: OutlineRegion, color: string, outline: OutlineSettings, era
   return out;
 };
 
-// Inputs are copied to workers that have not answered yet (if one fails the main thread still has
-// them and does the work itself, so no commit is lost); once one has, raw tiles are transferred.
+export const COMPRESS_WORKER_CHUNK = 12;
+type RawTile = Parameters<typeof compressHere>[0];
+type CompressionRunner = (tiles: RawTile[], batchIndex: number) => Promise<TileData[]>;
 
-/** LZ4 for raw tiles (TileEngine.extractTilesRawAsync / extractTilesBatch(…, 'raw')); the caller gives them up */
-export async function compressTiles(raw: TileData[]): Promise<TileData[]> {
-  const list = raw.map((t) => ({ col: t.col, row: t.row, width: t.width, height: t.height, raw: t.data as Uint8Array }));
-  const pool = workers();
-  if (pool.length && list.length) {
-    try {
-      const parts = chunks(list, pool.length);
-      // A whole-buffer view can be handed over; a view into a shared buffer is copied
-      const transfer = (part: typeof list) => (proven ? part.filter((t) => t.raw.byteOffset === 0 && t.raw.byteLength === t.raw.buffer.byteLength && t.raw.byteLength > 0).map((t) => t.raw.buffer as ArrayBuffer) : []);
-      return (await Promise.all(parts.map((part, i) => run<TileData[]>(pool[i], { kind: 'compress', tiles: part }, transfer(part))))).flat();
-    } catch (err) {
-      console.warn('[commitWorkers] compressing on the main thread:', err);
-    }
+function assertValidRawTile(t: RawTile) {
+  if (t.width > 0 && t.height > 0 && (!(t.raw instanceof Uint8Array) || t.raw.byteLength < t.width * t.height * 4)) {
+    throw new Error('Detached or truncated raw tile at ' + t.col + ',' + t.row);
   }
-  return list.map(compressHere);
 }
+
+export async function compressTilesWithRunner(raw: TileData[], runner?: CompressionRunner, concurrency = 1): Promise<TileData[]> {
+  const list = raw.map(({ col, row, width, height, data }) => {
+    const tile = { col, row, width, height, raw: data as Uint8Array };
+    assertValidRawTile(tile);
+    return tile;
+  });
+  if (!runner || !Number.isSafeInteger(concurrency) || concurrency < 1) return list.map(compressHere);
+
+  const result = new Array<TileData>(list.length);
+  let next = 0;
+  let failed = false;
+  const consume = async () => {
+    while (next < list.length) {
+      const start = next;
+      next += COMPRESS_WORKER_CHUNK;
+      const part = list.slice(start, next);
+      if (!failed) {
+        try {
+          const packed = await runner(part, start / COMPRESS_WORKER_CHUNK);
+          if (packed.length !== part.length) throw new Error('Incomplete compression batch');
+          for (let i = 0; i < part.length; i++) {
+            const t = packed[i], src = part[i];
+            if (t.col !== src.col || t.row !== src.row || (src.width > 0 && src.height > 0 &&
+              (t.width !== src.width || t.height !== src.height || !(t.data instanceof Uint8Array) || !t.data.byteLength ||
+                (t.compression === 'raw' && t.data.byteLength < src.width * src.height * 4)))) {
+              throw new Error('Invalid compressed tile');
+            }
+            result[start + i] = t;
+          }
+          continue;
+        } catch (err) {
+          failed = true;
+          const returnedRaw = (err as { returnedRaw?: Uint8Array[] } | null)?.returnedRaw;
+          if (Array.isArray(returnedRaw) && returnedRaw.length === part.length) {
+            for (let i = 0; i < part.length; i++) {
+              if (returnedRaw[i] instanceof Uint8Array && returnedRaw[i].byteLength > 0) part[i].raw = returnedRaw[i];
+            }
+          }
+        }
+      }
+      for (let i = 0; i < part.length; i++) {
+        assertValidRawTile(part[i]);
+        result[start + i] = compressHere(part[i]);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.ceil(list.length / COMPRESS_WORKER_CHUNK)) }, consume));
+  return result;
+}
+
+export function compressTiles(raw: TileData[]): Promise<TileData[]> {
+  const pool = workers();
+  const canTransfer = proven && raw.length >= TRANSFER_MIN_TILES;
+  return compressTilesWithRunner(raw, pool.length
+    ? (tiles, index) => {
+      const transfer = canTransfer
+        ? tiles.filter((t) => t.raw.byteOffset === 0 && t.raw.byteLength === t.raw.buffer.byteLength && t.raw.byteLength > 0).map((t) => t.raw.buffer as ArrayBuffer)
+        : [];
+      return run<TileData[]>(pool[index % pool.length], { kind: 'compress', tiles }, transfer);
+    }
+    : undefined, pool.length);
+}
+
 
 /** packTileBases off the main thread. Tiles are copied, the undo history keeps them */
 export async function packTileBases(before: readonly TileData[], after: readonly TileData[]): Promise<TileBase[]> {

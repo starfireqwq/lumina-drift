@@ -48,6 +48,7 @@ import {
   readPredictedEvents,
   type PredictedStrokeOverlay,
 } from './predictedStroke';
+import { DoubleBufferedDabScratch } from './dabScratchBuffer';
 
 /** When the pen was there (same clock as performance.now); some synthetic events report 0 */
 /** The airbrush counts as resting once it stayed within this many screen pixels for this long */
@@ -151,11 +152,10 @@ export class StrokePipeline {
   }
 
   public hasPendingWork(): boolean {
-    return this.motionPending || this.touchMotion.length > 0 || this.frameDabFloats > 0 ||
+    return this.motionPending || this.touchMotion.length > 0 || this.frameDabs.length > 0 ||
       Boolean(this.quickShapeCurrent && this.callbacks.onEmitPreviewDabs && this.pendingPreviewDabs.length);
   }
-  private frameDabs: Float32Array[] = [];
-  private frameDabFloats = 0;
+  private readonly frameDabs = new DoubleBufferedDabScratch();
   private pendingRelease?: PointerEvent;
   private releaseTimer?: ReturnType<typeof setTimeout>;
   private eraserProps?: BrushProperties;
@@ -273,6 +273,7 @@ export class StrokePipeline {
   public setActiveLayer(layerId: string | null) {
     this.nextLayer = undefined;
     if (this.activeLayerId !== layerId) {
+      this.predictedOverlay?.clear();
       if (this.isDrawing && this.activeLayerId && !this.quickShapeCurrent) {
         this.nextLayer = { id: layerId };
         return;
@@ -353,32 +354,20 @@ export class StrokePipeline {
 
   private queueFrameDabs(dabs: Float32Array) {
     if (!dabs.length) return;
-    if (this.frameDabFloats + dabs.length > maxFrameDabFloats) this.flushFrameDabs();
-    if (dabs.length > maxFrameDabFloats || this.eraserProps || !this.brushRenderer.canBatchStrokeDabs() ||
+    if (this.frameDabs.length + dabs.length > maxFrameDabFloats) this.flushFrameDabs();
+    if (dabs.length >= maxFrameDabFloats || this.eraserProps || !this.brushRenderer.canBatchStrokeDabs() ||
       RulerManager.getInstance().state.mode === 'symmetry') {
       this.flushFrameDabs();
       this.emitDabs(dabs, this.strokeId, false, false);
       return;
     }
-    this.frameDabs.push(dabs);
-    this.frameDabFloats += dabs.length;
+    this.frameDabs.append(dabs);
     this.onNeedsRender?.();
   }
 
   private flushFrameDabs() {
-    if (!this.frameDabFloats) return;
-    let merged = this.frameDabs[0];
-    if (this.frameDabs.length > 1) {
-      merged = new Float32Array(this.frameDabFloats);
-      let offset = 0;
-      for (const batch of this.frameDabs) {
-        merged.set(batch, offset);
-        offset += batch.length;
-      }
-    }
-    this.frameDabs = [];
-    this.frameDabFloats = 0;
-    this.emitDabs(merged, this.strokeId, false, false);
+    if (!this.frameDabs.length) return;
+    this.emitDabs(this.frameDabs.flush(), this.strokeId, false, false);
   }
 
   private emitDabs(dabsArray: Float32Array, strokeId: number, isStart: boolean, isFinish: boolean) {
@@ -479,7 +468,8 @@ export class StrokePipeline {
       }
       // Finalize stroke Op
       if (this.callbacks.onCommitStroke && this.currentStrokePoints.length > 0) {
-        this.callbacks.onCommitStroke({
+        const commit = this.callbacks.onCommitStroke;
+        const stroke: StrokeCommitData = {
           brush: props.customBrushUrl ? 'CustomBrush' : 'StandardBrush',
           layerId: this.activeLayerId ?? undefined,
           color: props.color,
@@ -505,8 +495,17 @@ export class StrokePipeline {
             originalTiles: this.quickShapeOriginalTiles,
             originalPoints: this.quickShapeOriginalPoints,
           }),
-        }, this.strokeInk && this.layerManager.readStrokeInk(this.strokeInk));
+        };
+        const ink = this.strokeInk;
         this.strokeInk = undefined;
+        const finish = (cancelled: boolean) => {
+          if (cancelled) {
+            if (ink) this.layerManager.releaseStrokeInk(ink);
+            return;
+          }
+          commit(stroke, ink && this.layerManager.readStrokeInk(ink));
+        };
+        if (!stroke.layerId || !this.layerManager.deferDiskCommit?.(stroke.layerId, finish)) finish(false);
       } else if (this.strokeInk) {
         this.layerManager.releaseStrokeInk(this.strokeInk);
         this.strokeInk = undefined;
@@ -730,6 +729,7 @@ export class StrokePipeline {
    */
   public handlePointerDown(e: React.PointerEvent<HTMLCanvasElement> | PointerEvent, eraserProps?: BrushProperties, captureInk = false) {
     if (!this.activeLayerId || this.isDrawing) return;
+    this.predictedOverlay?.clear();
     this.commitQuickShapeEdit();
 
     const tablet = startTabletStroke(e);
@@ -822,6 +822,7 @@ export class StrokePipeline {
       twist: penTwist(initial),
       time,
     };
+    if (this.activeLayerId) this.layerManager.prefetchColdTilesNear?.(this.activeLayerId, initialPoint.x, initialPoint.y);
     const springCfg = props.engineV3?.dynamicSpring;
     if (springCfg?.enabled) {
       this.springSolver = new DynamicSpringSolver(springCfg);
@@ -946,8 +947,9 @@ export class StrokePipeline {
       if (samples.length > 256) {
         this.applyMotion(tablet, motion);
       } else if (samples.length > 0) {
+        const wasEmpty = this.touchMotion.length === 0;
         this.touchMotion.push(...samples);
-        this.onNeedsRender?.();
+        if (wasEmpty) this.onNeedsRender?.();
       }
       this.updatePrediction(native, motion);
       return;
@@ -1427,7 +1429,18 @@ export class StrokePipeline {
     if (points.length < 2) return false;
     const measure = new StrokeWorkerEngine();
     measure.initStroke({ ...config, taper: undefined, scatter: 0, dabCount: 1, scatterBoth: false }, points[0]);
-    measure.addRawPoints(points.slice(1, -1));
+    // addRawPoints consumes its input synchronously. Preserve sensor boundaries on playback.
+    const batchPoints: RawPoint[] = [];
+    const feed = (engine: StrokeWorkerEngine, limit: number, emit?: (dabs: Float32Array) => void) => {
+      for (let i = 1; i < points.length - 1;) {
+        batchPoints.length = 0;
+        const end = Math.min(points.length - 1, i + limit);
+        while (i < end) batchPoints.push(points[i++]);
+        const dabs = engine.addRawPoints(batchPoints);
+        emit?.(dabs);
+      }
+    };
+    feed(measure, 256);
     measure.finishStroke(points[points.length - 1]);
     const totalLength = measure.getPathLength();
     if (!(totalLength > 0.5)) return false;
@@ -1478,9 +1491,7 @@ export class StrokePipeline {
       emit(this.engine.initStroke({ ...config, taper }, points[0]));
       // The renderer reads the pen once per batch: short batches when its sensors shape the stroke
       const batch = usesStrokeSensors(config.sensorMatrix) ? 8 : 256;
-      for (let i = 1; i < points.length - 1; i += batch) {
-        emit(this.engine.addRawPoints(points.slice(i, Math.min(points.length - 1, i + batch))));
-      }
+      feed(this.engine, batch, emit);
       emit(this.engine.finishStroke(points[points.length - 1]), true);
     } finally {
       this.redrawingStroke = false;
@@ -1498,8 +1509,7 @@ export class StrokePipeline {
     this.strokeInk = undefined;
     this.clearPendingRelease();
     this.motionPending = false;
-    this.frameDabs = [];
-    this.frameDabFloats = 0;
+    this.frameDabs.reset();
     this.tabletStroke?.finish();
     this.tabletStroke = null;
     this.cancelledThroughStrokeId = this.strokeId;
