@@ -21,10 +21,10 @@ For collaborative drawing, the host and every artist should update to 1.10.0.
 - Choose 16-bit color depth when creating a standalone canvas. Enable Display P3 preview on a compatible screen to see the wider gamut. The display setting affects the preview only. For PNG and PSD, the 16-bit export option uses raster layers at their original size and omits layer effects and blend modes from compositing. Some mobile devices have a lower size limit for 16-bit canvases.
 - A device without RGBA16F support displays the canvas in 8-bit. In a 16-bit collaboration room, editing pauses if any member’s device lacks RGBA16F support.
 
-### 3. Public lobby and quick rooms on the same Wi-Fi
+### 3. Public lobby and quick LAN rooms
 
 - Open the public lobby over HTTPS. Join an open room or choose Request to join and wait for the host or a moderator to approve you. When setting up a room, you can choose its visibility, password, admission rules, and drawing permissions for new members. Hosts and moderators can review join requests, change drawing permissions, remove and ban members, and unlist the room. Listing rooms across sites requires server support.
-- With everyone on the same Wi-Fi, use the direct connection panel in the Android or desktop app to start a quick local room. Friends can scan for nearby rooms, scan the host’s QR code, or enter the host address and room code. Quick local rooms are private to the local network and stay off the public lobby. An Android device can host one. Browsers can join via the host’s QR code. Starting or discovering nearby rooms requires the app. If an HTTPS page blocks the local connection, use a six-character room code with signaling or exchange offline invite codes.
+- With everyone on the same LAN, select “Quick LAN Room” in the direct connection panel of the Android or desktop app. Ethernet and Wi-Fi can be mixed on the same LAN. Friends can scan for nearby rooms, scan the host’s QR code, or enter the host address and room code. Quick LAN rooms are private to the local network and stay off the public lobby. An Android device can host one. Browsers can join via the host’s QR code. Starting or discovering nearby rooms requires the app. If an HTTPS page blocks the local connection, use a six-character room code with signaling or exchange offline invite codes.
 - For computer-hosted LAN collaboration, start Lumina Drift on the host computer and have artists on the same network join using the LAN address shared by that computer.
 
 ### 4. Set a custom storyboard PDF ratio and capture area

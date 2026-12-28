@@ -6,7 +6,7 @@
 
 - **Pick up your drawing on another device.** Choose a cloud-synced folder or set up WebDAV, then upload or download offline projects and bring your favorite brushes and settings along.
 - **Sketch in any direction.** Spread out on an infinite canvas and frame the area you want to export. Fixed-size canvases can go up to 32K pixels on either side.
-- **Find someone to draw with.** Browse the public lobby and knock to join a room, or draw together directly in a quick room on the same Wi-Fi.
+- **Find someone to draw with.** Browse the public lobby and knock to join a room, or draw together directly in a quick LAN room. You can mix Ethernet and Wi-Fi on the same LAN.
 - **Paint smoother gradients.** Start a 16-bit canvas from the offline workspace and enable wide-gamut Display P3 preview on a supported display.
 - **Give your characters more expressive movement.** Place deform pins on the canvas, pose individual 3D finger joints, and try movable vehicles and iridescent materials.
 - **Keep favorite tools within reach.** Arrange floating toolbars on your phone or tablet, or switch to Simple Mode. Selection tools and cache handling have also been improved.
