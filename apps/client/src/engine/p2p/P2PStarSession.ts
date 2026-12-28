@@ -56,6 +56,7 @@ import {
   type NatDiagnosisResult,
 } from './p2pSettings';
 import { packTileBases } from '../commitWorkers';
+import { isLanSignalingUrl, stopLanSignaling, updateLanSignaling } from './lanSignalingBridge';
 import { decodeOfflineSignal, encodeOfflineSignal } from './offlineSdpCodec';
 import { SHARED_SCENE3D_MAX_CHARS } from '../reference3d/scene3d';
 import {
@@ -393,6 +394,14 @@ export class P2PStarSession {
       ...this.snapshot,
       ...patch,
     };
+    if (this.snapshot.role === 'host' && this.snapshot.mode === 'signaling' && isLanSignalingUrl(this.snapshot.signalingUrl)) {
+      const onlineCount = this.onlineCount(this.snapshot.members);
+      if (patch.roomTitle !== undefined || patch.hasPassword !== undefined) {
+        void updateLanSignaling({ onlineCount, title: this.snapshot.roomTitle, hasPassword: this.snapshot.hasPassword });
+      } else if (patch.members && onlineCount !== this.onlineCount(previousMembers)) {
+        void updateLanSignaling({ onlineCount });
+      }
+    }
     if (patch.members && this.snapshot.publicListed &&
         (patch.members.length !== previousMembers.length ||
          this.onlineCount(previousMembers) !== this.onlineCount(patch.members))) {
@@ -469,7 +478,7 @@ export class P2PStarSession {
 
   public async setPublicListing(enabled: boolean, meta?: { title?: string; tags?: string[] }): Promise<boolean> {
     const { active, role, mode, roomCode, localPeerId, signalingUrl, publicListed } = this.snapshot;
-    if (!active || role !== 'host' || mode !== 'signaling' || !roomCode || !localPeerId || !signalingUrl) return false;
+    if (!active || role !== 'host' || mode !== 'signaling' || !roomCode || !localPeerId || !signalingUrl || isLanSignalingUrl(signalingUrl)) return false;
 
     this.stopPublicLobbyTimer();
     if (!enabled) {
@@ -644,7 +653,7 @@ export class P2PStarSession {
       });
       try {
         await open();
-        setPrefersInviteCode(false);
+        if (!isLanSignalingUrl(sigUrl)) setPrefersInviteCode(false);
         if (this.transport === transport) {
           this.reopenSignaling = open;
           if (params.publicListing?.enabled) {
@@ -788,7 +797,7 @@ export class P2PStarSession {
         role: 'guest',
         displayName: this.localDisplayName,
       });
-      setPrefersInviteCode(false);
+      if (!isLanSignalingUrl(sigUrl)) setPrefersInviteCode(false);
     } catch (err) {
       await this.reportSignalingFailure(transport, sigUrl, 'guest', err);
       throw err;
@@ -934,6 +943,9 @@ export class P2PStarSession {
     this.reopenTimer = null;
     this.transport?.close();
     this.transport = null;
+    if (role === 'host' && this.snapshot.mode === 'signaling' && isLanSignalingUrl(signalingUrl)) {
+      await stopLanSignaling();
+    }
 
     this.hostRoomPassword = '';
     this.guestRoomPassword = undefined;
@@ -1311,7 +1323,7 @@ export class P2PStarSession {
   ): Promise<void> {
     const roomMissing = await isRoomMissing(signalingUrl, role, error);
     if (this.transport !== transport) return; // left, or another room, while asking
-    setPrefersInviteCode(!roomMissing);
+    if (!isLanSignalingUrl(signalingUrl)) setPrefersInviteCode(!roomMissing);
     this.emitSnapshot({
       status: 'failed',
       errorMessage: (error as Error)?.message || 'Failed to connect signaling server',

@@ -1,8 +1,7 @@
 /**
  * 純手機免伺服器 WebRTC P2P 一鍵開房／加入面板（v1.5.7 Phase 2.5.1 ～ 2.5.4）
  *
- * - 支援 Track A：6 位房間碼／分享連結／QR Code（可自填免費輕量信令 Worker 網址，零畫布像素流量）
- * - 支援 Track B：零外部伺服器離線保底模式（壓縮 SDP 邀請碼 LD1O:... / 應答碼 LD1A:... 複製貼上或 QR 直連）
+ * - 同 Wi-Fi 快連、跨網信令與離線邀請碼互換
  * - 顯示星狀拓撲人數（2～6 人）、連線狀態與 NAT 穿透診斷建議
  */
 
@@ -21,18 +20,22 @@ import {
   ShieldAlert,
   Smartphone,
   Users,
-  Wifi,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import {
+  generateRoomCode,
   buildP2PShareUrl,
   normalizeRoomCode,
   parseP2PShareParams,
   probeSignalingServer,
   type SignalingProbeResult,
 } from '../engine/p2p/p2pSignalingClient';
+import {
+  canHostLanSignaling, discoverLanRooms, isLanSignalingUrl, startLanSignaling,
+  stopLanSignaling, type LanDiscoveredRoom,
+} from '../engine/p2p/lanSignalingBridge';
 import { signalingFailureText } from './p2pFailureText';
 import type { CanvasModel, LayerModel } from '@atelier/shared';
 import {
@@ -68,23 +71,38 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   const { user } = useAuth();
   const { p2pStarSession, p2pRoom } = useSocket();
 
-  const [track, setTrack] = useState<'signaling' | 'offline'>(() =>
-    getEffectiveSignalingUrl() && !prefersInviteCode() ? 'signaling' : 'offline'
+  const [shared] = useState(() => typeof window === 'undefined' ? null : parseP2PShareParams(window.location.search));
+  const nativeLan = canHostLanSignaling();
+  const sharedLan = isLanSignalingUrl(shared?.signalingUrl ?? '');
+  const [track, setTrack] = useState<'lan' | 'signaling' | 'offline'>(() =>
+    sharedLan ? 'lan' : shared?.roomCode ? 'signaling' : prefersInviteCode() ? 'offline' : nativeLan ? 'lan' : 'signaling'
   );
   const signalingFailure = signalingFailureText(p2pRoom.natDiagnosis?.code, t);
-  // The room that did not open is still shown; once it is left, the way that works here is already in front
   useEffect(() => {
-    if (prefersInviteCode()) setTrack('offline');
-  }, [p2pRoom.natDiagnosis]);
-  const [signalingUrl, setSignalingUrl] = useState<string>(() => {
-    const sharedSig = typeof window !== 'undefined' ? parseP2PShareParams(window.location.search)?.signalingUrl : undefined;
-    return sharedSig || getP2PNetworkSettings().signalingUrl;
-  });
+    if (p2pRoom.natDiagnosis && !isLanSignalingUrl(p2pRoom.signalingUrl) && prefersInviteCode()) setTrack('offline');
+  }, [p2pRoom.natDiagnosis, p2pRoom.signalingUrl]);
+  const [signalingUrl, setSignalingUrl] = useState(() =>
+    (!sharedLan && shared?.signalingUrl) || getP2PNetworkSettings().signalingUrl
+  );
+  const [lanUrl, setLanUrl] = useState(sharedLan ? shared?.signalingUrl ?? '' : '');
+  const [nearby, setNearby] = useState<LanDiscoveredRoom[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [scanId, setScanId] = useState(0);
+  useEffect(() => {
+    if (track !== 'lan' || !nativeLan || p2pRoom.active) return;
+    let current = true;
+    setScanning(true);
+    setNearby([]);
+    void discoverLanRooms().then(rooms => {
+      if (current) {
+        setNearby(rooms);
+        setScanning(false);
+      }
+    });
+    return () => { current = false; };
+  }, [track, nativeLan, p2pRoom.active, scanId]);
   const [pendingHostCanvasId, setPendingHostCanvasId] = useState<string | null>(null);
-  const [joinCode, setJoinCode] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    return parseP2PShareParams(window.location.search)?.roomCode ?? '';
-  });
+  const [joinCode, setJoinCode] = useState(shared?.roomCode ?? '');
 
   // 離線 SDP 邀請碼／應答碼狀態
   const [hostOfferCode, setHostOfferCode] = useState('');
@@ -101,6 +119,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
   const [publishToLobby, setPublishToLobby] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const p = t.publicLobby;
+  const lanRoom = p2pRoom.mode === 'signaling' && isLanSignalingUrl(p2pRoom.signalingUrl);
   const hosting = p2pRoom.active && p2pRoom.role === 'host';
   useEffect(() => {
     // Restore saved settings on panel reopen without overwriting edits on presence changes.
@@ -154,10 +173,10 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
     }
   };
 
-  const handleSaveSignalingUrl = (val: string) => {
-    setSignalingUrl(val);
-    setProbeResult(null);
-    setP2PNetworkSettings({ signalingUrl: val.trim() });
+  const saveCrossNetworkUrl = (val: string) => {
+    if (!val.split(/[\s,]+/).some(isLanSignalingUrl)) {
+      setP2PNetworkSettings({ signalingUrl: val.trim() });
+    }
   };
 
   const handleTestSignaling = async () => {
@@ -186,6 +205,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       return;
     }
     setBusy(true);
+    let lanCode: string | undefined;
     try {
       let ensuredCanvas: CanvasModel | undefined;
       let ensuredLayers: LayerModel[] | undefined;
@@ -205,19 +225,35 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
           return;
         }
       }
-      setP2PNetworkSettings({ signalingUrl: customSignaling });
+      let hostUrl = customSignaling;
+      if (track === 'lan') {
+        lanCode = generateRoomCode();
+        const status = await startLanSignaling({
+          roomCode: lanCode, title: roomTitle.trim() || ensuredCanvas?.title || displayName,
+          hostName: displayName, onlineCount: 1, maxMembers: 6, hasPassword: Boolean(roomPassword),
+        });
+        if (!status.running || !status.primaryUrl || !isLanSignalingUrl(status.primaryUrl)) {
+          throw new Error(t.p2p.lanStartFailed);
+        }
+        hostUrl = status.primaryUrl;
+      } else if (track === 'signaling') {
+        saveCrossNetworkUrl(customSignaling);
+      }
       await p2pStarSession.createHostRoom({
         userId,
         displayName,
-        mode: track,
-        signalingUrl: customSignaling,
+        mode: track === 'lan' ? 'signaling' : track,
+        roomCode: lanCode,
+        signalingUrl: hostUrl,
         initialCanvas: ensuredCanvas,
         roomTitle: roomTitle.trim() || ensuredCanvas?.title,
         roomPassword: roomPassword || undefined,
         defaultGuestRole,
-        publicListing: { enabled: track === 'signaling' && publishToLobby, tags: selectedTags },
+        publicListing: track === 'lan' ? { enabled: false, tags: [] }
+          : { enabled: track === 'signaling' && publishToLobby, tags: selectedTags },
         initialLayers: ensuredLayers,
       });
+      lanCode = undefined;
       if (track === 'offline') {
         const { offerCode } = await p2pStarSession.createOfflineOfferForGuest();
         setHostOfferCode(offerCode);
@@ -228,28 +264,38 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         onHostCanvasReady?.(ensuredCanvas.id);
       }
     } catch (err: any) {
-      if (!signalingFailureText(p2pStarSession.getSnapshot().natDiagnosis?.code, t)) setLocalError(err?.message || '建立 P2P 房間失敗');
+      if (lanCode) {
+        const current = p2pStarSession.getSnapshot();
+        if (current.role === 'host' && current.roomCode === lanCode) await p2pStarSession.leaveRoom();
+        else await stopLanSignaling();
+        setLocalError(t.p2p.lanStartFailed);
+      } else if (!signalingFailureText(p2pStarSession.getSnapshot().natDiagnosis?.code, t)) {
+        setLocalError(err?.message || p.actionFailed);
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleJoinByCode = async () => {
+  const handleJoinByCode = async (room?: LanDiscoveredRoom) => {
     setLocalError(null);
-    const norm = normalizeRoomCode(joinCode);
+    const norm = normalizeRoomCode(room?.roomCode ?? joinCode);
     if (norm.length !== 6) {
       setLocalError(t.p2p.roomCodePlaceholder);
       return;
     }
-    const customSignaling = signalingUrl.trim();
-    const effectiveSignaling = getEffectiveSignalingUrl(customSignaling);
-    if (!effectiveSignaling) {
+    const customSignaling = track === 'lan' ? room?.signalingUrl ?? lanUrl.trim() : signalingUrl.trim();
+    if (track === 'lan' && !isLanSignalingUrl(customSignaling)) {
+      setLocalError(t.p2p.lanInvalidAddress);
+      return;
+    }
+    if (!getEffectiveSignalingUrl(customSignaling)) {
       setLocalError(t.p2p.signalingMissingWarn);
       return;
     }
     setBusy(true);
     try {
-      setP2PNetworkSettings({ signalingUrl: customSignaling });
+      if (track === 'signaling') saveCrossNetworkUrl(customSignaling);
       await p2pStarSession.joinRoomByCode({
         roomCode: norm,
         roomPassword: joinPassword || undefined,
@@ -259,7 +305,15 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       });
       onRoomEntered?.();
     } catch (err: any) {
-      if (!signalingFailureText(p2pStarSession.getSnapshot().natDiagnosis?.code, t)) setLocalError(err?.message || '加入 P2P 房間失敗');
+      const current = p2pStarSession.getSnapshot();
+      if (track === 'lan') {
+        if (current.role === 'guest' && current.roomCode === norm && current.signalingUrl === customSignaling) {
+          await p2pStarSession.leaveRoom();
+        }
+        setLocalError(t.p2p.lanJoinFailed);
+      } else if (!signalingFailureText(current.natDiagnosis?.code, t)) {
+        setLocalError(err?.message || p.actionFailed);
+      }
     } finally {
       setBusy(false);
     }
@@ -371,7 +425,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
           </button>
         ))}
       </fieldset>
-      {hosting && p2pRoom.mode === 'signaling' && <RoomTags tags={selectedTags} onChange={setSelectedTags} />}
+      {hosting && !lanRoom && p2pRoom.mode === 'signaling' && <RoomTags tags={selectedTags} onChange={setSelectedTags} />}
       {hosting && <button type="button" className={button} onClick={() => void hostAction(saveHostSettings)}>{t.common.save}</button>}
     </fieldset>
   );
@@ -477,7 +531,13 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
         </div>
       )}
       {/* 已連線狀態卡 */}
-      {p2pRoom.active && p2pRoom.role === 'host' && p2pRoom.mode === 'signaling' && (
+      {hosting && lanRoom && (
+        <div className="break-all text-xs text-cyan-200">
+          {t.p2p.lanAddressLabel} <code>{p2pRoom.signalingUrl}</code>
+          <p className="mt-1 text-emerald-300">{t.p2p.lanOfflineReadyBadge}</p>
+        </div>
+      )}
+      {hosting && !lanRoom && p2pRoom.mode === 'signaling' && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded bg-cyan-950 px-2 py-1 text-cyan-200">
             {p2pRoom.publicListed ? p.p2pPublishedBadge : p.visibilityUnlisted}
@@ -661,41 +721,61 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
       {/* 未開房／未加入時的操作分頁 */}
       {!p2pRoom.active && (
         <>
-          <div className="grid grid-cols-2 gap-1 rounded-xl border border-neutral-800 bg-neutral-950/70 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setTrack('signaling');
-                setLocalError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                track === 'signaling'
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
-              }`}
-            >
-              <Wifi className="h-3.5 w-3.5 shrink-0" />
-              <span>{t.p2p.modeSignalingTab}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTrack('offline');
-                setLocalError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                track === 'offline'
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
-              }`}
-            >
-              <KeyRound className="h-3.5 w-3.5 shrink-0" />
-              <span>{t.p2p.modeOfflineTab}</span>
-            </button>
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-neutral-800 bg-neutral-950/70 p-1">
+            {(['lan', 'signaling', 'offline'] as const).map(mode => (
+              <button key={mode} type="button" disabled={busy} aria-pressed={track === mode}
+                onClick={() => { setTrack(mode); setLocalError(null); }}
+                className={`min-w-0 whitespace-pre-line break-keep rounded-lg px-1 py-2 text-[11px] font-bold transition sm:text-xs ${
+                  track === mode ? 'bg-cyan-600 text-white' : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
+                }`}>
+                {mode === 'lan' ? t.p2p.modeLanTab : mode === 'signaling' ? t.p2p.modeSignalingTab : t.p2p.modeOfflineTab}
+              </button>
+            ))}
           </div>
 
-          {hostFields}
-          {track === 'signaling' ? (
+          {(track !== 'lan' || nativeLan) && hostFields}
+          {track === 'lan' ? (
+            <div className="min-w-0 space-y-2 text-xs leading-relaxed text-neutral-300">
+              {nativeLan ? <>
+                <p>{t.p2p.lanHostDesc}</p>
+                <button type="button" data-testid="p2p-lan-create-btn" className={button + ' w-full bg-cyan-900'}
+                  disabled={busy} onClick={() => void handleCreateRoom()}>{t.p2p.lanHostBtn}</button>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <strong>{t.p2p.lanNearbyTitle}</strong>
+                  <button type="button" data-testid="p2p-lan-scan-btn" className={button}
+                    disabled={scanning || busy} onClick={() => setScanId(id => id + 1)}>
+                    {scanning ? t.p2p.lanScanning : t.p2p.lanScanBtn}
+                  </button>
+                </div>
+                {!scanning && !nearby.length && <p>{t.p2p.lanNearbyEmpty}</p>}
+              </> : <p>{t.p2p.lanWebHostNote}</p>}
+              {!nativeLan && typeof location !== 'undefined' && location.protocol === 'https:' ? (
+                <p className="text-amber-200">{t.p2p.lanHttpsNote}</p>
+              ) : <>
+                {joinPasswordField}
+                {nearby.map(room => (
+                  <div key={room.signalingUrl + room.roomCode} className="flex items-center gap-2 rounded-xl bg-neutral-900 p-2">
+                    <div className="min-w-0 flex-1 break-all">
+                      <strong>{room.title}</strong> · {room.hostName}
+                      <p><code>{room.roomCode}</code> · {room.onlineCount}/{room.maxMembers} {room.hasPassword && p.passwordBadge}</p>
+                    </div>
+                    <button type="button" data-testid="p2p-lan-join-btn" className={button + ' shrink-0'}
+                      disabled={busy} onClick={() => void handleJoinByCode(room)}>{t.p2p.lanJoinBtn}</button>
+                  </div>
+                ))}
+                <label className="block">{t.p2p.lanAddressLabel}
+                  <input type="url" className={field} value={lanUrl} placeholder="http://192.168.1.2:8765"
+                    onChange={e => setLanUrl(e.target.value)} />
+                </label>
+                <div className="flex gap-2">
+                  <input className={field} maxLength={6} value={joinCode} placeholder={t.p2p.roomCodePlaceholder}
+                    onChange={e => setJoinCode(normalizeRoomCode(e.target.value))} />
+                  <button type="button" className={button + ' shrink-0'} disabled={busy || joinCode.length !== 6}
+                    onClick={() => void handleJoinByCode()}>{t.p2p.lanJoinBtn}</button>
+                </div>
+              </>}
+            </div>
+          ) : track === 'signaling' ? (
             <div className="space-y-2.5">
               <fieldset disabled={busy} className="min-w-0 space-y-1 text-xs">
                 <label><input type="checkbox" checked={publishToLobby} onChange={e => setPublishToLobby(e.target.checked)} /> {p.p2pPublishToggle}</label>
@@ -712,7 +792,8 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                   <input
                     type="text"
                     value={signalingUrl}
-                    onChange={(e) => handleSaveSignalingUrl(e.target.value)}
+                    onChange={e => { setSignalingUrl(e.target.value); setProbeResult(null); }}
+                    onBlur={e => saveCrossNetworkUrl(e.target.value)}
                     placeholder={t.p2p.signalingUrlPlaceholder}
                     className="min-w-0 flex-1 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-1.5 font-mono text-xs text-neutral-100 outline-none focus:border-cyan-400"
                   />
@@ -737,6 +818,7 @@ export const P2PRoomPanel: React.FC<P2PRoomPanelProps> = ({
                   </p>
                 )}
                 <p className="text-[10px] leading-relaxed text-neutral-400">{t.p2p.signalingUrlHint}</p>
+                <p className="break-words text-[11px] leading-relaxed text-cyan-200">{t.p2p.lanCustomDomainHint}</p>
               </div>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
