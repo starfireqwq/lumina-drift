@@ -69,6 +69,7 @@ import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
 import { getSoftProofStore, useSoftProof } from '../engine/color/softProofStore';
 import { RulerManager } from '../engine/RulerManager';
+import { createTrailingThrottle } from '../engine/layerManager/hydrateBudget';
 import {
   setColorViewMode,
   toggleGrayscaleView,
@@ -650,16 +651,17 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
   useEffect(() => {
     setZoomPct(100);
-  }, [currentCanvas?.id]);
-
-  useEffect(() => {
+    const zoom = createTrailingThrottle<number>(setZoomPct, 80);
     const onZoom = (e: Event) => {
       const z = (e as CustomEvent<number>).detail;
-      if (Number.isFinite(z)) setZoomPct(Math.round(z * 1000) / 10);
+      if (Number.isFinite(z)) zoom.push(Math.round(z * 1000) / 10);
     };
     window.addEventListener('atelier:zoom', onZoom);
-    return () => window.removeEventListener('atelier:zoom', onZoom);
-  }, []);
+    return () => {
+      window.removeEventListener('atelier:zoom', onZoom);
+      zoom.cancel();
+    };
+  }, [currentCanvas?.id]);
 
   const docUnit: CanvasUnit = currentCanvas?.unit || 'px';
   const docDpi = clampDpi(currentCanvas?.dpi ?? 300);

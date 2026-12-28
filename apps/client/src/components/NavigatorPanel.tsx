@@ -95,19 +95,23 @@ export function NavigatorPanel({
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastRefresh = -Infinity;
+    const doc = previewRef.current?.ownerDocument ?? document;
     const refresh = () => {
-      if (timer !== undefined) return;
+      if (doc.hidden || timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
+        if (doc.hidden) return;
         lastRefresh = performance.now();
         if (infiniteMode && readContentBounds) setLiveBounds(readContentBounds());
         if (canvasRef.current) renderPreview(canvasRef.current, PREVIEW_MAX_SIDE);
       }, Math.max(0, REFRESH_INTERVAL - (performance.now() - lastRefresh)));
     };
     refreshRef.current = refresh;
+    doc.addEventListener('visibilitychange', refresh);
     const unsubscribe = subscribePreview?.(refresh);
     refresh();
     return () => {
+      doc.removeEventListener('visibilitychange', refresh);
       unsubscribe?.();
       clearTimeout(timer);
     };

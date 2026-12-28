@@ -95,7 +95,41 @@ export class CanvasViewport {
     return 1 / this.displayScale;
   }
 
+  private transformBatchDepth = 0;
+  private transformBatchDirty = false;
+  private transformBatchSnap = true;
+
+  public batchTransform<T>(fn: () => T): T {
+    this.transformBatchDepth++;
+    try {
+      return fn();
+    } finally {
+      this.transformBatchDepth--;
+      if (!this.transformBatchDepth && this.transformBatchDirty) {
+        const snap = this.transformBatchSnap;
+        this.transformBatchDirty = false;
+        this.transformBatchSnap = true;
+        this.updateTransform(snap);
+      }
+    }
+  }
+
+  public applyGestureTransform(
+    anchorX: number, anchorY: number, zoomFactor: number, rotationDelta: number, panX: number, panY: number,
+  ): void {
+    this.batchTransform(() => {
+      if (zoomFactor !== 1) this.pinchAt(anchorX, anchorY, zoomFactor);
+      if (rotationDelta !== 0) this.rotateAt(anchorX, anchorY, rotationDelta);
+      if (panX !== 0 || panY !== 0) this.panBy(panX, panY);
+    });
+  }
+
   public updateTransform(snapToPixels = true) {
+    if (this.transformBatchDepth) {
+      this.transformBatchDirty = true;
+      this.transformBatchSnap = this.transformBatchSnap && snapToPixels;
+      return;
+    }
     const { zoom, panX, panY, rotation, mirrorX, mirrorY } = this.state;
     const scaleX = mirrorX ? -zoom : zoom;
     const scaleY = mirrorY ? -zoom : zoom;
@@ -132,7 +166,7 @@ export class CanvasViewport {
 
   /** Smallest zoom: 5 %, or the whole canvas in view when that is smaller (a huge canvas on a phone) */
   private minZoom() {
-    const rect = this.domElement?.getBoundingClientRect();
+    const rect = this.getCachedRect();
     return rect && rect.width > 0 && rect.height > 0 ? Math.min(MIN_ZOOM, this.fitZoom(rect.width, rect.height)) : MIN_ZOOM;
   }
 
@@ -237,7 +271,7 @@ export class CanvasViewport {
   private applyZoomAt(clientX: number, clientY: number, newZoom: number) {
     if (newZoom === this.state.zoom) return;
 
-    const rect = this.domElement?.getBoundingClientRect();
+    const rect = this.getCachedRect();
     const x = clientX - (rect?.left ?? 0);
     const y = clientY - (rect?.top ?? 0);
     const ratio = newZoom / this.state.zoom;
@@ -269,7 +303,7 @@ export class CanvasViewport {
   /** Rotate about a screen position (two-finger twist): the canvas point under it stays put */
   public rotateAt(clientX: number, clientY: number, deltaRadians: number) {
     if (!deltaRadians) return;
-    const rect = this.domElement?.getBoundingClientRect();
+    const rect = this.getCachedRect();
     const x = clientX - (rect?.left ?? 0);
     const y = clientY - (rect?.top ?? 0);
     const cos = Math.cos(deltaRadians);
@@ -307,8 +341,16 @@ export class CanvasViewport {
   }
 
   private domElement?: HTMLElement | HTMLCanvasElement;
-  private domRect: { left: number; top: number } | null = null;
+  private domRect: { left: number; top: number; width: number; height: number } | null = null;
   private domRectCleanup?: () => void;
+
+  private getCachedRect() {
+    if (this.domRect || !this.domElement) return this.domRect;
+    const { left, top, width, height } = this.domElement.getBoundingClientRect();
+    const rect = { left, top, width, height };
+    if (width > 0 || height > 0) this.domRect = rect;
+    return rect;
+  }
 
   public invalidateRect = () => {
     this.domRect = null;
@@ -324,7 +366,12 @@ export class CanvasViewport {
     ro?.observe(el);
     window.addEventListener('resize', invalidate, { passive: true });
     window.addEventListener('scroll', invalidate, { capture: true, passive: true });
+    window.addEventListener('orientationchange', invalidate, { passive: true });
+    const visualViewport = window.visualViewport;
+    visualViewport?.addEventListener('resize', invalidate);
     this.domRectCleanup = () => {
+      window.removeEventListener('orientationchange', invalidate);
+      visualViewport?.removeEventListener('resize', invalidate);
       ro?.disconnect();
       window.removeEventListener('resize', invalidate);
       window.removeEventListener('scroll', invalidate, true);
@@ -340,18 +387,9 @@ export class CanvasViewport {
    * Transform screen (pointer clientX, clientY) coordinate to canvas local coordinate
    */
   public screenToCanvas(screenX: number, screenY: number): { x: number; y: number } {
-    let localScreenX = screenX;
-    let localScreenY = screenY;
-    if (this.domElement) {
-      let rect = this.domRect;
-      if (!rect) {
-        const r = this.domElement.getBoundingClientRect();
-        rect = { left: r.left, top: r.top };
-        if (r.width > 0 || r.height > 0) this.domRect = rect;
-      }
-      localScreenX = screenX - rect.left;
-      localScreenY = screenY - rect.top;
-    }
+    const rect = this.getCachedRect();
+    const localScreenX = screenX - (rect?.left ?? 0);
+    const localScreenY = screenY - (rect?.top ?? 0);
     const p = this.canvasContainer.toLocal(new Point(localScreenX, localScreenY));
     return { x: p.x, y: p.y };
   }

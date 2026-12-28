@@ -1008,20 +1008,49 @@ const JellyDropBlob: React.FC<{ controller: ColorDropController; phase: ColorDro
       el.dataset.jellyAngle = s.angle.toFixed(3);
       el.dataset.jellyScale = s.scale.toFixed(3);
     };
+    let stableFrames = 0;
     const frame = (now: number) => {
+      raf = 0;
+      if (!motion()) {
+        draw();
+        return;
+      }
       const p = live.current;
       const dt = (now - last) / 1000;
       last = now;
-      if (motion()) s = stepJelly(s, { dx: p.x - lastX, dy: p.y - lastY }, dt, p.threshold ? 1.25 : 1);
+      const dx = p.x - lastX, dy = p.y - lastY;
+      const targetScale = p.threshold ? 1.25 : 1;
+      s = stepJelly(s, { dx, dy }, dt, targetScale);
       lastX = p.x;
       lastY = p.y;
+      const settled = dx === 0 && dy === 0 && Math.abs(s.stretch) < 0.002 &&
+        Math.abs(s.scale - targetScale) < 0.002 && Math.abs(s.scaleVel) < 0.01 && Math.abs(s.stretchVel) < 0.01;
+      stableFrames = settled ? stableFrames + 1 : 0;
+      if (stableFrames >= 2) {
+        s = { ...startJelly(), angle: s.angle, scale: targetScale };
+        draw();
+        return;
+      }
       draw();
       raf = requestAnimationFrame(frame);
     };
-    draw();
-    raf = requestAnimationFrame(frame);
+    const startLoop = () => {
+      draw();
+      if (!motion()) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        lastX = live.current.x;
+        lastY = live.current.y;
+        return;
+      }
+      if (raf) return;
+      stableFrames = 0;
+      last = performance.now();
+      raf = requestAnimationFrame(frame);
+    };
+    startLoop();
     // Position changes arrive between frames too: keep the drop right under the finger
-    const off = controller.subscribe(draw);
+    const off = controller.subscribe(startLoop);
     return () => {
       cancelAnimationFrame(raf);
       off();

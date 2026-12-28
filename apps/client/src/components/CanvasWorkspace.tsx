@@ -2411,7 +2411,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   /** Bumped by the 圖層搜尋 shortcut (LayerPanel toggles its search bar on each change) */
   const [layerSearchSignal, setLayerSearchSignal] = useState(0);
   const brushCursorRef = useRef<HTMLDivElement>(null);
-  const brushPointerRef = useRef<{ x: number; y: number; inside: boolean; rotDeg: number } | null>(null);
+  const brushPointerRef = useRef<{ x: number; y: number; clientX: number; clientY: number; inside: boolean; rotDeg: number } | null>(null);
   const brushExperience = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
   const brushExperienceRef = useRef(brushExperience);
   brushExperienceRef.current = brushExperience;
@@ -2969,22 +2969,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       strokeAngleRad,
       angleMode: curProps?.angleMode,
     });
-    if (previous?.inside && previous.x === lx && previous.y === ly && Math.abs(previous.rotDeg - rotDeg) < 0.25) return;
-    brushPointerRef.current = { x: lx, y: ly, inside: true, rotDeg };
-    if (viewportRef.current) {
-      const local = viewportRef.current.screenToCanvas(x, y);
-      workspaceRuntimeStore.setCursorTelemetry({
-        x: Math.round(local.x),
-        y: Math.round(local.y),
-        visible: true,
-      });
-    }
-    if (!brushCursorRef.current || brushCursorFrameRef.current) return;
+    if (previous?.inside && previous.x === lx && previous.y === ly && previous.clientX === x &&
+      previous.clientY === y && Math.abs(previous.rotDeg - rotDeg) < 0.25) return;
+    brushPointerRef.current = { x: lx, y: ly, clientX: x, clientY: y, inside: true, rotDeg };
+    if (brushCursorFrameRef.current) return;
     brushCursorFrameRef.current = requestAnimationFrame(() => {
       brushCursorFrameRef.current = 0;
       const cursor = brushCursorRef.current;
       const pointer = brushPointerRef.current;
-      if (!cursor || !pointer?.inside) return;
+      if (!pointer?.inside) return;
+      if (viewportRef.current) {
+        const local = viewportRef.current.screenToCanvas(pointer.clientX, pointer.clientY);
+        const x = Math.round(local.x), y = Math.round(local.y);
+        const current = workspaceRuntimeStore.getCursorTelemetry();
+        if (!current.visible || current.x !== x || current.y !== y) {
+          workspaceRuntimeStore.setCursorTelemetry({ x, y, visible: true });
+        }
+      }
+      if (!cursor) return;
       cursor.style.transform = `translate3d(${pointer.x}px, ${pointer.y}px, 0) translate(-50%, -50%) rotate(${pointer.rotDeg.toFixed(1)}deg)`;
       cursor.style.visibility = 'visible';
     });

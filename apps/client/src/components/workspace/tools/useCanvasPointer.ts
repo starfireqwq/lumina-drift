@@ -886,46 +886,49 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
           quickPinchRef.current?.record(currentDist, Date.now());
 
-          if (touchInitialDistRef.current && touchInitialDistRef.current > 10) {
-            const zoomDelta = currentDist / touchInitialDistRef.current;
-            const anchor = touchLastMidRef.current ?? currentMid;
-            viewportRef.current.pinchAt(anchor.x, anchor.y, zoomDelta);
-            touchInitialDistRef.current = currentDist;
-          }
-
-          // Twisting the fingers turns the view about them (after a small dead zone; snaps near right angles)
-          const [idA, idB] = Array.from(activePointersRef.current.keys());
-          const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
-          const twist = touchTwistRef.current;
-          if (!twist || twist.a !== idA || twist.b !== idB) {
-            touchTwistRef.current = {
-              a: idA, b: idB, last: angle, twist: 0,
-              engaged: twist?.engaged ?? false,
-              raw: viewportRef.current.getState().rotation,
-            };
-          } else {
-            const d = wrapAngle(angle - twist.last);
-            twist.last = angle;
-            if (!twist.engaged) {
-              twist.twist += d;
-              if (Math.abs(twist.twist) > TOUCH_ROTATE_ENGAGE) {
-                twist.engaged = true;
-                if (touchSessionRef.current) touchSessionRef.current.hasMoved = true; // not a two-finger tap
-                clearRapidTimers();
-              }
-            } else {
-              twist.raw += d;
+          const viewport = viewportRef.current;
+          viewport.batchTransform(() => {
+            if (touchInitialDistRef.current && touchInitialDistRef.current > 10) {
+              const zoomDelta = currentDist / touchInitialDistRef.current;
               const anchor = touchLastMidRef.current ?? currentMid;
-              const current = viewportRef.current.getState().rotation;
-              viewportRef.current.rotateAt(anchor.x, anchor.y, wrapAngle(snapRightAngle(twist.raw) - current));
+              viewport.pinchAt(anchor.x, anchor.y, zoomDelta);
+              touchInitialDistRef.current = currentDist;
             }
-          }
 
-          if (touchLastMidRef.current) {
-            const panX = currentMid.x - touchLastMidRef.current.x;
-            const panY = currentMid.y - touchLastMidRef.current.y;
-            viewportRef.current.panBy(panX, panY);
-          }
+            // Twisting the fingers turns the view about them (after a small dead zone; snaps near right angles)
+            const [idA, idB] = Array.from(activePointersRef.current.keys());
+            const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+            const twist = touchTwistRef.current;
+            if (!twist || twist.a !== idA || twist.b !== idB) {
+              touchTwistRef.current = {
+                a: idA, b: idB, last: angle, twist: 0,
+                engaged: twist?.engaged ?? false,
+                raw: viewport.getState().rotation,
+              };
+            } else {
+              const d = wrapAngle(angle - twist.last);
+              twist.last = angle;
+              if (!twist.engaged) {
+                twist.twist += d;
+                if (Math.abs(twist.twist) > TOUCH_ROTATE_ENGAGE) {
+                  twist.engaged = true;
+                  if (touchSessionRef.current) touchSessionRef.current.hasMoved = true; // not a two-finger tap
+                  clearRapidTimers();
+                }
+              } else {
+                twist.raw += d;
+                const anchor = touchLastMidRef.current ?? currentMid;
+                const current = viewport.getState().rotation;
+                viewport.rotateAt(anchor.x, anchor.y, wrapAngle(snapRightAngle(twist.raw) - current));
+              }
+            }
+
+            if (touchLastMidRef.current) {
+              const panX = currentMid.x - touchLastMidRef.current.x;
+              const panY = currentMid.y - touchLastMidRef.current.y;
+              viewport.panBy(panX, panY);
+            }
+          });
           touchLastMidRef.current = currentMid;
         }
         return;
