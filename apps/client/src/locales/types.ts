@@ -200,6 +200,8 @@ export interface Translations {
   };
 
   navbar: {
+    undo: string;
+    redo: string;
     importMedia: string;
     tools: string;
     studio: string;
@@ -1174,6 +1176,8 @@ export interface Translations {
     addRaster: string;
     addVector: string;
     addGroup: string;
+    addAnimationFolder: string;
+    convertToAnimationFolder: string;
     addMask: string;
     colors: {
       palette: string;
@@ -2564,6 +2568,8 @@ export interface Translations {
     rippleMode: string;
     rippleModeHint: string;
     createFolder: string;
+    scrollToolbarLeft: string;
+    scrollToolbarRight: string;
     createFolderDesc: string;
     exportModalTitle: string;
     exportFormat: string;
@@ -2812,6 +2818,24 @@ export interface Translations {
     multiplaneBlurStrength: string;
     multiplaneFocusRange: string;
     multiplaneEdgeWarning: string;
+    cameraHud: {
+      modeAll: string;
+      modeMove: string;
+      modeScale: string;
+      modeRotate: string;
+      axisFree: string;
+      axisLockX: string;
+      axisLockY: string;
+      gesturePad: string;
+      gesturePadHint: string;
+      prevKeyframe: string;
+      nextKeyframe: string;
+      addKeyframe: string;
+      resetCamera: string;
+      resetCenter: string;
+      collapseHud: string;
+      expandHud: string;
+    };
     cameraPreview: string;
     cameraPreviewOn: string;
     cameraSafeArea: string;
@@ -4452,7 +4476,7 @@ export interface Translations {
     actions: Record<
       'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'liquify' | 'shape' | 'text' | 'hand' | 'undo' | 'redo' |
       'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'importMedia' | 'filters' | 'mirrorX' | 'fitView' | 'clearLayer' |
-      'edgeToEdge' | 'plugins' | 'fullscreen',
+      'edgeToEdge' | 'plugins' | 'fullscreen' | 'transform' | 'vector' | 'ruler' | 'timeline',
       string
     >;
   };

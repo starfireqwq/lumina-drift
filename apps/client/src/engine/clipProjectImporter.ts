@@ -612,7 +612,7 @@ export async function unpackClipProject(
       const schedule = uuid ? timeline.tracksByLayerUuid.get(uuid) : undefined;
       const children = listChildLayerRows(row);
       // Bit 16 of LayerFolder only says the folder is collapsed in the layer list
-      if (Number(row.AnimationFolder) === 1 || schedule) {
+      if (Number(row.AnimationFolder) > 0 || Boolean(schedule)) {
         if (cel) layer.meta = meta;
         meta.animation = { fps: timeline.fps, length: appendCels(layer, children, schedule) };
       } else {

@@ -1,5 +1,5 @@
 import {
-  CAMERA_MAX_SCALE, CAMERA_MIN_SCALE, evaluateEasing,
+  CAMERA_MAX_SCALE, CAMERA_MIN_SCALE, evaluateEasing, inflateRawSync,
   type KeyframeEasing, type SqliteReader, type SqliteRow, type SqliteValue, type TransformKeyframe,
 } from '@atelier/shared';
 import { externalIdFromSqliteValue, readClipExternalChunk, type ClipContainer } from './clipContainer';
@@ -110,15 +110,27 @@ function hasCmtMagic(bytes: Uint8Array): boolean {
 
 async function unpackCmt(raw: Uint8Array): Promise<Uint8Array | null> {
   if (raw.byteLength >= 12 && hasCmtMagic(raw)) return raw;
-  if (raw[4] === 0x78) {
-    const length = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, true);
+  async function inflate(slice: Uint8Array): Promise<Uint8Array | null> {
+    const [b0, b1] = slice;
+    if (slice.length < 6 || (b0 & 0x0f) !== 8 || ((b0 << 8) | b1) % 31 !== 0 || (b1 & 0x20) !== 0) return null;
     try {
-      return await zlibInflate(raw.subarray(4, Math.min(raw.byteLength, 4 + length)));
+      return await zlibInflate(slice);
     } catch {
-      return zlibInflate(raw);
+      // Some native decoders reject padding after the compressed stream.
+      const maxBytes = Math.min(32 * 1024 * 1024, Math.max(65536, slice.byteLength * 24));
+      try {
+        return inflateRawSync(slice.subarray(2, -4), maxBytes);
+      } catch {
+        return null;
+      }
     }
   }
-  return raw[0] === 0x78 ? zlibInflate(raw) : null;
+  if (raw.length >= 10) {
+    const length = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, true);
+    const unpacked = await inflate(raw.subarray(4, 4 + length));
+    if (unpacked) return unpacked;
+  }
+  return inflate(raw);
 }
 
 export async function parseClipCmtBinary(raw: Uint8Array): Promise<ClipCmtNode | null> {
@@ -688,7 +700,10 @@ export async function decodeClipTimelines(
       if (kind === 2000) {
         if (!uuidHex) continue;
         const root = await readTrackCmt(container, track);
-        if (!root) continue;
+        if (!root) {
+          tracksByLayerUuid.set(uuidHex, { layerUuidHex: uuidHex, trackKind: kind, placements: [], clipCount: 0, endFrame: 0 });
+          continue;
+        }
         const schedule = extractCelPlacementsFromCmt(root, fps, startFrame, length);
         tracksByLayerUuid.set(uuidHex, { layerUuidHex: uuidHex, trackKind: kind, ...schedule });
         continue;

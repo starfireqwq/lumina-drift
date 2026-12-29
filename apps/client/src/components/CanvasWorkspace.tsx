@@ -277,6 +277,7 @@ import type { HistoryView } from '../engine/layerEditHistory';
 import { setCanvasHistory, type PaintStep } from '../engine/reference3d/canvasHistory';
 import { ballFromDrawer, floatFromDrawer, forgetTouchFloat, useTouchFloats } from './workspace/touchFloatStore';
 import { DockColumn, DockRow, FloatingPanels, MobilePanelSheet, type MobilePanelDef, PanelDef, ToolDockSlot } from './workspace/DockSystem';
+import { resolveToolDockSync } from './workspace/toolDockVisibilitySync';
 import { dialogPopoutWindow, getPanelPopout, isPanelPoppedOut } from './workspace/panelPopout';
 import { PanelWindowPortal } from './workspace/PanelWindowPortal';
 import {
@@ -398,6 +399,8 @@ import { TouchEyedropperLoupe, type TouchEyedropperState } from './TouchEyedropp
 import {
   getCanvasFullscreen,
   getTouchGestureSettings,
+  multiFingerTapCount,
+  touchTapAction,
   palmRejector,
   setCanvasFullscreen,
   subscribeCanvasFullscreen,
@@ -1528,7 +1531,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const syncCameraPreviewViewportRef = useRef(syncCameraPreviewViewport);
   syncCameraPreviewViewportRef.current = syncCameraPreviewViewport;
 
-  const setCameraPreviewMode = useCallback((next: boolean) => {
+  const setCameraPreviewMode = useCallback((update: React.SetStateAction<boolean>) => {
+    const next = typeof update === 'function' ? update(cameraPreviewActiveRef.current) : update;
     const vp = viewportRef.current;
     if (next) {
       const cam = cameraLayerRef.current;
@@ -2226,7 +2230,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     setManualPreview(false);
   }, [activeLayer?.id, rigWindowOpen, deformWindowOpen, rigMode, isAnimationTimelineOpen]);
   const { originalEditId, rigOrDeformInteractive } = resolveRigOriginalEditState({
-    layerId: activeLayer?.id, moved: activeMovedByKeyframes,
+    layerId: activeLayer?.id, moved: activeMovedByKeyframes && !activeLayer?.meta?.camera,
     originalTool: ORIGINAL_POSITION_TOOLS.has(currentTool),
     keyframeEditing: isAnimationTimelineOpen && keyframePanelOpen,
     rigOpen: isAnimationTimelineOpen && rigWindowOpen, build: rigMode === 'build',
@@ -2899,6 +2903,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isTransformActive, transformPreviewUrl, transformBox, setTransformBox, distortMode, setDistortMode, isMeshWarpActive, isPuppetWarpActive,
     transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, transformInitialBoxRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
   } = transform;
+  const inFreeTransform = isTransformActive && distortMode === 'transform';
+  const inFreeTransformRef = useRef(inFreeTransform);
+  inFreeTransformRef.current = inFreeTransform;
+  const effectiveCanUndo = inFreeTransform ? transform.canUndoTransformStep : canUndoState;
+  const effectiveCanRedo = inFreeTransform ? transform.canRedoTransformStep : canRedoState;
   // 智慧對齊: content frames of the other visible layers (topmost 12), read once as a transform opens
   const [transformSnapRects, setTransformSnapRects] = useState<SnapRect[]>([]);
   useEffect(() => {
@@ -4171,7 +4180,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           activeFlipKeyCode = code;
         },
       });
-      handleKeyDown = keyboardHandlers.handleKeyDown;
+      // The default transform shortcut cancels the session. Route history keys first.
+      handleKeyDown = (ev) => {
+        const key = ev.key.toLowerCase();
+        if (inFreeTransformRef.current && (ev.ctrlKey || ev.metaKey) && (key === 'z' || key === 'y')) {
+          if (ev.defaultPrevented || isTypingTarget(ev.target) || renderBlocked() ||
+              webglRecoveryCanvasIdRef.current === canvas.id || autoActionBusyRef.current ||
+              canvasBusyLock.isLocked() || filterModalOpenRef.current || radialMenuOpenRef.current ||
+              desktopPopupOpenRef.current || document.querySelector('[aria-modal="true"]')) return;
+          ev.preventDefault();
+          if (key === 'y' || ev.shiftKey) shortcutActionsRef.current.redo();
+          else shortcutActionsRef.current.undo();
+          return;
+        }
+        keyboardHandlers.handleKeyDown(ev);
+      };
       handleKeyUp = keyboardHandlers.handleKeyUp;
       handleWindowBlur = keyboardHandlers.handleWindowBlur;
 
@@ -6659,10 +6682,18 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     vector.cancelLiveEdit();
   };
   const handleScopedUndo = () => {
+    if (inFreeTransform) {
+      transform.undoTransformStep();
+      return;
+    }
     settleVectorEdit();
     if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await undoNow(); }, 'undo');
   };
   const handleScopedRedo = () => {
+    if (inFreeTransform) {
+      transform.redoTransformStep();
+      return;
+    }
     settleVectorEdit();
     if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await redoNow(); }, 'redo');
   };
@@ -6677,7 +6708,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }, plan.direction);
   };
   setCanvasHistory({
-    canUndo: historyCanUndo, canRedo: canRedoState, undo: handleScopedUndo, redo: handleScopedRedo,
+    canUndo: inFreeTransform ? transform.canUndoTransformStep : historyCanUndo, canRedo: effectiveCanRedo, undo: handleScopedUndo, redo: handleScopedRedo,
     paint: (paint3d) => {
       const undo = scopedUndoRef.current;
       const op = {
@@ -8748,12 +8779,28 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     while (used.has(String(n))) n++;
     return String(n);
   };
+  const canCreateAnimFolder = !isGuest && !isCanvasViewer && Boolean(onCreateLayer);
   const canAddCel = (folder: LayerModel | null) => Boolean(folder && !isGuest && !isCanvasViewer && folderAccess.canAdd(folder));
   const createAnimationFolder = asOneStep(async () => {
     if (!onCreateLayer || canvasBusyLock.isLocked()) return;
     const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
     const folder = await onCreateLayer(`動畫 ${animFolders.length + 1}`, 'normal', 'group', null, null, { meta: { animation: { fps, holdLast: true } }, select: false });
-    if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
+    if (!folder) return;
+    await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
+    setIsAnimationTimelineOpen(true);
+  });
+
+  const convertGroupToAnimationFolder = asOneStep(async (folderId: string) => {
+    const folder = layersRef.current.find((l) => l.id === folderId);
+    if (!folder || folder.layerType !== 'group' || folder.meta?.animation || !canManageLayer(folder)
+      || canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
+    const fps = animationEngine?.getFps() ?? 12;
+    await onUpdateLayerProps(folder.id, { meta: { ...folder.meta, animation: { fps, holdLast: true } } });
+    if (!layersRef.current.some((l) => l.parentId === folder.id && l.layerType !== 'mask')) {
+      await onCreateLayer?.('1', 'normal', 'raster', folder.id, folder.id);
+    }
+    onSelectLayer?.(folder.id);
+    setIsAnimationTimelineOpen(true);
   });
   /**
    * A new track with the same timing as `folderId` and nothing drawn: one empty cel for each cel
@@ -8919,7 +8966,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     return root;
   };
   const makeAnimationFrame = asOneStep(async (): Promise<LayerModel | null | undefined> => {
-    if (!onCreateLayer || !animFolder) return;
+    if (!animFolder) {
+      if (canCreateAnimFolder) await createAnimationFolder();
+      return;
+    }
+    if (!onCreateLayer) return;
     if (!canAddCel(animFolder)) return void warn('這個動畫資料夾沒有共用，只有建立者能加格。');
     const time = animationEngine?.getTime() ?? 0;
     const folderId = animFolder.id;
@@ -11519,8 +11570,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     selectionEngineRef,
     getMergeBelow,
     isRedrawnLayer,
-    canUndoState,
-    canRedoState,
+    canUndoState: effectiveCanUndo,
+    canRedoState: effectiveCanRedo,
     onCreateLayer,
     isOffline,
     isAdmin,
@@ -11645,6 +11696,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     !isResizeModalOpen &&
     !filterModalOpenRef.current &&
     activeLayer &&
+    !Boolean(activeLayer.meta?.camera) &&
     activeLayer.layerType !== 'mask' &&
     canManageLayer(activeLayer) &&
     canvas
@@ -11719,6 +11771,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       isResizeModalOpen ||
       filterModalOpenRef.current ||
       !activeLayer ||
+      Boolean(activeLayer.meta?.camera && cameraLayer?.id === activeLayer.id && cameraLayer.isVisible) ||
       !canvas
     ) {
       return null;
@@ -11736,6 +11789,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isResizeModalOpen,
     activeLayer,
     canvas,
+    cameraLayer,
     layers,
     liveKeyframePreview,
   ]);
@@ -12330,6 +12384,47 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const cancelTouchTap = press && (shortTap || event.type !== 'pointerup');
     handlePointerUp(cancelTouchTap ? { ...event, type: 'pointercancel' } : event);
   };
+  // Canvas gestures skip active transforms. Capture taps here, including touches on box handles.
+  const transformTapRef = useRef({
+    starts: new Map<number, { x: number; y: number }>(),
+    maxPointers: 0, startTime: 0, hasMoved: false, cancelled: false, initial: transformBox,
+  });
+  const trackTransformTap = (event: React.PointerEvent) => {
+    if (event.pointerType !== 'touch' || (event.type === 'pointerdown' && isPressureTouchAsStylus(event.nativeEvent))) return;
+    const tap = transformTapRef.current;
+    const { pointerId, clientX: x, clientY: y } = event;
+    if (event.type === 'pointerdown') {
+      if ((event.target as Element).closest('button, select, input, textarea, [role="dialog"], [role="menu"]')) return;
+      if (!tap.starts.size || event.isPrimary) {
+        tap.starts.clear();
+        tap.startTime = event.timeStamp;
+        tap.maxPointers = 0;
+        tap.hasMoved = tap.cancelled = false;
+        tap.initial = transformBox;
+      }
+      tap.starts.set(pointerId, { x, y });
+      // Discard any wobble from the first finger before the second landed.
+      if (tap.starts.size === 2 && tap.maxPointers === 1) setTransformBox(tap.initial);
+      tap.maxPointers = Math.max(tap.maxPointers, tap.starts.size);
+      return;
+    }
+    const start = tap.starts.get(pointerId);
+    if (!start) return;
+    if (Math.hypot(x - start.x, y - start.y) > (tap.starts.size >= 2 ? 18 : 10)) tap.hasMoved = true;
+    if (event.type === 'pointermove') return;
+    if (event.type === 'pointercancel') tap.cancelled = true;
+    tap.starts.delete(pointerId);
+    if (tap.starts.size || tap.maxPointers < 2 || tap.maxPointers > 3) return;
+    const fingers = multiFingerTapCount({
+      maxPointers: tap.maxPointers, hasMoved: tap.hasMoved, cancelled: tap.cancelled,
+      durationMs: event.timeStamp - tap.startTime,
+      rapidTriggered: false, swipeTriggered: false, quickPinchTriggered: false,
+    });
+    const action = touchTapAction(fingers, getTouchGestureSettings());
+    if (action === 'undo') handleScopedUndo();
+    if (action === 'redo') handleScopedRedo();
+  };
+
   const { blockCanvasInputDuringBusy: blockCanvasInputDuringAutoAction } = useWorkspaceBusyLockGuard({
     autoActionBusyRef,
     webglRecoveryCanvasIdRef,
@@ -12432,6 +12527,53 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     return out;
   }, [shotFolders]);
+
+  const adjustmentInMainWindow = adjustmentEditor?.open && !adjustmentEditor.targetWindow;
+  const toolDockSync = useRef({
+    initialized: false,
+    align: { dock: false, open: false },
+    filters: { dock: false, open: false },
+    onion: { dock: false, open: false },
+  });
+  useEffect(() => {
+    const previous = toolDockSync.current;
+    const sync = (id: 'align' | 'filters' | 'onion', open: boolean, setOpen: (value: boolean) => void) => {
+      const dock = dockLayout.panels[id].visible;
+      const action = resolveToolDockSync({
+        initialized: previous.initialized,
+        prevDockVisible: previous[id].dock, dockVisible: dock,
+        prevOpen: previous[id].open, open,
+      });
+      // Record the expected pair before notifying either side so the update cannot echo back.
+      previous[id] = {
+        dock: action.kind === 'set-dock' ? action.visible : dock,
+        open: action.kind === 'set-open' ? action.open : open,
+      };
+      if (action.kind === 'set-open') setOpen(action.open);
+      if (action.kind === 'set-dock') {
+        if (action.visible) dockActions.show(id);
+        else dockActions.hide(id);
+      }
+    };
+    sync('align', alignOpen, setAlignOpen);
+    sync('filters', filterMenuOpen || Boolean(adjustmentInMainWindow), (open) => {
+      if (open) {
+        if (!adjustmentInMainWindow) setFilterMenuOpen(true);
+      } else {
+        if (filterMenuOpen) closeFilters();
+        if (adjustmentInMainWindow) closeAdjustmentDialog();
+      }
+    });
+    sync('onion', lightWindowOpen && isAnimationTimelineOpen, (open) => {
+      if (open) setIsAnimationTimelineOpen(true);
+      setLightWindowOpen(open);
+      if (!open) setLightCanvasDragMode(false);
+    });
+    previous.initialized = true;
+  }, [
+    dockLayout.panels.align.visible, dockLayout.panels.filters.visible, dockLayout.panels.onion.visible,
+    alignOpen, filterMenuOpen, adjustmentInMainWindow, lightWindowOpen, isAnimationTimelineOpen,
+  ]);
 
   // Every hook must run before this return: the canvas can arrive after the first render.
   if (!canvas) {
@@ -13031,6 +13173,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onCreateRaster={() => createLayerFromDock('raster')}
           onCreateVector={() => createLayerFromDock('vector')}
           onCreateGroup={() => createLayerFromDock('group')}
+          onCreateAnimationFolder={() => void createAnimationFolder()}
+          onConvertToAnimationFolder={(id) => void convertGroupToAnimationFolder(id)}
           onCreate3DLayer={() => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void create3DLayer(); }}
           onToggle3DLayerExport={(layer) => { if (!canvasBusyLock.isLocked()) void toggle3DLayerExport(layer); }}
           onRasterize3DLayer={(layer) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void rasterize3DLayer(layer); }}
@@ -13407,7 +13551,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     id: 'align', title: getPanelDisplayTitle('align', t), icon: renderPanelIcon('align'), onClose: closeAlign,
     render: () => <ToolDockSlot host={toolDockHosts.align} />,
   });
-  const adjustmentInMainWindow = adjustmentEditor?.open && !adjustmentEditor.targetWindow;
   if (filterDocked && (filterMenuOpen || adjustmentInMainWindow)) panelDefs.push({
     id: 'filters', title: adjustmentInMainWindow ? t.layers.adjustment.title : getPanelDisplayTitle('filters', t), icon: renderPanelIcon('filters'),
     onClose: adjustmentInMainWindow ? () => closeAdjustmentDialog() : closeFilters,
@@ -13478,8 +13621,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onOpenOptions={isTouchCanvasMode && !inPanel ? () => openMobileSheet('toolProps') : undefined}
         brushProps={brushProps}
         onBrushProps={handleBrushPropsChange}
-        canUndo={canUndoState}
-        canRedo={canRedoState}
+        canUndo={effectiveCanUndo}
+        canRedo={effectiveCanRedo}
         onUndo={handleScopedUndo}
         onRedo={handleScopedRedo}
         hasSelection={hasSelectionState}
@@ -13889,7 +14032,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
             <div
               ref={containerRef}
-              onPointerDownCapture={blockCanvasInputDuringAutoAction}
+              onPointerDownCapture={(event) => {
+                blockCanvasInputDuringAutoAction(event);
+                if (inFreeTransform && !event.isPropagationStopped()) trackTransformTap(event);
+              }}
+              onPointerMoveCapture={inFreeTransform ? trackTransformTap : undefined}
+              onPointerUpCapture={inFreeTransform ? trackTransformTap : undefined}
+              onPointerCancelCapture={inFreeTransform ? trackTransformTap : undefined}
               onClickCapture={blockCanvasInputDuringAutoAction}
               onPointerDown={(event) => {
                 if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
@@ -14207,6 +14356,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                           box={transformBox}
                           liftedBox={transformInitialBoxRef.current}
                           onChangeBox={setTransformBox}
+                          onCommitBoxStep={transform.commitTransformBoxStep}
+                          canUndoStep={transform.canUndoTransformStep}
+                          canRedoStep={transform.canRedoTransformStep}
+                          onUndoStep={transform.undoTransformStep}
+                          onRedoStep={transform.redoTransformStep}
+                          isMultiTouch={() => transformTapRef.current.maxPointers > 1}
                           // The selection moves with the pixels (a marquee left behind would clip brushes to an empty spot)
                           onApply={() => { applyTransform(); selection.refreshSelection(); }}
                           onCancel={cancelTransform}
@@ -14420,6 +14575,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                                   previewFrameRect={cameraPreviewRect}
                                   canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                                   screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
+                                  compactViewport={isTouchCanvasMode}
+                                  onTogglePreview={() => setCameraPreviewMode((v) => !v)}
                                   onExitPreview={() => setCameraPreviewMode(false)}
                                   onSelectFrame={(frame) => {
                                     skipSelectShownRef.current = true;
@@ -14814,8 +14971,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   opacity={brushProps.opacity}
                   color={brushProps.color}
                   currentTool={currentTool}
-                  canUndo={canUndoState}
-                  canRedo={canRedoState}
+                  canUndo={effectiveCanUndo}
+                  canRedo={effectiveCanRedo}
                   stylusOnlyActive={touchGestureSettings.singleFingerMode !== 'draw' || touchGestureSettings.palmRejectionMode === 'stylus-only'}
                   onSize={setSizeValue}
                   onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
@@ -14832,8 +14989,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   keepTop={touchKeepTop}
                   currentTool={currentTool}
                   color={brushProps.color}
-                  canUndo={canUndoState}
-                  canRedo={canRedoState}
+                  canUndo={effectiveCanUndo}
+                  canRedo={effectiveCanRedo}
                   onSelectTool={handleSelectTool}
                   onPickBrush={toggleBrushPicker}
                   onClose={closeTouchCanvas}
@@ -14872,6 +15029,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <QuickCapsuleBar
+                  onToggleTimeline={() => setIsAnimationTimelineOpen(v => !v)}
+                  isTransformActive={isTransformActive}
                   onImportMedia={openMediaImportPicker}
                   {...popoverTriggers}
                   variant="tablet"
@@ -14880,8 +15039,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   containerRef={containerRef}
                   currentTool={currentTool}
                   color={brushProps.color}
-                  canUndo={canUndoState}
-                  canRedo={canRedoState}
+                  canUndo={effectiveCanUndo}
+                  canRedo={effectiveCanRedo}
                   mirrorX={viewportStateRef.current.mirrorX}
                   onSelectTool={handleSelectTool}
                   onUndo={handleScopedUndo}
@@ -14906,8 +15065,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   opacity={brushProps.opacity}
                   color={brushProps.color}
                   currentTool={currentTool}
-                  canUndo={canUndoState}
-                  canRedo={canRedoState}
+                  canUndo={effectiveCanUndo}
+                  canRedo={effectiveCanRedo}
                   stylusOnlyActive={touchGestureSettings.singleFingerMode !== 'draw' || touchGestureSettings.palmRejectionMode === 'stylus-only'}
                   onSize={setSizeValue}
                   onOpacity={(opacity) => handleBrushPropsChange({ opacity })}
@@ -14927,8 +15086,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 size={sizeValue}
                 opacity={brushProps.opacity}
                 layerCount={layers.length}
-                canUndo={canUndoState}
-                canRedo={canRedoState}
+                canUndo={effectiveCanUndo}
+                canRedo={effectiveCanRedo}
                 sliderSide={resolveSliderSide(dockLayout.railSide === 'right' ? 'right' : 'left', sliderSideFlip)}
                 onSelectTool={handleSelectTool}
                 onPickBrush={toggleBrushPicker}
@@ -14959,6 +15118,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showDesktopMinimalCapsule && (
               <QuickCapsuleBar
+                onToggleTimeline={() => setIsAnimationTimelineOpen(v => !v)}
+                isTransformActive={isTransformActive}
                 onImportMedia={openMediaImportPicker}
                 {...popoverTriggers}
                 variant="desktop"
@@ -14967,8 +15128,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 containerRef={containerRef}
                 currentTool={currentTool}
                 color={brushProps.color}
-                canUndo={canUndoState}
-                canRedo={canRedoState}
+                canUndo={effectiveCanUndo}
+                canRedo={effectiveCanRedo}
                 mirrorX={viewportStateRef.current.mirrorX}
                 onSelectTool={handleSelectTool}
                 onUndo={handleScopedUndo}
@@ -15053,10 +15214,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onToggleMotionPath={toggleMotionPath}
                 ownerNames={layerOwnerNames}
                 can={{
-                  createFolder: !isGuest && !isCanvasViewer && Boolean(onCreateLayer),
+                  createFolder: canCreateAnimFolder,
                   editFolder: Boolean(animFolder && canManageLayer(animFolder)),
                   editFps: animFolder ? canManageLayer(animFolder) : timelineVideos.some((v) => v.canEdit),
-                  addCel: canAddCel(animFolder),
+                  addCel: canAddCel(animFolder) || (!animFolder && canCreateAnimFolder),
                   editableEntryIds: new Set(animTracks.flatMap((t) => t.entries).filter((e) => { const l = animLayersById.get(e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id)),
                   addableFolderIds: new Set(animFolders.filter((f) => canAddCel(f)).map((f) => f.id)),
                   staysOnFolderIds: new Set(animFolders.filter((f) => f.meta?.animation?.holdLast || canManageLayer(f)).map((f) => f.id)),
@@ -15809,8 +15970,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           isEraser: false,
         })}
         quickActions={{
-          canUndo: canUndoState,
-          canRedo: canRedoState,
+          canUndo: effectiveCanUndo,
+          canRedo: effectiveCanRedo,
           onUndo: handleScopedUndo,
           onRedo: handleScopedRedo,
           onFlipCanvas: () => viewportRef.current?.toggleMirrorX(),

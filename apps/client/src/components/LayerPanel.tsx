@@ -344,6 +344,8 @@ interface LayerPanelProps {
   onCreateRaster?: () => void;
   onCreateVector?: () => void;
   onCreateGroup?: () => void;
+  onCreateAnimationFolder?: () => void;
+  onConvertToAnimationFolder?: (layerId: string) => void;
   onCreate3DLayer?: () => void;
   onToggle3DLayerExport?: (layer: LayerModel) => void;
   onRasterize3DLayer?: (layer: LayerModel) => void;
@@ -690,6 +692,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onCreateRaster,
   onCreateVector,
   onCreateGroup,
+  onCreateAnimationFolder,
+  onConvertToAnimationFolder,
   onCreate3DLayer,
   onToggle3DLayerExport,
   onRasterize3DLayer,
@@ -1772,6 +1776,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><Spline className="h-3.5 w-3.5" /></button>
             <button type="button" data-testid="layer-add-group" disabled={busyLocked} onClick={handleDirectAddGroup} title={t.layers.addGroup} aria-label={t.layers.addGroup}
               className="atelier-icon-btn h-6 w-6 disabled:opacity-40"><FolderPlus className="h-3.5 w-3.5" /></button>
+            {canCreateLayer && onCreateAnimationFolder && (
+              <button type="button" data-testid="layer-add-animation-folder" disabled={busyLocked} onClick={onCreateAnimationFolder}
+                title={t.layers.addAnimationFolder} aria-label={t.layers.addAnimationFolder}
+                className="atelier-icon-btn h-6 w-6 text-indigo-400 disabled:opacity-40"><Film className="h-3.5 w-3.5" /></button>
+            )}
             {canCreateLayer && onCreate3DLayer && (
               <button type="button" data-testid="layer-add-3d" disabled={busyLocked} onClick={onCreate3DLayer} title={t.layers.add3DLayer} aria-label={t.layers.add3DLayer}
                 className="atelier-icon-btn h-6 w-6 text-indigo-400 disabled:opacity-40"><Box className="h-3.5 w-3.5" /></button>
@@ -2145,10 +2154,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 layer.layerType === 'vector' ? t.layers.vectorLayer : null,
                 layer.layerType === 'text' ? t.layers.textLayer : null,
                 isAdjustment ? t.layers.adjustment.title : null,
-                layer.meta?.animation ? `${t.animation.timeline} ${layer.meta.animation.fps}fps` : null,
-                layer.meta?.camera ? `${t.animation.camera} ${layer.meta.camera.width}×${layer.meta.camera.height}` : null,
-                layer.meta?.audio ? t.animation.audioTrack : null,
               ] : []),
+              layer.meta?.animation ? `${t.animation.timeline} ${layer.meta.animation.fps}fps` : null,
+              layer.meta?.camera ? `${t.animation.camera} ${layer.meta.camera.width}×${layer.meta.camera.height}` : null,
+              layer.meta?.audio ? t.animation.audioTrack : null,
             ].filter(Boolean);
 
             const isSwipedOpen = swipedLayerId === layer.id;
@@ -2432,7 +2441,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         if (next.has(layer.id)) next.delete(layer.id); else next.add(layer.id);
                         setCollapsedGroups(next);
                       }} aria-label={t.layers.groupLayer}
-                        className="flex h-7 w-9 items-center justify-center gap-0.5 rounded border border-amber-700/50 bg-amber-950/40 text-amber-400">
+                        className={`flex h-7 w-9 items-center justify-center gap-0.5 rounded border ${layer.meta?.animation ? 'border-indigo-500/60 bg-indigo-950/50 text-indigo-300' : 'border-amber-700/50 bg-amber-950/40 text-amber-400' }`}>
                         {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                         {layer.meta?.animation ? <Film className="h-3.5 w-3.5" /> : layer.meta?.camera ? <Camera className="h-3.5 w-3.5 text-sky-400" /> : layer.meta?.audio ? <Music className="h-3.5 w-3.5 text-emerald-400" /> : layer.meta?.cel?.ref === '' ? <span aria-hidden className="text-sm leading-none">×</span> : layer.meta?.cel?.ref !== undefined ? <Repeat className="h-3.5 w-3.5" /> : <Folder className="h-3.5 w-3.5" />}
                       </button>
@@ -2682,6 +2691,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           <div data-layer-menu role="menu" aria-label={t.layers.menuAria.replace('{name}', layer.name)} style={{ left: x, width: menuWidth, ...place }}
             className="fixed z-[90] overflow-y-auto overscroll-contain atelier-popover atelier-menu-in p-1">
             <div className="truncate px-2 py-1 text-[10px] text-neutral-500">{ids.length > 1 ? t.layers.selectedCountLayers.replace('{count}', String(ids.length)) : layer.name}</div>
+            {layer.layerType === 'group' && !layer.meta?.animation && !layer.meta?.camera && !layer.meta?.audio
+              && layer.meta?.cel?.ref === undefined && onConvertToAnimationFolder && (
+              <MenuItem testId="layer-menu-convert-to-anim-folder" label={t.layers.convertToAnimationFolder}
+                disabledReason={canManage(layer) ? null : t.layers.notYourLayer}
+                onClick={close(() => onConvertToAnimationFolder(layer.id))} />
+            )}
             {onToggleReferenceLayer && layer.layerType !== 'adjustment' && layer.layerType !== 'mask' && (
               <MenuItem label={Boolean(referenceLayerIds?.includes(layer.id)) ? t.layers.clearReferenceLayer : t.layers.setReferenceLayer}
                 onClick={close(() => onToggleReferenceLayer(layer.id))} />

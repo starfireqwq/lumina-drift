@@ -1,6 +1,8 @@
 import { ResampleSelect } from './workspace/ResampleSelect';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Undo2,
+  Redo2,
   RotateCw,
   Lock,
   Unlock,
@@ -63,6 +65,12 @@ interface TransformOverlayProps {
   /** The box as lifted: needed to turn the frame alone and to place the preview inside a turned frame */
   liftedBox?: TransformBox;
   onChangeBox: (newBox: TransformBox) => void;
+  onCommitBoxStep?: (nextBox: TransformBox) => void;
+  canUndoStep?: boolean;
+  canRedoStep?: boolean;
+  onUndoStep?: () => void;
+  onRedoStep?: () => void;
+  isMultiTouch?: () => boolean;
   onApply: () => void;
   onCancel: () => void;
   onChangeMode: (mode: DistortMode) => void;
@@ -96,6 +104,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   box,
   liftedBox,
   onChangeBox,
+  onCommitBoxStep, canUndoStep, canRedoStep, onUndoStep, onRedoStep, isMultiTouch,
   onApply,
   onCancel,
   onChangeMode,
@@ -133,7 +142,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   const [maintainAspect, setMaintainAspect] = useState(false);
   const [centerScale, setCenterScale] = useState(false);
 
+  const dragLatestBoxRef = useRef<TransformBox | null>(null);
   const dragActionRef = useRef<{
+    pointerId: number;
     handle: HandleType;
     startPointer: { x: number; y: number };
     startBox: TransformBox;
@@ -164,6 +175,8 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   const handlePointerDown = (handle: HandleType, e: React.PointerEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    if (dragActionRef.current || (e.pointerType === 'touch' && isMultiTouch?.())) return;
+    dragLatestBoxRef.current = null;
     if ((e.ctrlKey || e.metaKey) && onPerspectiveCornerDrag && (handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw')) {
       onPerspectiveCornerDrag(handle, e.clientX, e.clientY);
       return;
@@ -176,6 +189,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     }
 
     dragActionRef.current = {
+      pointerId: e.pointerId,
       handle,
       startPointer: { x: e.clientX, y: e.clientY },
       startBox: { ...box },
@@ -183,7 +197,12 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!dragActionRef.current) return;
+    if (dragActionRef.current?.pointerId !== e.pointerId) return;
+    if (e.pointerType === 'touch' && isMultiTouch?.()) return;
+    const previewDrag = (next: TransformBox) => {
+      dragLatestBoxRef.current = next;
+      onChangeBox(next);
+    };
     e.stopPropagation();
 
     const { handle, startPointer, startBox } = dragActionRef.current;
@@ -202,10 +221,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       if (snapOn && snapLines && !(e.ctrlKey || e.metaKey)) {
         const snapped = snapBoxMove(moved, snapLines, 6 / Math.max(0.01, viewportZoom));
         setGuides(snapped.guides);
-        onChangeBox(snapped.box);
+        previewDrag(snapped.box);
       } else {
         if (guides.length) setGuides([]);
-        onChangeBox(moved);
+        previewDrag(moved);
       }
       return;
     }
@@ -215,7 +234,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       const sin = Math.sin(startBox.rotation);
       const localDx = dx * cos + dy * sin;
       const localDy = -dx * sin + dy * cos;
-      onChangeBox({
+      previewDrag({
         ...startBox,
         pivotX: (startBox.pivotX ?? 0.5) + localDx / (startBox.width || 1),
         pivotY: (startBox.pivotY ?? 0.5) + localDy / (startBox.height || 1),
@@ -237,7 +256,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
       // Alt (or the frame-only switch): turn the frame, not the picture; later scaling slants along it
       if ((e.altKey || frameOnly) && liftedBox) {
-        onChangeBox(rotateTransformFrame(liftedBox, startBox, newRot - startBox.rotation));
+        previewDrag(rotateTransformFrame(liftedBox, startBox, newRot - startBox.rotation));
         return;
       }
 
@@ -249,7 +268,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       const newCenterX = piv.x - (ox * newCos - oy * newSin);
       const newCenterY = piv.y - (ox * newSin + oy * newCos);
 
-      onChangeBox({
+      previewDrag({
         ...startBox,
         x: newCenterX - startBox.width / 2,
         y: newCenterY - startBox.height / 2,
@@ -324,7 +343,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     if (Math.abs(newW) >= 1 && Math.abs(newH) >= 1) {
       const centerDeltaX = isAlt ? 0 : newX - startBox.x + (newW - startBox.width) / 2;
       const centerDeltaY = isAlt ? 0 : newY - startBox.y + (newH - startBox.height) / 2;
-      onChangeBox({
+      previewDrag({
         ...startBox,
         x: startBox.x + (startBox.width - newW) / 2 + centerDeltaX * cos - centerDeltaY * sin,
         y: startBox.y + (startBox.height - newH) / 2 + centerDeltaX * sin + centerDeltaY * cos,
@@ -335,7 +354,15 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    const drag = dragActionRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const latest = dragLatestBoxRef.current;
+    dragLatestBoxRef.current = null;
     dragActionRef.current = null;
+    if (latest) {
+      if (e.type === 'pointercancel') onChangeBox(drag.startBox);
+      else if (e.pointerType !== 'touch' || !isMultiTouch?.()) onCommitBoxStep?.(latest);
+    }
     if (guides.length) setGuides([]);
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
@@ -353,8 +380,12 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     { type: 'w', style: { top: '50%', left: -6, transform: 'translateY(-50%)' }, cursor: 'ew-resize' },
   ];
 
+  const commitBox = (next: TransformBox) => {
+    onChangeBox(next);
+    onCommitBoxStep?.(next);
+  };
   const numbers = boxToNumbers(box);
-  const setNumber = (field: keyof BoxNumbers, value: number) => onChangeBox(applyBoxNumber(box, field, value, maintainAspect));
+  const setNumber = (field: keyof BoxNumbers, value: number) => commitBox(applyBoxNumber(box, field, value, maintainAspect));
   const guideEnds = (g: SnapLine) => {
     const w = canvasWidth ?? 0;
     const h = canvasHeight ?? 0;
@@ -384,12 +415,28 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           transformOrigin: 'center center',
           transform: `matrix(${matrix.join(', ')}, 0, 0)`,
         }}
-        className="pointer-events-auto touch-none outline-2 outline-indigo-400 outline-dashed cursor-move overflow-visible"
+        className="pointer-events-auto touch-none cursor-move overflow-visible"
         onPointerDown={(e) => handlePointerDown('move', e)}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
       >
+        <svg
+          data-testid="transform-box-outline"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+        >
+          <rect
+            x="0" y="0" width="100%" height="100%" fill="none"
+            stroke="rgba(255,255,255,0.65)" strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+          <rect
+            x="0" y="0" width="100%" height="100%" fill="none"
+            stroke="#818cf8" strokeWidth="1" strokeDasharray="4 3"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
         {/* Real-time Visual Preview of Transformed Pixels */}
         {previewUrl && (box.basis && liftedBox ? (
           // A turned frame: the picture sits slanted inside it
@@ -418,7 +465,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             onPointerDown={(e) => handlePointerDown('rotate', e)} />
         ))}
         {/* Rotation Handle (Stems out from top) */}
-        <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 w-0.5 h-6 bg-indigo-400" />
+        <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 w-px h-6 bg-indigo-400/90" />
         <div
           className="absolute -top-7 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-indigo-500 border-2 border-white shadow-md flex items-center justify-center cursor-grab active:cursor-grabbing hover:scale-125 transition-transform z-20"
           data-testid="transform-rotate-knob"
@@ -450,7 +497,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           onPointerDown={(e) => handlePointerDown('pivot', e)}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            onChangeBox({ ...box, pivotX: 0.5, pivotY: 0.5 });
+            commitBox({ ...box, pivotX: 0.5, pivotY: 0.5 });
           }}
           className="absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing z-20 group"
         >
@@ -489,8 +536,18 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         <NumField label="H" testId="transform-num-h" value={numbers.h} onCommit={(n) => setNumber('h', n)} />
         <NumField label={tp.angle} testId="transform-num-angle" value={numbers.angle} suffix="°" onCommit={(n) => setNumber('angle', n)} />
         <div className="h-5 w-px bg-neutral-700" />
-        <button type="button" data-testid="transform-flip-h" onClick={() => onChangeBox(flipBox(box, 'h'))} title={tp.flipH} aria-label={tp.flipH} className="atelier-icon-btn h-6 w-6"><FlipHorizontal2 className="h-3.5 w-3.5" /></button>
-        <button type="button" data-testid="transform-flip-v" onClick={() => onChangeBox(flipBox(box, 'v'))} title={tp.flipV} aria-label={tp.flipV} className="atelier-icon-btn h-6 w-6"><FlipVertical2 className="h-3.5 w-3.5" /></button>
+        <button type="button" data-testid="transform-flip-h" onClick={() => commitBox(flipBox(box, 'h'))} title={tp.flipH} aria-label={tp.flipH} className="atelier-icon-btn h-6 w-6"><FlipHorizontal2 className="h-3.5 w-3.5" /></button>
+        <button type="button" data-testid="transform-flip-v" onClick={() => commitBox(flipBox(box, 'v'))} title={tp.flipV} aria-label={tp.flipV} className="atelier-icon-btn h-6 w-6"><FlipVertical2 className="h-3.5 w-3.5" /></button>
+        {onUndoStep && (
+          <button type="button" data-testid="transform-step-undo" disabled={!canUndoStep}
+            title={t.navbar.undo} aria-label={t.navbar.undo} className="atelier-icon-btn h-6 w-6 disabled:opacity-40"
+            onClick={(e) => { e.stopPropagation(); onUndoStep(); }}><Undo2 className="h-3.5 w-3.5" /></button>
+        )}
+        {onRedoStep && (
+          <button type="button" data-testid="transform-step-redo" disabled={!canRedoStep}
+            title={t.navbar.redo} aria-label={t.navbar.redo} className="atelier-icon-btn h-6 w-6 disabled:opacity-40"
+            onClick={(e) => { e.stopPropagation(); onRedoStep(); }}><Redo2 className="h-3.5 w-3.5" /></button>
+        )}
       </div>
     </div>
   );

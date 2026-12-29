@@ -15,6 +15,10 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  Move,
+  PenTool,
+  Ruler,
+  Film,
   PaintBucket,
   Paintbrush,
   Palette,
@@ -55,6 +59,8 @@ export interface QuickCapsuleHandlers {
   onOpenBrushes: () => void;
   /** The brush button, pressed while a brush is already in hand */
   onPickBrush: (anchor: HTMLElement) => void;
+  onToggleTimeline?: () => void;
+  isTransformActive?: boolean;
   onToggle3D: () => void;
   onImportMedia?: () => void;
   onOpenMixPad: () => void;
@@ -74,6 +80,10 @@ export interface QuickCapsuleBarProps extends QuickCapsuleHandlers, ToolPopoverT
 }
 
 const ACTION_ICONS: Record<QuickCapsuleActionId, React.ComponentType<{ className?: string }>> = {
+  transform: Move,
+  vector: PenTool,
+  ruler: Ruler,
+  timeline: Film,
   brush: Paintbrush,
   eraser: Eraser,
   lasso: Lasso,
@@ -118,6 +128,8 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   onOpenLayers,
   onOpenBrushes,
   onPickBrush,
+  onToggleTimeline,
+  isTransformActive,
   onToggle3D,
   onImportMedia,
   onOpenMixPad,
@@ -156,6 +168,9 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   }, [customizerOpen]);
 
   const isActionActive = (id: QuickCapsuleActionId): boolean => {
+    if (id === 'transform') return currentTool === 'transform' || Boolean(isTransformActive);
+    if (id === 'vector') return currentTool === 'vector_pen';
+    if (id === 'ruler') return currentTool === 'ruler';
     if (id === 'brush') return currentTool === 'brush' || currentTool === 'pencil';
     if (id === 'eraser' || id === 'lasso' || id === 'bucket' || id === 'eyedropper' || id === 'smudge' || id === 'liquify' || id === 'shape' || id === 'text' || id === 'hand') {
       return currentTool === id;
@@ -167,6 +182,10 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
 
   const runAction = (id: QuickCapsuleActionId) => {
     switch (id) {
+      case 'transform': onSelectTool('transform'); break;
+      case 'vector': onSelectTool('vector_pen'); break;
+      case 'ruler': onSelectTool('ruler'); break;
+      case 'timeline': onToggleTimeline?.(); break;
       case 'brush':
       case 'eraser':
       case 'lasso':

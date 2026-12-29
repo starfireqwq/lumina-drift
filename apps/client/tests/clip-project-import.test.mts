@@ -683,7 +683,21 @@ test('CMT 0110 reads Double arrays and preserves the clip boundary after MotionC
   });
 });
 
-test('CLIP timeline prefers Mixer2, falls back to Mixer, skips corrupt tracks and deduplicates unsupported tracks', async () => {
+test('CLIP reads padded and length-prefixed animation data without native decompression', async () => {
+  const compressed = deflateSync(makeCmt('0100', { name: 'Root' }));
+  const padded = Buffer.concat([compressed, Buffer.alloc(8)]);
+  const native = globalThis.DecompressionStream;
+  try {
+    Object.defineProperty(globalThis, 'DecompressionStream', { configurable: true, writable: true, value: undefined });
+    for (const bytes of [padded, Buffer.concat([u32(padded.length, true), padded])]) {
+      assert.equal((await parseClipCmtBinary(bytes))?.name, 'Root');
+    }
+  } finally {
+    globalThis.DecompressionStream = native;
+  }
+});
+
+test('CLIP timeline prefers Mixer2, falls back to Mixer, retains empty schedules and deduplicates unsupported tracks', async () => {
   const { tables, external } = timelineFixture();
   const container = parseClipContainer(makeClip(tables, external));
   const db = new SqliteReader(container.sqliteSlice);
@@ -693,7 +707,10 @@ test('CLIP timeline prefers Mixer2, falls back to Mixer, skips corrupt tracks an
     [true, 'Synthetic timeline', 12, 4, 24, 20],
   );
   assert.equal(result.extraTimelineCount, 1);
-  assert.deepEqual([...result.tracksByLayerUuid.keys()], [MODERN_UUID, LEGACY_UUID]);
+  assert.deepEqual([...result.tracksByLayerUuid.keys()], [BROKEN_UUID, MODERN_UUID, LEGACY_UUID]);
+  assert.deepEqual(result.tracksByLayerUuid.get(BROKEN_UUID), {
+    layerUuidHex: BROKEN_UUID, trackKind: 2000, placements: [], clipCount: 0, endFrame: 0,
+  });
   assert.deepEqual(result.tracksByLayerUuid.get(MODERN_UUID), {
     layerUuidHex: MODERN_UUID, trackKind: 2000, placements: MODERN_PLACEMENTS, clipCount: 2, endFrame: 19,
   });

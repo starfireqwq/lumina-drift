@@ -5,6 +5,11 @@ import type { LayerModel, LiveAffine, SelectionSnapshot, VectorStroke } from '@a
 import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
+import {
+  createTransformStepHistory, commitTransformStep, sameTransformBox, type TransformStepHistory,
+  canUndoTransformStep as hasPast, canRedoTransformStep as hasFuture,
+  undoTransformStep as stepBack, redoTransformStep as stepForward,
+} from './transformStepHistory';
 import { frameOnCorners, transformBoxAffine, transformedLiftBounds } from '../../../utils/transformProjection';
 import { evaluateRampProgress, mixBox, spread, type CelScope, type CelTarget, type RampEasingSpec } from '../../../engine/celScope';
 import { celScopeStore } from '../celScopeStore';
@@ -93,13 +98,48 @@ export function useTransformTool(
   // Free Transform state
   const [isTransformActive, setIsTransformActive] = useState<boolean>(false);
   const [transformPreviewUrl, setTransformPreviewUrl] = useState<string | null>(null);
-  const [transformBox, setTransformBox] = useState<TransformBox>({
+  const [transformBox, setBoxState] = useState<TransformBox>({
     x: 0,
     y: 0,
     width: 200,
     height: 200,
     rotation: 0,
   });
+  const transformBoxRef = useRef(transformBox);
+  const setTransformBox = (next: TransformBox) => {
+    transformBoxRef.current = next;
+    setBoxState(next);
+  };
+  const stepHistoryRef = useRef<TransformStepHistory | null>(null);
+  const [canUndoTransformStep, setCanUndoStep] = useState(false);
+  const [canRedoTransformStep, setCanRedoStep] = useState(false);
+  const updateSteps = (next: TransformStepHistory | null) => {
+    const prev = stepHistoryRef.current;
+    stepHistoryRef.current = next;
+    if (!!prev?.past.length !== !!next?.past.length) setCanUndoStep(!!next?.past.length);
+    if (!!prev?.future.length !== !!next?.future.length) setCanRedoStep(!!next?.future.length);
+  };
+  const resetTransformSteps = (initial: TransformBox) => updateSteps(createTransformStepHistory(initial));
+  const commitTransformBoxStep = (nextBox?: TransformBox) => {
+    const history = stepHistoryRef.current;
+    if (history) updateSteps(commitTransformStep(history, nextBox ?? transformBoxRef.current));
+  };
+  const undoTransformStep = () => {
+    const history = stepHistoryRef.current;
+    if (!history || !hasPast(history)) return false;
+    const next = stepBack(history);
+    updateSteps(next);
+    setTransformBox(next.present);
+    return true;
+  };
+  const redoTransformStep = () => {
+    const history = stepHistoryRef.current;
+    if (!history || !hasFuture(history)) return false;
+    const next = stepForward(history);
+    updateSteps(next);
+    setTransformBox(next.present);
+    return true;
+  };
   const transformLayerIdRef = useRef<string | null>(null);
   const transformTargetIdsRef = useRef<readonly string[]>([]);
   const groupSourcesRef = useRef<ReadonlyMap<string, HTMLCanvasElement> | null>(null);
@@ -558,6 +598,7 @@ export function useTransformTool(
           transformInitialBoxRef.current = initialBox;
           transformSourceCanvasRef.current = previewCanvas;
           meshWarpInitialBoundsRef.current = { minX, minY, width: w, height: h };
+          resetTransformSteps(initialBox);
           setTransformBox(initialBox);
           setTransformPreviewUrl(previewCanvas.toDataURL());
           setDistortMode('transform');
@@ -612,11 +653,15 @@ export function useTransformTool(
     const install = (source: HTMLCanvasElement | null, x: number, y: number, width = source?.width ?? 1, height = source?.height ?? 1) => {
       const url = source ? source.toDataURL() : null;
       const initialBox: TransformBox = { x, y, width, height, rotation: 0 };
+      resetTransformSteps(initialBox);
       const drag = groupDragRef.current;
       if (drag?.layerId === layer.id) {
         drag.box = initialBox;
         setTransformBox(shiftedBox(initialBox, drag.start, drag.point));
-        if (drag.pointerId === null) groupDragRef.current = null;
+        if (drag.pointerId === null) {
+          commitTransformBoxStep();
+          groupDragRef.current = null;
+        }
       } else setTransformBox(initialBox);
       transformLayerIdRef.current = layer.id;
       transformTargetIdsRef.current = ids;
@@ -645,7 +690,9 @@ export function useTransformTool(
         const x = Math.min(...xs), y = Math.min(...ys);
         inPlaceRef.current = { ids, isGroup: false, multi: false, content: [null] };
         install(null, x, y, Math.max(...xs) - x, Math.max(...ys) - y);
-        setTransformBox(frameOnCorners(transformInitialBoxRef.current, corners));
+        const frame = frameOnCorners(transformInitialBoxRef.current, corners);
+        resetTransformSteps(frame);
+        setTransformBox(frame);
         return;
       }
       // Without a selection the layers are previewed where they are in the stack (lines above stay
@@ -727,8 +774,10 @@ export function useTransformTool(
   const endGroupDrag = (pointerId: number) => {
     const drag = groupDragRef.current;
     if (drag?.pointerId !== pointerId) return;
-    if (drag.box) groupDragRef.current = null;
-    else drag.pointerId = null;
+    if (drag.box) {
+      commitTransformBoxStep();
+      groupDragRef.current = null;
+    } else drag.pointerId = null;
   };
 
   const cancelPendingTransform = () => {
@@ -758,6 +807,7 @@ export function useTransformTool(
     isPasteRef.current = true;
     transformMaskCanvasRef.current = source; // the pasted pixels become the selection
     const initialBox: TransformBox = { x, y, width: source.width, height: source.height, rotation: 0 };
+    resetTransformSteps(initialBox);
     setTransformBox(initialBox);
     transformInitialBoxRef.current = initialBox;
     liftedRectRef.current = initialBox;
@@ -793,6 +843,7 @@ export function useTransformTool(
     applyingGroupRef.current = false;
     ctx.layerManagerRef.current?.pin('transform', null);
     transformSourceCanvasRef.current = null;
+    updateSteps(null);
     setIsTransformActive(false);
     setTransformPreviewUrl(null);
   };
@@ -1052,7 +1103,7 @@ export function useTransformTool(
     const lifted = transformInitialBoxRef.current;
     const boxes = rampBoxesRef.current;
     const other = boxes ? boxes[boxes.end === 'first' ? 'last' : 'first'] : lifted;
-    if (transformBox === lifted && other === lifted) return cancelTransform();
+    if (sameTransformBox(transformBox, lifted) && sameTransformBox(other, lifted)) return cancelTransform();
     const lm = layerManagerRef.current!;
     const places = new Map(cels.targets.map((target) => [target.layerId, placeAt(target.t)]));
     const mask = transformMaskCanvasRef.current;
@@ -1189,7 +1240,7 @@ export function useTransformTool(
       const initBox = transformInitialBoxRef.current;
       const curBox = transformBox;
       const selBefore = transformSelectionBeforeRef.current;
-      if (curBox !== initBox) {
+      if (!sameTransformBox(curBox, initBox)) {
         moveSelectionWith(curBox, initBox);
         const selAfter = selectionEngineRef.current?.exportSnapshot() ?? null;
         const effectiveUserId = ctx.userRef.current?.id || user?.id || 'guest';
@@ -1221,7 +1272,7 @@ export function useTransformTool(
     if (live) {
       if (applyingGroupRef.current) return false;
       const initBox = transformInitialBoxRef.current;
-      if (transformBox === initBox) cancelTransform();
+      if (sameTransformBox(transformBox, initBox)) cancelTransform();
       else applyInPlace(live, transformBox, initBox);
       return false;
     }
@@ -1242,7 +1293,7 @@ export function useTransformTool(
     const curBox = transformBox;
     if (applyingGroupRef.current) return false;
     // An untouched lift is a no-op; an untouched paste still pastes (in place)
-    if (curBox === initBox && !isPasteRef.current) {
+    if (sameTransformBox(curBox, initBox) && !isPasteRef.current) {
       cancelTransform();
       return Boolean(selectionEngineRef.current?.hasSelection());
     }
@@ -1531,6 +1582,7 @@ export function useTransformTool(
     } else if (boxes.end !== rampEnd) {
       boxes[boxes.end] = transformBox;
       boxes.end = rampEnd;
+      resetTransformSteps(boxes[rampEnd]);
       setTransformBox(boxes[rampEnd]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1547,6 +1599,7 @@ export function useTransformTool(
     isTransformActive,
     transformPreviewUrl,
     transformBox, setTransformBox,
+    commitTransformBoxStep, undoTransformStep, redoTransformStep, canUndoTransformStep, canRedoTransformStep,
     transformInitialBoxRef,
     distortMode, setDistortMode,
     isMeshWarpActive,

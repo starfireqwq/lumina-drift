@@ -39,11 +39,12 @@ import {
   type LiveVideoParams,
   type TransformKeyframe,
 } from '@atelier/shared';
+import { TimelineScrollRow } from './workspace/TimelineScrollRow';
 import {
   AlignVerticalSpaceAround, ArrowRightToLine, BoxSelect, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink,
-  MoveHorizontal,
+  MoveHorizontal, Activity, BookOpen, Eraser, FilePlus2, GitFork, Layers, Move, RefreshCw, Split, Wand2, Wind,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { AtelierSwitch } from './AtelierSwitch';
@@ -1416,8 +1417,23 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         isCollapsed ? 'h-10' : timelineHeight ? 'h-[var(--tl-height)] max-h-[70vh]' : isPhone ? 'h-40 max-h-[44vh]' : 'h-52 sm:h-56'
       } ${isOpen && !busyLocked ? '' : 'pointer-events-none'} ${busyLocked ? 'opacity-60' : ''}`}>
       {/* Transport */}
-      <div style={{ touchAction: 'pan-x' }} role="toolbar" aria-label={t.animation.timeline}
-        className="no-scrollbar flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-neutral-800/80 bg-neutral-900/90 px-2 text-xs text-neutral-300">
+      <TimelineScrollRow role="toolbar" aria-label={t.animation.timeline} testIdPrefix="timeline-row1-scroll"
+        scrollLeftLabel={t.animation.scrollToolbarLeft} scrollRightLabel={t.animation.scrollToolbarRight}
+        className="h-10 border-b border-neutral-800/80 bg-neutral-900/90 text-xs text-neutral-300"
+        rightSlot={
+          <div className="flex shrink-0 items-center gap-1 px-1.5">
+            {hasTimelineContent && (
+              <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle} aria-label={t.animation.exportModalTitle}
+                className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
+                <Download className="h-3 w-3" />
+              </button>
+            )}
+            <button type="button" onClick={() => setIsCollapsed(!isCollapsed)} aria-label={isCollapsed ? t.animation.expandTimeline : t.animation.collapseTimeline} className={iconBtn}>
+              {isCollapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </button>
+            <button type="button" onClick={onClose} aria-label={t.animation.closeTimeline} className={iconBtn}><X className="h-3.5 w-3.5" /></button>
+          </div>
+        }>
         {!isPhone && (
           <div className="flex shrink-0 items-center gap-1.5 border-r border-neutral-800 pr-2 font-bold text-white">
             <Film className="h-4 w-4 text-rose-400" />
@@ -1446,11 +1462,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             data-testid="timeline-storyboard-btn"
             onClick={onToggleStoryboard}
             aria-pressed={storyboardOpen}
-            title={t.storyboard.title}
+            title={t.storyboard.title} aria-label={t.storyboard.title}
             className={chip(storyboardOpen || storyboardCutCount > 0)}
           >
             <Clapperboard className="h-3.5 w-3.5" />
-            <span>{t.storyboard.openPanel}</span>
             {storyboardCutCount > 0 && <span className="font-mono text-[10px]">{storyboardCutCount}</span>}
           </button>
         )}
@@ -1460,11 +1475,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             data-testid="timeline-xsheet-btn"
             onClick={onToggleXSheet}
             aria-pressed={xsheetOpen}
-            title={t.xsheet.title}
+            title={t.xsheet.title} aria-label={t.xsheet.title}
             className={chip(xsheetOpen)}
           >
             <TableProperties className="h-3.5 w-3.5" />
-            <span>{t.xsheet.openDrawer}</span>
           </button>
         )}
         {onToggleDeformWindow && !isPhone && (
@@ -1473,10 +1487,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             data-testid="timeline-deform-btn"
             onClick={onToggleDeformWindow}
             aria-pressed={deformWindowOpen}
-            title={t.deformAnim.title}
+            title={t.deformAnim.title} aria-label={t.deformAnim.title}
             className={chip(deformWindowOpen || Boolean(activeLayer?.meta?.deformAnim?.enabled))}
           >
-            {t.deformAnim.toolbarBtn}
+            <Move className="h-3.5 w-3.5" />
           </button>
         )}
         {onToggleRigWindow && !isPhone && (
@@ -1485,10 +1499,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             data-testid="timeline-rig-btn"
             onClick={onToggleRigWindow}
             aria-pressed={rigWindowOpen}
-            title={t.skeletonRig.title}
+            title={t.skeletonRig.title} aria-label={t.skeletonRig.title}
             className={chip(rigWindowOpen || allLayers.some((l) => l.meta?.rig?.enabled))}
           >
-            {t.skeletonRig.toolbarBtn}
+            <GitFork className="h-3.5 w-3.5" />
           </button>
         )}
         {onToggleMotionBlurWindow && !isPhone && (
@@ -1497,10 +1511,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             data-testid="timeline-motion-blur-btn"
             onClick={onToggleMotionBlurWindow}
             aria-pressed={motionBlurWindowOpen}
-            title={t.motionBlur.title}
+            title={t.motionBlur.title} aria-label={t.motionBlur.title}
             className={chip(motionBlurWindowOpen || allLayers.some((l) => l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled))}
           >
-            {t.motionBlur.toolbarBtn}
+            <Wind className="h-3.5 w-3.5" />
           </button>
         )}
         {hasTimelineContent && isPhone && (
@@ -1559,7 +1573,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               data-flip-btn
               disabled={length < 2}
               aria-pressed={flipping}
-              title={`${t.animation.flipbookTooltip}\n${t.animPro.flipScrub.tooltip}`}
+              aria-label={t.animation.flipbook} title={`${t.animation.flipbookTooltip}\n${t.animPro.flipScrub.tooltip}`}
               onPointerDown={flipPointer.down}
               onPointerMove={flipPointer.move}
               onPointerUp={flipPointer.end}
@@ -1567,7 +1581,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               onLostPointerCapture={flipPointer.end}
               className={`${chip(flipping)} h-8 touch-none ${phone3D ? '!px-1' : 'px-2'}`}
             >
-              {t.animation.flipbook}
+              <BookOpen className="h-3.5 w-3.5" /> ±{flipSpan}
             </button>
             {phone3D && show3DButton('phone')}
             <button type="button" data-phone-more onClick={() => setPhoneDrawerOpen(true)} title={t.animation.moreOptions} aria-label={t.animation.moreOptions}
@@ -1581,10 +1595,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             <button type="button" onClick={() => engine.goToStart()} title={t.animation.firstCel} aria-label={t.animation.firstCel} className={iconBtn}><SkipBack className="h-3.5 w-3.5" /></button>
             <button type="button" onClick={() => engine.goToPrevFrame()} title={t.animation.prevCel} aria-label={t.animation.prevCel} className={iconBtn}><ChevronLeft className="h-4 w-4" /></button>
             <button type="button" onClick={() => engine.togglePlay()} disabled={(range ? range.end - range.start + 1 : length) < 2}
-              title={isPlaying ? t.animation.pause : t.animation.play}
-              className={`flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-3 py-1 text-xs font-bold text-white shadow disabled:opacity-40 ${isPlaying ? 'bg-amber-600 hover:bg-amber-500' : 'bg-rose-600 hover:bg-rose-500'}`}>
+              title={isPlaying ? t.animation.pause : t.animation.play} aria-label={isPlaying ? t.animation.pause : t.animation.play}
+              className={`flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2.5 h-7 text-xs font-bold text-white shadow disabled:opacity-40 ${isPlaying ? 'bg-amber-600 hover:bg-amber-500' : 'bg-rose-600 hover:bg-rose-500'}`}>
               {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              <span>{isPlaying ? t.animation.pause : t.animation.play}</span>
             </button>
             <button type="button" onClick={() => engine.goToNextFrame()} title={t.animation.nextCel} aria-label={t.animation.nextCel} className={iconBtn}><ChevronRight className="h-4 w-4" /></button>
             <button type="button" onClick={() => engine.goToEnd()} title={t.animation.lastCel} aria-label={t.animation.lastCel} className={iconBtn}><SkipForward className="h-3.5 w-3.5" /></button>
@@ -1638,7 +1651,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               data-flip-btn
               disabled={length < 2}
               aria-pressed={flipping}
-              title={`${t.animation.flipbookTooltip}\n${t.animPro.flipScrub.tooltip}`}
+              aria-label={t.animation.flipbook} title={`${t.animation.flipbookTooltip}\n${t.animPro.flipScrub.tooltip}`}
               onPointerDown={flipPointer.down}
               onPointerMove={flipPointer.move}
               onPointerUp={flipPointer.end}
@@ -1646,7 +1659,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               onLostPointerCapture={flipPointer.end}
               className={`${chip(flipping)} touch-none`}
             >
-              {t.animation.flipbook} ±{flipSpan}
+              <BookOpen className="h-3.5 w-3.5" /> ±{flipSpan}
             </button>
             <label className="ml-1 flex shrink-0 items-center gap-1 border-l border-neutral-800 pl-2" title={t.animation.fpsTooltip}>
               <span className="text-[10px] font-bold text-neutral-500">FPS</span>
@@ -1663,8 +1676,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               </button>
             )}
             <button type="button" data-testid="timeline-onion-btn" onClick={() => setPanel(panel === 'onion' ? null : 'onion')} aria-pressed={panel === 'onion'}
-              title={t.animation.onionSkinTooltip} className={chip(onionSkin.enabled)}>
-              <Eye className="h-3.5 w-3.5" />{t.animation.onionSkin}
+              aria-label={t.animation.onionSkin} title={t.animation.onionSkinTooltip} className={chip(onionSkin.enabled)}>
+              <Eye className="h-3.5 w-3.5" />
               {onionSkin.enabled && <span className="font-mono text-[10px]">-{onionSkin.prevFramesCount}/+{onionSkin.nextFramesCount}</span>}
             </button>
             <button
@@ -1672,10 +1685,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               data-testid="timeline-light-table-btn"
               onClick={() => (onToggleLightWindow ? onToggleLightWindow() : setPanel(panel === 'light' ? null : 'light'))}
               aria-pressed={onToggleLightWindow ? lightWindowOpen : panel === 'light'}
-              title={t.animation.lightTableTooltip}
+              title={t.animation.lightTableTooltip} aria-label={t.animation.lightTableTooltip}
               className={chip(lightWindowOpen || (lightTable.enabled && lightCount > 0))}
             >
-              <Lamp className="h-3.5 w-3.5" />{t.animation.lightTable}
+              <Lamp className="h-3.5 w-3.5" />
               {lightTable.enabled && lightCount > 0 && <span className="font-mono text-[10px]">{lightCount}</span>}
             </button>
             {onToggleCameraWindow && (
@@ -1684,10 +1697,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 data-testid="timeline-camera-btn"
                 onClick={onToggleCameraWindow}
                 aria-pressed={cameraWindowOpen}
-                title={t.animation.cameraTooltip}
+                title={t.animation.cameraTooltip} aria-label={t.animation.cameraTooltip}
                 className={chip(cameraWindowOpen || Boolean(cameraLayer))}
               >
-                <Camera className="h-3.5 w-3.5" />{t.animation.camera}
+                <Camera className="h-3.5 w-3.5" />
               </button>
             )}
             {cameraLayer && onToggleCameraPreview && (
@@ -1696,11 +1709,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 data-testid="timeline-camera-preview-btn"
                 onClick={onToggleCameraPreview}
                 aria-pressed={cameraPreviewActive}
-                title={t.animation.cameraPreview}
+                title={t.animation.cameraPreview} aria-label={t.animation.cameraPreview}
                 className={chip(cameraPreviewActive)}
               >
                 {cameraPreviewActive ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                <span className="hidden lg:inline">{t.animation.cameraPreview}</span>
               </button>
             )}
             {onToggleAudioWindow && (
@@ -1709,10 +1721,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 data-testid="timeline-audio-btn"
                 onClick={onToggleAudioWindow}
                 aria-pressed={audioWindowOpen}
-                title={t.animation.audioTooltip}
+                title={t.animation.audioTooltip} aria-label={t.animation.audioTooltip}
                 className={chip(audioWindowOpen || audioLayers.length > 0)}
               >
-                <Music className="h-3.5 w-3.5" />{t.animation.audioTrack}
+                <Music className="h-3.5 w-3.5" />
                 {audioLayers.length > 0 && <span className="font-mono text-[10px]">{audioLayers.length}</span>}
               </button>
             )}
@@ -1722,22 +1734,22 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 data-testid="timeline-subtitle-btn"
                 onClick={onToggleSubtitleWindow}
                 aria-pressed={subtitleWindowOpen}
-                title={t.animation.subtitleTrack}
+                title={t.animation.subtitleTrack} aria-label={t.animation.subtitleTrack}
                 className={chip(subtitleWindowOpen || subtitleLayers.length > 0)}
               >
-                <span className="text-[11px] font-bold leading-none">CC</span>{t.animation.subtitleTrack}
+                <span className="text-[11px] font-bold leading-none">CC</span>
                 {subtitleLayers.length > 0 && <span className="font-mono text-[10px]">{subtitleLayers.length}</span>}
               </button>
             )}
             <button type="button" data-testid="timeline-range-btn" onClick={() => setPanel(panel === 'range' ? null : 'range')} aria-pressed={panel === 'range'}
-              title={t.animation.rangeTooltip} className={chip(Boolean(range))}>
-              <Repeat className="h-3.5 w-3.5" />{t.animation.range} <span className="font-mono text-[10px]">{rangeText}</span>
+              aria-label={t.animation.range} title={t.animation.rangeTooltip} className={chip(Boolean(range))}>
+              <Repeat className="h-3.5 w-3.5" />{Boolean(range) && <span className="font-mono text-[10px]">{rangeText}</span>}
             </button>
             <button type="button" onClick={() => setPanel(panel === 'keyframes' ? null : 'keyframes')} aria-pressed={panel === 'keyframes'}
               disabled={!activeLayer || !onUpdateLayerKeyframes}
-              title={t.animation.keyframeSection}
+              title={t.animation.keyframeSection} aria-label={t.animation.keyframeSection}
                     className={chip(panel === 'keyframes' || Boolean(activeLayer?.meta?.keyframes?.length))}>
-              <span className="text-[11px] leading-none">◆</span>{t.animation.keyframeSection}
+              <span className="text-[11px] leading-none">◆</span>
               {Boolean(activeLayer?.meta?.keyframes?.length) && (
                 <span className="font-mono text-[10px]">{activeLayer!.meta!.keyframes!.length}</span>
               )}
@@ -1747,10 +1759,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               data-testid="timeline-3d-kf-top-btn"
               onClick={() => setPanel(panel === 'scene3d' ? null : 'scene3d')}
               aria-pressed={panel === 'scene3d'}
-              title={t.animation.scene3dKeyframesTitle}
+              title={t.animation.scene3dKeyframesTitle} aria-label={t.animation.scene3dKeyframesTitle}
               className={chip(panel === 'scene3d' || (scene3d.keyframes?.length ?? 0) > 0)}
             >
-              <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}
+              <Box className="h-3.5 w-3.5" />
               {(scene3d.keyframes?.length ?? 0) > 0 && (
                 <span className="font-mono text-[10px]">{scene3d.keyframes!.length}</span>
               )}
@@ -1758,19 +1770,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             {(is3DShown || (has3DKeys && !on3DLayer)) && panel !== 'scene3d' && show3DButton('top')}
           </>
         )}
-        <div className="sticky right-0 z-10 ml-auto flex shrink-0 items-center gap-1 bg-neutral-900/95 pl-1.5 shadow-[-10px_0_12px_-6px_rgba(10,10,16,0.9)]">
-          {hasTimelineContent && (
-            <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle}
-              className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
-              <Download className="h-3 w-3" /><span className="hidden sm:inline">{t.common.export}</span>
-            </button>
-          )}
-          <button type="button" onClick={() => setIsCollapsed(!isCollapsed)} aria-label={isCollapsed ? t.animation.expandTimeline : t.animation.collapseTimeline} className={iconBtn}>
-            {isCollapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-          </button>
-          <button type="button" onClick={onClose} aria-label={t.animation.closeTimeline} className={iconBtn}><X className="h-3.5 w-3.5" /></button>
-        </div>
-      </div>
+      </TimelineScrollRow>
 
       {!isCollapsed && !hasTimelineContent && panel !== 'scene3d' && panel !== 'video' && (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-3 text-center text-[11px] text-neutral-400">
@@ -1781,9 +1781,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               <Plus className="h-3.5 w-3.5" />{t.animation.createFolder}
             </button>
             <button type="button" data-testid="timeline-3d-kf-btn" onClick={() => setPanel('scene3d')}
-              title={t.animation.scene3dKeyframesTitle}
+              title={t.animation.scene3dKeyframesTitle} aria-label={t.animation.scene3dKeyframesTitle}
               className="atelier-btn">
-              <Box className="h-3.5 w-3.5" />{t.animation.scene3dKeyframes}
+              <Box className="h-3.5 w-3.5" />
             </button>
             {onImportVideoFrames && (
               <button type="button" data-testid="timeline-video-empty-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
@@ -1800,8 +1800,9 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         <>
           {/* Edit row, or the settings panel that is open (hidden on phone unless a sub-panel is active) */}
           {(!isPhone || panel !== null) && (
-          <div key={panel ?? 'edit'} style={{ touchAction: 'pan-x' }}
-            className={`atelier-tl-row no-scrollbar relative flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-neutral-800/60 px-2 text-[11px] text-neutral-300 ${panelLeaving ? 'is-leaving' : ''}`}>
+          <TimelineScrollRow key={panel ?? 'edit'} testIdPrefix="timeline-row2-scroll"
+            scrollLeftLabel={t.animation.scrollToolbarLeft} scrollRightLabel={t.animation.scrollToolbarRight}
+            className={`atelier-tl-row relative h-9 border-b border-neutral-800/60 text-[11px] text-neutral-300 ${panelLeaving ? 'is-leaving' : ''}`}>
             {panel === 'onion' && (
               <>
                 <button type="button" onClick={() => updateOnion({ enabled: !onionSkin.enabled })} aria-pressed={onionSkin.enabled} className={chip(onionSkin.enabled)}>
@@ -2422,58 +2423,81 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             })()}
             {panel === null && (
               <>
-                <button type="button" onClick={onAddFrame} disabled={!can.addCel} title={t.animation.addCel} className={iconBtn}><Plus className="h-3.5 w-3.5" />{t.animation.addCel}</button>
-                <button type="button" data-testid="timeline-auto-break-toggle" aria-pressed={autoBreakInstance}
-                  disabled={!onToggleAutoBreakInstance} onClick={() => onToggleAutoBreakInstance?.(!autoBreakInstance)} className={chip(autoBreakInstance)}>
-                  {t.animation.autoBreak}
+                <button type="button" data-testid="timeline-create-folder-btn" onClick={onCreateFolder} disabled={!can.createFolder} aria-label={t.animation.createFolder} title={t.animation.createFolder} className={`${iconBtn} ${tracks.length === 0 ? 'border border-indigo-500/50 bg-indigo-500/20 text-indigo-200' : ''}`}>
+                  <FolderPlus className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" data-testid="timeline-recompute-exposure" className={chip(false)}
-                  disabled={!onRecomputeExposure || !activeFolderId || isPlaying} onClick={() => onRecomputeExposure?.()}>
-                  {t.animation.recomputeExposure}
+                <button type="button" data-testid="timeline-add-cel-btn" onClick={onAddFrame} disabled={!can.addCel} aria-label={t.animation.addCel} title={t.animation.addCel} className={iconBtn}><FilePlus2 className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || realCels.length === 0} aria-label={t.animation.cel} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={onAddBlank} disabled={!can.addCel} aria-label={t.animation.blankFrame} title={t.animation.blankFrame} className={iconBtn}>
+                  <span aria-hidden className="text-sm leading-none text-neutral-400">×</span>
                 </button>
-                <button type="button" data-testid="timeline-arc-tracker-btn" className={chip(arcTrackerOpen)}
-                  aria-pressed={arcTrackerOpen} onClick={onToggleArc}>{t.animation.arcTracker}</button>
-                {arcTrackerOpen && <>
-                  <button type="button" className={chip(arcMarking)} aria-pressed={arcMarking} onClick={onToggleMark}>{t.animation.arcMark}</button>
-                  <button type="button" className={chip(false)} onClick={onClearArc}>{t.animation.arcClear}</button>
-                </>}
-                <button type="button" data-testid="timeline-flip-prev-btn" className={chip(false)} disabled={isPlaying}
-                  onClick={() => onFlip?.(-1)} aria-label={t.animation.flipPrev} title={t.animation.flipPrev}>◀</button>
-                <button type="button" data-testid="timeline-flip-btn" className={chip(false)} disabled={isPlaying}
-                  onClick={() => onFlip?.(1)} aria-label={t.animation.flipNext} title={t.animation.flipNext}>▶</button>
-                <button type="button" data-testid="timeline-scan-cleaner-btn" className={chip(false)}
-                  disabled={isPlaying || !onCleanScan} onClick={onCleanScan}>{t.animation.scanCleaner}</button>
-                <button type="button" data-testid="timeline-squiggle-fill-btn" className={chip(false)}
-                  disabled={isPlaying || !onSquiggleFill} onClick={onSquiggleFill}>{t.animation.squiggleFill}</button>
-                <button type="button" data-testid="timeline-ripple-toggle" onClick={onToggleRipple} aria-pressed={ripple} title={t.animation.rippleModeHint} className={chip(ripple)}>{t.animation.rippleMode}</button>
-                <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" />{t.animation.duplicateCel}</button>
-                <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || realCels.length === 0} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
-                {onPlaceMouthShapes && (
-                  <button type="button" data-testid="timeline-lipsync-btn" onClick={() => setPanel('lipsync')} disabled={!can.addCel || realCels.length === 0}
-                    title={t.animation.lipSyncTitle} className={iconBtn}><Smile className="h-3.5 w-3.5" />{t.animation.lipSync}</button>
+                <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} aria-label={t.animation.duplicateCel} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={onDeleteFrame} disabled={!canEditEntry || entries.length <= 1} title={t.animation.deleteCel} aria-label={t.animation.deleteCel} className={`${iconBtn} hover:!text-rose-400`}><Trash2 className="h-3.5 w-3.5" /></button>
+                {onDuplicateTrackBlank && (
+                  <button type="button" data-testid="timeline-duplicate-track-blank" onClick={() => activeFolderId && onDuplicateTrackBlank(activeFolderId)}
+                    disabled={!can.createFolder || !activeFolderId} aria-label={t.animation.duplicateTrackBlank} title={t.animation.duplicateTrackBlankTitle} className={iconBtn}>
+                    <Layers className="h-3.5 w-3.5" />
+                  </button>
                 )}
-                {onImportVideoFrames && (
-                  <button type="button" data-testid="timeline-video-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
-                    title={onAddVideo ? t.liveLayers.videoModeObjectTitle : t.animation.videoFramesTitle} className={iconBtn}><Film className="h-3.5 w-3.5" />{onAddVideo ? t.liveLayers.kindVideo : t.animation.videoFrames}</button>
+                <span className="mx-1 h-4 w-px shrink-0 bg-neutral-800" />
+                {current
+                  ? holdStepper(t.animation.celHoldFrames, current.hold, (n) => onSetHold(Math.max(1, Math.min(MAX_HOLD, n))), canEditEntry)
+                  : <span className="shrink-0 text-neutral-500">—</span>}
+                {onSetEntriesHold && activeFolderId && (
+                  <span className="flex shrink-0 items-center gap-0.5" data-testid="timeline-shoot-on">
+                    {[1, 2, 3, 4].map((n) => {
+                      const picked = selection?.folderId === activeFolderId && selection.ids.size > 0 ? [...selection.ids] : null;
+                      const tip = (picked ? t.animation.shootOnSelectedTitle : t.animation.shootOnTrackTitle).replace(/\{n\}/g, String(n));
+                      return (
+                        <button key={n} type="button" data-testid={`timeline-shoot-on-${n}`} disabled={entries.length === 0}
+                          title={tip} aria-label={tip}
+                          onClick={() => onSetEntriesHold(activeFolderId, picked, n)}
+                          className={`${iconBtn} !px-1.5 font-mono`}>{n}</button>
+                      );
+                    })}
+                  </span>
                 )}
-                <button
-                  type="button"
-                  data-testid="timeline-3d-kf-btn"
-                  onClick={() => setPanel('scene3d')}
-                  title={t.animation.scene3dKeyframesTitle}
-                  className={chip((scene3d.keyframes?.length ?? 0) > 0)}
-                >
-                  <Box className="h-3.5 w-3.5" />
-                  {t.animation.scene3dKeyframes}
-                  {(scene3d.keyframes?.length ?? 0) > 0 ? ` (${scene3d.keyframes!.length})` : ''}
-                </button>
-                <button type="button" onClick={onAddBlank} disabled={!can.addCel} title={t.animation.blankFrame} className={iconBtn}>
-                  <span aria-hidden className="text-sm leading-none text-neutral-400">×</span>{t.animation.blankFrame}
+                <button type="button" onClick={() => onMoveFrame(-1)} disabled={!canEditEntry || currentIdx <= 0} title={t.animation.prevCel} aria-label={t.animation.prevCel} className={iconBtn}>◀</button>
+                <button type="button" onClick={() => onMoveFrame(1)} disabled={!canEditEntry || currentIdx < 0 || currentIdx >= entries.length - 1} title={t.animation.nextCel} aria-label={t.animation.nextCel} className={iconBtn}>▶</button>
+                {(() => {
+                  const canSplitAtTime = Boolean(activeFolderId && onSplitTrackClip && planSplitTrackClip(entries, time));
+                  const activeClips = trackClipsOf(entries);
+                  const activeClipIdx = activeClips.findIndex((c) => time >= c.startFrame && time < c.endFrame);
+                  const mergeTargetIdx = activeClipIdx > 0 ? activeClipIdx : activeClipIdx === 0 && activeClips.length > 1 ? 1 : -1;
+                  const canMergeAtTime = Boolean(activeFolderId && onMergeTrackClips && mergeTargetIdx > 0);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="timeline-split-clip-btn"
+                        disabled={!canSplitAtTime}
+                        title={t.animation.splitClipTooltip} aria-label={t.animation.splitClipTooltip}
+                        onClick={() => activeFolderId && onSplitTrackClip?.(activeFolderId, time)}
+                        className={iconBtn}
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="timeline-merge-clips-btn"
+                        disabled={!canMergeAtTime}
+                        title={t.animation.mergeClipsTooltip} aria-label={t.animation.mergeClipsTooltip}
+                        onClick={() => activeFolderId && mergeTargetIdx > 0 && onMergeTrackClips?.(activeFolderId, mergeTargetIdx)}
+                        className={iconBtn}
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  );
+                })()}
+                <button type="button" data-testid="timeline-ripple-toggle" onClick={onToggleRipple} aria-pressed={ripple} aria-label={t.animation.rippleMode} title={t.animation.rippleModeHint} className={chip(ripple)}><MoveHorizontal className="h-3.5 w-3.5" /></button>
+                <button type="button" data-testid="timeline-multi-select" onClick={() => setMultiMode((v) => !v)} aria-pressed={multiMode} aria-label={t.animation.multiSelect} title={t.animation.multiSelectHint} className={chip(multiMode)}>
+                  <BoxSelect className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   disabled={!can.addCel || (!selection && !current)}
-                  title={t.animation.repeatModalTitle}
+                  title={t.animation.repeatModalTitle} aria-label={t.animation.repeatModalTitle}
                   onClick={() => {
                     const folderId = selection?.folderId ?? activeFolderId;
                     const ids = selection && selection.ids.size > 0
@@ -2484,45 +2508,17 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   }}
                   className={iconBtn}
                 >
-                  <Repeat2 className="h-3.5 w-3.5" />{t.animation.repeatCels}
+                  <Repeat2 className="h-3.5 w-3.5" />
                 </button>
-                {onOpenCelColor && (
-                  <button
-                    type="button"
-                    data-testid="timeline-cel-color"
-                    disabled={!can.addCel || !current}
-                    title={t.celColor.tooltip}
-                    onClick={() => { const folderId = selection?.folderId ?? activeFolderId; if (folderId) { onOpenCelColor(folderId); } }}
-                    className={iconBtn}
-                  >
-                    <PaintBucket className="h-3.5 w-3.5" />{t.celColor.title}
-                  </button>
-                )}
-                {onOpenSpacing && (
-                  <button
-                    type="button"
-                    data-testid="timeline-spacing"
-                    disabled={!can.addCel || (!selection && !current)}
-                    title={t.spacingChart.tooltip}
-                    onClick={() => {
-                      const folderId = selection?.folderId ?? activeFolderId;
-                      if (!folderId) return;
-                      onOpenSpacing(folderId, selection ? [...selection.ids] : [], current?.id ?? null);
-                    }}
-                    className={iconBtn}
-                  >
-                    <AlignVerticalSpaceAround className="h-3.5 w-3.5" />{t.spacingChart.title}
-                  </button>
-                )}
                 <button
                   type="button"
                   data-testid="timeline-renumber-cels-btn"
                   disabled={!activeFolderId || realCels.length === 0}
-                  title={t.animation.renameInOrderTooltip}
+                  title={t.animation.renameInOrderTooltip} aria-label={t.animation.renameInOrderTooltip}
                   onClick={() => activeFolderId && onRenameInOrder(activeFolderId)}
                   className={iconBtn}
                 >
-                  <ListOrdered className="h-3.5 w-3.5" />{t.animation.renameInOrder}
+                  <ListOrdered className="h-3.5 w-3.5" />
                 </button>
                 {selectedClips && selectedClips.indices.size >= 2 && onBatchMoveTrackClips && (
                   <div
@@ -2557,107 +2553,111 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     </button>
                   </div>
                 )}
-                {(() => {
-                  const canSplitAtTime = Boolean(activeFolderId && onSplitTrackClip && planSplitTrackClip(entries, time));
-                  const activeClips = trackClipsOf(entries);
-                  const activeClipIdx = activeClips.findIndex((c) => time >= c.startFrame && time < c.endFrame);
-                  const mergeTargetIdx = activeClipIdx > 0 ? activeClipIdx : activeClipIdx === 0 && activeClips.length > 1 ? 1 : -1;
-                  const canMergeAtTime = Boolean(activeFolderId && onMergeTrackClips && mergeTargetIdx > 0);
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        data-testid="timeline-split-clip-btn"
-                        disabled={!canSplitAtTime}
-                        title={t.animation.splitClipTooltip}
-                        onClick={() => activeFolderId && onSplitTrackClip?.(activeFolderId, time)}
-                        className={iconBtn}
-                      >
-                        <Scissors className="h-3.5 w-3.5" />{t.animation.splitClip}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="timeline-merge-clips-btn"
-                        disabled={!canMergeAtTime}
-                        title={t.animation.mergeClipsTooltip}
-                        onClick={() => activeFolderId && mergeTargetIdx > 0 && onMergeTrackClips?.(activeFolderId, mergeTargetIdx)}
-                        className={iconBtn}
-                      >
-                        <Link2 className="h-3.5 w-3.5" />{t.animation.mergeClips}
-                      </button>
-                    </>
-                  );
-                })()}
                 <span className="mx-1 h-4 w-px shrink-0 bg-neutral-800" />
-                {current
-                  ? holdStepper(t.animation.celHoldFrames, current.hold, (n) => onSetHold(Math.max(1, Math.min(MAX_HOLD, n))), canEditEntry)
-                  : <span className="shrink-0 text-neutral-500">—</span>}
-                {onSetEntriesHold && activeFolderId && (
-                  <span className="flex shrink-0 items-center gap-0.5" data-testid="timeline-shoot-on">
-                    <span className="text-[10px] text-neutral-500">{t.animation.shootOn}</span>
-                    {[1, 2, 3, 4].map((n) => {
-                      const picked = selection?.folderId === activeFolderId && selection.ids.size > 0 ? [...selection.ids] : null;
-                      const tip = (picked ? t.animation.shootOnSelectedTitle : t.animation.shootOnTrackTitle).replace(/\{n\}/g, String(n));
-                      return (
-                        <button key={n} type="button" data-testid={`timeline-shoot-on-${n}`} disabled={entries.length === 0}
-                          title={tip} aria-label={tip}
-                          onClick={() => onSetEntriesHold(activeFolderId, picked, n)}
-                          className={`${iconBtn} !px-1.5 font-mono`}>{n}</button>
-                      );
-                    })}
-                  </span>
-                )}
-                <button type="button" data-testid="timeline-multi-select" onClick={() => setMultiMode((v) => !v)} aria-pressed={multiMode} title={t.animation.multiSelectHint} className={chip(multiMode)}>
-                  <BoxSelect className="h-3.5 w-3.5" />{t.animation.multiSelect}
+                <button type="button" title={t.animation.autoBreak} aria-label={t.animation.autoBreak} data-testid="timeline-auto-break-toggle" aria-pressed={autoBreakInstance}
+                  disabled={!onToggleAutoBreakInstance} onClick={() => onToggleAutoBreakInstance?.(!autoBreakInstance)} className={chip(autoBreakInstance)}>
+                  <Split className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" onClick={() => onMoveFrame(-1)} disabled={!canEditEntry || currentIdx <= 0} title={t.animation.prevCel} aria-label={t.animation.prevCel} className={iconBtn}>◀</button>
-                <button type="button" onClick={() => onMoveFrame(1)} disabled={!canEditEntry || currentIdx < 0 || currentIdx >= entries.length - 1} title={t.animation.nextCel} aria-label={t.animation.nextCel} className={iconBtn}>▶</button>
-                <button type="button" onClick={onDeleteFrame} disabled={!canEditEntry || entries.length <= 1} title={t.animation.deleteCel} aria-label={t.animation.deleteCel} className={`${iconBtn} hover:!text-rose-400`}><Trash2 className="h-3.5 w-3.5" /></button>
+                <button type="button" title={t.animation.recomputeExposure} aria-label={t.animation.recomputeExposure} data-testid="timeline-recompute-exposure" className={chip(false)}
+                  disabled={!onRecomputeExposure || !activeFolderId || isPlaying} onClick={() => onRecomputeExposure?.()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title={t.animation.arcTracker} aria-label={t.animation.arcTracker} data-testid="timeline-arc-tracker-btn" className={chip(arcTrackerOpen)}
+                  aria-pressed={arcTrackerOpen} onClick={onToggleArc}><Activity className="h-3.5 w-3.5" /></button>
+                {arcTrackerOpen && <>
+                  <button type="button" className={chip(arcMarking)} aria-pressed={arcMarking} onClick={onToggleMark}>{t.animation.arcMark}</button>
+                  <button type="button" className={chip(false)} onClick={onClearArc}>{t.animation.arcClear}</button>
+                </>}
+                <button type="button" data-testid="timeline-flip-prev-btn" className={chip(false)} disabled={isPlaying}
+                  onClick={() => onFlip?.(-1)} aria-label={t.animation.flipPrev} title={t.animation.flipPrev}>◀</button>
+                <button type="button" data-testid="timeline-flip-btn" className={chip(false)} disabled={isPlaying}
+                  onClick={() => onFlip?.(1)} aria-label={t.animation.flipNext} title={t.animation.flipNext}>▶</button>
+                <button type="button" title={t.animation.scanCleaner} aria-label={t.animation.scanCleaner} data-testid="timeline-scan-cleaner-btn" className={chip(false)}
+                  disabled={isPlaying || !onCleanScan} onClick={onCleanScan}><Eraser className="h-3.5 w-3.5" /></button>
+                <button type="button" title={t.animation.squiggleFill} aria-label={t.animation.squiggleFill} data-testid="timeline-squiggle-fill-btn" className={chip(false)}
+                  disabled={isPlaying || !onSquiggleFill} onClick={onSquiggleFill}><Wand2 className="h-3.5 w-3.5" /></button>
+                {onOpenCelColor && (
+                  <button
+                    type="button"
+                    data-testid="timeline-cel-color"
+                    disabled={!can.addCel || !current}
+                    title={t.celColor.tooltip} aria-label={t.celColor.tooltip}
+                    onClick={() => { const folderId = selection?.folderId ?? activeFolderId; if (folderId) { onOpenCelColor(folderId); } }}
+                    className={iconBtn}
+                  >
+                    <PaintBucket className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onOpenSpacing && (
+                  <button
+                    type="button"
+                    data-testid="timeline-spacing"
+                    disabled={!can.addCel || (!selection && !current)}
+                    title={t.spacingChart.tooltip} aria-label={t.spacingChart.tooltip}
+                    onClick={() => {
+                      const folderId = selection?.folderId ?? activeFolderId;
+                      if (!folderId) return;
+                      onOpenSpacing(folderId, selection ? [...selection.ids] : [], current?.id ?? null);
+                    }}
+                    className={iconBtn}
+                  >
+                    <AlignVerticalSpaceAround className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onPlaceMouthShapes && (
+                  <button type="button" data-testid="timeline-lipsync-btn" onClick={() => setPanel('lipsync')} disabled={!can.addCel || realCels.length === 0}
+                    aria-label={t.animation.lipSync} title={t.animation.lipSyncTitle} className={iconBtn}><Smile className="h-3.5 w-3.5" /></button>
+                )}
+                {onImportVideoFrames && (
+                  <button type="button" data-testid="timeline-video-btn" onClick={() => setPanel('video')} disabled={!can.createFolder}
+                    aria-label={onAddVideo ? t.liveLayers.kindVideo : t.animation.videoFrames} title={onAddVideo ? t.liveLayers.videoModeObjectTitle : t.animation.videoFramesTitle} className={iconBtn}><Film className="h-3.5 w-3.5" /></button>
+                )}
+                <button
+                  type="button"
+                  data-testid="timeline-3d-kf-btn"
+                  onClick={() => setPanel('scene3d')}
+                  title={t.animation.scene3dKeyframesTitle} aria-label={t.animation.scene3dKeyframesTitle}
+                  className={chip((scene3d.keyframes?.length ?? 0) > 0)}
+                >
+                  <Box className="h-3.5 w-3.5" />
+                  {(scene3d.keyframes?.length ?? 0) > 0 ? ` (${scene3d.keyframes!.length})` : ''}
+                </button>
                 <span className="mx-1 h-4 w-px shrink-0 bg-neutral-800" />
                 <button type="button"
                   disabled={!canEditEntry || !current}
                   aria-pressed={current?.mark === 'key'}
-                  title={t.animation.celMarkKey}
+                  title={t.animation.celMarkKey} aria-label={t.animation.celMarkKey}
                   onClick={() => current && onUpdateCelMeta(current.id, { mark: current.mark === 'key' ? null : 'key' })}
                   className={chip(current?.mark === 'key')}>○</button>
                 <button type="button"
                   disabled={!canEditEntry || !current}
                   aria-pressed={current?.mark === 'inbetween'}
-                  title={t.animation.celMarkInbetween}
+                  title={t.animation.celMarkInbetween} aria-label={t.animation.celMarkInbetween}
                   onClick={() => current && onUpdateCelMeta(current.id, { mark: current.mark === 'inbetween' ? null : 'inbetween' })}
                   className={chip(current?.mark === 'inbetween')}>●</button>
                 <button type="button"
                   disabled={!canEditEntry || !current}
                   aria-pressed={Boolean(current?.note)}
-                  title={current?.note ? `${t.animation.celNote}: ${current.note}` : t.animation.celNote}
+                  aria-label={t.animation.celNote} title={current?.note ? `${t.animation.celNote}: ${current.note}` : t.animation.celNote}
                   onClick={() => current && setNoteModal({ entryId: current.id, label: current.blank ? t.animation.blankFrame : current.label, text: current.note ?? '' })}
                   className={chip(Boolean(current?.note))}><MessageSquare className="h-3.5 w-3.5" /></button>
                 <button type="button"
                   disabled={!can.editFolder}
                   aria-pressed={activeLabels.some((l) => l.frame === time)}
-                  title={t.animation.timelineLabelAdd}
+                  title={t.animation.timelineLabelAdd} aria-label={t.animation.timelineLabelAdd}
                   onClick={() => {
                     const existing = activeLabels.find((l) => l.frame === time);
                     setLabelModal({ frame: time, text: existing?.text ?? '', existing: Boolean(existing) });
                   }}
-                  className={chip(activeLabels.some((l) => l.frame === time))}><Tag className="h-3.5 w-3.5" />{t.animation.timelineLabel}</button>
+                  className={chip(activeLabels.some((l) => l.frame === time))}><Tag className="h-3.5 w-3.5" /></button>
                 {can.editFolder && (
                   <button type="button" onClick={onToggleShared} aria-pressed={Boolean(active?.shared)}
-                    title={t.animation.sharedFolderTooltip}
-                    className={`${chip(Boolean(active?.shared))} ml-1`}><Users className="h-3.5 w-3.5" />{t.animation.trackShared}</button>
-                )}
-                <button type="button" onClick={onCreateFolder} disabled={!can.createFolder} title={t.animation.createFolder} className={`${iconBtn} ml-auto`}>
-                  <Folder className="h-3.5 w-3.5" />{t.animation.newTrack}
-                </button>
-                {onDuplicateTrackBlank && (
-                  <button type="button" data-testid="timeline-duplicate-track-blank" onClick={() => activeFolderId && onDuplicateTrackBlank(activeFolderId)}
-                    disabled={!can.createFolder || !activeFolderId} title={t.animation.duplicateTrackBlankTitle} className={iconBtn}>
-                    <FolderPlus className="h-3.5 w-3.5" />{t.animation.duplicateTrackBlank}
-                  </button>
+                    title={t.animation.sharedFolderTooltip} aria-label={t.animation.sharedFolderTooltip}
+                    className={`${chip(Boolean(active?.shared))} ml-1`}><Users className="h-3.5 w-3.5" /></button>
                 )}
               </>
             )}
-          </div>
+          </TimelineScrollRow>
           )}
 
           {/* Tracks (horizontally virtualized so 10,000+ frames stay <100 DOM nodes) */}
