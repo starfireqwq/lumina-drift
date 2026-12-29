@@ -417,6 +417,35 @@ test('a Procreate brush with no taper and full pressure keeps the old mapping', 
   assert.equal(b.wetEdges, false);
 });
 
+test('line brushes keep full flow when wet load and glazed flow are zero', async () => {
+  const data = makeKeyedBrushArchive({
+    name: 'line', wetMix: { real: 0 }, dynamicsLoad: { real: 0 },
+    dynamicsGlazedFlow: { real: 0 }, renderingMode: 1,
+  });
+  const [b] = (await parseProcreateArchive(buildZip([{ name: 'Brush.archive', data, deflate: true }]), 'line.brush')).brushes;
+  assert.equal(b.flow, 1);
+  assert.equal(b.markerMode, undefined);
+  assert.equal(b.paintAmount, 0.75);
+});
+
+test('non-glazed brushes ignore residual glazed flow', async () => {
+  const data = makeKeyedBrushArchive({
+    name: 'plain', renderingMode: 2, glazed: false, dynamicsGlazedFlow: { real: 0.15 },
+  });
+  const [b] = (await parseProcreateArchive(buildZip([{ name: 'Brush.archive', data, deflate: true }]), 'plain.brush')).brushes;
+  assert.equal(b.flow, 1);
+  assert.equal(b.markerMode, undefined);
+});
+
+test('wet mixing uses positive load for flow and paint amount', async () => {
+  const data = makeKeyedBrushArchive({
+    name: 'wet', wetMix: 0.6, dynamicsLoad: 0.45,
+  });
+  const [b] = (await parseProcreateArchive(buildZip([{ name: 'Brush.archive', data, deflate: true }]), 'wet.brush')).brushes;
+  assert.equal(b.flow, 0.45);
+  assert.equal(b.paintAmount, 0.45);
+});
+
 test('Procreate extended dynamics: tilt opacity, speed, glazed flow, burnt edges and shapeCount', async () => {
   const archiveBytes = makeKeyedBrushArchive({
     name: '釉彩濕邊噴筆',

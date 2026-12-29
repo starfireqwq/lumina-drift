@@ -887,11 +887,29 @@ async function mapSilicaBrushToParsed(
   // Opacity, flow & glazed flow (marker-style capped stroke buildup)
   const paintOpacity = num(rawObj, 'paintOpacity', 'maxOpacity', 'opacity') ?? 1;
   const opacity = clamp(paintOpacity, 0.05, 1);
-  const load = num(rawObj, 'dynamicsLoad', 'charge', 'flow');
-  const glazedFlow = boundedNumber(rawObj, 0.05, 1, 'dynamicsGlazedFlow', 'glazedFlow');
+  const colorMixing = clamp(num(rawObj, 'wetMix', 'dynamicsMix', 'smudge') ?? 0, 0, 1);
+  const explicitFlow = num(rawObj, 'flow');
+  const wetLoad = num(rawObj, 'dynamicsLoad', 'charge');
+  const rawFlow = explicitFlow !== undefined && explicitFlow > 0.001
+    ? clamp(explicitFlow, 0.05, 1)
+    : colorMixing > 0.01 && wetLoad !== undefined && wetLoad > 0.001
+      ? clamp(wetLoad, 0.05, 1)
+      : 1;
+  const paintAmount = wetLoad !== undefined && wetLoad > 0.001 ? clamp(wetLoad, 0.05, 1) : 0.75;
+
+  const rawGlazedFlow = num(rawObj, 'dynamicsGlazedFlow', 'glazedFlow');
   const renderingMode = num(rawObj, 'renderingMode', 'paintRenderingMode');
-  const isGlazed = Boolean(bool(rawObj, 'glazed') || renderingMode === 0 || (glazedFlow !== undefined && glazedFlow < 0.99));
-  const rawFlow = load !== undefined ? clamp(load, 0.05, 1) : 1;
+  const explicitGlazed = bool(rawObj, 'glazed');
+  const glazedDisallowed = explicitGlazed === false ||
+    (renderingMode !== undefined && renderingMode !== 0 && explicitGlazed !== true);
+  const glazedFlow = !glazedDisallowed && rawGlazedFlow !== undefined && rawGlazedFlow > 0.001
+    ? clamp(rawGlazedFlow, 0.05, 1)
+    : undefined;
+  const isGlazed = Boolean(
+    explicitGlazed === true ||
+    (explicitGlazed !== false && renderingMode === 0) ||
+    (glazedFlow !== undefined && glazedFlow < 0.99)
+  );
   const flow = glazedFlow !== undefined ? Math.min(rawFlow, glazedFlow) : rawFlow;
   const markerMode = isGlazed ? true : undefined;
 
@@ -910,9 +928,6 @@ async function mapSilicaBrushToParsed(
     : Math.round((shapeRotation * 180) / Math.PI);
   const angleMode: 'direction' | 'pen' | 'fixed' = shapeAzimuth ? 'direction' : 'fixed';
 
-  // Color mixing / wet edges
-  const colorMixing = clamp(num(rawObj, 'wetMix', 'dynamicsMix', 'smudge') ?? 0, 0, 1);
-  const paintAmount = clamp(num(rawObj, 'dynamicsLoad', 'charge') ?? 0.75, 0.05, 1);
   // Procreate 5 keeps wet edges / burnt edges as amounts, older files as switches
   const wetEdgesAmount = boundedNumber(rawObj, 0, 1, 'wetEdgesAmount');
   const burntEdgesAmount = boundedNumber(rawObj, 0, 1, 'burntEdgesAmount', 'burntEdges');
