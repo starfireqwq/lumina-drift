@@ -70,6 +70,7 @@ export interface CanvasTools {
 }
 
 interface PointerDeps {
+  prepareAnimationStroke?: (target: LayerModel) => Promise<LayerModel | null> | undefined;
   containerRef: React.RefObject<HTMLDivElement | null>;
   lassoOutline?: OutlineSettings;
   /** While a filter dialog or a palette is open the canvas ignores the pointer */
@@ -137,6 +138,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
   const isTransformActive = transform.isTransformActive;
+  const pendingStroke = useRef<{ id: number; moves: PointerEvent[]; up?: PointerEvent } | null>(null);
   const paintUnfilledPointerRef = useRef<number | null>(null);
   const marqueePointerRef = useRef<number | null>(null);
   const selectionMovePointerRef = useRef<number | null>(null);
@@ -337,6 +339,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pendingStroke.current) return;
     if (filterModalOpenRef.current || radialMenuOpenRef.current || desktopPopupOpenRef.current || clipboardMenuOpenRef?.current) return;
     if ((e.target as HTMLElement | null)?.closest?.('[data-transform-overlay], [data-canvas-resize-overlay], button, select, input, textarea, [role="dialog"], [role="menu"]')) return;
     if ((isTransformActive || resizeModalOpenRef?.current) && e.button !== 1 && !isSpacePressedRef.current && currentTool !== 'hand') return;
@@ -801,11 +804,35 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // Brush, pencil, eraser
     if (local) {
       if (eraserTail && eraserProps) tailRef.current = { id: e.pointerId, props: eraserProps };
-      brush.start(e, local, targetLayer, eraserProps);
+      const preparing = deps.prepareAnimationStroke?.(targetLayer);
+      if (!preparing) {
+        brush.start(e, local, targetLayer, eraserProps);
+        return;
+      }
+      const down = e;
+      const queued: NonNullable<typeof pendingStroke.current> = { id: e.pointerId, moves: [] };
+      pendingStroke.current = queued;
+      void preparing.then(layer => {
+        if (pendingStroke.current !== queued) return;
+        pendingStroke.current = null;
+        if (!layer) return;
+        strokePipelineRef.current?.setActiveLayer(layer.id);
+        brush.start(down, local, layer, eraserProps);
+        for (const move of queued.moves) {
+          const point = viewportRef.current?.screenToCanvas(move.clientX, move.clientY);
+          if (point) brush.trackTiles(move, point, eraserProps?.size);
+          brush.move(move);
+        }
+        if (queued.up) brush.finish(queued.up);
+      });
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pendingStroke.current?.id === e.pointerId) {
+      if (!pendingStroke.current.up) pendingStroke.current.moves.push(e.nativeEvent);
+      return;
+    }
     // Pen hover and contact both arm smart palm rejection
     if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'move');
     const tail = tailRef.current;
@@ -1061,7 +1088,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'up');
     palmPointersRef.current.delete(e.pointerId);
-    if (finishTail(e.pointerId, e.nativeEvent)) return;
+    if (pendingStroke.current?.id === e.pointerId) {
+      if (e.type === 'pointercancel') pendingStroke.current = null;
+      else pendingStroke.current.up = e.nativeEvent;
+      if (tailRef.current?.id === e.pointerId) tailRef.current = null;
+    } else if (finishTail(e.pointerId, e.nativeEvent)) return;
     if (!activePointersRef.current.has(e.pointerId)) return;
     const cancelled = e.type === 'pointercancel';
     if (cancelled && paintUnfilledPointerRef.current === e.pointerId) cancelPaintUnfilled();
@@ -1267,10 +1298,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     const upLocal = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
     if (upLocal && shapes.finish(e, upLocal)) return;
 
-    brush.finish(e.nativeEvent);
+    if (pendingStroke.current?.id !== e.pointerId) brush.finish(e.nativeEvent);
   };
 
   const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pendingStroke.current?.id === e.pointerId && !pendingStroke.current.up) pendingStroke.current = null;
     if (finishTail(e.pointerId)) return;
     transform.endGroupDrag(e.pointerId);
     if (paintUnfilledPointerRef.current === e.pointerId) cancelPaintUnfilled();
@@ -1280,6 +1312,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
   /** Canvas switch / engine rebuild: forget every pointer, gesture and pan in progress */
   const reset = () => {
+    pendingStroke.current = null;
     if (radialLongPressTimerRef.current) clearTimeout(radialLongPressTimerRef.current);
     clearRapidTimers();
     pluginTool?.onCancel();

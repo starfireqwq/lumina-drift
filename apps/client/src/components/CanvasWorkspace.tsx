@@ -1,3 +1,9 @@
+import { ArcTrackerOverlay } from './ArcTrackerOverlay';
+import { scrubFlipFrame, type ArcTrack } from '../engine/flippingAndArcs';
+import { cleanScannedLineArt } from '../engine/scanCleaner';
+import { renderSquiggleFillLayer, type SquiggleLayerMeta } from '../engine/squiggleFill';
+import { loadAutoBreakInstance, saveAutoBreakInstance, planAutoBreakInstance, planRecomputeExposure } from '../engine/celInstanceOps';
+import { useAutoSwitchAnimationWorkspace, workspaceActions } from './workspace/dockStore';
 import { pickable } from '../utils/webApp';
 import 'pixi.js/unsafe-eval';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -424,6 +430,7 @@ import {
   createEmptyStoryboard,
   isPaperTextureVisible,
   normalizeStoryboardDocument,
+  planStoryboardToMultiShotProject,
   updateStoryboardCut,
   type StoryboardAspectSpec,
   type StoryboardDocument,
@@ -2223,6 +2230,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animFolders = shotLayers.filter((layer) =>
     isAnimationFolder(layer) && (folderAccess.canAdd(layer) || madeByMe(layer) || layer.meta?.animation?.shared === true)
   ).sort((a, b) => b.sortOrder - a.sortOrder);
+  const autoSwitchWorkspace = useAutoSwitchAnimationWorkspace();
+  const checkedCanvas = useRef<string | null>(null);
+  const [autoBreakInstance, setAutoBreakInstance] = useState(loadAutoBreakInstance);
+  const [arcTrackerOpen, setArcTrackerOpen] = useState(false);
+  const [arcMarking, setArcMarking] = useState(false);
+  const [arcTracks, setArcTracks] = useState<ArcTrack[]>([]);
+  useEffect(() => {
+    checkedCanvas.current = null;
+    setArcTrackerOpen(false);
+    setArcMarking(false);
+    setArcTracks([{ id: 'arc', name: '1', color: '#36cafa', visible: true, points: [] }]);
+  }, [canvas?.id]);
+  useEffect(() => {
+    if (!canvas || !isCanvasPresented || checkedCanvas.current === canvas.id || !layers.some(isAnimationFolder)) return;
+    checkedCanvas.current = canvas.id;
+    if (autoSwitchWorkspace) {
+      workspaceActions.apply('animation');
+      setIsAnimationTimelineOpen(true);
+    }
+  }, [canvas?.id, layers, isCanvasPresented, autoSwitchWorkspace]);
   const activeAnimFolderId = activeLayer?.meta?.animation ? activeLayer.id : (activeLayer && celOfLayer(layers, activeLayer.id)?.folderId) ?? null;
   const animFolder = animFolders.find((f) => f.id === (activeAnimFolderId ?? lastAnimFolderRef.current)) ?? animFolders[0] ?? null;
   lastAnimFolderRef.current = animFolder?.id ?? null;
@@ -2819,7 +2846,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     bezierMode, setBezierMode, penPoints, vectorSel, selectedStrokeIds, selectedStrokeIdsRef, setSelectedStrokeIds, selectedAnchorExists,
     applyVectorPayload, finishPenPath, toggleSelectedAnchorCorner, deleteSelectedAnchor, handleVectorKey,
   } = vector;
-  const brush = useBrushTool(toolCtx);
+  // Tile compression completes after the layer transaction closes. Attach only
+  // the first committed stroke on the new layer to the split's undo step.
+  const firstStrokeGroup = useRef<{ id: string; group: string } | null>(null);
+  const brush = useBrushTool({ ...toolCtx, updateUndoRedoState: () => {
+    const first = firstStrokeGroup.current;
+    if (first) {
+      const op = scopedUndoRef.current.latestStep().ops.at(-1);
+      if (op?.layerId === first.id && (op.opType === 'STROKE' || op.opType === 'ERASE')) {
+        op.groupId = first.group;
+        firstStrokeGroup.current = null;
+      }
+    }
+    updateUndoRedoState();
+  } });
   const [lassoOutlineEnabled, setLassoOutlineEnabled] = useState(false);
   const isLassoFillSubTool = currentTool === 'bucket' && subToolState.activeSubToolId === 'fill_lasso';
   const outlineBrush = isLassoFillSubTool ? { ...brush.outlineBrush, enabled: lassoOutlineEnabled } : brush.outlineBrush;
@@ -11789,7 +11829,240 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // a tap that switched to the eraser switches back to the tool it came from
   const touchEraserBackRef = useRef<ToolType>('brush');
+  const animationEditBusy = useRef(false);
+  const runAnimationEdit = async (edit: () => Promise<unknown>) => {
+    if (animationEditBusy.current || canvasBusyLock.isLocked() || autoActionBusyRef.current) return;
+    animationEditBusy.current = true;
+    try { await edit(); }
+    catch { warn(t.animation.operationFailed); }
+    finally { animationEditBusy.current = false; }
+  };
+
+  // Keep the source version through asynchronous reads and compression.
+  const readAnimationPixels = async (layer: LayerModel) => {
+    const lm = layerManagerRef.current;
+    const item = lm?.getLayerItem(layer.id);
+    if (!canvas || !lm || !item) throw new Error('Missing layer');
+    const rect = { x: 0, y: 0, w: canvas.width, h: canvas.height };
+    const version = lm.getLayerVersion(layer.id);
+    const stale = () => layerManagerRef.current !== lm || lm.getLayerItem(layer.id) !== item ||
+      lm.getLayerVersion(layer.id) !== version;
+    const pixels = await readLayerArea(lm, layer.id, rect, stale);
+    if (!pixels || stale()) throw new Error('Layer changed');
+    return { layer, lm, rect, pixels, stale };
+  };
+  const writeAnimationPixels = async (source: Awaited<ReturnType<typeof readAnimationPixels>>,
+    output: Uint8Array, desc: string, otherStale?: () => boolean) => {
+    const { layer, rect, pixels, lm, stale } = source;
+    const changed = await changedFilterTiles(pixels, output, rect, tileEngineRef.current!.tileSize, stale);
+    if (!changed) throw new Error('Layer changed');
+    if (!changed.after.length) return;
+    const [beforeTiles, afterTiles] = await Promise.all([compressTiles(changed.before), compressTiles(changed.after)]);
+    const live = entryLayer(layer.id);
+    if (stale() || otherStale?.() || !live || !canEditPixels(live) || live.alphaLocked) throw new Error('Layer changed');
+    lm.writeRegion(layer.id, 0, 0, rect.w, rect.h, output);
+    scopedUndoRef.current.push({ opId: crypto.randomUUID(), userId: userRef.current?.id || 'guest',
+      layerId: layer.id, opType: 'FILTER', beforeTiles, afterTiles, timestamp: Date.now(), desc });
+    updateUndoRedoState();
+    commitTilePatch(layer.id, afterTiles, false, desc);
+  };
+  const editableAnimationRaster = () => {
+    const layer = activeLayerRef.current;
+    if (layer?.layerType === 'raster' && !layer.alphaLocked && canEditPixels(layer) && !isRedrawnLayer(layer)) return layer;
+    warn(t.animation.needRaster);
+    return null;
+  };
+
+  const handleRecomputeExposure = async () => {
+    if (!animFolder || !onUpdateLayerProps) return;
+    // Compare adjacent pairs so full-size tracks need at most two pixel buffers.
+    const redirects = new Map<string, string>();
+    const checks: Array<() => boolean> = [];
+    let previous: Uint8Array | undefined;
+    for (const [i, entry] of animEntries.entries()) {
+      const layer = entryLayer(entry.id);
+      if (entry.ref !== undefined || layer?.layerType !== 'raster' || isRedrawnLayer(layer)) {
+        previous = undefined;
+        continue;
+      }
+      const { pixels, stale } = await readAnimationPixels(layer);
+      checks.push(stale);
+      if (previous) {
+        const plan = planRecomputeExposure([previous, pixels], [animEntries[i-1], entry]);
+        for (const { entryId, sourceId } of plan.merges) redirects.set(entryId, redirects.get(sourceId) ?? sourceId);
+      }
+      previous = pixels;
+    }
+    if (!redirects.size) return warn(t.animation.noDuplicates, 2500);
+    const changes = animEntries.flatMap(entry => {
+      const ref = redirects.get(entry.ref ?? entry.id);
+      if (!ref) return [];
+      const layer = entryLayer(entry.id);
+      if (!layer || !canManageLayer(layer)) throw new Error('Cannot edit reference');
+      return [{ layer, ref }];
+    });
+    if (checks.some(stale => stale()) || animFolderIdRef.current !== animFolder.id ||
+      JSON.stringify(animEntriesRef.current) !== JSON.stringify(animEntries)) throw new Error('Track changed');
+    await asOneStep(async () => {
+      for (const { layer, ref } of changes) {
+        await onUpdateLayerProps(layer.id, { meta: { ...layer.meta, cel: { ...layer.meta?.cel, ref } } });
+      }
+    })();
+    const shown = currentAnimEntry().entry;
+    const target = shown && redirects.get(shown.ref ?? shown.id);
+    if (target) onSelectLayer?.(target);
+    warn(t.animation.exposureMerged.replace('{n}', String(redirects.size)), 2500);
+  };
+
+  const handleCleanScan = asOneStep(async () => {
+    const layer = editableAnimationRaster();
+    if (!layer || !canvas) return;
+    const source = await readAnimationPixels(layer);
+    const rgba = source.pixels.slice();
+    for (let i = 0; i < rgba.length; i += 4) {
+      const alpha = rgba[i+3];
+      if (alpha && alpha < 255) for (let j = i; j < i+3; j++) rgba[j] = Math.min(255, Math.round(rgba[j]*255/alpha));
+    }
+    const result = cleanScannedLineArt(rgba, canvas.width, canvas.height, { separateColorLines: true, denoiseSpecks: true });
+    const colors = (['redLines', 'blueLines', 'greenLines'] as const).filter(key => result[key].some(Boolean));
+    let parent = layer.parentId;
+    // A direct sibling in an animation folder would become a new frame.
+    if (colors.length && parent && entryLayer(parent)?.meta?.animation) {
+      const { cel, paletteColor, ...rest } = layer.meta ?? {};
+      const repeats = layersRef.current.filter(l => l.parentId === parent && l.meta?.cel?.ref === layer.id);
+      if (!onUpdateLayerProps || repeats.some(l => !canManageLayer(l))) throw new Error('Cannot group');
+      const group = await groupLayers([layer.id], { name: layer.name, meta: { cel, paletteColor } });
+      if (!group) throw new Error('Cannot group');
+      parent = group.id;
+      await waitForLayerModels([parent]);
+      await onUpdateLayerProps(layer.id, { meta: rest });
+      for (const l of repeats) await onUpdateLayerProps(l.id, { meta: { ...l.meta, cel: { ...l.meta?.cel, ref: parent } } });
+    }
+    for (const key of colors) {
+      const created = await createLayerWithUndo(t.animation[key], 'normal', 'raster', undefined, parent ?? null,
+        { select: false, belowLayerId: layer.id });
+      if (!created || !await waitForLayerItem(created.id)) throw new Error('Cannot create color layer');
+      await writeAnimationPixels(await readAnimationPixels(created), result[key], t.animation.scanCleaner);
+    }
+    await writeAnimationPixels(source, result.mainLines, t.animation.scanCleaner);
+    onSelectLayer?.(layer.id);
+  });
+
+  const handleSquiggleFill = asOneStep(async () => {
+    const layer = editableAnimationRaster();
+    if (!layer || !canvas) return;
+    const meta = layer.meta as (LayerMeta & { squiggleFill?: SquiggleLayerMeta }) | null;
+    const settings = meta?.squiggleFill;
+    const above = layersRef.current.filter(l => l.parentId === layer.parentId && l.layerType === 'raster' &&
+      l.sortOrder > layer.sortOrder && l.isVisible).sort((a,b) => a.sortOrder - b.sortOrder);
+    const lines = settings?.sourceLineLayerIds?.length
+      ? above.filter(l => settings.sourceLineLayerIds.includes(l.id)) : above.slice(0, 1);
+    if (!lines.length || (layer.parentId && entryLayer(layer.parentId)?.meta?.animation)) return warn(t.animation.needLines);
+    const source = await readAnimationPixels(layer);
+    const { width, height } = canvas;
+    const strokes = settings?.strokes?.slice() ?? [];
+    if (!strokes.length) {
+      // A separate stroke per horizontal run avoids connecting disjoint marks across walls.
+      const px = source.pixels;
+      for (let p = 0; p < width * height; p++) {
+        const i = 4*p, alpha = px[i+3];
+        if (alpha < 128) continue;
+        const x = p % width, y = Math.floor(p / width);
+        while (p % width < width-1 && px[4*p+7] === alpha && px[4*p+4] === px[i] &&
+          px[4*p+5] === px[i+1] && px[4*p+6] === px[i+2]) p++;
+        const color = '#' + [0,1,2].map(k => Math.min(255, Math.round(px[i+k]*255/alpha)).toString(16).padStart(2, '0')).join('');
+        strokes.push({ id: String(i), color, points: [{ x, y }, { x: p % width, y }] });
+      }
+    }
+    if (!strokes.length) return warn(t.animation.needLines);
+    const ink = new Uint8Array(source.pixels.length);
+    const checks: Array<() => boolean> = [];
+    for (const line of lines) {
+      const { pixels, stale } = await readAnimationPixels(line);
+      checks.push(stale);
+      for (let i = 0; i < ink.length; i += 4) {
+        const inv = 1 - pixels[i+3]/255;
+        for (let k = i; k < i+4; k++) ink[k] = Math.min(255, pixels[k] + Math.round(ink[k]*inv));
+      }
+    }
+    const out = renderSquiggleFillLayer(ink, width, height, strokes, { gapPx: settings?.gapPx });
+    if (!settings && !out.some(Boolean)) return warn(t.animation.needLines);
+    await writeAnimationPixels(source, out, t.animation.squiggleFill, () => checks.some(stale => stale()));
+  });
+
+  const prepareAnimationStroke = (target: LayerModel): Promise<LayerModel | null> | undefined => {
+    const engine = animEngineRef.current;
+    if (!autoBreakInstance || !engine || engine.getIsPlaying() || !animFolder) return;
+    const entries = shownEntries(animEntries, animTimelineLength);
+    const plan = planAutoBreakInstance(entries, engine.getTime(), animFolder.id);
+    if (!plan || (plan.sourceId !== target.id && celOfLayer(layersRef.current, target.id)?.celId !== plan.sourceId)) return;
+    const entry = entryLayer(plan.entryId);
+    const source = entryLayer(plan.sourceId);
+    const lm = layerManagerRef.current;
+    if (!entry || !source || !lm || !canAddCel(animFolder) || !canManageLayer(entry) || !onUpdateLayerProps ||
+        animationEditBusy.current || canvasBusyLock.isLocked()) {
+      warn(t.animation.operationFailed);
+      return Promise.resolve(null);
+    }
+    animationEditBusy.current = true;
+    return asOneStep(async () => {
+      const siblings = (parent: string) => layersRef.current.filter(l => l.parentId === parent && l.layerType !== 'mask')
+        .sort((a,b) => a.sortOrder-b.sortOrder);
+      // Remember the brush layer's path inside a multi-layer cel before cloning it.
+      const path: number[] = [];
+      let partLayer = target;
+      while (partLayer.id !== source.id) {
+        const parent = entryLayer(partLayer.parentId ?? undefined);
+        if (!parent || path.length > 64) throw new Error('Missing parent');
+        path.unshift(siblings(parent.id).findIndex(l => l.id === partLayer.id));
+        partLayer = parent;
+      }
+      const clip = await snapshotCopiedLayers([source.id]);
+      if (!clip || lm !== layerManagerRef.current || engine.getTime() !== plan.targetFrame ||
+          animFolderIdRef.current !== plan.folderId) throw new Error('Track changed');
+      const timing = (part: typeof plan.parts[number]) => ({
+        hold: part.hold, gapBefore: part.gapBefore, clipBreak: part.clipBreak,
+        end: !part.open && part === plan.parts.at(-1) && entry.meta?.cel?.end ? part.hold : undefined,
+      });
+      const clone = plan.parts.find(part => part.kind === 'clone')!;
+      const keep = plan.parts.find(part => part.kind === 'keep');
+      const repeat = plan.parts.find(part => part.kind === 'ref');
+      const root = clip.items[0];
+      root.model = { ...root.model, name: nextCelName(), meta: { ...root.model.meta, cel: {
+        ...(!plan.before ? entry.meta?.cel : {}), ref: undefined, ...timing(clone),
+      } } };
+      const created = await pasteCopiedLayers(clip, source, { above: entry.id, parentId: plan.folderId, keepNames: true });
+      if (!created) throw new Error('Clone failed');
+      await waitForLayerModels([created]);
+      if (keep) {
+        if (!plan.before) {
+          // Move the entire clone below the retained tail, including its descendants.
+          const all = [...layersRef.current].sort((a,b) => a.sortOrder-b.sortOrder);
+          const belongs = (l: LayerModel, id: string) => l.id === id || celOfLayer(all, l.id)?.celId === id;
+          const ordered = all.filter(l => !belongs(l, created));
+          const first = ordered.findIndex(l => belongs(l, entry.id));
+          if (!onReorderLayer || first < 0) throw new Error('Missing entry');
+          ordered.splice(first, 0, ...all.filter(l => belongs(l, created)));
+          await onReorderLayer(created, (first+1)*10, ordered.map(l => l.id));
+        }
+        await onUpdateLayerProps(entry.id, { meta: { ...entry.meta, cel: { ...entry.meta?.cel, ...timing(keep) } } });
+      } else if (!await deleteLayerWithUndo(entry.id)) throw new Error('Cannot replace instance');
+      if (repeat && !await createLayerWithUndo('↻ ' + source.name, 'normal', 'group', created, plan.folderId,
+        { select: false, meta: { cel: { ...timing(repeat), ref: source.id } } })) throw new Error('Cannot preserve tail');
+      let painted = entryLayer(created);
+      for (const index of path) painted = painted && siblings(painted.id)[index];
+      if (!painted || !canEditPixels(painted) || !await waitForLayerItem(painted.id) || lm !== layerManagerRef.current)
+        throw new Error('Clone unavailable');
+      onSelectLayer?.(painted.id);
+      const group = scopedUndoRef.current.getActiveGroup();
+      if (group) firstStrokeGroup.current = { id: painted.id, group };
+      return painted;
+    })().catch(() => { warn(t.animation.operationFailed); return null; })
+      .finally(() => { animationEditBusy.current = false; });
+  };
+
   const pointer = useCanvasPointer(toolCtx, { brush, liquify, shapes, selection, fill, vector, transform }, {
+    prepareAnimationStroke,
     lassoOutline: outlineBrush,
     setEraserHover,
     containerRef,
@@ -12901,17 +13174,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       ),
     },
   ];
-  const createShotsFromStoryboard = asOneStep(async () => {
+  const createShotsFromStoryboard = asOneStep(async (project: ReturnType<typeof planStoryboardToMultiShotProject>) => {
     if (!canvas || !canEditShots || !onCreateLayer || autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-    const pending = storyboardDoc.cuts.filter((c) => !storyboardShotLinks[c.id]);
+    const pending = project.shots.filter(shot => !storyboardShotLinks[shot.cutId]).map(shot => ({
+      id: shot.cutId, title: shot.name, sceneNumber: shot.sceneNumber, cutNumber: shot.shot.number,
+      actionNotes: shot.notes, durationFrames: shot.durationFrames, colorTag: shot.shot.color,
+    }));
     if (!pending.length) return;
     // The cuts are timed in frames of the storyboard's own rate
-    const fps = storyboardDoc.fps;
+    const fps = project.fps;
     /** A track as long as the cut, ready to draw on */
     const addTrack = async (cut: (typeof pending)[number], shotId: string, onTop?: LayerModel) => {
-      const folder = await onCreateLayer(`動畫 1`, 'normal', 'group', onTop?.id, shotId,
+      const folder = await createLayerWithUndo(t.animation.newTrack, 'normal', 'group', onTop?.id, shotId,
         { meta: { animation: { fps, holdLast: true, length: Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(cut.durationFrames) || 1)) } }, select: false, ...(onTop ? {} : { belowLayerId: shotId }) });
-      if (folder) await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id, { select: false });
+      if (folder) await createLayerWithUndo('1', 'normal', 'raster', folder.id, folder.id, { select: false });
     };
     const metaFor = (cut: (typeof pending)[number]): ShotMeta => ({
       storyboardCutId: cut.id,
@@ -13797,7 +14073,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   activeMotionPath ||
                   (isAnimationTimelineOpen && cameraLayer?.isVisible && cameraLayer.meta?.camera) ||
                   (isAnimationTimelineOpen && lightTable.enabled && (lightCanvasDragMode || lightTable.externalRefs.length > 0)) ||
-                  (isAnimationTimelineOpen && pegEdit)
+                  (isAnimationTimelineOpen && (pegEdit || arcTrackerOpen))
                 )}
                 subscribe={subscribeViewport}
                 getSnapshot={getViewportSnapshot}
@@ -13916,6 +14192,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       </WorkspaceAnimRuntimeConsumer>
                     )}
 
+                    {isAnimationTimelineOpen && arcTrackerOpen && (
+                      <WorkspaceAnimRuntimeConsumer>
+                        {({ animFrame, animPlaying }) => {
+                          const vp = viewportRef.current;
+                          if (!vp || animPlaying) return null;
+                          const o = vp.canvasToScreen(0, 0), x = vp.canvasToScreen(canvas.width, 0), y = vp.canvasToScreen(0, canvas.height);
+                          const matrix = [(x.x-o.x)/canvas.width, (x.y-o.y)/canvas.width,
+                            (y.x-o.x)/canvas.height, (y.y-o.y)/canvas.height, o.x, o.y];
+                          return <div style={{ position: 'absolute', left: 0, top: 0, width: canvas.width, height: canvas.height,
+                            transformOrigin: '0 0', transform: `matrix(${matrix.join(',')})`, pointerEvents: 'none' }}>
+                            <ArcTrackerOverlay width={canvas.width} height={canvas.height} currentFrame={animFrame}
+                              tracks={arcTracks} marking={arcMarking} onPointChange={(id, point) =>
+                                setArcTracks(list => list.map(track => track.id !== id ? track : { ...track,
+                                  points: [...track.points.filter(p => p.frame !== point.frame), point].sort((a, b) => a.frame - b.frame),
+                                }))} />
+                          </div>;
+                        }}
+                      </WorkspaceAnimRuntimeConsumer>
+                    )}
                     {isAnimationTimelineOpen && !inbetweenOpen && (spacingOpen || animEntries.some((e) => e.spacing)) && (
                       <WorkspaceAnimRuntimeConsumer>
                         {({ animFrame, animPlaying }) => !animPlaying && (
@@ -14614,6 +14909,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   spacingChart.close();
                   setIsAnimationTimelineOpen(false);
                 }}
+                autoBreakInstance={autoBreakInstance}
+                onToggleAutoBreak={enabled => { setAutoBreakInstance(enabled); saveAutoBreakInstance(enabled); }}
+                onRecomputeExposure={() => runAnimationEdit(handleRecomputeExposure)}
+                arcTrackerOpen={arcTrackerOpen} arcMarking={arcMarking}
+                onToggleArc={() => { setArcTrackerOpen(v => !v); setArcMarking(false); }}
+                onToggleMark={() => setArcMarking(v => !v)}
+                onClearArc={() => setArcTracks(list => list.map(track => ({ ...track, points: [] })))}
+                onFlip={direction => {
+                  const engine = animEngineRef.current;
+                  if (engine) engine.goTo(scrubFlipFrame(engine.getTime(), direction, 1, animTimelineLength));
+                }}
+                onCleanScan={() => runAnimationEdit(handleCleanScan)}
+                onSquiggleFill={() => runAnimationEdit(handleSquiggleFill)}
                 tracks={animShownTracks}
                 activeFolderId={animFolder?.id ?? null}
                 subscribeThumbnails={subscribeThumbnails}
@@ -14788,7 +15096,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onCaptureCanvas={captureCanvasForStoryboard}
                 pictureSource={storyboardPictureSource}
                 shotLinks={storyboardShotLinks}
-                onCreateShots={canEditShots ? () => void createShotsFromStoryboard() : undefined}
+                onConvertToShots={canEditShots ? project => runAnimationEdit(() => createShotsFromStoryboard(project)) : undefined}
                 onJumpToShot={switchShot}
                 onApplyToTimeline={applyStoryboardToTimeline}
                 onStartAudio={(startFrame, fpsVal, endFrame, loop) => {

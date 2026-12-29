@@ -24,6 +24,7 @@ import {
   deformSkinnedMesh,
   evaluateCameraFrame,
   evaluateRigPoseAt,
+  sortBoundLayerIdsByRigZOrder,
   evaluateTransformKeyframes,
   findCameraLayer,
   multiplyAffine,
@@ -47,6 +48,8 @@ import { loadRamProxyEnabled, saveRamProxyEnabled } from './AnimationFrameCache'
  * textures). Every animation folder plays on the same clock, so several painters can each draw
  * their own track (or add cels to a shared folder) and see one animation.
  */
+
+export { planAutoBreakInstance, planRecomputeExposure, loadAutoBreakInstance, saveAutoBreakInstance } from './celInstanceOps';
 
 export interface CelEntry {
   /** The entry's layer id */
@@ -1813,7 +1816,19 @@ export function animationDisplay<T extends AnimLayer>(
   }
 
   const opacity = view?.onion?.opacity ?? 0.35;
-  const shown = layers.map((l) => {
+  // Reuse only the direct children's original slots, never mutate project layers.
+  let rigOrder: Map<string, number> | undefined;
+  if (rigEvaluations) for (const [id, ev] of rigEvaluations) {
+    if (!Object.keys(ev.zOrder).length || byId.get(id)?.layerType !== 'group') continue;
+    const slots = [...(children.get(id) ?? [])].sort((a, b) => a.sortOrder - b.sortOrder);
+    const ids = sortBoundLayerIdsByRigZOrder(slots.map(child => child.id), ev.zOrder);
+    ids.forEach((childId, i) => {
+      if (childId !== slots[i].id) (rigOrder ??= new Map()).set(childId, slots[i].sortOrder);
+    });
+  }
+  const shown = layers.map((layer) => {
+    const order = rigOrder?.get(layer.id);
+    const l = order === undefined ? layer : { ...layer, sortOrder: order, renderRigOrder: order };
     const baseM = worldTransforms?.get(l.id) ?? IDENTITY_AFFINE;
     const rigM = rigRigidTransforms?.get(l.id);
     const withRig = rigM ? multiplyAffine(rigM, baseM) : baseM;
@@ -1880,7 +1895,7 @@ export function animationDisplay<T extends AnimLayer>(
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
 export function frameSignature(
-  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[] }>,
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[]; renderRigOrder?: number }>,
   /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
   extra?: (layer: AnimLayer) => string
 ): string {
@@ -1899,6 +1914,7 @@ export function frameSignature(
   for (const l of list) {
     if (!isShown(l, 0)) continue;
     s += `${l.id}:${l.opacity.toFixed(3)}`;
+    if (l.renderRigOrder !== undefined) s += `^z${l.renderRigOrder}`;
     const m = l.renderTransform;
     if (m && !m.isIdentity) s += `@${m.a.toFixed(4)},${m.b.toFixed(4)},${m.c.toFixed(4)},${m.d.toFixed(4)},${m.tx.toFixed(2)},${m.ty.toFixed(2)}`;
     if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;

@@ -2445,6 +2445,29 @@ export interface Translations {
   };
 
   animation: {
+    autoSwitchWorkspace: string;
+    resetWorkspace: string;
+    emptyClip: string;
+    tooManyCues: string;
+    autoLipSync: string;
+    finishPegs: string;
+    autoBreak: string;
+    recomputeExposure: string;
+    exposureMerged: string;
+    noDuplicates: string;
+    arcTracker: string;
+    arcMark: string;
+    arcClear: string;
+    flipPrev: string;
+    flipNext: string;
+    scanCleaner: string;
+    redLines: string;
+    blueLines: string;
+    greenLines: string;
+    squiggleFill: string;
+    needRaster: string;
+    needLines: string;
+    operationFailed: string;
     timeline: string;
     cel: string;
     celCount: string;
@@ -7557,6 +7580,24 @@ export interface Translations {
     noPermission: string;
   };
   skeletonRig: {
+    density: string;
+    densityHint: string;
+    low: string;
+    medium: string;
+    high: string;
+    skinError: string;
+    zOrderTitle: string;
+    moveForward: string;
+    moveBackward: string;
+    resetOrder: string;
+    constraints: string;
+    sourceBone: string;
+    targetBone: string;
+    aim: string;
+    scale: string;
+    influence: string;
+    addConstraint: string;
+    removeConstraint: string;
     title: string;
     toolbarBtn: string;
     createGroup: string;

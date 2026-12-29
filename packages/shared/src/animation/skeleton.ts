@@ -14,7 +14,23 @@ import {
   type KeyframeEasing,
   evaluateEasing,
 } from './keyframes';
-import type { DeformBounds } from './deform-keyframes';
+import { buildSubdividedMeshGrid, type DeformBounds } from './deform-keyframes';
+
+export type RigMeshDensity = 'low' | 'medium' | 'high';
+export function rigMeshGridSteps(density?: RigMeshDensity): number {
+  return density === 'low' ? 12 : density === 'high' ? 32 : 20;
+}
+export type RigConstraintKind = 'aim' | 'scale';
+export interface RigBoneConstraint {
+  id: string;
+  kind: RigConstraintKind;
+  boneId: string;
+  targetBoneId: string;
+  influence: number;
+  enabled: boolean;
+  minScale?: number;
+  maxScale?: number;
+}
 
 export type RigTemplateKind = 'humanoid' | 'quadruped' | 'custom';
 
@@ -62,6 +78,8 @@ export interface RigLayerBinding {
 }
 
 export interface RigPoseBoneDelta {
+  scaleX?: number;
+  scaleY?: number;
   /** Rotation delta added to `restAngle` in radians */
   angleDelta: number;
   /** Optional translation offset (primarily used on root bone) */
@@ -77,6 +95,7 @@ export interface RigFootPin {
 }
 
 export interface RigPoseKeyframe {
+  zOrder?: Record<string, number>;
   frame: number;
   easing: KeyframeEasing;
   bezier?: [number, number, number, number];
@@ -85,6 +104,8 @@ export interface RigPoseKeyframe {
 }
 
 export interface SkeletonRigMeta {
+  meshDensity?: RigMeshDensity;
+  constraints?: RigBoneConstraint[];
   enabled: boolean;
   template?: RigTemplateKind;
   bones: RigBone[];
@@ -95,6 +116,8 @@ export interface SkeletonRigMeta {
 }
 
 export interface SolvedBoneWorld {
+  scaleX?: number;
+  scaleY?: number;
   id: string;
   headX: number;
   headY: number;
@@ -173,24 +196,40 @@ function makeDeltaAffine(
   restHeadY: number,
   poseHeadX: number,
   poseHeadY: number,
-  deltaAngle: number
+  deltaAngle: number,
+  restAngle: number,
+  sx: number,
+  sy: number
 ): Affine2D {
   if (
+    sx === 1 && sy === 1 &&
     Math.abs(deltaAngle) < 1e-6 &&
     Math.abs(poseHeadX - restHeadX) < 1e-4 &&
     Math.abs(poseHeadY - restHeadY) < 1e-4
   ) {
     return IDENTITY_AFFINE;
   }
-  const c = Math.cos(deltaAngle);
-  const s = Math.sin(deltaAngle);
+  // Preserve the original rotation-only path and its exact rounding for legacy rigs.
+  if (sx === 1 && sy === 1) {
+    const c = Math.cos(deltaAngle), s = Math.sin(deltaAngle);
+    return {
+      a: c, b: s, c: -s, d: c,
+      tx: poseHeadX - (c * restHeadX - s * restHeadY),
+      ty: poseHeadY - (s * restHeadX + c * restHeadY),
+      isIdentity: false,
+    };
+  }
+  // Rotate rest-space vectors into the local bone axes before stretching.
+  const x = Math.cos(restAngle), y = Math.sin(restAngle);
+  const u = Math.cos(restAngle + deltaAngle), v = Math.sin(restAngle + deltaAngle);
+  const a = u * sx * x + v * sy * y;
+  const b = v * sx * x - u * sy * y;
+  const c = u * sx * y - v * sy * x;
+  const d = v * sx * y + u * sy * x;
   return {
-    a: c,
-    b: s,
-    c: -s,
-    d: c,
-    tx: poseHeadX - (c * restHeadX - s * restHeadY),
-    ty: poseHeadY - (s * restHeadX + c * restHeadY),
+    a, b, c, d,
+    tx: poseHeadX - (a * restHeadX + c * restHeadY),
+    ty: poseHeadY - (b * restHeadX + d * restHeadY),
     isIdentity: false,
   };
 }
@@ -200,7 +239,8 @@ function makeDeltaAffine(
  */
 export function solveRigForwardKinematics(
   bones: ReadonlyArray<RigBone>,
-  poseDeltas: Record<string, RigPoseBoneDelta> = {}
+  poseDeltas: Record<string, RigPoseBoneDelta> = {},
+  constraints: readonly RigBoneConstraint[] = []
 ): {
   rest: Map<string, SolvedBoneWorld>;
   pose: Map<string, SolvedBoneWorld>;
@@ -259,15 +299,18 @@ export function solveRigForwardKinematics(
 
   for (const b of bones) solveRest(b);
 
+  const overrides = new Map<string, RigPoseBoneDelta>();
   const solvePose = (b: RigBone, depth = 0): SolvedBoneWorld => {
     const hit = pose.get(b.id);
     if (hit) return hit;
     const r = rest.get(b.id)!;
-    const pd = poseDeltas[b.id];
+    const pd = overrides.get(b.id) ?? poseDeltas[b.id];
+    const scaleX = clamp(finite(pd?.scaleX, 1), 0.2, 3);
+    const scaleY = clamp(finite(pd?.scaleY, 1), 0.2, 3);
     const dAngle = clampBoneAngleDelta(b, pd?.angleDelta ?? 0);
     const tx = finite(pd?.tx, 0);
     const ty = finite(pd?.ty, 0);
-    const len = Math.max(1, finite(b.length, 40));
+    const len = Math.max(1, finite(b.length, 40)) * scaleX;
 
     if (!b.parentId || !byId.has(b.parentId) || depth > 48) {
       const a = finite(b.restAngle, 0) + dAngle;
@@ -283,15 +326,16 @@ export function solveRigForwardKinematics(
         worldAngle: a,
         localAngle: a,
         angleDelta: deltaAngle,
-        deltaMatrix: makeDeltaAffine(r.headX, r.headY, hx, hy, deltaAngle),
+        scaleX, scaleY,
+        deltaMatrix: makeDeltaAffine(r.headX, r.headY, hx, hy, deltaAngle, r.worldAngle, scaleX, scaleY),
       };
       pose.set(b.id, entry);
       return entry;
     }
 
     const parent = solvePose(byId.get(b.parentId)!, depth + 1);
-    const ox = finite(b.offsetX, 0);
-    const oy = finite(b.offsetY, 0);
+    const ox = finite(b.offsetX, 0) * (parent.scaleX ?? 1);
+    const oy = finite(b.offsetY, 0) * (parent.scaleY ?? 1);
     const pc = Math.cos(parent.worldAngle);
     const ps = Math.sin(parent.worldAngle);
     const hx = parent.tailX + pc * ox - ps * oy + tx;
@@ -308,13 +352,41 @@ export function solveRigForwardKinematics(
       worldAngle: a,
       localAngle,
       angleDelta: deltaAngle,
-      deltaMatrix: makeDeltaAffine(r.headX, r.headY, hx, hy, deltaAngle),
+      scaleX, scaleY,
+      deltaMatrix: makeDeltaAffine(r.headX, r.headY, hx, hy, deltaAngle, r.worldAngle, scaleX, scaleY),
     };
     pose.set(b.id, entry);
     return entry;
   };
 
   for (const b of bones) solvePose(b);
+
+  // Apply once in stack order. Later constraints see the updated descendants.
+  for (const rule of constraints) {
+    const mix = clamp(finite(rule.influence), 0, 1);
+    if (!rule.enabled || !mix || rule.boneId === rule.targetBoneId) continue;
+    const bone = byId.get(rule.boneId);
+    const p = pose.get(rule.boneId), target = pose.get(rule.targetBoneId);
+    if (!bone || !p || !target) continue;
+    const dx = target.tailX - p.headX, dy = target.tailY - p.headY;
+    const next = { ...(overrides.get(bone.id) ?? poseDeltas[bone.id] ?? { angleDelta: 0 }) };
+    if (rule.kind === 'aim') {
+      if (Math.hypot(dx, dy) < 1e-6) continue;
+      const turn = shortestAngleDelta(p.worldAngle, Math.atan2(dy, dx));
+      next.angleDelta = wrapAngleRad(p.localAngle - bone.restAngle + mix * turn);
+    } else if (rule.kind === 'scale') {
+      const r = rest.get(bone.id)!, t = rest.get(target.id)!;
+      const distance = Math.hypot(t.tailX - r.headX, t.tailY - r.headY);
+      if (distance < 1e-6) continue;
+      const min = clamp(finite(rule.minScale, 0.5), 0.2, 3);
+      const max = clamp(finite(rule.maxScale, 1.8), min, 3);
+      const ratio = clamp(Math.hypot(dx, dy) / distance, min, max);
+      next.scaleX = (p.scaleX ?? 1) * (1 - mix) + ratio * mix;
+    } else continue;
+    overrides.set(bone.id, next);
+    pose.clear();
+    for (const b of bones) solvePose(b);
+  }
 
   return { rest, pose };
 }
@@ -437,6 +509,21 @@ export function solveRigWithFootPins(
   return cur;
 }
 
+export function evaluateRigZOrderAt(rig: SkeletonRigMeta | null | undefined, frame: number): Record<string, number> {
+  let last: RigPoseKeyframe | undefined;
+  if (rig?.enabled) {
+    for (const key of rig.keyframes ?? []) {
+      if (key.zOrder && key.frame <= frame && (!last || last.frame <= key.frame)) last = key;
+    }
+  }
+  return { ...last?.zOrder };
+}
+
+/** Back to front, preserving the original order for equal offsets. */
+export function sortBoundLayerIdsByRigZOrder(layerIds: readonly string[], zOrder: Record<string, number>): string[] {
+  return [...layerIds].sort((a, b) => finite(zOrder[a]) - finite(zOrder[b]));
+}
+
 function sortRigKeyframes(kfs: ReadonlyArray<RigPoseKeyframe>): ReadonlyArray<RigPoseKeyframe> {
   for (let i = 1; i < kfs.length; i++) {
     if (kfs[i].frame < kfs[i - 1].frame) {
@@ -455,6 +542,7 @@ export function evaluateRigPoseAt(
   frame: number
 ): {
   active: boolean;
+  zOrder: Record<string, number>;
   poseDeltas: Record<string, RigPoseBoneDelta>;
   footPins: RigFootPin[];
   rest: Map<string, SolvedBoneWorld>;
@@ -463,6 +551,7 @@ export function evaluateRigPoseAt(
   if (!rig || !rig.enabled || rig.bones.length === 0) {
     return {
       active: false,
+      zOrder: {},
       poseDeltas: {},
       footPins: [],
       rest: new Map(),
@@ -518,13 +607,20 @@ export function evaluateRigPoseAt(
         angleDelta: ang,
         ...(Math.abs(tx) > 1e-4 || Math.abs(ty) > 1e-4 ? { tx, ty } : {}),
       };
+      for (const axis of ['scaleX', 'scaleY'] as const) {
+        if (a?.[axis] === undefined && b?.[axis] === undefined) continue;
+        const from = clamp(finite(a?.[axis], 1), 0.2, 3);
+        const to = clamp(finite(b?.[axis], 1), 0.2, 3);
+        poseDeltas[id][axis] = clamp(from + (to - from) * e, 0.2, 3);
+      }
     }
     footPins = k0.footPins ?? [];
     poseDeltas = solveRigWithFootPins(rig, poseDeltas, footPins);
   }
 
-  const fk = solveRigForwardKinematics(rig.bones, poseDeltas);
-  return { active: kfs.length > 0, poseDeltas, footPins, rest: fk.rest, pose: fk.pose };
+  const fk = solveRigForwardKinematics(rig.bones, poseDeltas, rig.constraints);
+  const active = kfs.length > 0 || !!rig.constraints?.some(c => c.enabled && c.influence > 0);
+  return { active, zOrder: evaluateRigZOrderAt(rig, frame), poseDeltas, footPins, ...fk };
 }
 
 /**
@@ -796,6 +892,7 @@ export function deformSkinnedMesh(
   const poseHeadsY = new Float32Array(bCount);
   const deltaAngles = new Float32Array(bCount);
   const deltaAffines: Affine2D[] = new Array(bCount);
+  const scaled = new Set<number>();
 
   let anyMoved = false;
   for (let i = 0; i < bCount; i++) {
@@ -812,6 +909,7 @@ export function deformSkinnedMesh(
     poseHeadsY[i] = p.headY;
     deltaAngles[i] = p.angleDelta;
     deltaAffines[i] = p.deltaMatrix;
+    if ((p.scaleX ?? 1) !== 1 || (p.scaleY ?? 1) !== 1) scaled.add(i);
     if (!p.deltaMatrix.isIdentity) anyMoved = true;
   }
 
@@ -834,6 +932,7 @@ export function deformSkinnedMesh(
     let domSlot = -1;
     let domW = -1;
     let totalW = 0;
+    let useScale = false;
 
     // Check if an active child bone shares this vertex with its parent (exact joint arc center!)
     let jointSlot = -1;
@@ -844,6 +943,7 @@ export function deformSkinnedMesh(
       const bi = skin.boneIndices[base + k];
       if (bi >= bCount) continue;
       totalW += w;
+      if (scaled.size && scaled.has(bi)) useScale = true;
       const a = deltaAngles[bi];
       sinSum += w * Math.sin(a);
       cosSum += w * Math.cos(a);
@@ -883,6 +983,20 @@ export function deformSkinnedMesh(
       continue;
     }
 
+    // A circular angle blend cannot represent anisotropic stretch.
+    if (useScale) {
+      let x = 0, y = 0;
+      for (let k = 0; k < SKIN_INFLUENCES_PER_VERTEX; k++) {
+        const w = skin.boneWeights[base + k];
+        const m = deltaAffines[skin.boneIndices[base + k]];
+        if (w <= 1e-5 || !m) continue;
+        x += w * (m.a * rx + m.c * ry + m.tx);
+        y += w * (m.b * rx + m.d * ry + m.ty);
+      }
+      dst[v * 2] = x / totalW;
+      dst[v * 2 + 1] = y / totalW;
+      continue;
+    }
     const blendedAngle = Math.atan2(sinSum, cosSum);
     const cosB = Math.cos(blendedAngle);
     const sinB = Math.sin(blendedAngle);
@@ -1032,7 +1146,7 @@ export function unpackRigSkinAttachment(bytes: Uint8Array | null | undefined): R
 export function rigStateSignature(rig: SkeletonRigMeta | null | undefined, frame: number): string {
   if (!rig || !rig.enabled || rig.bones.length === 0) return '';
   const ev = evaluateRigPoseAt(rig, frame);
-  if (!ev.active) return '';
+  if (!ev.active && !rig.meshDensity && !rig.constraints?.length) return '';
   const parts = rig.bones.map((b) => {
     const d = ev.poseDeltas[b.id];
     const ang = d?.angleDelta ?? 0;
@@ -1040,6 +1154,10 @@ export function rigStateSignature(rig: SkeletonRigMeta | null | undefined, frame
     const ty = d?.ty ?? 0;
     return `${b.id}:${ang.toFixed(3)}${Math.abs(tx) > 0.01 || Math.abs(ty) > 0.01 ? `,${tx.toFixed(1)},${ty.toFixed(1)}` : ''}`;
   });
+  const scales = Object.entries(ev.poseDeltas).filter(([, d]) => d.scaleX != null || d.scaleY != null);
+  if (rig.meshDensity || rig.constraints?.length || scales.length || Object.keys(ev.zOrder).length) {
+    parts.push(JSON.stringify([rig.meshDensity, rig.constraints, ev.zOrder, scales]));
+  }
   return parts.join(';');
 }
 
@@ -1051,7 +1169,10 @@ export function upsertRigKeyframe(
   const normalized: RigPoseKeyframe = { ...next, frame: f };
   const idx = keyframes.findIndex((k) => k.frame === f);
   const copy = keyframes.slice();
-  if (idx >= 0) copy[idx] = normalized;
+  if (idx >= 0) {
+    if (normalized.zOrder === undefined && copy[idx].zOrder) normalized.zOrder = copy[idx].zOrder;
+    copy[idx] = normalized;
+  }
   else copy.push(normalized);
   copy.sort((a, b) => a.frame - b.frame);
   return copy;
@@ -1063,6 +1184,28 @@ export function removeRigKeyframe(
 ): RigPoseKeyframe[] {
   const f = Math.round(frame);
   return keyframes.filter((k) => k.frame !== f);
+}
+
+/** Rebuild an existing attachment over its original content bounds. */
+export function rebuildRigSkinGrid(
+  skin: RigSkinAttachmentData, rig: SkeletonRigMeta, width: number, height: number
+): RigSkinAttachmentData {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < skin.restPositions.length; i += 2) {
+    const x = skin.restPositions[i], y = skin.restPositions[i + 1];
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  if (!skin.vertexCount) return skin;
+  const cells = rigMeshGridSteps(rig.meshDensity) / 4;
+  const grid = buildSubdividedMeshGrid(
+    { minX, minY, width: maxX - minX, height: maxY - minY }, width, height, cells, cells, 4
+  );
+  const { restPositions, indices, uvs, vertexCount, triangleCount } = grid;
+  return { restPositions, indices, uvs, vertexCount, triangleCount,
+    ...computeAutoSkinWeights(restPositions, indices, rig.bones) };
 }
 
 /**

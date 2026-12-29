@@ -79,11 +79,11 @@ test('batch 5: layout files round-trip, and older files without the info panel s
   assert.equal(old.order[old.order.indexOf('navigator') + 1], 'info');
 });
 
-test('batch 5: built-in workspaces stack their extra panels under the navigator', () => {
+test('batch 5: built-in workspaces arrange their right-dock animation and comic panels', () => {
   const comic = builtinWorkspaceLayout('comic');
   assert.deepEqual(dockOf(comic, 'right').slice(0, 3), ['navigator', 'info', 'subView']);
   const anim = builtinWorkspaceLayout('animation');
-  assert.deepEqual(dockOf(anim, 'right').slice(0, 3), ['navigator', 'info', 'history']);
+  assert.deepEqual(dockOf(anim, 'right').slice(0, 5), ['layers', 'layerProps', 'swatches', 'history', 'onion']);
 });
 
 test('batch 5: info panel formatting', () => {

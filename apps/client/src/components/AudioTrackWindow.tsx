@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AUDIO_CUE_MOUTH_SHAPES,
   AudioCueMouthShape,
+  MAX_AUDIO_CUE_MARKERS,
   AudioTrackMeta,
   LayerModel,
   MAX_AUDIO_START_FRAME,
@@ -32,6 +33,8 @@ import {
 import { useI18n } from '../context/I18nContext';
 import {
   AudioAssetSummary,
+  ensureAudioBufferLoaded,
+  getDecodedAudioBuffer,
   importLocalAudioFile,
   importRecordedAudioBlob,
 } from '../engine/AudioTrackEngine';
@@ -45,6 +48,7 @@ import {
   saveRecordLatencyMs,
 } from '../engine/audioRecorder';
 import { ToolWindow } from './workspace/ToolWindow';
+import { analyzeAudioLipSync, lipSyncResultsToCueMarkers } from '../engine/autoLipSync';
 
 export interface AudioTrackWindowProps {
   open: boolean;
@@ -90,6 +94,8 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const latest = useRef({ audioLayers, fps, open, canEditLayer });
+  latest.current = { audioLayers, fps, open, canEditLayer };
   const [linkingAssetId, setLinkingAssetId] = useState<string | null>(null);
   const [cueDraftByLayer, setCueDraftByLayer] = useState<Record<string, string>>({});
   const addFileRef = useRef<HTMLInputElement>(null);
@@ -590,6 +596,42 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
                 });
               };
 
+              const analyzeClip = async () => {
+                if (busy || !editable) return;
+                setBusy(true);
+                setError(null);
+                try {
+                  const buffer = getDecodedAudioBuffer(meta.localAssetId)
+                    ?? await ensureAudioBufferLoaded(meta.localAssetId);
+                  const now = latest.current;
+                  const track = now.audioLayers.find(item => item.id === layer.id);
+                  if (!now.open || !track || !now.canEditLayer(track) || now.fps !== fps ||
+                      JSON.stringify(track.meta?.audio) !== JSON.stringify(layer.meta?.audio)) return;
+                  if (!buffer) throw new Error(t.animation.audioDecodeError);
+                  const speed = meta.speed ?? 1;
+                  const first = Math.round((meta.trimStartSec ?? 0) * buffer.sampleRate);
+                  const length = Math.min(buffer.length - first,
+                    Math.round(range.playableDurationSec * buffer.sampleRate * speed));
+                  if (length <= 0) throw new Error(t.animation.emptyClip);
+                  const mono = new Float32Array(length);
+                  for (let c = 0; c < buffer.numberOfChannels; c++) {
+                    const channel = buffer.getChannelData(c);
+                    for (let i = 0; i < length; i++) mono[i] += channel[first + i] / buffer.numberOfChannels;
+                  }
+                  const events = analyzeAudioLipSync(mono, buffer.sampleRate, fps / speed,
+                    { startFrameOffset: range.startFrame }).filter(e => e.frame <= range.endFrame);
+                  const cueMarkers = lipSyncResultsToCueMarkers(events, meta.cueMarkers);
+                  if (cueMarkers.length > MAX_AUDIO_CUE_MARKERS) {
+                    throw new Error(t.animation.tooManyCues);
+                  }
+                  updateMeta({ cueMarkers });
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setBusy(false);
+                }
+              };
+
               return (
                 <div
                   key={layer.id}
@@ -813,6 +855,14 @@ export const AudioTrackWindow: React.FC<AudioTrackWindowProps> = ({
                       <span className="font-medium text-neutral-300">
                         {t.animation.audioCueTitle}
                       </span>
+                      {editable && (
+                        <button type="button" data-testid="audio-auto-lipsync-btn"
+                          disabled={busy || !meta.localAssetId}
+                          className="rounded bg-indigo-600 px-2 py-1 text-white disabled:opacity-50"
+                          onClick={analyzeClip}>
+                          {t.animation.autoLipSync}
+                        </button>
+                      )}
                       <span className="font-mono text-neutral-400">
                         F{Math.max(0, Math.round(currentFrame)) + 1}
                       </span>

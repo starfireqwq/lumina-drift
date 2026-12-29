@@ -1049,20 +1049,17 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       base.order.splice(base.order.indexOf('info') + 1, 0, 'subView');
       break;
     case 'animation':
-      // Frame by frame: the timeline opens, history under the navigator, the layer (cel) list grows
-      set('history', { visible: true, place: 'right', weight: 1 });
-      set('layers', { weight: 1.6 });
-      set('brushToolset', { visible: false });
-      // 動畫模式: the onion skin & light table window docks on the right, under the history
-      set('onion', { place: 'right', weight: 1.3 });
-      // 多鏡頭專案: the shot strip opens on the left, under the tool settings
-      set('shots', { visible: true, place: 'left', weight: 1 });
-      // The left dock is full: the swatches and the colour history are tabs of the colour panel
-      set('swatches', { group: 'color' });
+      for (const id of ['navigator', 'info', 'brushToolset', 'colorHistory', 'shots'] as const) set(id, { visible: false });
       set('colorHistory', { group: 'color' });
-      base.order = [...base.order.filter((p) => p !== 'history' && p !== 'onion' && p !== 'shots')];
-      base.order.splice(base.order.indexOf('info') + 1, 0, 'history', 'onion');
-      base.order.splice(base.order.indexOf('toolProps') + 1, 0, 'shots');
+      set('layers', { visible: true, place: 'right', weight: 2 });
+      base.activeTab.layers = 'layers';
+      set('swatches', { visible: true, place: 'right', weight: 1 });
+      set('history', { visible: true, place: 'right', group: 'swatches', weight: 1 });
+      set('onion', { visible: true, place: 'right', weight: 1.3 });
+      base.activeTab.swatches = 'swatches';
+      base.dockSize.left = 224;
+      base.order = [...base.order.filter(p => !['layers', 'layerProps', 'swatches', 'history', 'onion'].includes(p)),
+        'layers', 'layerProps', 'swatches', 'history', 'onion'];
       break;
     case 'collab':
       // Drawing together: who is here on the right, the room's activity at the bottom
@@ -1293,9 +1290,58 @@ export function parseWorkspaceFile(text: string): WorkspaceFileContent {
 export const workspaceFileName = (name: string) =>
   `${(normalizeWorkspaceName(name) || 'workspace').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')}${WORKSPACE_FILE_EXTENSION}`;
 
+const SNAPSHOTS_KEY = 'atelier_workspace_snapshots_v1';
+const AUTO_KEY = 'atelier_auto_switch_animation_workspace';
+const RETURN_KEY = 'atelier_animation_return_workspace';
+const snapshots = new Map<string, { layout: DockLayoutState; uiScale: number }>();
+let returnWorkspace = 'illustration';
+let autoSwitchAnimationWorkspace = false;
+const autoListeners = new Set<() => void>();
+try {
+  autoSwitchAnimationWorkspace = localStorage.getItem(AUTO_KEY) === 'true';
+  const previous = localStorage.getItem(RETURN_KEY);
+  if (previous && previous !== 'animation') returnWorkspace = previous;
+  const saved: unknown = JSON.parse(localStorage.getItem(SNAPSHOTS_KEY) || '{}');
+  if (isRecord(saved)) for (const [id, item] of Object.entries(saved)) {
+    if (!isRecord(item) || (!isBuiltinWorkspaceId(id) && !customWorkspaces.some(p => p.id === id))) continue;
+    const layout = sanitizeDockLayout(item.layout);
+    if (layout) snapshots.set(id, { layout, uiScale: normalizeUiScale(item.uiScale) });
+  }
+} catch { /* Session only */ }
+
+function persistSnapshots() {
+  try {
+    localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(Object.fromEntries(snapshots)));
+    localStorage.setItem(RETURN_KEY, returnWorkspace);
+  } catch { /* Session only */ }
+}
+
+function rememberWorkspace() {
+  snapshots.set(state.workspaceId ?? 'illustration', { layout: snapshotLayout(state), uiScale: getUiScale() });
+  persistSnapshots();
+}
+
+export const useAutoSwitchAnimationWorkspace = () => useSyncExternalStore(
+  notify => { autoListeners.add(notify); return () => { autoListeners.delete(notify); }; },
+  () => autoSwitchAnimationWorkspace, () => false,
+);
+
 export const workspaceActions = {
+  setAutoSwitchAnimationWorkspace: (enabled: boolean) => {
+    autoSwitchAnimationWorkspace = enabled;
+    try { localStorage.setItem(AUTO_KEY, String(enabled)); } catch { /* Session only */ }
+    autoListeners.forEach(notify => notify());
+  },
+  toggleAnimationWorkspace: (): boolean => state.workspaceId !== 'animation'
+    ? workspaceActions.apply('animation')
+    : workspaceActions.apply(returnWorkspace) || workspaceActions.apply('illustration'),
+  resetWorkspaceSnapshot: (id: string) => {
+    snapshots.delete(id);
+    persistSnapshots();
+    if ((state.workspaceId ?? 'illustration') === id) workspaceActions.apply(id, true);
+  },
   /** Applies a built-in or custom preset; false when the id is unknown */
-  apply: (id: string): boolean => {
+  apply: (id: string, reset = false): boolean => {
     let next: DockLayoutState | null = null;
     if (isBuiltinWorkspaceId(id)) {
       const layout = scaledLayout(builtinWorkspaceLayout(id), getUiScale());
@@ -1314,6 +1360,15 @@ export const workspaceActions = {
       if (preset && layout) next = { ...scaledLayout(layout, getUiScale() / preset.uiScale), desktopMode: state.desktopMode, workspaceId: id };
     }
     if (!next) return false;
+    const current = state.workspaceId ?? 'illustration';
+    if (!reset && current === id) next = { ...state, workspaceId: id };
+    else if (current !== id) {
+      if (id === 'animation') returnWorkspace = current;
+      rememberWorkspace();
+      const saved = snapshots.get(id);
+      if (saved) next = { ...scaledLayout(snapshotLayout(saved.layout), getUiScale() / saved.uiScale),
+        desktopMode: state.desktopMode, workspaceId: id };
+    }
     commit(next);
     appliedListeners.forEach((listener) => listener(id));
     return true;
@@ -1331,12 +1386,17 @@ export const workspaceActions = {
       uiScale: normalizeUiScale(getUiScale()),
       layout: { ...snapshotLayout(state), workspaceId: null },
     };
+    if (state.workspaceId !== preset.id) rememberWorkspace();
+    snapshots.delete(preset.id);
+    persistSnapshots();
     commitCustomWorkspaces(existing ? customWorkspaces.map((p) => (p.id === existing.id ? preset : p)) : [...customWorkspaces, preset]);
     commit({ ...state, workspaceId: preset.id });
     return preset;
   },
   remove: (id: string) => {
     if (!customWorkspaces.some((p) => p.id === id)) return;
+    snapshots.delete(id);
+    persistSnapshots();
     commitCustomWorkspaces(customWorkspaces.filter((p) => p.id !== id));
     if (state.workspaceId === id) commit({ ...state, workspaceId: null });
   },

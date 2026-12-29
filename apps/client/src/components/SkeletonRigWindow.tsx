@@ -3,6 +3,10 @@ import {
   type KeyframeEasing,
   type LayerModel,
   type RigBone,
+  type RigBoneConstraint,
+  type RigConstraintKind,
+  rebuildRigSkinGrid,
+  rigMeshGridSteps,
   type RigPoseBoneDelta,
   type RigPosePreset,
   type SkeletonRigMeta,
@@ -44,6 +48,7 @@ import {
 } from '../services/poseLibraryStore';
 import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { ToolWindow } from './workspace/ToolWindow';
+import { loadRigSkin, storeRigSkin } from '../engine/rigSkinAttachments';
 
 export type RigToolMode = 'build' | 'pose' | 'weight';
 export type WeightBrushMode = 'add' | 'sub' | 'smooth';
@@ -113,6 +118,9 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
 }) => {
   const { t } = useI18n();
   const ts = t.skeletonRig;
+  const [kind, setKind] = useState<RigConstraintKind>('aim');
+  const [targetId, setTargetId] = useState('');
+  const [skinError, setSkinError] = useState(false);
   const [tab, setTab] = useState<'bones' | 'bindings' | 'poses'>('bones');
   const [poseName, setPoseName] = useState('');
   const [userPoses, setUserPoses] = useState<RigPosePreset[]>(() => loadUserPosePresets());
@@ -120,6 +128,8 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const rig = rigGroupLayer?.meta?.rig ?? null;
+  const latestRig = useRef(rig);
+  latestRig.current = rig;
   const evaluated = useMemo(
     () => (rig ? evaluateRigPoseAt(rig, currentFrame) : null),
     [rig, currentFrame]
@@ -131,6 +141,25 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
     rig && selectedBoneId ? rig.bones.find((b) => b.id === selectedBoneId) ?? null : null;
   const keyframes = rig?.keyframes ?? [];
   const activeKf = keyframes.find((k) => k.frame === currentFrame) ?? null;
+  const targets = rig?.bones.filter(b => b.id !== selectedBone?.id) ?? [];
+  const target = targets.find(b => b.id === targetId) ?? targets[0];
+  const changeConstraint = (id: string, patch?: Partial<RigBoneConstraint>) => {
+    if (!rig || !canEdit) return;
+    const rules = rig.constraints ?? [];
+    onUpdateRigMeta({ ...rig, constraints: patch
+      ? rules.map(c => c.id === id ? { ...c, ...patch } : c)
+      : rules.filter(c => c.id !== id) });
+  };
+  const changeOrder = (id: string, step: number) => {
+    if (!rig || !canEdit || !evaluated) return;
+    const zOrder = { ...evaluated.zOrder };
+    if (step) zOrder[id] = (zOrder[id] ?? 0) + step;
+    else delete zOrder[id];
+    onUpdateRigMeta({ ...rig, keyframes: upsertRigKeyframe(keyframes, {
+      frame: currentFrame, easing: 'easeInOut', bones: evaluated.poseDeltas,
+      footPins: evaluated.footPins, ...activeKf, zOrder,
+    }) });
+  };
   const prevKf = [...keyframes].reverse().find((k) => k.frame < currentFrame) ?? null;
   const nextKf = keyframes.find((k) => k.frame > currentFrame) ?? null;
   const activeFootPin = selectedBone
@@ -246,6 +275,7 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
     onUpdateRigMeta({
       ...rig,
       bones: rig.bones.filter((b) => !removed.has(b.id)),
+      constraints: rig.constraints?.filter(c => !removed.has(c.boneId) && !removed.has(c.targetBoneId)),
       ikChains: rig.ikChains.filter((c) => !removed.has(c.effectorBoneId)),
       bindings: rig.bindings.filter((bd) => !bd.boneId || !removed.has(bd.boneId)),
     });
@@ -404,6 +434,55 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
 
             {tab === 'bones' && (
               <div className="flex flex-col gap-2">
+                <fieldset disabled={!canEdit} className="space-y-1 rounded border border-neutral-700 p-2 text-[11px]">
+                  <legend>{ts.constraints}</legend>
+                  <div className="flex items-center gap-1">
+                    <select aria-label={ts.sourceBone} className="min-w-0 flex-1 bg-neutral-800"
+                      value={selectedBone?.id ?? ''} onChange={e => onSelectBone(e.target.value)}>
+                      <option value="" disabled>{ts.sourceBone}</option>
+                      {rig.bones.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                    <span>→</span>
+                    <select aria-label={ts.targetBone} className="min-w-0 flex-1 bg-neutral-800"
+                      value={target?.id ?? ''} onChange={e => setTargetId(e.target.value)}>
+                      {targets.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="flex gap-2">
+                    <select className="flex-1 bg-neutral-800" value={kind}
+                      onChange={e => setKind(e.target.value as RigConstraintKind)}>
+                      <option value="aim">{ts.aim}</option>
+                      <option value="scale">{ts.scale}</option>
+                    </select>
+                    <button type="button" data-testid="rig-add-constraint" disabled={!selectedBone || !target}
+                      className="rounded bg-indigo-600 px-2 py-1 disabled:opacity-40" onClick={() => {
+                        if (!selectedBone || !target) return;
+                        onUpdateRigMeta({ ...rig, constraints: [...(rig.constraints ?? []), {
+                          id: globalThis.crypto?.randomUUID?.() ?? `constraint-${Date.now()}`, kind, boneId: selectedBone.id,
+                          targetBoneId: target.id, enabled: true, influence: 1,
+                        }] });
+                      }}>{ts.addConstraint}</button>
+                  </div>
+                  {rig.constraints?.map(rule => (
+                    <div key={rule.id} className="border-t border-neutral-700 pt-1">
+                      <label className="flex items-center gap-1">
+                        <input type="checkbox" checked={rule.enabled}
+                          onChange={e => changeConstraint(rule.id, { enabled: e.target.checked })} />
+                        {rule.kind === 'aim' ? ts.aim : ts.scale}
+                        <span className="truncate">{rig.bones.find(b => b.id === rule.boneId)?.name}
+                          {' → '}{rig.bones.find(b => b.id === rule.targetBoneId)?.name}</span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input type="range" min={0} max={100} className="min-w-0 flex-1"
+                          aria-label={ts.influence} value={Math.round(rule.influence * 100)}
+                          onChange={e => changeConstraint(rule.id, { influence: Number(e.target.value) / 100 })} />
+                        {Math.round(rule.influence * 100)}%
+                        <button type="button" title={ts.removeConstraint}
+                          onClick={() => changeConstraint(rule.id)}><Trash2 className="h-3 w-3" /></button>
+                      </div>
+                    </div>
+                  ))}
+                </fieldset>
                 {mode === 'weight' ? (
                   <div className="flex flex-col gap-2 rounded-lg border border-neutral-800 bg-neutral-900/70 p-2">
                     <div className="flex items-center gap-1">
@@ -543,6 +622,21 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
 
             {tab === 'bindings' && (
               <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-1 text-[11px]">
+                  {ts.density}
+                  {(['low', 'medium', 'high'] as const).map((density) => (
+                    <button key={density} type="button" data-testid={`rig-mesh-density-${density}`}
+                      disabled={!canEdit || busy} aria-pressed={(rig.meshDensity ?? 'medium') === density}
+                      className="flex-1 rounded bg-neutral-800 py-1 aria-pressed:bg-indigo-600"
+                      onClick={() => onUpdateRigMeta({ ...rig, meshDensity: density })}>
+                      {ts[density]} {rigMeshGridSteps(density)}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-neutral-400">
+                  {ts.densityHint}
+                </p>
+                {skinError && <p role="alert">{ts.skinError}</p>}
                 <p className="rounded bg-indigo-500/10 p-1.5 text-[10px] leading-relaxed text-indigo-200">
                   {ts.switchablePartHint}
                 </p>
@@ -568,6 +662,17 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
                           </button>
                         )}
                       </div>
+                      {bd && mode === 'pose' && (
+                        <fieldset disabled={!canEdit} className="flex flex-wrap items-center gap-2 text-[10px]">
+                          <span>{ts.zOrderTitle} {evaluated?.zOrder[child.id] ?? 0}</span>
+                          <button type="button" data-testid={`rig-zorder-up-${child.id}`}
+                            onClick={() => changeOrder(child.id, 1)}>{ts.moveForward}</button>
+                          <button type="button" data-testid={`rig-zorder-down-${child.id}`}
+                            onClick={() => changeOrder(child.id, -1)}>{ts.moveBackward}</button>
+                          <button type="button" data-testid={`rig-zorder-reset-${child.id}`}
+                            onClick={() => changeOrder(child.id, 0)}>{ts.resetOrder}</button>
+                        </fieldset>
+                      )}
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
@@ -606,7 +711,19 @@ export const SkeletonRigWindow: React.FC<SkeletonRigWindowProps> = ({
                             onClick={async () => {
                               setBusy(true);
                               try {
-                                await onRecomputeWeights(child.id);
+                                setSkinError(false);
+                                if (!rig.meshDensity || !bd.skinHash) {
+                                  await onRecomputeWeights(child.id);
+                                } else {
+                                  const skin = await loadRigSkin(bd.skinHash);
+                                  if (!skin) { setSkinError(true); return; }
+                                  const skinHash = await storeRigSkin(rebuildRigSkinGrid(skin, rig, canvasWidth, canvasHeight));
+                                  if (latestRig.current !== rig) return;
+                                  onUpdateRigMeta({ ...rig, bindings: rig.bindings.map(binding =>
+                                    binding === bd ? { ...binding, skinHash } : binding) });
+                                }
+                              } catch {
+                                setSkinError(true);
                               } finally {
                                 setBusy(false);
                               }

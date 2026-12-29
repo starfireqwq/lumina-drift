@@ -103,7 +103,7 @@ import { getUserColor } from '../utils/userColors';
 import { formatLocalArtistDisplayName } from '../utils/roomJoinGuard';
 import {
   BUILTIN_WORKSPACE_IDS, dockActions, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
-  usePhoneLayout, useTouchCanvasMode, workspaceActions,
+  usePhoneLayout, useTouchCanvasMode, useAutoSwitchAnimationWorkspace, workspaceActions,
 } from './workspace/dockStore';
 import { setToolStripTop, useToolStripTop } from './workspace/touchCanvasPrefs';
 import { useAnchoredPopover } from '../utils/popoverPosition';
@@ -351,6 +351,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const isOffline = OfflineSessionStore.isOfflineMode();
   const isLocalDesktop = ApiService.isLocalDesktopServer();
   const layout = useDockLayout();
+  const autoAnimation = useAutoSwitchAnimationWorkspace();
+  const inAnimation = layout.workspaceId === 'animation';
+  const quickWorkspaceLabel = [t.workspacePresets.presets.animation.name, t.workspacePresets.presets.illustration.name].join(' ⇄ ');
   const modeState = useWorkspaceModeState();
   const desktopModeAvailable = useDesktopModeAvailable();
   const phoneLayout = usePhoneLayout();
@@ -489,6 +492,10 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
         testId: `window-workspace-${id}`,
         onSelect: () => { workspaceActions.apply(id); },
       })),
+      { kind: 'item', label: t.animation.autoSwitchWorkspace,
+        icon: <Film />, checked: autoAnimation, onSelect: () => workspaceActions.setAutoSwitchAnimationWorkspace(!autoAnimation) },
+      { kind: 'item', label: t.animation.resetWorkspace,
+        icon: <LayoutDashboard />, onSelect: () => workspaceActions.resetWorkspaceSnapshot(layout.workspaceId ?? 'illustration') },
       ...customWorkspaces.map((preset) => ({
         kind: 'item' as const,
         label: preset.name,
@@ -872,6 +879,14 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           <button type="button" onClick={onOpenChat} title={t.collab.liveChat} aria-label={t.collab.liveChat} className="atelier-icon-btn relative h-8 w-8 shrink-0">
             <MessageSquare className="h-4 w-4" />
             {hasUnreadChat && <span data-chat-unread="" aria-hidden="true" className="absolute right-1 top-1 h-2 w-2 rounded-full bg-indigo-400" />}
+          </button>
+        )}
+
+        {!isNarrowMobile && (
+          <button type="button" data-testid="quick-workspace-anim-toggle" aria-pressed={inAnimation}
+            title={quickWorkspaceLabel} aria-label={quickWorkspaceLabel} onClick={() => workspaceActions.toggleAnimationWorkspace()}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-white/10 ${inAnimation ? 'bg-sky-500/20 text-sky-300' : 'text-neutral-300'}`}>
+            <Film className="h-4 w-4" />
           </button>
         )}
 

@@ -65,9 +65,10 @@ test('once placed, the painter\'s own arrangement stays', () => {
   assert.equal(again.panels.colorHistory.visible, false);
 });
 
-test('the animation workspace keeps its full left dock to the same number of panels', () => {
+test('the animation workspace keeps colour history grouped with colour and docks swatches on the right', () => {
   const { panels } = builtinWorkspaceLayout('animation');
-  assert.equal(panels.swatches.group, panels.color.group);
+  assert.equal(panels.swatches.place, 'right');
+  assert.equal(panels.swatches.visible, true);
   assert.equal(panels.colorHistory.group, panels.color.group);
 });
 

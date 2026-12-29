@@ -7,6 +7,7 @@ import type { AudioCueMarker, AudioCueMouthShape } from '@atelier/shared';
 import { celLayerOf, entryIndexAt, entryStart, type CelEntry } from '../engine/AnimationEngine';
 
 export type LipShape = Exclude<AudioCueMouthShape, 'note'>;
+export { analyzeAudioLipSync, lipSyncResultsToCueMarkers } from '../engine/autoLipSync';
 export const LIP_SHAPES: readonly LipShape[] = ['A', 'I', 'U', 'E', 'O', 'closed'];
 export type LipSyncMap = Partial<Record<LipShape, string>>;
 

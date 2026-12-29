@@ -559,6 +559,41 @@ export function computeStoryboardTiming(
   };
 }
 
+/** End frames and seconds are exclusive. Longer audio holds the last image. */
+export function planAnimaticPlayback(doc: StoryboardDocument, audioDurationFrames = 0) {
+  const { fps, entries, totalFrames: pictureFrames } = computeStoryboardTiming(doc.cuts, doc.fps);
+  const audioFrames = Number.isSafeInteger(audioDurationFrames) ? Math.max(0, audioDurationFrames) : 0;
+  const totalFrames = Math.max(pictureFrames, audioFrames);
+  const cuts = entries.map(({ cut, index, startFrame, endFrame }) => ({
+    cut, index, cutId: cut.id, startFrame, endFrame,
+    startSeconds: startFrame / fps, endSeconds: endFrame / fps,
+  }));
+  const markers = cuts.map(({ cut, startFrame, startSeconds }) => ({
+    frame: startFrame, seconds: startSeconds, cutId: cut.id, cameraHint: cut.cameraHint,
+    cameraDetail: cut.cameraDetail, cutNumber: cut.cutNumber,
+  }));
+  return { fps, cuts, markers, pictureFrames, audioFrames, totalFrames, totalSeconds: totalFrames / fps };
+}
+
+export function planStoryboardToMultiShotProject(doc: StoryboardDocument) {
+  const { fps, cuts, totalFrames } = planAnimaticPlayback(doc);
+  const shots = cuts.map(({ cut, index, startFrame, endFrame }) => {
+    const number = cut.cutNumber.trim() || formatCutNumber(index);
+    const notes = [cut.actionNotes, cut.dialogue, cut.sfxNotes, cut.musicNotes,
+      cut.specialTechNotes, cut.cameraDetail].filter(Boolean).join('\n');
+    return {
+      cutId: cut.id, name: [number, cut.title.trim()].filter(Boolean).join(' '),
+      sceneNumber: cut.sceneNumber, startFrame, durationFrames: endFrame - startFrame, fps, notes,
+      cameraHint: cut.cameraHint,
+      shot: { storyboardCutId: cut.id, number, color: cut.colorTag ?? null, note: notes },
+      background: cut.thumbnailDataUrl ? {
+        dataUrl: cut.thumbnailDataUrl, aspect: cut.captureAspect, fit: 'contain' as const,
+      } : null,
+    };
+  });
+  return { title: doc.title ?? '', fps, totalFrames, shots };
+}
+
 export function findCutAtFrame(
   cuts: ReadonlyArray<StoryboardCut>,
   frame: number,

@@ -205,6 +205,19 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
           </button>
         ))}
       </div>
+      {/* Shared by both reference tabs. */}
+      <div className="atelier-p4-reveal flex flex-wrap items-center gap-2 rounded-md border border-sky-500/20 bg-sky-500/5 px-2 py-1.5 text-[11px]"
+        data-testid="light-table-pegs">
+        <span className="font-semibold text-sky-300">{t.animPro.pegs.title}</span>
+        <span className="font-mono text-[10px] text-sky-300">{t.animPro.pegs.count.replace('{count}', String(pegCount(lightTable)))}</span>
+        <AtelierSwitch checked={pegsOf(lightTable).enabled} label={t.animPro.pegs.apply} title={t.animPro.pegs.applyTooltip} showLabel
+          testId="light-table-toggle-pegs" onChange={(on) => onUpdateLightTable((s) => setPegsEnabled(s, on))} />
+        <button type="button" className={chip(pegCount(lightTable) > 0)} data-testid="light-table-reset-all-pegs" disabled={!pegCount(lightTable)} onClick={() => onUpdateLightTable(resetAllPegs)}>
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>{t.animPro.pegs.resetAll}</span>
+        </button>
+      </div>
+
       {tab === 'onion' ? onionPanel : (
       <div className="space-y-2.5 text-xs" data-testid="light-table-window">
         {/* Top bar: master switch, pinned target lock, canvas drag adjust */}
@@ -251,21 +264,6 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
             <span>{t.animation.lightCanvasDrag}</span>
           </button>
         </div>
-
-        {/* Out-of-Pegs (離位描繪): onion-skin drawings moved from the timeline's Onion Skin panel */}
-        {pegCount(lightTable) > 0 && (
-          <div className="atelier-p4-reveal flex flex-wrap items-center gap-2 rounded-md border border-sky-500/20 bg-sky-500/5 px-2 py-1.5 text-[11px]"
-            data-testid="light-table-pegs">
-            <span className="font-semibold text-sky-300">{t.animPro.pegs.title}</span>
-            <span className="font-mono text-[10px] text-sky-300">{t.animPro.pegs.count.replace('{count}', String(pegCount(lightTable)))}</span>
-            <AtelierSwitch checked={pegsOf(lightTable).enabled} label={t.animPro.pegs.apply} title={t.animPro.pegs.applyTooltip} showLabel
-              testId="light-table-pegs-apply" onChange={(on) => onUpdateLightTable((s) => setPegsEnabled(s, on))} />
-            <button type="button" className={chip(false)} data-testid="light-table-pegs-reset" onClick={() => onUpdateLightTable(resetAllPegs)}>
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>{t.animPro.pegs.resetAll}</span>
-            </button>
-          </div>
-        )}
 
         {/* Global opacity */}
         <label className="flex items-center gap-2 text-[11px] text-neutral-400">

@@ -1,3 +1,4 @@
+import { useI18n } from '../context/I18nContext';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { applyAffinePoint, invertAffine } from '@atelier/shared';
 import {
@@ -9,6 +10,7 @@ import {
   getLightTableTransform,
   lightTableTransformToAffine,
   movePegPivot,
+  FINISH_PEG_EDIT,
   pegOffsetToAffine,
   pegPivot,
   setPegOffset,
@@ -89,7 +91,13 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
 
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const dragRef = useRef<DragState | null>(null);
+  const { t } = useI18n();
   const pegDragRef = useRef<PegDrag | null>(null);
+  useEffect(() => {
+    const cancel = () => { pegDragRef.current = null; };
+    window.addEventListener('blur', cancel);
+    return () => { cancel(); window.removeEventListener('blur', cancel); };
+  }, [pegTarget?.celId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -280,6 +288,8 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
       e.stopPropagation();
       e.preventDefault();
       const startCanvas = screenToCanvas(e.clientX, e.clientY);
+      if (pegDragRef.current || e.button !== 0) return;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
       pegDragRef.current = {
         kind,
         pointerId: e.pointerId,
@@ -298,13 +308,28 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
           data-testid="onion-pegs-move" className="pointer-events-auto cursor-move touch-none" onPointerDown={begin('move')} />
         <line x1={topMid.x} y1={topMid.y} x2={rot.x} y2={rot.y} stroke="#38bdf8" strokeWidth={1.5} />
         <g transform={`translate(${rot.x}, ${rot.y})`} data-testid="onion-pegs-rotate" className="pointer-events-auto cursor-grab touch-none" onPointerDown={begin('rotate')}>
-          <circle r={13} fill="transparent" />
-          <circle r={5.5} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
+          <circle r={17} fill="transparent" />
+          <circle r={10} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
+          <path d="M5 0a5 5 0 1 1-2-4L5-2M5-6v4H1" fill="none" stroke="white" strokeWidth={1.6} />
         </g>
+        {corners.map((pt, idx) => {
+          const angle = Math.atan2(pt.y - boxMid.y, pt.x - boxMid.x);
+          const x = pt.x + 36 * Math.cos(angle);
+          const y = pt.y + 36 * Math.sin(angle);
+          return (
+            <g key={idx} data-testid={`onion-pegs-rotate-${idx}`} className="pointer-events-auto cursor-grab touch-none"
+              onPointerDown={begin('rotate')}>
+              <line x1={pt.x} y1={pt.y} x2={x} y2={y} stroke="#38bdf8" strokeDasharray="3 3" />
+              <circle cx={x} cy={y} r={17} fill="transparent" />
+              <circle cx={x} cy={y} r={10} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
+              <path transform={`translate(${x}, ${y})`} d="M5 0a5 5 0 1 1-2-4L5-2M5-6v4H1" fill="none" stroke="white" strokeWidth={1.6} />
+            </g>
+          );
+        })}
         {corners.map((pt, idx) => (
           <g key={`peg-c-${idx}`} transform={`translate(${pt.x}, ${pt.y})`} data-testid={`onion-pegs-scale-${idx}`}
             className="pointer-events-auto cursor-nwse-resize touch-none" onPointerDown={begin('scale')}>
-            <circle r={13} fill="transparent" />
+            <circle r={17} fill="transparent" />
             <rect x={-5} y={-5} width={10} height={10} rx={2} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
           </g>
         ))}
@@ -416,6 +441,14 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
         {handleNode}
         {pegNode}
       </svg>
+      {pegTarget && (
+        <button type="button" data-testid="onion-pegs-done"
+          className="pointer-events-auto absolute right-3 top-3 min-h-9 rounded-md bg-sky-800 px-3 text-sm text-white"
+          onPointerDown={e => e.stopPropagation()}
+          onClick={() => { pegDragRef.current = null; window.dispatchEvent(new Event(FINISH_PEG_EDIT)); }}>
+          {t.animation.finishPegs} · Esc
+        </button>
+      )}
     </div>
   );
 };

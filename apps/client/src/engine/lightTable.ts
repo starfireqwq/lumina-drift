@@ -80,6 +80,8 @@ export interface OnionPegsState {
   offsets: Record<string, OnionPegOffset>;
 }
 
+/** The timeline owns peg edit mode, while the canvas overlay owns the drag. */
+export const FINISH_PEG_EDIT = 'atelier:finish-peg-edit';
 export const MAX_PEG_OFFSETS = 64;
 
 export type LightTableScope = { kind: 'cel' | 'track'; id: string };

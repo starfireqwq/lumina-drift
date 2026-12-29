@@ -12,6 +12,7 @@ import {
   clearLightTable,
   externalRefsFor,
   lightIdsFor,
+  FINISH_PEG_EDIT,
   lightTableHas,
   pegCount,
   pegsOf,
@@ -50,7 +51,7 @@ import { AnimationExportModal, type CompositeExportRequest } from './AnimationEx
 import { AudioWaveformCanvas } from './AudioWaveformCanvas';
 import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { OverlayPresence } from './OverlayPresence';
-import { usePhoneLayout } from './workspace/dockStore';
+import { subscribeWorkspaceApplied, useAutoSwitchAnimationWorkspace, workspaceActions, usePhoneLayout } from './workspace/dockStore';
 import { useI18n } from '../context/I18nContext';
 import { VideoTrackRow, type TimelineVideo } from './timeline/VideoTrackRow';
 import { AnimThumbImg, CelTrackRow, type CelMenuSpot, type RowDrag, type TrackRowActions } from './timeline/CelTrackRow';
@@ -242,6 +243,18 @@ interface AnimationTimelineBarProps {
   /** Bake 3D keyframe range into standard raster animation cels for tracing or video export */
   onBake3DKeyframes?: () => Promise<boolean>;
   onAddFrame: () => void;
+  autoBreakInstance?: boolean;
+  arcTrackerOpen?: boolean;
+  arcMarking?: boolean;
+  onToggleArc?: () => void;
+  onToggleMark?: () => void;
+  onClearArc?: () => void;
+  onFlip?: (direction: -1 | 1) => void;
+  onCleanScan?: () => void;
+  onSquiggleFill?: () => void;
+  onToggleAutoBreak?: (enabled: boolean) => void;
+  onToggleAutoBreakInstance?: (enabled: boolean) => void;
+  onRecomputeExposure?: () => void;
   onDuplicateFrame: () => void;
   onReuseCel: (celId: string) => void;
   /** A blank frame at the playhead: this track shows nothing there */
@@ -356,6 +369,8 @@ const prefersReducedMotion = isReducedMotion;
 const EMPTY_THUMBS: Record<string, string> = {};
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
+  arcTrackerOpen = false, arcMarking = false, onToggleArc, onToggleMark, onClearArc, onFlip, onCleanScan, onSquiggleFill,
+  autoBreakInstance = false, onToggleAutoBreak, onToggleAutoBreakInstance = onToggleAutoBreak, onRecomputeExposure,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple, currentShotId, onSelectShot,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
@@ -408,7 +423,40 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const dragRef = useRef(drag);
   dragRef.current = drag;
   const suppressClickRef = useRef(false);
+  const autoWorkspace = useAutoSwitchAnimationWorkspace();
+  const hasTracks = tracks.length > 0;
+  // Mounted per canvas, including while the timeline is closed.
+  useEffect(() => {
+    if (!autoWorkspace || !hasTracks) return;
+    // Allow the parent canvas to install its workspace listener on first mount.
+    const timer = window.setTimeout(() => workspaceActions.apply('animation'), 0);
+    return () => window.clearTimeout(timer);
+  }, [autoWorkspace, hasTracks]);
+  useEffect(() => subscribeWorkspaceApplied(id => {
+    if (isOpen && id !== 'animation') onClose();
+  }), [isOpen, onClose]);
+
   const [isPlaying, setIsPlaying] = useState(engine.getIsPlaying());
+  useEffect(() => {
+    if (!pegEdit || !onPegEditChange) return;
+    if (isPlaying || !isOpen || !pegsOf(lightTable).enabled) {
+      onPegEditChange(false);
+      return;
+    }
+    const finish = () => onPegEditChange(false);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish();
+    };
+    window.addEventListener('keydown', escape, true);
+    window.addEventListener(FINISH_PEG_EDIT, finish);
+    return () => {
+      window.removeEventListener('keydown', escape, true);
+      window.removeEventListener(FINISH_PEG_EDIT, finish);
+    };
+  }, [pegEdit, onPegEditChange, isPlaying, isOpen, lightTable.pegs?.enabled]);
   const [time, setTime] = useState(engine.getTime());
   const [range, setRange] = useState(engine.getRange());
   const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>(engine.getOnionSkinConfig());
@@ -2378,6 +2426,28 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             {panel === null && (
               <>
                 <button type="button" onClick={onAddFrame} disabled={!can.addCel} title={t.animation.addCel} className={iconBtn}><Plus className="h-3.5 w-3.5" />{t.animation.addCel}</button>
+                <button type="button" data-testid="timeline-auto-break-toggle" aria-pressed={autoBreakInstance}
+                  disabled={!onToggleAutoBreakInstance} onClick={() => onToggleAutoBreakInstance?.(!autoBreakInstance)} className={chip(autoBreakInstance)}>
+                  {t.animation.autoBreak}
+                </button>
+                <button type="button" data-testid="timeline-recompute-exposure" className={chip(false)}
+                  disabled={!onRecomputeExposure || !activeFolderId || isPlaying} onClick={() => onRecomputeExposure?.()}>
+                  {t.animation.recomputeExposure}
+                </button>
+                <button type="button" data-testid="timeline-arc-tracker-btn" className={chip(arcTrackerOpen)}
+                  aria-pressed={arcTrackerOpen} onClick={onToggleArc}>{t.animation.arcTracker}</button>
+                {arcTrackerOpen && <>
+                  <button type="button" className={chip(arcMarking)} aria-pressed={arcMarking} onClick={onToggleMark}>{t.animation.arcMark}</button>
+                  <button type="button" className={chip(false)} onClick={onClearArc}>{t.animation.arcClear}</button>
+                </>}
+                <button type="button" data-testid="timeline-flip-prev-btn" className={chip(false)} disabled={isPlaying}
+                  onClick={() => onFlip?.(-1)} aria-label={t.animation.flipPrev} title={t.animation.flipPrev}>◀</button>
+                <button type="button" data-testid="timeline-flip-btn" className={chip(false)} disabled={isPlaying}
+                  onClick={() => onFlip?.(1)} aria-label={t.animation.flipNext} title={t.animation.flipNext}>▶</button>
+                <button type="button" data-testid="timeline-scan-cleaner-btn" className={chip(false)}
+                  disabled={isPlaying || !onCleanScan} onClick={onCleanScan}>{t.animation.scanCleaner}</button>
+                <button type="button" data-testid="timeline-squiggle-fill-btn" className={chip(false)}
+                  disabled={isPlaying || !onSquiggleFill} onClick={onSquiggleFill}>{t.animation.squiggleFill}</button>
                 <button type="button" data-testid="timeline-ripple-toggle" onClick={onToggleRipple} aria-pressed={ripple} title={t.animation.rippleModeHint} className={chip(ripple)}>{t.animation.rippleMode}</button>
                 <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" />{t.animation.duplicateCel}</button>
                 <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || realCels.length === 0} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>

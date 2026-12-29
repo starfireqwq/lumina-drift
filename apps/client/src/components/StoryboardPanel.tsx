@@ -34,6 +34,8 @@ import {
   buildSubtitlesFromStoryboard,
   clampStoryboardFps,
   computeStoryboardTiming,
+  planAnimaticPlayback,
+  planStoryboardToMultiShotProject,
   deleteStoryboardCut,
   duplicateStoryboardCut,
   filterStoryboardCuts,
@@ -92,10 +94,69 @@ export interface StoryboardPanelProps {
   shotLinks?: Record<string, string>;
   /** 多鏡頭: make a shot for every cut that has none yet (name, number, colour and frames from the cut) */
   onCreateShots?: () => void;
+  onConvertToShots?: (project: ReturnType<typeof planStoryboardToMultiShotProject>) => void;
+  audioDurationFrames?: number;
   onJumpToShot?: (shotId: string) => void;
 }
 
 const NO_LINKS: Record<string, string> = {};
+
+function AnimaticBar({ doc, audioDurationFrames, onStartAudio, onStopAudio, hasAudioTracks, pictureOf }:
+  Pick<StoryboardPanelProps, 'doc' | 'audioDurationFrames' | 'onStartAudio' | 'onStopAudio' | 'hasAudioTracks'> &
+  { pictureOf: (cut: StoryboardCut) => string | null }) {
+  const { t } = useI18n();
+  const labels = t.storyboard.animatic;
+  const { cuts, fps, totalFrames } = useMemo(() => planAnimaticPlayback(doc, audioDurationFrames),
+    [doc, audioDurationFrames]);
+  const last = Math.max(0, totalFrames - 1);
+  const [frame, setFrame] = useState(0);
+  const [start, setStart] = useState<{ frame: number } | null>(null);
+  const current = Math.min(frame, last);
+  const entry = cuts.find(c => current < c.endFrame) ?? cuts[cuts.length-1];
+  const picture = entry && pictureOf(entry.cut);
+  const audio = React.useRef({ onStartAudio, onStopAudio });
+  useEffect(() => { audio.current = { onStartAudio, onStopAudio }; }, [onStartAudio, onStopAudio]);
+  useEffect(() => {
+    if (!start) return;
+    const origin = performance.now();
+    const from = Math.min(start.frame, last);
+    const { onStartAudio: play, onStopAudio: stop } = audio.current;
+    if (hasAudioTracks) play?.(from, fps, last, false);
+    let request = 0;
+    function tick(now: number) {
+      const next = from + Math.floor(Math.max(0, now-origin)*fps/1000);
+      setFrame(Math.min(next, last));
+      if (next > last) setStart(null);
+      else request = requestAnimationFrame(tick);
+    }
+    request = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(request);
+      if (hasAudioTracks && play) stop?.();
+    };
+  }, [start, last, fps, hasAudioTracks]);
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-neutral-800 px-4 py-1 text-xs">
+      <button type="button" data-testid="storyboard-animatic-play" className="atelier-btn px-2"
+        aria-pressed={!!start} onClick={() => {
+          const from = current === last ? 0 : current;
+          if (!start) setFrame(from);
+          setStart(start ? null : { frame: from });
+        }}>{start ? labels.pause : labels.play}</button>
+      <div className="h-14 w-24 shrink-0 bg-black">
+        {picture && <img className="h-full w-full object-contain" src={picture} alt={entry.cut.cutNumber} />}
+      </div>
+      <span>{entry?.cut.cutNumber} {entry?.cut.cameraHint}</span>
+      <input className="min-w-0 flex-1" type="range" min={0} max={last} value={current}
+        aria-label={labels.open} onChange={e => {
+          const frame = e.currentTarget.valueAsNumber;
+          setFrame(frame);
+          if (start) setStart({ frame });
+        }} />
+      <output className="tabular-nums">{formatSecondsPlusFrames(current, fps)} / {formatSecondsPlusFrames(totalFrames, fps)}</output>
+    </div>
+  );
+}
 
 type ViewMode = 'grid' | 'sheet';
 type DockMode = 'float' | 'docked';
@@ -257,6 +318,8 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   onNotify,
   shotLinks,
   onCreateShots,
+  onConvertToShots,
+  audioDurationFrames,
   onJumpToShot,
 }) => {
   const { t } = useI18n();
@@ -671,19 +734,22 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
               <span className="hidden sm:inline">{sb.animatic.open}</span>
             </button>
 
-            {onCreateShots && (
-              <button
-                type="button"
-                data-testid="storyboard-create-shots-btn"
-                onClick={onCreateShots}
-                disabled={doc.cuts.length === 0 || doc.cuts.every((c) => shotLinks?.[c.id])}
-                title={t.shots.fromStoryboardHint}
-                className="atelier-btn !h-7 gap-1 border-amber-700/60 bg-amber-950/40 px-2.5 text-xs text-amber-200 hover:bg-amber-900/60 disabled:opacity-40"
-              >
-                <Clapperboard className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{t.shots.fromStoryboard}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="storyboard-to-shots"
+              onClick={async () => {
+                if (!onConvertToShots) return onCreateShots?.();
+                onConvertToShots(planStoryboardToMultiShotProject(illustrated(await settle())));
+              }}
+              disabled={!doc.cuts.length || (!onConvertToShots && !onCreateShots) || doc.cuts.every(c => shotLinks?.[c.id])}
+              title={t.shots.fromStoryboardHint}
+              className="atelier-btn !h-7 gap-1 border-amber-700/60 bg-amber-950/40 px-2.5 text-xs text-amber-200 hover:bg-amber-900/60 disabled:opacity-40"
+            >
+              <Clapperboard className="h-3.5 w-3.5" />
+              <span data-testid="storyboard-create-shots-btn" className="hidden sm:inline">
+                {t.shots.fromStoryboard}
+              </span>
+            </button>
 
             {onApplyToTimeline && (
               <button
@@ -819,6 +885,10 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
           </div>
         </div>
 
+        {!animaticOpen && doc.cuts.length > 0 && (
+          <AnimaticBar doc={doc} pictureOf={pictureOf} audioDurationFrames={audioDurationFrames}
+            hasAudioTracks={hasAudioTracks} onStartAudio={onStartAudio} onStopAudio={onStopAudio} />
+        )}
         {/* Filter Bar */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800/80 bg-neutral-950 px-4 py-2 text-xs">
           <label className="relative min-w-[200px] flex-1">
