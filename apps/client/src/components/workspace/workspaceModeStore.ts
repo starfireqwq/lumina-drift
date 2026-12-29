@@ -6,7 +6,7 @@ export type DesktopMinimalModuleKey =
 export type DesktopMinimalModules = Record<DesktopMinimalModuleKey, boolean>;
 export type QuickCapsuleActionId =
   | 'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'liquify' | 'shape' | 'text' | 'hand'
-  | 'undo' | 'redo' | 'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'filters' | 'mirrorX'
+  | 'undo' | 'redo' | 'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'importMedia' | 'filters' | 'mirrorX'
   | 'fitView' | 'clearLayer' | 'edgeToEdge' | 'plugins' | 'fullscreen';
 export type QuickCapsuleDockEdge = 'top' | 'bottom' | 'left' | 'right' | 'float';
 
@@ -69,7 +69,7 @@ export type WorkspaceChromeVisibility = {
 export const WORKSPACE_MODE_STORAGE_KEY = 'atelier_workspace_mode_v1';
 export const QUICK_CAPSULE_ACTION_IDS: readonly QuickCapsuleActionId[] = [
   'brush', 'eraser', 'lasso', 'bucket', 'eyedropper', 'smudge', 'liquify', 'shape', 'text', 'hand', 'undo', 'redo',
-  'color', 'layers', 'brushes', 'reference3d', 'mixPad', 'filters', 'mirrorX', 'fitView', 'clearLayer',
+  'color', 'layers', 'brushes', 'reference3d', 'mixPad', 'importMedia', 'filters', 'mirrorX', 'fitView', 'clearLayer',
   'edgeToEdge', 'plugins', 'fullscreen',
 ];
 export const DESKTOP_MINIMAL_MODULE_KEYS: readonly DesktopMinimalModuleKey[] = [

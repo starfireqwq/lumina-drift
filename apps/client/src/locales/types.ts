@@ -200,6 +200,7 @@ export interface Translations {
   };
 
   navbar: {
+    importMedia: string;
     tools: string;
     studio: string;
     opLog: string;
@@ -1145,6 +1146,7 @@ export interface Translations {
   };
 
   layers: {
+    importMedia: string;
     defaultRasterName: string;
     /** Ctrl+Shift+click picked a layer on the canvas ({name}) */
     layerPicked: string;
@@ -4252,6 +4254,7 @@ export interface Translations {
 
   touchUi: {
     floatingBars: {
+      importMedia: string;
       bar: string;
       more: string;
       title: string;
@@ -4448,7 +4451,7 @@ export interface Translations {
     pocketTools: string;
     actions: Record<
       'brush' | 'eraser' | 'lasso' | 'bucket' | 'eyedropper' | 'smudge' | 'liquify' | 'shape' | 'text' | 'hand' | 'undo' | 'redo' |
-      'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'filters' | 'mirrorX' | 'fitView' | 'clearLayer' |
+      'color' | 'layers' | 'brushes' | 'reference3d' | 'mixPad' | 'importMedia' | 'filters' | 'mirrorX' | 'fitView' | 'clearLayer' |
       'edgeToEdge' | 'plugins' | 'fullscreen',
       string
     >;

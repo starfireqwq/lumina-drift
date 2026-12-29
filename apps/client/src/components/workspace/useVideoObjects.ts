@@ -19,6 +19,7 @@ import type { Translations } from '../../locales';
 import { canvasBusyLock } from '../../services/canvasBusyLock';
 import { layerAttachments } from '../../services/layerAttachments';
 import { MAX_VIDEO_FRAMES } from '../../utils/videoFrames';
+import { pickable } from '../../utils/webApp';
 import { atelierChoose, atelierConfirm } from '../atelierDialogStore';
 import type { useLayerEditHistory } from './useLayerEditHistory';
 import { swapFile, type LiveMenuItem } from './useLiveLayers';
@@ -97,6 +98,18 @@ export function videoLike(video: LiveVideoParams, before: AudioTrackMeta, after:
   return normalizeLiveVideo({ ...video, start: now.startFrame, in: from, out: to, speed })!;
 }
 
+export function safeRandomUuid(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return uuid;
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 const pickVideoFile = async (): Promise<{ file: File; handle: FileSystemFileHandle | null } | null> => {
   const picker = (window as unknown as { showOpenFilePicker?: (opts: unknown) => Promise<FileSystemFileHandle[]> }).showOpenFilePicker;
   if (picker) {
@@ -110,10 +123,17 @@ const pickVideoFile = async (): Promise<{ file: File; handle: FileSystemFileHand
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'video/*';
-    input.onchange = () => resolve(input.files?.[0] ? { file: input.files[0], handle: null } : null);
-    input.oncancel = () => resolve(null);
-    input.click();
+    const accept = pickable('video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi');
+    if (accept) input.accept = accept;
+    input.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+    const finish = (file?: File) => {
+      input.remove();
+      resolve(file ? { file, handle: null } : null);
+    };
+    input.onchange = () => finish(input.files?.[0]);
+    input.oncancel = () => finish();
+    document.body.appendChild(input);
+    try { input.click(); } catch { finish(); }
   });
 };
 
@@ -214,7 +234,7 @@ export function useVideoObjects(deps: Deps) {
     if (!sound || !d.canManageLayer(layer) || !d.canManageLayer(sound)) return;
     const { link: _v, ...video } = found.video;
     const { link: _s, ...audio } = soundOf(sound)!;
-    const link = on ? crypto.randomUUID() : null;
+    const link = on ? safeRandomUuid() : null;
     const sent = setVideo(layer, found, link ? { ...video, link } : video);
     void d.updateLayer(sound.id, { meta: { ...sound.meta, audio: link ? { ...soundLike(audio, video, d.fps()), link } : audio } });
     await sent;
@@ -285,7 +305,7 @@ export function useVideoObjects(deps: Deps) {
       const kept = await keepFile(file, clip, hash, opts.handle, busy);
       if (!kept) return null;
       const fps = d.hasTracks() ? d.fps() : opts.fps ?? Math.max(1, Math.min(60, Math.round(fileFps) || 24));
-      const link = crypto.randomUUID();
+      const link = safeRandomUuid();
       const { place } = opts;
       const video = normalizeLiveVideo({
         duration, fps: fileFps, start: place?.startFrame ?? opts.start ?? (d.isTimelineOpen() ? d.time() : 0),

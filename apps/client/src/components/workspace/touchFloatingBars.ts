@@ -6,7 +6,7 @@ export const modes = ['standard', 'simple', 'both'] as const;
 export const barItems = [
   'brush', 'smudge', 'eraser', 'color', 'bucket', 'eyedropper', 'lasso', 'transform',
   'vector', 'shape', 'text', 'ruler', 'hand', 'brushes', 'toolPicker', 'layers', 'undo',
-  'redo', 'mirrorX', 'grayscale', 'timeline', 'reference3d', 'settings', 'simpleMode',
+  'redo', 'mirrorX', 'grayscale', 'timeline', 'importMedia', 'reference3d', 'settings', 'simpleMode',
 ] as const;
 export type TouchFloatingEdge = typeof edges[number];
 export type TouchFloatingBarMode = typeof modes[number];

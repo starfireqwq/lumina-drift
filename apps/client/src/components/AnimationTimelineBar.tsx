@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { probeVideoDuration } from '../engine/video/videoClip';
+import { pickable } from '../utils/webApp';
 import { NumericDraftInput } from './NumericDraftInput';
 import { createPortal } from 'react-dom';
 import { AdjustmentKeysLane } from './workspace/AdjustmentKeysLane';
@@ -490,15 +492,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     busy: boolean;
   }>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const videoProbeSeq = useRef(0);
   const pickVideo = (file: File | undefined) => {
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    const probe = document.createElement('video');
-    probe.preload = 'metadata';
-    probe.muted = true;
+    const seq = ++videoProbeSeq.current;
     const finish = (duration: number) => {
-      URL.revokeObjectURL(url);
-      probe.removeAttribute('src');
+      if (seq !== videoProbeSeq.current) return;
       if (!(duration > 0) || !Number.isFinite(duration)) { setVideoDraft(null); setVideoError(true); return; }
       setVideoError(false);
       const defaultImportFps = Math.max(1, Math.min(30, fps));
@@ -514,9 +513,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         busy: false,
       });
     };
-    probe.onloadedmetadata = () => finish(probe.duration);
-    probe.onerror = () => finish(0);
-    probe.src = url;
+    void probeVideoDuration(file).then(finish);
   };
   const [videoError, setVideoError] = useState(false);
   /** Bring a video in whole (one layer), or as cels to trace */
@@ -2146,7 +2143,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               return (
                 <>
                   <span className="shrink-0 text-neutral-400" title={t.animation.videoFramesTitle}>{onAddVideo ? t.liveLayers.kindVideo : t.animation.videoFrames}:</span>
-                  <input ref={videoInputRef} type="file" accept="video/*" className="hidden" data-testid="timeline-video-input"
+                  <input ref={videoInputRef} type="file" accept={pickable('video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi')} className="hidden" data-testid="timeline-video-input"
                     onChange={(e) => { pickVideo(e.target.files?.[0]); e.target.value = ''; }} />
                   <button type="button" onClick={() => videoInputRef.current?.click()} disabled={d?.busy} className={chip(Boolean(d))}>
                     {d ? d.file.name.slice(0, 24) : t.animation.videoPick}

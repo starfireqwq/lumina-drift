@@ -284,7 +284,7 @@ class ElementReader implements Reader {
 
   destroy(): void {
     this.closed = true;
-    closeElement(this.element);
+    closeVideoElement(this.element);
     if (this.kept) this.kept.canvas.width = this.kept.canvas.height = 0;
     this.kept = null;
   }
@@ -310,35 +310,100 @@ function seekTo(video: HTMLVideoElement, time: number): Promise<void> {
   });
 }
 
-function closeElement(video: HTMLVideoElement): void {
+export function closeVideoElement(video: HTMLVideoElement): void {
   const url = video.src;
   video.removeAttribute('src');
-  video.load();
-  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+  try {
+    video.load();
+  } finally {
+    if (video.parentNode) video.remove();
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+  }
 }
 
-async function openElement(file: Blob): Promise<HTMLVideoElement> {
+export async function openVideoElement(file: Blob, timeoutMs = SEEK_LIMIT_MS): Promise<HTMLVideoElement> {
   const video = document.createElement('video');
   video.muted = true;
+  video.defaultMuted = true;
   video.playsInline = true;
   video.preload = 'auto';
-  video.src = URL.createObjectURL(file);
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
   try {
+    if (typeof document !== 'undefined' && document.body) {
+      video.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0.001;pointer-events:none';
+      document.body.appendChild(video);
+    }
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('The video does not answer')), SEEK_LIMIT_MS);
-      const settle = (done: () => void) => () => { clearTimeout(timer); done(); };
-      video.onloadeddata = settle(resolve);
-      video.onerror = settle(() => reject(new Error('This video cannot be read')));
+      let settled = false;
+      let waking = false;
+      let seekTimer: ReturnType<typeof setTimeout> | undefined;
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      const timer = setTimeout(() => finish(new Error('The video does not answer')), timeoutMs);
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(seekTimer);
+        clearTimeout(graceTimer);
+        video.onloadeddata = video.oncanplay = video.onloadedmetadata = video.onseeked = video.onerror = null;
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () => {
+        if (settled) return;
+        if (video.readyState >= 2 && video.videoWidth > 0) return finish();
+        if (waking || video.readyState !== 1) return;
+        waking = true;
+        // WebKit may expose metadata but defer the first picture until playback or a seek.
+        seekTimer = setTimeout(() => {
+          if (video.readyState >= 2) return check();
+          const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+          try { video.currentTime = Math.min(0.001, duration / 2); } catch {}
+        }, 150);
+        graceTimer = setTimeout(() => {
+          if (video.readyState >= 1 && video.videoWidth > 0) finish();
+        }, 1500);
+        try {
+          video.play()?.then(() => { try { video.pause(); } catch {} }).catch(() => {});
+        } catch {}
+      };
+      video.onloadeddata = video.oncanplay = () => finish();
+      video.onloadedmetadata = video.onseeked = check;
+      video.onerror = () => finish(new Error('This video cannot be read'));
+      try {
+        video.src = URL.createObjectURL(file);
+        video.load();
+        check();
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error('This video cannot be read'));
+      }
     });
-    if (!Number.isFinite(video.duration)) {
+    if (video.duration === Infinity) {
       // Recorded without an index: the length is known once the end was looked for
       await seekTo(video, 1e7).catch(() => undefined);
     }
     if (!video.videoWidth || !Number.isFinite(video.duration) || video.duration <= 0) throw new Error('This video cannot be read');
     return video;
   } catch (error) {
-    closeElement(video);
+    closeVideoElement(video);
     throw error;
+  }
+}
+
+export async function probeVideoDuration(file: Blob): Promise<number> {
+  const mp4 = await readMp4Video(file).catch(() => null);
+  if (mp4 && Number.isFinite(mp4.duration) && mp4.duration > 0) return mp4.duration;
+  try {
+    const el = await openVideoElement(file);
+    try {
+      return el.duration;
+    } finally {
+      closeVideoElement(el);
+    }
+  } catch {
+    return 0;
   }
 }
 
@@ -383,7 +448,7 @@ export class VideoClip {
       }
       clip.destroy();
     }
-    const element = await openElement(file);
+    const element = await openVideoElement(file);
     const fps = mp4?.fps ?? 0;
     clip = new VideoClip(file, {
       width: element.videoWidth, height: element.videoHeight, duration: element.duration, fps, hasAudio: mp4?.hasAudio ?? soundOf(element),
@@ -396,9 +461,9 @@ export class VideoClip {
     if (this.lost) return;
     this.lost = true;
     this.reader.destroy();
-    const element = await openElement(this.file).catch(() => null);
+    const element = await openVideoElement(this.file).catch(() => null);
     if (!element) return;
-    if (this.closed) return closeElement(element);
+    if (this.closed) return closeVideoElement(element);
     this.reader = new ElementReader(element, this.info.fps, () => this.changed());
     this.changed();
   }

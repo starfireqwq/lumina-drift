@@ -296,6 +296,7 @@ export interface WorkspaceImageImportBridgeOptions<TTarget> {
   viewerReadOnlyWarn: string;
   isTextEditing: () => boolean;
   importImagesRequest?: { files: File[]; id: number } | null;
+  onImportMediaFiles: (files: File[]) => void;
   layerManagerRef: MutableRefObject<LayerManager | null>;
   tileEngineRef: MutableRefObject<TileEngine | null>;
   viewportRef: MutableRefObject<{ screenToCanvas: (x: number, y: number) => { x: number; y: number } } | null>;
@@ -439,7 +440,7 @@ export function useWorkspaceImageImportBridge<TTarget>(
     const { entries, skipped, tooMany } = imageEntries(dropped);
     if (!entries.length) {
       return cur.warn(
-        skipped ? '只能匯入圖片檔（PNG、JPG、WebP、GIF、SVG…）。' : '沒有可匯入的圖片。',
+        skipped ? '請選擇支援的圖片或影片檔（PNG、JPG、WebP、SVG、MP4、MOV、WebM…）。' : '沒有可匯入的圖片。',
       );
     }
     if (cur.transformLayerIdRef.current) {
@@ -558,13 +559,10 @@ export function useWorkspaceImageImportBridge<TTarget>(
     }
   };
 
-  const importImagesRef = useRef(importImages);
-  importImagesRef.current = importImages;
-
   useEffect(() => {
     const req = options.importImagesRequest;
     if (req?.files.length) {
-      void importImagesRef.current({ files: req.files, url: null });
+      latestRef.current.onImportMediaFiles(req.files);
     }
   }, [options.importImagesRequest?.id]);
 
@@ -572,6 +570,5 @@ export function useWorkspaceImageImportBridge<TTarget>(
     stampImportedImage,
     replace3DPicture,
     importImages,
-    importImagesRef,
   };
 }

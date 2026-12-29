@@ -232,6 +232,7 @@ export const zhCN: Translations = {
   },
 
   navbar: {
+    importMedia: '导入图片／视频',
     tools: '工具箱',
     studio: '笔刷色环',
     opLog: '定序日志',
@@ -1181,6 +1182,7 @@ export const zhCN: Translations = {
   },
 
   layers: {
+    importMedia: '导入图片／视频到画布',
     layerPicked: "已切换到图层“{name}”",
     layerPickNone: "这里没有可选的图层",
     defaultRasterName: '图层 {n}',
@@ -4430,6 +4432,7 @@ export const zhCN: Translations = {
 
   touchUi: {
     floatingBars: {
+      importMedia: '导入图片／视频',
       bar: '悬浮条',
       more: '更多控制与画布标签页',
       title: '多悬浮条与简单模式工具栏',
@@ -4641,6 +4644,7 @@ export const zhCN: Translations = {
     pocketMore: '更多面板',
     pocketTools: '工具',
     actions: {
+      importMedia: '导入图片／视频',
       brush: '画笔',
       eraser: '橡皮擦',
       lasso: '套索',

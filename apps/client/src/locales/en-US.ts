@@ -232,6 +232,7 @@ export const enUS: Translations = {
   },
 
   navbar: {
+    importMedia: 'Import Images / Videos',
     tools: 'Tools',
     studio: 'Brush Studio',
     opLog: 'Op Log',
@@ -1181,6 +1182,7 @@ export const enUS: Translations = {
   },
 
   layers: {
+    importMedia: 'Import Image / Video to Canvas',
     layerPicked: "Switched to layer \"{name}\"",
     layerPickNone: "No layer has ink here",
     defaultRasterName: 'Layer {n}',
@@ -4430,6 +4432,7 @@ export const enUS: Translations = {
 
   touchUi: {
     floatingBars: {
+      importMedia: 'Import Media',
       bar: 'Floating bar',
       more: 'More controls and canvas tabs',
       title: 'Floating bars and simple mode',
@@ -4641,6 +4644,7 @@ export const enUS: Translations = {
     pocketMore: 'More panels',
     pocketTools: 'Tools',
     actions: {
+      importMedia: 'Import Media',
       brush: 'Brush',
       eraser: 'Eraser',
       lasso: 'Lasso',

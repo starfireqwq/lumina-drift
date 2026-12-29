@@ -6,6 +6,7 @@ import {
   planTrimTrackClip, shownEntries, type AnimationEngine,
 } from '../../engine/AnimationEngine';
 import { cropImageDataUrl, type StoryboardCropRect } from '../../engine/storyboardCapture';
+import { closeVideoElement, openVideoElement } from '../../engine/video/videoClip';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { TileEngine } from '../../engine/TileEngine';
 import type { Translations } from '../../locales';
@@ -584,23 +585,11 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const times = plan.times;
     const celHold = Math.max(1, Math.min(MAX_HOLD, Math.round(plan.hold)));
     if (!times.length) return false;
-    const url = URL.createObjectURL(file);
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.src = url;
     const busy = canvasBusyLock.acquire({ reason: 'image-import', messageKey: 'imageImport', progress: 2, detail: `0/${times.length}`, timeoutMs: 60_000 });
-    const waitFor = (event: 'loadeddata' | 'seeked') => new Promise<boolean>((resolve) => {
-      const done = (ok: boolean) => { video.removeEventListener(event, onOk); video.removeEventListener('error', onErr); clearTimeout(timer); resolve(ok); };
-      const onOk = () => done(true);
-      const onErr = () => done(false);
-      const timer = setTimeout(() => done(false), 15_000);
-      video.addEventListener(event, onOk);
-      video.addEventListener('error', onErr);
-    });
+    let video: HTMLVideoElement | null = null;
     try {
-      if (!(await waitFor('loadeddata')) || !video.videoWidth || !video.videoHeight) {
+      video = await openVideoElement(file, 15_000).catch(() => null);
+      if (!video || !video.videoHeight) {
         warn(t.animation.videoUnsupported, 4000);
         return false;
       }
@@ -636,9 +625,20 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       for (let i = 0; i < times.length; i++) {
         busy.update({ progress: Math.round(((i + 0.5) / times.length) * 95) + 2, detail: `${i + 1}/${times.length}` });
         const target = Math.min(times[i], Math.max(0, (video.duration || times[i]) - 0.001));
-        if (Math.abs(video.currentTime - target) > 1e-4) {
-          video.currentTime = target;
-          if (!(await waitFor('seeked'))) break;
+        if (video.readyState < 2 || Math.abs(video.currentTime - target) > 1e-4) {
+          const el = video;
+          const sought = await new Promise<boolean>((resolve) => {
+            const done = (ok: boolean) => {
+              el.onseeked = el.onerror = null;
+              clearTimeout(timer);
+              resolve(ok);
+            };
+            const timer = setTimeout(() => done(false), 15_000);
+            el.onseeked = () => done(true);
+            el.onerror = () => done(false);
+            el.currentTime = target;
+          });
+          if (!sought) break;
         }
         const off = document.createElement('canvas');
         off.width = drawW;
@@ -666,9 +666,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       return true;
     } finally {
       busy.release();
-      video.removeAttribute('src');
-      video.load();
-      URL.revokeObjectURL(url);
+      if (video) closeVideoElement(video);
     }
   });
   /** Split a track clip at `frame` (CSP-style "Split Clip") */

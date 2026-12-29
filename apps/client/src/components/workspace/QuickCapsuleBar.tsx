@@ -3,6 +3,7 @@ import {
   Blend,
   Waves,
   Box,
+  ImagePlus,
   ChevronDown,
   ChevronUp,
   Eraser,
@@ -55,6 +56,7 @@ export interface QuickCapsuleHandlers {
   /** The brush button, pressed while a brush is already in hand */
   onPickBrush: (anchor: HTMLElement) => void;
   onToggle3D: () => void;
+  onImportMedia?: () => void;
   onOpenMixPad: () => void;
   onOpenFilters: () => void;
   onToggleMirrorX: () => void;
@@ -88,6 +90,7 @@ const ACTION_ICONS: Record<QuickCapsuleActionId, React.ComponentType<{ className
   layers: Layers,
   brushes: Sparkles,
   reference3d: Box,
+  importMedia: ImagePlus,
   mixPad: Palette,
   filters: SlidersHorizontal,
   mirrorX: FlipHorizontal,
@@ -116,6 +119,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   onOpenBrushes,
   onPickBrush,
   onToggle3D,
+  onImportMedia,
   onOpenMixPad,
   onOpenFilters,
   onToggleMirrorX,
@@ -192,6 +196,9 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
         break;
       case 'reference3d':
         onToggle3D();
+        break;
+      case 'importMedia':
+        onImportMedia?.();
         break;
       case 'mixPad':
         onOpenMixPad();

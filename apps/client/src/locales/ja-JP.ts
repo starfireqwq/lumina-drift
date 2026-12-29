@@ -232,6 +232,7 @@ export const jaJP: Translations = {
   },
 
   navbar: {
+    importMedia: '画像・動画を読み込み',
     tools: 'ツールボックス',
     studio: 'ブラシスタジオ',
     opLog: '操作ログ',
@@ -1181,6 +1182,7 @@ export const jaJP: Translations = {
   },
 
   layers: {
+    importMedia: '画像・動画をキャンバスへ読み込み',
     layerPicked: "レイヤー「{name}」に切り替えました",
     layerPickNone: "ここに選べるレイヤーはありません",
     defaultRasterName: 'レイヤー {n}',
@@ -4431,6 +4433,7 @@ export const jaJP: Translations = {
 
   touchUi: {
     floatingBars: {
+      importMedia: '画像・動画',
       bar: 'フローティングバー',
       more: 'その他の操作とキャンバスタブ',
       title: 'フローティングバーとシンプルモード',
@@ -4642,6 +4645,7 @@ export const jaJP: Translations = {
     pocketMore: 'その他のパネル',
     pocketTools: 'ツール',
     actions: {
+      importMedia: '画像・動画',
       brush: 'ブラシ',
       eraser: '消しゴム',
       lasso: '投げ縄',

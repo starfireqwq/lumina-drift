@@ -27,6 +27,20 @@ export function isImageDrag(dt: DataTransfer | null | undefined): boolean {
 
 export const isVideoFile = (file: File): boolean => file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.name);
 
+export const MEDIA_IMPORT_ACCEPT = 'image/*,.svg,video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi';
+
+export function splitMediaFiles(files: readonly File[]): { images: File[]; videos: File[]; unsupported: File[] } {
+  const images: File[] = [];
+  const videos: File[] = [];
+  const unsupported: File[] = [];
+  for (const file of files) {
+    if (isVideoFile(file)) videos.push(file);
+    else if (isImageFile(file)) images.push(file);
+    else unsupported.push(file);
+  }
+  return { images, videos, unsupported };
+}
+
 export interface DroppedImages {
   files: File[];
   /** An image dragged out of a web page (no file): its address */

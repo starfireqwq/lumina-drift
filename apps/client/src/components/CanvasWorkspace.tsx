@@ -558,7 +558,7 @@ import { atelierConfirm } from './atelierDialogStore';
 import { AlertCircle, Box, Clock, Layers2, Sparkles, SwatchBook, Compass, Eye, Grid2x2, Image as ImageIcon, ImagePlus, Layers, ListVideo, Loader2, Minimize2, Paintbrush, Palette, Sliders } from 'lucide-react';
 import { captureLayersForChat } from '../utils/layerChatCapture';
 import { LaserPointerOverlay } from './LaserPointerOverlay';
-import { type DroppedImages, type ImageDropTarget, ImageImportError, imageEntries, isImageDrag, isVideoFile, loadImageEntry, readDroppedImages } from '../utils/imageImport';
+import { type DroppedImages, type ImageDropTarget, ImageImportError, imageEntries, isImageDrag, loadImageEntry, MEDIA_IMPORT_ACCEPT, readDroppedImages, splitMediaFiles } from '../utils/imageImport';
 
 /** Where a key types text (a text field), unlike a focused button, slider, checkbox or the page */
 const isTypingTarget = (target: EventTarget | null) => {
@@ -11371,6 +11371,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Image imports read text editing state after the workspace has rendered.
     isTextEditing: () => Boolean(textEdit),
     importImagesRequest,
+    onImportMediaFiles: handleImportMediaFiles,
     layerManagerRef,
     tileEngineRef,
     viewportRef,
@@ -11394,6 +11395,26 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     startTransformMode,
     warn,
   });
+
+  const mediaImportInputRef = useRef<HTMLInputElement>(null);
+  const openMediaImportPicker = () => {
+    if (!isGuest && !isCanvasViewer && !canvasBusyLock.isLocked()) mediaImportInputRef.current?.click();
+  };
+
+  function handleImportMediaFiles(files: File[], url: string | null = null, at?: { x: number; y: number }) {
+    if (isGuest) return warn('訪客不能匯入圖片或影片，請先登入。');
+    if (isCanvasViewer) return warn(t.collab.viewerReadOnlyWarn);
+    if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
+    const { images, videos, unsupported } = splitMediaFiles(files);
+    return trackAutoActionEdit((async () => {
+      if (images.length || !videos.length) {
+        // Keep URL drops and the existing warning for unsupported-only selections.
+        await importImages({ files: images.length ? images : unsupported, url }, { at });
+      }
+      if (videos.length) setIsAnimationTimelineOpen(true);
+      for (const file of videos) await videoObjects.add(file);
+    })());
+  }
 
   const {
     create3DLayer,
@@ -13049,6 +13070,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onPasteLayerStyle={(ids, effects) => void applyLayerStyle(ids, effects)}
           onPasteLayers={() => { if (!canvasBusyLock.isLocked()) void pasteLayers(); }}
           onDuplicateLayers={duplicateLayersFromUser}
+          onImportMedia={openMediaImportPicker}
           onImportImages={(dropped, target) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(importImages(dropped, { target })); }}
           keepLayerClipboard={keepLayerClipboard}
           onToggleKeepLayerClipboard={toggleKeepLayerClipboard}
@@ -13718,6 +13740,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       data-spring-motion={workspaceModeState.springMotion ? 'on' : 'off'}
       className={`atelier-workspace relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none ${chrome.edgeToEdgeCanvas ? 'atelier-workspace--edge-to-edge' : ''}`}
     >
+      <input
+        ref={mediaImportInputRef}
+        type="file"
+        data-testid="canvas-media-import-input"
+        accept={pickable(MEDIA_IMPORT_ACCEPT)}
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = '';
+          if (files.length) void handleImportMediaFiles(files);
+        }}
+      />
       {canvas && <OnboardingTourOverlay />}
       <OnboardingInviteBanner isOfflineCanvas={Boolean(canvas && isCanvasPresented && isOffline && !isP2PRoomActive)}
         hasInviteLink={hasInviteLink} isModalOpen={onboardingModalOpen || isBrushSettingsOpen || isRulerModalOpen}
@@ -13824,16 +13859,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               if (!isImageDrag(e.dataTransfer)) return;
               e.preventDefault();
               setImageDragOver(false);
-              if (autoActionBusyRef.current || webglRecoveryCanvasIdRef.current || canvasBusyLock.isLocked()) return;
-              const dropped = readDroppedImages(e.dataTransfer);
-              const videos = dropped.files.filter(isVideoFile);
-              const images = videos.length ? { ...dropped, files: dropped.files.filter((file) => !isVideoFile(file)) } : dropped;
-              const at = { x: e.clientX, y: e.clientY };
-              void trackAutoActionEdit((async () => {
-                if (!videos.length || images.files.length) await importImages(images, { at });
-                if (videos.length) setIsAnimationTimelineOpen(true);
-                for (const file of videos) await videoObjects.add(file);
-              })());
+              const { files, url } = readDroppedImages(e.dataTransfer);
+              void handleImportMediaFiles(files, url, { x: e.clientX, y: e.clientY });
             }}
           >
             {activeQuickShape && (
@@ -14814,6 +14841,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   barsShown={shortLandscape ? landscapeBars : undefined}
                   onToggleBars={shortLandscape && !simpleModeActive ? () => setLandscapeBars(!landscapeBars) : undefined}
                   actions={{
+                    importMedia: openMediaImportPicker,
                     color: () => openMobileSheet('color'),
                     brushes: openBrushToolset,
                     toolPicker: () => openMobileSheet('toolPicker'),
@@ -14844,6 +14872,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <QuickCapsuleBar
+                  onImportMedia={openMediaImportPicker}
                   {...popoverTriggers}
                   variant="tablet"
                   isPhone={isPhone}
@@ -14891,6 +14920,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showPocketChrome && (
               <PocketChrome
+                onImportMedia={openMediaImportPicker}
                 {...popoverTriggers}
                 currentTool={currentTool}
                 color={brushProps.color}
@@ -14929,6 +14959,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showDesktopMinimalCapsule && (
               <QuickCapsuleBar
+                onImportMedia={openMediaImportPicker}
                 {...popoverTriggers}
                 variant="desktop"
                 isPhone={isPhone}

@@ -232,6 +232,7 @@ export const zhTW: Translations = {
   },
 
   navbar: {
+    importMedia: '匯入圖片／影片',
     tools: '工具箱',
     studio: '筆刷色環',
     opLog: '定序日誌',
@@ -1181,6 +1182,7 @@ export const zhTW: Translations = {
   },
 
   layers: {
+    importMedia: '匯入圖片／影片到畫布',
     layerPicked: "已切換到圖層「{name}」",
     layerPickNone: "這裡沒有可選的圖層",
     defaultRasterName: '圖層 {n}',
@@ -4430,6 +4432,7 @@ export const zhTW: Translations = {
 
   touchUi: {
     floatingBars: {
+      importMedia: '匯入圖片／影片',
       bar: '懸浮條',
       more: '更多控制與畫布分頁',
       title: '多懸浮條與簡單模式工具列',
@@ -4641,6 +4644,7 @@ export const zhTW: Translations = {
     pocketMore: '更多面板',
     pocketTools: '工具',
     actions: {
+      importMedia: '匯入圖片／影片',
       brush: '筆刷',
       eraser: '橡皮擦',
       lasso: '套索',

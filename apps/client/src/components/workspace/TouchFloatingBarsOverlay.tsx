@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Box, Brush, Circle, Contrast, Droplets, Eraser, FlipHorizontal2, Grid2x2, GripHorizontal,
-  Hand, Lasso, Layers, Maximize2, PaintBucket, Paintbrush, PenTool, Pencil, Pipette, Redo2,
+  Hand, ImagePlus, Lasso, Layers, Maximize2, PaintBucket, Paintbrush, PenTool, Pencil, Pipette, Redo2,
   Ruler, Settings, Shapes, Sparkles, Type, Undo2, X, Film, SlidersHorizontal, Ellipsis,
 } from 'lucide-react';
 import type { ToolType } from '@atelier/shared';
@@ -20,7 +20,7 @@ const icons = {
   eyedropper: Pipette, lasso: Lasso, transform: Maximize2, vector: PenTool, shape: Shapes,
   text: Type, ruler: Ruler, hand: Hand, brushes: Paintbrush, toolPicker: Grid2x2, layers: Layers,
   undo: Undo2, redo: Redo2, mirrorX: FlipHorizontal2, grayscale: Contrast, timeline: Film,
-  reference3d: Box, settings: Settings, simpleMode: Sparkles,
+  importMedia: ImagePlus, reference3d: Box, settings: Settings, simpleMode: Sparkles,
 };
 type Props = ToolPopoverTriggers & {
   header: HTMLDivElement | null;
@@ -35,7 +35,7 @@ type Props = ToolPopoverTriggers & {
   onSelectTool: (tool: ToolType) => void;
   onPickBrush: (anchor: HTMLElement) => void;
   actions: Record<'color' | 'brushes' | 'toolPicker' | 'layers' | 'undo' | 'redo' | 'mirrorX' |
-    'grayscale' | 'timeline' | 'reference3d' | 'settings' | 'simpleMode', () => void>;
+    'grayscale' | 'timeline' | 'importMedia' | 'reference3d' | 'settings' | 'simpleMode', () => void>;
   onOpenOptions: () => void;
   barsShown?: boolean;
   onToggleBars?: () => void;

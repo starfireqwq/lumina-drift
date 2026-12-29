@@ -38,6 +38,7 @@ import {
   ArrowDown,
   ArrowUp,
   Box,
+  ImagePlus,
   Check,
   CheckSquare,
   ChevronDown,
@@ -386,6 +387,7 @@ interface LayerPanelProps {
   onPasteLayerStyle?: (layerIds: string[], effects: LayerEffectsMeta) => void;
   onDuplicateLayers?: (layerIds: string[]) => void;
   /** Image files dropped on the list: each becomes a new layer at that spot */
+  onImportMedia?: () => void;
   onImportImages?: (dropped: DroppedImages, target: ImageDropTarget) => void;
   /** 「重新整理後保留圖層剪貼簿」: the copy is also kept in localStorage */
   keepLayerClipboard?: boolean;
@@ -721,6 +723,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onPasteLayers,
   onPasteLayerStyle,
   onDuplicateLayers,
+  onImportMedia,
   onImportImages,
   keepLayerClipboard,
   onToggleKeepLayerClipboard,
@@ -1772,6 +1775,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             {canCreateLayer && onCreate3DLayer && (
               <button type="button" data-testid="layer-add-3d" disabled={busyLocked} onClick={onCreate3DLayer} title={t.layers.add3DLayer} aria-label={t.layers.add3DLayer}
                 className="atelier-icon-btn h-6 w-6 text-indigo-400 disabled:opacity-40"><Box className="h-3.5 w-3.5" /></button>
+            )}
+            {canCreateLayer && onImportMedia && (
+              <button type="button" data-testid="layer-import-media" disabled={busyLocked} onClick={onImportMedia}
+                title={t.layers.importMedia} aria-label={t.layers.importMedia}
+                className="atelier-icon-btn h-6 w-6 text-sky-400 disabled:opacity-40">
+                <ImagePlus className="h-3.5 w-3.5" />
+              </button>
             )}
             {canCreateLayer && onCreateAdjustmentLayer && (
               <>

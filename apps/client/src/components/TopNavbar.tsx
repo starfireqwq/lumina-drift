@@ -1,3 +1,5 @@
+import { MEDIA_IMPORT_ACCEPT } from '../utils/imageImport';
+import { pickable } from '../utils/webApp';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -392,7 +394,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(currentCanvas ? [{ kind: 'item' as const, label: t.canvasSnapshots.menuItem, icon: <Camera />, onSelect: dispatchOpenCanvasSnapshots, disabled: busyLocked, testId: 'navbar-canvas-snapshots' }] : []),
     ...(onStartPages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: t.pages.menu, icon: <BookOpen />, onSelect: onStartPages, disabled: busyLocked, testId: 'navbar-start-pages' }] : []),
     { kind: 'sep' },
-    ...(onImportImages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: `${t.reference.openImage}…`, icon: <ImagePlus />, onSelect: () => importInputRef.current?.click(), disabled: busyLocked }] : []),
+    ...(onImportImages && currentCanvas && !isGuest ? [{ kind: 'item' as const, label: `${t.navbar.importMedia}…`, testId: 'navbar-import-media', icon: <ImagePlus />, onSelect: () => importInputRef.current?.click(), disabled: busyLocked }] : []),
     ...(onOpenExport ? [{ kind: 'item' as const, label: `${t.navbar.export} (PNG/PSD/ORA/KRA)…`, icon: <Download />, onSelect: onOpenExport, disabled: busyLocked }] : []),
     ...(onOpenReplay ? [{ kind: 'item' as const, label: t.navbar.replay, icon: <Film />, onSelect: onOpenReplay, disabled: busyLocked }] : []),
     ...(onOpenCapsule ? [{ kind: 'item' as const, label: t.navbar.timeCapsule, icon: <Archive />, onSelect: onOpenCapsule, disabled: busyLocked }] : []),
@@ -771,7 +773,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       )}
     <header ref={headerRef} data-busy-locked={busyLocked ? 'true' : undefined} aria-busy={busyLocked || undefined} className={`atelier-chrome relative z-40 flex shrink-0 select-none items-center gap-1 border-b px-2 ${isNarrowMobile ? 'h-11' : 'min-h-11 flex-wrap py-0.5'} ${busyLocked ? 'pointer-events-none opacity-75' : ''}`}>
       {onImportImages && (
-        <input ref={importInputRef} type="file" accept="image/*,.svg" multiple hidden disabled={busyLocked}
+        <input ref={importInputRef} type="file" accept={pickable(MEDIA_IMPORT_ACCEPT)} multiple hidden disabled={busyLocked}
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
             e.target.value = ''; // the same file can be picked again

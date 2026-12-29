@@ -2,6 +2,7 @@
  * Video files as far as this device is concerned: which one a work means (a fingerprint), the big ones
  * that do not fit into a work, their sound, and a small copy for the others in a room.
  */
+import { sha256Hex } from '@atelier/shared';
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { readMp4Sound } from './mp4Demux';
 import { paintVideoPicture, type VideoClip } from './videoClip';
@@ -25,7 +26,9 @@ interface Kept {
 export async function videoFingerprint(file: Blob): Promise<string> {
   const at = [...new Set([0, Math.max(0, Math.floor(file.size / 2) - PIECE / 2), Math.max(0, file.size - PIECE)])];
   const parts = await Promise.all(at.map((start) => file.slice(start, start + PIECE).arrayBuffer()));
-  const hash = await crypto.subtle.digest('SHA-256', await new Blob([String(file.size), ...parts]).arrayBuffer());
+  const bytes = new Uint8Array(await new Blob([String(file.size), ...parts]).arrayBuffer());
+  if (!globalThis.crypto?.subtle?.digest) return sha256Hex(bytes).slice(0, 40);
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
 }
 

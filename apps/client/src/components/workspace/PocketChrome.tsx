@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Blend,
   Box,
+  ImagePlus,
   ChevronDown,
   ChevronUp,
   Eraser,
@@ -52,6 +53,7 @@ export interface PocketChromeProps extends ToolPopoverTriggers {
   onUndo: () => void;
   onRedo: () => void;
   onOpenSheet: (id: MobilePanelDef['id']) => void;
+  onImportMedia?: () => void;
   onOpenMixPad: () => void;
   /** This layout hides the top bar, which is where settings are otherwise opened */
   onOpenSettings?: () => void;
@@ -85,6 +87,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   onUndo,
   onRedo,
   onOpenSheet,
+  onImportMedia,
   onOpenMixPad,
   onOpenSettings,
   ...popoverTriggers
@@ -245,6 +248,17 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
               <Palette className="h-4 w-4 text-amber-300" aria-hidden />
               <span>{wm.actions.mixPad}</span>
             </button>
+            {onImportMedia && (
+              <button
+                type="button"
+                data-testid="pocket-import-media"
+                onClick={() => { setMoreOpen(false); onImportMedia(); }}
+                className="col-span-2 flex items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
+              >
+                <ImagePlus className="h-4 w-4 text-sky-300" aria-hidden />
+                <span>{wm.actions.importMedia}</span>
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-1.5 border-t border-white/10 pt-2">
             <button
