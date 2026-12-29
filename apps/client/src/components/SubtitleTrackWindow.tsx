@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import {
   DEFAULT_SUBTITLE_STYLE,
   LayerModel,
@@ -68,6 +69,7 @@ export const SubtitleTrackWindow: React.FC<SubtitleTrackWindowProps> = ({
 }) => {
   const { t } = useI18n();
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [editingNumber, setEditingNumber] = useState(false);
   const [shiftAmount, setShiftAmount] = useState<number>(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [styleOpen, setStyleOpen] = useState(false);
@@ -177,7 +179,7 @@ export const SubtitleTrackWindow: React.FC<SubtitleTrackWindowProps> = ({
     }`;
 
   return (
-    <ToolWindow
+    <ToolWindow closeOnEsc={!editingNumber}
       id="anim_subtitle"
       title={t.animation.subtitleTrack}
       icon={<Subtitles className="h-3.5 w-3.5 text-sky-400" />}
@@ -330,26 +332,24 @@ export const SubtitleTrackWindow: React.FC<SubtitleTrackWindowProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   <label className="flex items-center justify-between gap-1 text-neutral-400">
                     <span>{t.animation.subtitleFontSize}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={12}
                       max={160}
                       disabled={!editable}
                       value={activeMeta.style.fontSize}
-                      onChange={(e) => updateMeta({ style: { ...activeMeta.style, fontSize: Number(e.target.value) || 42 } })}
+                      onCommit={(fontSize) => updateMeta({ style: { ...activeMeta.style, fontSize } })}
                       className={numCls}
                     />
                   </label>
                   <label className="flex items-center justify-between gap-1 text-neutral-400">
                     <span>{t.animation.subtitleOutlineWidth}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput onEditingChange={setEditingNumber}
                       min={0}
                       max={16}
                       step={0.5}
                       disabled={!editable}
                       value={activeMeta.style.outlineWidth}
-                      onChange={(e) => updateMeta({ style: { ...activeMeta.style, outlineWidth: Number(e.target.value) || 0 } })}
+                      onCommit={(outlineWidth) => updateMeta({ style: { ...activeMeta.style, outlineWidth } })}
                       className={numCls}
                     />
                   </label>
@@ -385,14 +385,13 @@ export const SubtitleTrackWindow: React.FC<SubtitleTrackWindowProps> = ({
                   </label>
                   <label className="flex items-center justify-between gap-1 text-neutral-400">
                     <span>{t.animation.subtitleBgOpacity}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={0}
                       max={100}
                       step={5}
                       disabled={!editable}
                       value={Math.round(activeMeta.style.backgroundOpacity * 100)}
-                      onChange={(e) => updateMeta({ style: { ...activeMeta.style, backgroundOpacity: Math.max(0, Math.min(1, (Number(e.target.value) || 0) / 100)) } })}
+                      onCommit={(percent) => updateMeta({ style: { ...activeMeta.style, backgroundOpacity: percent / 100 } })}
                       className={numCls}
                     />
                   </label>
@@ -455,11 +454,10 @@ export const SubtitleTrackWindow: React.FC<SubtitleTrackWindowProps> = ({
                 <span>F{Math.round(currentFrame) + 1}</span>
               </button>
               <div className="flex flex-1 items-center justify-end gap-1">
-                <input
-                  type="number"
+                <NumericDraftInput integer onEditingChange={setEditingNumber}
                   value={shiftAmount}
                   disabled={!editable}
-                  onChange={(e) => setShiftAmount(Number(e.target.value) || 0)}
+                  onCommit={setShiftAmount}
                   className={numCls}
                 />
                 <button
@@ -498,29 +496,21 @@ export const SubtitleTrackWindow: React.FC<SubtitleTrackWindowProps> = ({
                       >
                         F{cue.startFrame + 1}
                       </button>
-                      <input
-                        type="number"
+                      <NumericDraftInput integer onEditingChange={setEditingNumber}
                         min={1}
                         max={MAX_SUBTITLE_FRAME + 1}
                         disabled={!editable}
                         value={cue.startFrame + 1}
-                        onChange={(e) => {
-                          const s = Math.max(0, Math.min(MAX_SUBTITLE_FRAME, Math.round(Number(e.target.value) || 1) - 1));
-                          updateCue(cue.id, { startFrame: s, endFrame: Math.max(s, cue.endFrame) });
-                        }}
+                        onCommit={(frame) => updateCue(cue.id, { startFrame: frame - 1, endFrame: Math.max(frame - 1, cue.endFrame) })}
                         className={numCls}
                       />
                       <span className="text-neutral-500">–</span>
-                      <input
-                        type="number"
+                      <NumericDraftInput integer onEditingChange={setEditingNumber}
                         min={cue.startFrame + 1}
                         max={MAX_SUBTITLE_FRAME + 1}
                         disabled={!editable}
                         value={cue.endFrame + 1}
-                        onChange={(e) => {
-                          const ef = Math.max(cue.startFrame, Math.min(MAX_SUBTITLE_FRAME, Math.round(Number(e.target.value) || 1) - 1));
-                          updateCue(cue.id, { endFrame: ef });
-                        }}
+                        onCommit={(frame) => updateCue(cue.id, { endFrame: frame - 1 })}
                         className={numCls}
                       />
                       <input

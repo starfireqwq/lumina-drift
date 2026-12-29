@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import {
   ArrowDown,
   ArrowUp,
@@ -31,7 +32,6 @@ import {
   type StoryboardDocument,
   applySubtitlesToStoryboard,
   buildSubtitlesFromStoryboard,
-  clampStoryboardDuration,
   clampStoryboardFps,
   computeStoryboardTiming,
   deleteStoryboardCut,
@@ -494,17 +494,12 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
     const secFrames = formatSecondsPlusFrames(cut.durationFrames, doc.fps);
     return (
       <div className="flex items-center gap-1.5">
-        <input
-          type="number"
+        <NumericDraftInput integer
           min={1}
           max={6000}
           value={cut.durationFrames}
           aria-label={sb.durationFrames}
-          onChange={(e) =>
-            handlePatchCut(cut.id, {
-              durationFrames: clampStoryboardDuration(Number(e.target.value), cut.durationFrames),
-            })
-          }
+          onCommit={(durationFrames) => handlePatchCut(cut.id, { durationFrames })}
           className="atelier-field h-7 w-16 px-1.5 text-center font-mono text-xs"
         />
         <span className="text-[10px] text-neutral-500">f</span>

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import { createPortal } from 'react-dom';
 import {
   Download,
@@ -259,6 +260,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
   const [overrideMotionBlurSamples, setOverrideMotionBlurSamples] = useState<number>(0);
   const [seqFrameMode, setSeqFrameMode] = useState<SequenceFrameMode>('every-frame');
   const [sizeMode, setSizeMode] = useState<'original' | 'scale'>('original');
+  const [editingNumber, setEditingNumber] = useState(false);
   const [scalePercent, setScalePercent] = useState(100);
 
   // D4 Per-cel options
@@ -1205,13 +1207,12 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
       </div>
       {sizeMode === 'scale' && (
         <div className="flex items-center gap-2">
-          <input
-            type="number"
+          <NumericDraftInput onEditingChange={setEditingNumber}
             min={10}
             max={400}
             value={scalePercent}
             aria-label={t.animation.exportSizeScale}
-            onChange={(e) => setScalePercent(Math.max(10, Math.min(400, Number(e.target.value) || 100)))}
+            onCommit={setScalePercent}
             disabled={busy}
             className={`${inputCls} w-20 font-mono`}
           />
@@ -1225,7 +1226,7 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
 
   const modalNode = (
     <OverlayPresence open={open}>
-      <AtelierModal
+      <AtelierModal closeOnEsc={!editingNumber}
         width="lg"
         title={t.animation.exportModalTitle}
         icon={<Film />}
@@ -1520,15 +1521,14 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                         <option value="custom">{t.animation.exportBitrateCustom}</option>
                       </select>
                       {bitratePreset === 'custom' && intermediateFormat === 'none' && (
-                        <input
-                          type="number"
+                        <NumericDraftInput onEditingChange={setEditingNumber}
                           min={1}
                           max={200}
                           step={1}
                           data-testid="anim-export-bitrate-custom"
                           value={customBitrateMbps}
                           disabled={busy}
-                          onChange={(e) => setCustomBitrateMbps(Math.max(1, Math.min(200, Number(e.target.value) || 16)))}
+                          onCommit={setCustomBitrateMbps}
                           className="w-20 rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 font-mono text-xs text-neutral-100"
                         />
                       )}
@@ -2016,14 +2016,14 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
             <div className="grid grid-cols-1 gap-2 rounded-xl border border-neutral-800 bg-neutral-900/40 px-3 py-2 sm:grid-cols-2" data-testid="anim-export-sprite-options">
               <label className="flex min-w-0 items-center justify-between gap-2 text-xs text-neutral-300">
                 <span className="truncate">{t.studioPlus.spriteColumns}</span>
-                <input type="number" min={0} max={64} step={1} value={spriteColumns} disabled={busy} data-testid="anim-export-sprite-columns"
-                  onChange={(e) => setSpriteColumns(Math.max(0, Math.min(64, Math.floor(Number(e.target.value) || 0))))}
+                <NumericDraftInput integer onEditingChange={setEditingNumber} min={0} max={64} step={1} value={spriteColumns} disabled={busy} data-testid="anim-export-sprite-columns"
+                  onCommit={setSpriteColumns}
                   className={`${inputCls} !w-20 text-right`} title={t.studioPlus.spriteColumnsHint} />
               </label>
               <label className="flex min-w-0 items-center justify-between gap-2 text-xs text-neutral-300">
                 <span className="truncate">{t.studioPlus.spritePadding}</span>
-                <input type="number" min={0} max={64} step={1} value={spritePadding} disabled={busy} data-testid="anim-export-sprite-padding"
-                  onChange={(e) => setSpritePadding(Math.max(0, Math.min(64, Math.floor(Number(e.target.value) || 0))))}
+                <NumericDraftInput integer onEditingChange={setEditingNumber} min={0} max={64} step={1} value={spritePadding} disabled={busy} data-testid="anim-export-sprite-padding"
+                  onCommit={setSpritePadding}
                   className={`${inputCls} !w-20 text-right`} />
               </label>
             </div>
@@ -2101,24 +2101,22 @@ export const AnimationExportModal: React.FC<AnimationExportModalProps> = ({
                   </label>
                   <label className="space-y-0.5 text-[10px] text-neutral-400">
                     <span>{t.animation.exportStartNum}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={0}
                       max={99999}
                       value={seqStartNum}
-                      onChange={(e) => setSeqStartNum(Math.max(0, Number(e.target.value) || 0))}
+                      onCommit={setSeqStartNum}
                       disabled={busy}
                       className={`${inputCls} font-mono`}
                     />
                   </label>
                   <label className="space-y-0.5 text-[10px] text-neutral-400">
                     <span>{t.animation.exportZeroPad}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={1}
                       max={8}
                       value={seqZeroPad}
-                      onChange={(e) => setSeqZeroPad(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+                      onCommit={setSeqZeroPad}
                       disabled={busy}
                       className={`${inputCls} font-mono`}
                     />

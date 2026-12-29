@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import { Download, Images } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { pageNumbersIn, type PdfPageLayout } from '../engine/pageExport';
@@ -33,6 +34,7 @@ export const PageExportModal: React.FC<{
   const [format, setFormat] = useState<PageImageFormat>('png');
   const [transparent, setTransparent] = useState(false);
   const [dpi, setDpi] = useState<number>(defaultDpi || 300);
+  const [editingNumber, setEditingNumber] = useState(false);
   const [bleedMm, setBleedMm] = useState<number>(3);
   const [cropMarks, setCropMarks] = useState<boolean>(true);
   const [includePageNumbers, setIncludePageNumbers] = useState<boolean>(true);
@@ -73,7 +75,7 @@ export const PageExportModal: React.FC<{
   const chip = (active: boolean) => `flex-1 rounded-lg px-3 py-2 text-xs transition ${active ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-300 hover:bg-neutral-700'}`;
 
   return (
-    <AtelierModal title={tr.exportTitle} icon={<Images className="h-4 w-4" />} width="md" onClose={() => { abort.current?.abort(); onClose(); }}
+    <AtelierModal closeOnEsc={!editingNumber} title={tr.exportTitle} icon={<Images className="h-4 w-4" />} width="md" onClose={() => { abort.current?.abort(); onClose(); }}
       onSubmit={(e) => { e.preventDefault(); void run(); }}
       footer={(
         <>
@@ -128,9 +130,9 @@ export const PageExportModal: React.FC<{
               </label>
               <label className="block space-y-1">
                 <span className="text-[11px] text-neutral-400">{tr.pdfBleedMm}</span>
-                <input data-testid="page-export-pdf-bleed" type="number" min={0} max={10} step={0.5}
+                <NumericDraftInput onEditingChange={setEditingNumber} data-testid="page-export-pdf-bleed" min={0} max={10} step={0.5}
                   value={bleedMm} disabled={busy}
-                  onChange={(e) => setBleedMm(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+                  onCommit={setBleedMm}
                   className="atelier-field h-8 w-full px-2 text-xs tabular-nums" />
               </label>
             </div>

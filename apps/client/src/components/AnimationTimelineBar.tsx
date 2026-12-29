@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import { createPortal } from 'react-dom';
 import { AdjustmentKeysLane } from './workspace/AdjustmentKeysLane';
 import { celScopeStore, useCelScopeStore } from './workspace/celScopeStore';
@@ -571,6 +572,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [celMenu, setCelMenu] = useState<CelMenuSpot | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
   const [labelModal, setLabelModal] = useState<{ frame: number; text: string; existing: boolean } | null>(null);
+  const [editingNumber, setEditingNumber] = useState(false);
   const [repeatModal, setRepeatModal] = useState<{ folderId: string; entryIds: string[]; mode: 'count' | 'toEnd'; count: number; busy: boolean } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const fps = engine.getFps();
@@ -2120,12 +2122,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   {d && (
                     <>
                       <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.videoFrom}
-                        <input type="number" min={0} max={d.duration} step={0.1} value={d.start} data-testid="timeline-video-start"
-                          onChange={(e) => setVideoDraft({ ...d, start: num(e.target.value, d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
+                        <NumericDraftInput min={0} max={d.duration} step={0.1} value={d.start} data-testid="timeline-video-start"
+                          onCommit={(start) => setVideoDraft({ ...d, start: num(String(start), d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
                       </label>
                       <label className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">{t.animation.videoTo}
-                        <input type="number" min={0} max={d.duration} step={0.1} value={d.end} data-testid="timeline-video-end"
-                          onChange={(e) => setVideoDraft({ ...d, end: num(e.target.value, d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
+                        <NumericDraftInput min={0} max={d.duration} step={0.1} value={d.end} data-testid="timeline-video-end"
+                          onCommit={(end) => setVideoDraft({ ...d, end: num(String(end), d.duration) })} className="atelier-field h-6 w-14 px-1 text-[11px]" />
                         <span className="text-neutral-500">/ {d.duration.toFixed(1)}s</span>
                       </label>
                       {onAddVideo && !videoAsCels ? (
@@ -2153,8 +2155,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                       </div>
                       {d.mode === 'fps' ? (
                         <div className="flex shrink-0 items-center gap-1 text-[11px] text-neutral-400">
-                          <input type="number" min={1} max={60} step={1} value={d.importFps} data-testid="timeline-video-fps"
-                            onChange={(e) => setVideoDraft({ ...d, importFps: Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 1))) })}
+                          <NumericDraftInput integer min={1} max={60} step={1} value={d.importFps} data-testid="timeline-video-fps"
+                            onCommit={(importFps) => setVideoDraft({ ...d, importFps })}
                             className="atelier-field h-6 w-12 px-1 text-center text-[11px]" />
                           <span className="text-[10px] text-neutral-500">fps</span>
                           <div className="flex items-center gap-0.5">
@@ -2267,17 +2269,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               ) => (
                 <label className="flex shrink-0 items-center gap-0.5 text-[10px] text-neutral-400">
                   <span className="whitespace-nowrap">{label}</span>
-                  <input
-                    type="number"
+                  <NumericDraftInput
                     step={step}
                     min={opts?.min}
                     max={opts?.max}
                     data-testid={opts?.testId}
                     value={Number.isFinite(val) ? Number(val.toFixed(1)) : 0}
-                    onChange={(e) => {
-                      const n = parseFloat(e.target.value);
-                      if (Number.isFinite(n)) onSet(n);
-                    }}
+                    onCommit={onSet}
                     className={`h-6 ${opts?.w ?? 'w-12'} rounded border border-neutral-700 bg-neutral-900 px-1 font-mono text-[10px] text-white outline-none`}
                   />
                 </label>
@@ -3492,18 +3490,18 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               })
             : { items: [], totalFrames: 0, addedFrames: 0, capped: false };
           const canApply = !repeatModal.busy && preview.items.length > 0;
-          const submitRepeat = async () => {
+          const submitRepeat = async (count = repeatModal.count) => {
             if (!canApply) return;
             setRepeatModal((prev) => (prev ? { ...prev, busy: true } : null));
             const ok = await onRepeatEntries(repeatModal.folderId, repeatModal.entryIds, {
               mode: repeatModal.mode,
-              count: repeatModal.count,
+              count,
             });
             setRepeatModal((prev) => (ok ? null : prev ? { ...prev, busy: false } : null));
           };
           return (
             <AtelierModal
-              title={t.animation.repeatModalTitle}
+              title={t.animation.repeatModalTitle} closeOnEsc={!editingNumber}
               icon={<Repeat2 />}
               width="sm"
               onClose={() => !repeatModal.busy && setRepeatModal(null)}
@@ -3542,19 +3540,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 {repeatModal.mode === 'count' && (
                   <label className="flex items-center justify-between gap-2 text-xs text-neutral-300">
                     <span>{t.animation.repeatCountLabel}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={2}
                       max={100}
                       value={repeatModal.count}
-                      onChange={(e) => {
-                        const n = Math.max(2, Math.min(100, Math.round(Number(e.target.value) || 2)));
-                        setRepeatModal({ ...repeatModal, count: n });
-                      }}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') void submitRepeat();
-                      }}
+                      onCommit={(count) => setRepeatModal({ ...repeatModal, count })}
+                      onEnter={(count) => void submitRepeat(count)}
                       className="atelier-field h-8 w-20 px-2 text-center font-mono text-xs font-bold text-white"
                     />
                   </label>

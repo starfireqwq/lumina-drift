@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import {
   CAMERA_MAX_SCALE,
   CAMERA_MIN_SCALE,
@@ -87,6 +88,7 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
   onUpdateLayerDepth,
 }) => {
   const { t } = useI18n();
+  const [editingNumber, setEditingNumber] = useState(false);
   const [presetDuration, setPresetDuration] = useState(24);
   const [shakeAmplitude, setShakeAmplitude] = useState(18);
   const [curveOpen, setCurveOpen] = useState(true);
@@ -156,6 +158,7 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
     onUpdateCameraKeyframes(next);
   };
 
+  const maxCameraDim = Math.max(MAX_CAMERA_DIM, canvasWidth, canvasHeight);
   const applyPresetSize = (aspectW: number, aspectH: number) => {
     const baseW = Math.round(canvasWidth * 0.85);
     const baseH = Math.round(canvasHeight * 0.85);
@@ -166,8 +169,8 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
       w = Math.round((h * aspectW) / aspectH);
     }
     const nextMeta: CameraFrameMeta = {
-      width: Math.max(MIN_CAMERA_DIM, Math.min(MAX_CAMERA_DIM, w)),
-      height: Math.max(MIN_CAMERA_DIM, Math.min(MAX_CAMERA_DIM, h)),
+      width: Math.max(MIN_CAMERA_DIM, Math.min(maxCameraDim, w)),
+      height: Math.max(MIN_CAMERA_DIM, Math.min(maxCameraDim, h)),
       showSafeArea: meta?.showSafeArea !== false,
     };
     if (meta) onUpdateCameraMeta(nextMeta);
@@ -185,7 +188,7 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
     'w-full min-w-0 rounded-md border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-right font-mono text-[11px] text-neutral-100 outline-none focus:border-sky-400 disabled:opacity-45';
 
   return (
-    <ToolWindow
+    <ToolWindow closeOnEsc={!editingNumber}
       id="anim_camera"
       title={t.animation.camera}
       icon={<Camera className="h-3.5 w-3.5 text-sky-400" />}
@@ -288,39 +291,27 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                   <span className="shrink-0">{t.animation.cameraWidth}</span>
-                  <input
-                    type="number"
+                  <NumericDraftInput integer onEditingChange={setEditingNumber}
                     min={MIN_CAMERA_DIM}
-                    max={MAX_CAMERA_DIM}
+                    max={maxCameraDim}
                     step={8}
                     disabled={!canEdit}
                     data-testid="camera-width-input"
                     value={meta.width}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) {
-                        onUpdateCameraMeta({ ...meta, width: Math.max(MIN_CAMERA_DIM, Math.min(MAX_CAMERA_DIM, Math.round(v))) });
-                      }
-                    }}
+                    onCommit={(width) => onUpdateCameraMeta({ ...meta, width })}
                     className={numInputCls}
                   />
                 </label>
                 <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                   <span className="shrink-0">{t.animation.cameraHeight}</span>
-                  <input
-                    type="number"
+                  <NumericDraftInput integer onEditingChange={setEditingNumber}
                     min={MIN_CAMERA_DIM}
-                    max={MAX_CAMERA_DIM}
+                    max={maxCameraDim}
                     step={8}
                     disabled={!canEdit}
                     data-testid="camera-height-input"
                     value={meta.height}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) {
-                        onUpdateCameraMeta({ ...meta, height: Math.max(MIN_CAMERA_DIM, Math.min(MAX_CAMERA_DIM, Math.round(v))) });
-                      }
-                    }}
+                    onCommit={(height) => onUpdateCameraMeta({ ...meta, height })}
                     className={numInputCls}
                   />
                 </label>
@@ -332,31 +323,23 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                   <span className="shrink-0">X</span>
-                  <input
-                    type="number"
+                  <NumericDraftInput onEditingChange={setEditingNumber}
                     step={5}
                     disabled={!canEdit}
                     data-testid="camera-x-input"
                     value={Math.round(evaluated.transform.x)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) commitTransform({ x: v });
-                    }}
+                    onCommit={(x) => commitTransform({ x })}
                     className={numInputCls}
                   />
                 </label>
                 <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                   <span className="shrink-0">Y</span>
-                  <input
-                    type="number"
+                  <NumericDraftInput onEditingChange={setEditingNumber}
                     step={5}
                     disabled={!canEdit}
                     data-testid="camera-y-input"
                     value={Math.round(evaluated.transform.y)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) commitTransform({ y: v });
-                    }}
+                    onCommit={(y) => commitTransform({ y })}
                     className={numInputCls}
                   />
                 </label>
@@ -435,35 +418,27 @@ export const CameraToolWindow: React.FC<CameraToolWindowProps> = ({
                 <div className="flex items-center gap-1.5">
                   <label className="flex items-center gap-1 text-[9px] text-neutral-400">
                     <span>{t.animation.cameraPresetDuration}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={2}
                       max={240}
                       step={2}
                       disabled={!canEdit}
                       data-testid="camera-preset-duration-input"
                       value={presetDuration}
-                      onChange={(e) => {
-                        const v = Math.round(Number(e.target.value));
-                        if (Number.isFinite(v)) setPresetDuration(Math.max(2, Math.min(240, v)));
-                      }}
+                      onCommit={setPresetDuration}
                       className="h-5 w-11 rounded border border-neutral-700 bg-neutral-950 px-1 text-right font-mono text-[10px] text-neutral-100 outline-none focus:border-sky-400"
                     />
                   </label>
                   <label className="flex items-center gap-1 text-[9px] text-neutral-400">
                     <span>{t.animation.cameraPresetShakeAmp}</span>
-                    <input
-                      type="number"
+                    <NumericDraftInput integer onEditingChange={setEditingNumber}
                       min={2}
                       max={120}
                       step={2}
                       disabled={!canEdit}
                       data-testid="camera-preset-amp-input"
                       value={shakeAmplitude}
-                      onChange={(e) => {
-                        const v = Math.round(Number(e.target.value));
-                        if (Number.isFinite(v)) setShakeAmplitude(Math.max(2, Math.min(120, v)));
-                      }}
+                      onCommit={setShakeAmplitude}
                       className="h-5 w-11 rounded border border-neutral-700 bg-neutral-950 px-1 text-right font-mono text-[10px] text-neutral-100 outline-none focus:border-sky-400"
                     />
                   </label>

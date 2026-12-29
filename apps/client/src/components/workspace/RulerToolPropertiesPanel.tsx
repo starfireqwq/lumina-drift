@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { NumericDraftInput } from '../NumericDraftInput';
 import { PERSPECTIVE_GRID_OPACITY, PERSPECTIVE_GRID_SPACING, perspectivePlaneAxes } from '@atelier/shared';
 import { Camera, Grid3x3, Lock, Magnet, Palette, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import { RulerManager, type RulerState } from '../../engine/RulerManager';
@@ -353,12 +354,11 @@ export const RulerToolPropertiesPanel: React.FC<Props> = ({ canvasWidth, canvasH
           <span>{t.rulers.canvasGridTitle}</span>
         </label>
         {state.canvasGrid.enabled && (
-          <input
-            type="number"
+          <NumericDraftInput integer
             min={8}
             max={512}
             value={Math.round(state.canvasGrid.size)}
-            onChange={(e) => rulerMgr.updateCanvasGrid({ size: Math.max(8, Math.min(512, Number(e.target.value) || 64)) })}
+            onCommit={(size) => rulerMgr.updateCanvasGrid({ size })}
             className="h-6 w-14 rounded border border-neutral-700 bg-neutral-950 px-1.5 text-right font-mono text-[10px]"
           />
         )}
