@@ -117,9 +117,15 @@ function fixture(t: TestContext, columns: number, deviceMemory = 8) {
     display: Container;
   };
   const flushFrames = async () => {
-    for (let i = 0; i < 60; i++) {
+    let idle = 0;
+    for (let i = 0; i < 80; i++) {
       await new Promise<void>((resolve) => setImmediate(resolve));
-      if (!frames.size) return;
+      if (!frames.size) {
+        if (++idle >= 2) return;
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+        continue;
+      }
+      idle = 0;
       const callbacks = [...frames.entries()];
       for (const [id, cb] of callbacks) {
         if (frames.delete(id)) cb(performance.now());

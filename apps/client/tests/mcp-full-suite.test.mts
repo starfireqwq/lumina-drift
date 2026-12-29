@@ -254,8 +254,10 @@ test('real canvas transactions, bucket, selection, filters and pixel I/O', async
 test('native 2D stroke, eraser, shape, PNG region and scaled preview', async () => {
   const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
   const { chromium } = requireServer('playwright-core');
+  const systemBrowser = process.env.MCP_TEST_BROWSER
+    || ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium-browser', '/usr/bin/chromium'].find((p) => fs.existsSync(p));
   const browser = await chromium.launch({
-    ...(process.env.MCP_TEST_BROWSER ? { executablePath: process.env.MCP_TEST_BROWSER } :
+    ...(systemBrowser ? { executablePath: systemBrowser } :
       process.platform === 'win32' ? { channel: 'msedge' } : {}),
     headless: true,
   });
