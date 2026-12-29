@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ComponentProps, type RefObject } from 'react';
-import { clampDpi, DEFAULT_TILE_SIZE, getCanvasRoleCapabilities, type CanvasModel, type CanvasRole, type LayerModel, type TileData, type ToolType, type UserPayload } from '@atelier/shared';
-import type { AnimationEngine } from '../../engine/AnimationEngine';
+import { clampDpi, DEFAULT_TILE_SIZE, getCanvasRoleCapabilities, type CanvasModel, type CanvasRole, type LayerEffectsMeta, type LayerModel, type TileData, type ToolType, type UserPayload } from '@atelier/shared';
+import { isAnimationFolder, type AnimationEngine } from '../../engine/AnimationEngine';
 import type { BrushProperties } from '../../engine/BrushRenderer';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
 import type { ScopedUndoManager } from '../../engine/ScopedUndoManager';
@@ -26,6 +26,8 @@ import { workspaceRuntimeStore } from './workspaceRuntimeStore';
 interface WorkspacePluginBridgeDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
   'onCreateLayer' | 'onSelectLayer' | 'onDeleteLayer' | 'onReorderLayer' | 'onUpdateLayerProps' | 'onRegisterPluginAccess'
 > {
+  onUndo?: () => void | Promise<void>;
+  onRedo?: () => void | Promise<void>;
   canvas: CanvasModel | null;
   layerManagerRef: RefObject<LayerManager | null>;
   tileEngineRef: RefObject<TileEngine | null>;
@@ -387,6 +389,10 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
   const clearPluginToolRef = useRef(clearPluginTool);
   clearPluginToolRef.current = clearPluginTool;
 
+  const history = useRef({ undo: deps.onUndo, redo: deps.onRedo });
+  history.current = { undo: deps.onUndo, redo: deps.onRedo };
+  const mcpBusy = useRef(false);
+
   // Plugin API v3.0: auto-stop any active bridge/MCP when entering a collaborative room,
   // and handle authorized local MCP Server canvas tool calls through PluginCanvasTransaction.
   useEffect(() => {
@@ -396,7 +402,24 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
     }
     const desktopV3 = getDesktopPluginV3();
     if (!desktopV3) return;
-    return desktopV3.mcpServer.onCanvasRequest((req) => {
+    let disposed = false;
+    const requestHistory = (action: 'undo' | 'redo') => {
+      const callback = history.current[action];
+      if (callback) return callback();
+      // Use the same guarded workspace handler as the keyboard. Popping the stack alone
+      // would skip applying layer, tile and selection changes.
+      if (!isCanvasPresented) throw new Error('Canvas is not focused.');
+      const event = new KeyboardEvent('keydown', {
+        key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: action === 'redo', cancelable: true, bubbles: true,
+      });
+      if (window.dispatchEvent(event)) throw new Error('Workspace history unavailable.');
+    };
+    const unsubscribe = desktopV3.mcpServer.onCanvasRequest((req) => {
+      if (mcpBusy.current) {
+        desktopV3.mcpServer.sendCanvasResponse({ requestId: req.requestId, ok: false, error: 'Canvas is busy. Retry after the current tool finishes.' });
+        return;
+      }
+      mcpBusy.current = true;
       void (async () => {
         if (!canvas?.id || !isEngineReady || !layerManagerRef.current) {
           desktopV3.mcpServer.sendCanvasResponse({
@@ -417,9 +440,91 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
         }
         const { adapter, manager } = createPluginHostAdapterRef.current();
         const tx = new PluginCanvasTransaction(adapter, { pluginId: 'local-mcp-server' });
+        // Layer callbacks may record history themselves. Keep their entries with this transaction.
+        const group = req.allowWrite && /^(layers\.(create|duplicate|update|reorder|delete|set_effects)|timeline\.configure|keyframes\.(set|remove|clear)|animation\.(inbetween|auto_color|create_folder|add_cel)|camera\.set)$/.test(req.toolName)
+          ? scopedUndoRef.current : null;
+        group?.beginGroup(tx.groupId);
+        const hostExtras = {
+          createAnimationFolder: async ({ name, celCount = 1 }: { name?: string; celCount?: number }) => {
+            const fps = animEngineRef.current?.getFps() ?? animFolder?.meta?.animation?.fps ?? 12;
+            const folder = await onCreateLayer?.(name || 'Animation Folder', 'normal', 'group', null, null, {
+              meta: { animation: { fps, holdLast: true } },
+              select: false,
+            });
+            if (!folder) throw new Error('Failed to create animation folder.');
+            const celIds: string[] = [];
+            let prevId: string = folder.id;
+            for (let i = 0; i < celCount; i++) {
+              const cel = await onCreateLayer?.(`${i + 1}`, 'normal', 'raster', prevId, folder.id, { select: false });
+              if (cel) {
+                celIds.push(cel.id);
+                prevId = cel.id;
+              }
+            }
+            return { folderId: folder.id, celIds };
+          },
+          addAnimationCel: async ({ folderId, name, frame, hold }: { folderId: string; name?: string; frame?: number; hold?: number }) => {
+            const folder = layersRef.current.find((l) => l.id === folderId);
+            if (!folder || !isAnimationFolder(folder)) throw new Error('Animation folder not found.');
+            const existing = layersRef.current.filter((l) => l.parentId === folderId && l.layerType !== 'mask');
+            const afterId = existing[existing.length - 1]?.id ?? folderId;
+            const cel = await onCreateLayer?.(name || String(existing.length + 1), 'normal', 'raster', afterId, folderId, {
+              ...(hold ? { meta: { cel: { hold } } } : {}),
+              select: false,
+            });
+            if (!cel) throw new Error('Failed to create animation cel.');
+            const targetFrame = frame ?? animEngineRef.current?.getTime() ?? workspaceRuntimeStore.getAnimFrame();
+            return { layerId: cel.id, folderId, frame: targetFrame };
+          },
+          getCameraState: () => {
+            const cameras = layersRef.current
+              .filter((l) => Boolean(l.meta?.camera))
+              .map((l) => ({ id: l.id, name: l.name, isVisible: l.isVisible, camera: l.meta?.camera ?? null }));
+            const currentFrame = animEngineRef.current?.getTime() ?? workspaceRuntimeStore.getAnimFrame();
+            return { enabled: cameras.length > 0, currentFrame, cameras };
+          },
+          setCameraState: async (input: Record<string, unknown>) => {
+            let camLayer = layersRef.current.find((l) => Boolean(l.meta?.camera));
+            if (!camLayer) {
+              if (input.enabled === false) return { enabled: false };
+              const initialW = typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(8, Math.round(input.width)) : canvas.width;
+              const initialH = typeof input.height === 'number' && Number.isFinite(input.height) ? Math.max(8, Math.round(input.height)) : canvas.height;
+              camLayer = (await onCreateLayer?.('2D Camera', 'normal', 'group', null, null, {
+                meta: { camera: { width: initialW, height: initialH } },
+                select: false,
+              })) ?? undefined;
+              if (!camLayer) throw new Error('Failed to create 2D camera layer.');
+            }
+            const prevCam = camLayer.meta?.camera ?? { width: canvas.width, height: canvas.height };
+            const nextCam = {
+              ...prevCam,
+              width: typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(8, Math.round(input.width)) : prevCam.width,
+              height: typeof input.height === 'number' && Number.isFinite(input.height) ? Math.max(8, Math.round(input.height)) : prevCam.height,
+              ...(typeof input.x === 'number' && Number.isFinite(input.x) ? { x: input.x } : {}),
+              ...(typeof input.y === 'number' && Number.isFinite(input.y) ? { y: input.y } : {}),
+              ...(typeof input.scale === 'number' && Number.isFinite(input.scale) ? { scale: Math.max(0.05, Math.min(20, input.scale)) } : {}),
+              ...(typeof input.rotation === 'number' && Number.isFinite(input.rotation) ? { rotation: input.rotation } : {}),
+            };
+            const nextMeta = { ...(camLayer.meta ?? {}), camera: nextCam };
+            await onUpdateLayerProps?.(camLayer.id, {
+              ...(typeof input.enabled === 'boolean' ? { isVisible: input.enabled } : {}),
+              meta: nextMeta,
+            });
+            return { layerId: camLayer.id, camera: nextCam, enabled: input.enabled !== false };
+          },
+          setLayerEffects: async (targetLayerId: string, effects: LayerEffectsMeta | null) => {
+            const target = layersRef.current.find((l) => l.id === targetLayerId);
+            if (!target) throw new Error('Layer not found.');
+            if (target.isLocked) throw new Error('Layer is locked.');
+            const nextMeta = { ...(target.meta ?? {}), effects };
+            await onUpdateLayerProps?.(targetLayerId, { meta: nextMeta });
+            return { layerId: targetLayerId, effects };
+          },
+        };
         try {
           const { result, mutated } = await executeMcpCanvasTool({
             tx,
+            hostExtras,
             canvasInfo: {
               width: canvas.width,
               height: canvas.height,
@@ -430,9 +535,10 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
             args: req.args,
             allowWrite: req.allowWrite,
             isCollaborativeRoom: collabNow,
+            onUndo: () => requestHistory('undo'),
+            onRedo: () => requestHistory('redo'),
           });
-          if (layerManagerRef.current !== manager) {
-            await tx.rollback();
+          if (disposed || layerManagerRef.current !== manager || !OfflineSessionStore.isOfflineCanvas(canvas.id)) {
             throw new Error('Canvas changed during MCP execution.');
           }
           if (mutated) {
@@ -452,10 +558,15 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
             ok: false,
             error: err instanceof Error ? err.message : 'MCP canvas tool failed.',
           });
+        } finally {
+          group?.endGroup();
         }
-      })();
+      })().catch(error => {
+        desktopV3.mcpServer.sendCanvasResponse({ requestId: req.requestId, ok: false, error: String(error) });
+      }).finally(() => { mcpBusy.current = false; });
     });
-  }, [canvas?.id, canvas?.width, canvas?.height, canvas?.dpi, isEngineReady]);
+    return () => { disposed = true; unsubscribe(); };
+  }, [canvas?.id, canvas?.width, canvas?.height, canvas?.dpi, isEngineReady, isCanvasPresented]);
 
   useLayoutEffect(() => {
     if (!canvas?.id || !isCanvasPresented || !isEngineReady || !onRegisterPluginAccess) return;

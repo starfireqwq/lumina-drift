@@ -1,79 +1,82 @@
-#!/usr/bin/env node
-/**
- * Lightweight zero-dependency stdio-to-HTTP JSON-RPC 2.0 bridge for Lumina Drift Local MCP Server.
- * Usage:
- *   LUMINA_MCP_URL=http://127.0.0.1:<port>/mcp LUMINA_MCP_TOKEN=<token> node mcp-stdio-bridge.mjs
- *
- * Security: Strictly refuses non-loopback URLs and never spawns a shell.
- */
+// Newline-delimited JSON-RPC to loopback HTTP. Never follow redirects or replay ambiguous failures.
 import http from 'node:http';
 import https from 'node:https';
 import readline from 'node:readline';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
-const rawUrl = (process.env.LUMINA_MCP_URL || '').trim();
-const token = (process.env.LUMINA_MCP_TOKEN || '').trim();
+const env = process.env;
+const explicitFile = env.LUMINA_MCP_CONNECTION_FILE?.trim();
+const root = process.platform === 'win32' ? env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+  : process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+  : env.XDG_CONFIG_HOME || join(homedir(), '.config');
+const files = explicitFile ? [explicitFile] : ['Lumina Drift', 'lumina-drift', 'Lumina-Drift-Paint', '@atelier/client']
+  .map(name => join(root, name, 'mcp-connection.json'));
 
-if (!rawUrl || !token) {
-  process.stderr.write('LUMINA_MCP_URL and LUMINA_MCP_TOKEN environment variables are required.\n');
-  process.exit(1);
+function connection(url, token) {
+  const parsed = new URL(url);
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+      !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
+    throw new Error('Only loopback MCP URLs are allowed.');
+  }
+  if (typeof token !== 'string' || !token.trim() || /[\r\n]/.test(token)) throw new Error('Invalid MCP token.');
+  return { parsed, token: token.trim() };
 }
 
-let parsed;
-try {
-  parsed = new URL(rawUrl);
-} catch {
-  process.stderr.write('Invalid LUMINA_MCP_URL.\n');
-  process.exit(1);
+function discover() {
+  for (const file of files) {
+    let data;
+    try { data = JSON.parse(readFileSync(file, 'utf8')); } catch { continue; }
+    if (data?.running === true && data.endpointUrl && data.token) return connection(data.endpointUrl, data.token);
+  }
+  return null;
 }
 
-const host = parsed.hostname.toLowerCase();
-if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
-  process.stderr.write('Refusing non-loopback LUMINA_MCP_URL.\n');
-  process.exit(1);
-}
-
-const transport = parsed.protocol === 'https:' ? https : http;
-
-function forwardJsonRpc(line) {
-  return new Promise((resolve) => {
-    const body = Buffer.from(line, 'utf8');
-    const req = transport.request(
-      {
-        protocol: parsed.protocol,
-        hostname: parsed.hostname,
-        port: parsed.port ? Number(parsed.port) : (parsed.protocol === 'https:' ? 443 : 80),
-        path: parsed.pathname + parsed.search,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': body.byteLength,
-          Authorization: `Bearer ${token}`,
-        },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8').trim();
-          if (text) process.stdout.write(`${text}\n`);
-          resolve();
-        });
-      },
-    );
-    req.on('error', (err) => {
-      process.stdout.write(
-        `${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: err.message } })}\n`,
-      );
-      resolve();
+let current;
+function post(body, { parsed, token }) {
+  return new Promise((resolve, reject) => {
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const req = transport.request(parsed, {
+      method: 'POST', agent: false,
+      ...(parsed.hostname === 'localhost' ? { hostname: '127.0.0.1' } : {}),
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, Authorization: 'Bearer ' + token },
+    }, res => {
+      const chunks = [];
+      res.on('error', reject);
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8').trim() }));
     });
-    req.write(body);
-    req.end();
+    req.on('error', reject);
+    req.setTimeout(60000, () => req.destroy(new Error('MCP timeout')));
+    req.end(body);
   });
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  void forwardJsonRpc(trimmed);
-});
+for await (const line of readline.createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  if (!line.trim()) continue;
+  let message;
+  try {
+    message = JSON.parse(line);
+    const direct = env.LUMINA_MCP_URL && env.LUMINA_MCP_TOKEN;
+    if (explicitFile || !direct) current = discover();
+    if (!current && direct) current = connection(env.LUMINA_MCP_URL, env.LUMINA_MCP_TOKEN);
+    if (!current) throw new Error('Local MCP server is not running.');
+    const body = Buffer.from(line);
+    let response;
+    try { response = await post(body, current); }
+    catch (error) { if (error.code !== 'ECONNREFUSED') throw error; }
+    if (!response || response.status === 401) {
+      const next = discover();
+      if (!next) throw new Error('No running local MCP server found.');
+      current = next;
+      response = await post(body, current);
+    }
+    if (response.status >= 400) throw new Error('MCP HTTP ' + response.status);
+    if (response.text && message.id !== undefined) process.stdout.write(response.text + '\n');
+  } catch (error) {
+    if (!message || message.id !== undefined) process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32000, message: error.message },
+    }) + '\n');
+  }
+}

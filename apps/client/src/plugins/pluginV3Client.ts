@@ -1,3 +1,9 @@
+import { tiledBucketFill } from '../engine/tiledBucketFill';
+import { tiledGapClosedFill } from '../engine/tiledGapClosingFill';
+import { applyGaussianBlur, contractSelectionMask, expandSelectionMask, floodFillMagicWand, hslToRgb, normalizeLayerEffectsMeta, rgbToHsl, type LayerEffectsMeta } from '@atelier/shared';
+import { TweenSession } from '../engine/inbetweenJob';
+import { guessColors, segmentLines, SURE_ENOUGH, type ColoredFrame } from '../engine/regionColor';
+import { bucketMask } from '../engine/rasterToolPixels';
 import {
   PLUGIN_LIMITS,
   type PluginBridgeToolDeclaration,
@@ -54,6 +60,12 @@ export interface McpServerStatusView {
   endpointUrl: string | null;
   token: string | null;
   allowWrite: boolean;
+  autoStart?: boolean;
+  preferredPort?: number;
+  persistWrite?: boolean;
+  connectionFilePath?: string | null;
+  bridgePath?: string | null;
+  toolCount?: number;
   requestCount: number;
   activeCalls: number;
 }
@@ -103,6 +115,7 @@ export interface DesktopPluginV3Api {
     getStatus(): Promise<McpServerStatusView | null>;
     start(options?: { port?: number; allowWrite?: boolean }): Promise<McpServerStatusView>;
     stop(): Promise<McpServerStatusView | null>;
+    setConfig(config: { autoStart?: boolean; preferredPort?: number; persistWrite?: boolean }): Promise<McpServerStatusView>;
     setAllowWrite(allowWrite: boolean): Promise<McpServerStatusView | null>;
     rotateToken(): Promise<McpServerStatusView | null>;
     onCanvasRequest(
@@ -530,12 +543,271 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+type McpArgs = Record<string, unknown>;
+type Region = { x: number; y: number; width: number; height: number };
+function numeric(value: unknown, min: number, max: number, integer = false) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
+    throw new Error(`Expected ${integer ? 'integer' : 'number'} in [${min}, ${max}].`);
+  }
+  return value;
+}
+
+function* blocks(rect: Region) {
+  const size = PLUGIN_LIMITS.maxTileRegionDim;
+  for (let y = 0; y < rect.height; y += size) {
+    for (let x = 0; x < rect.width; x += size) {
+      yield { x: rect.x + x, y: rect.y + y, width: Math.min(size, rect.width - x), height: Math.min(size, rect.height - y) };
+    }
+  }
+}
+
+function pixelIO(rpc: PluginRpcHandler, args: McpArgs) {
+  async function read(rect: Region, layerId: unknown = args.layerId, composite = false) {
+    const out = new Uint8Array(rect.width * rect.height * 4);
+    for (const part of blocks(rect)) {
+      const { buffer } = await rpc(composite ? 'pixels.readComposite' : 'pixels.read', { layerId, rect: part });
+      if (!buffer || buffer.byteLength !== part.width * part.height * 4) throw new Error('Invalid pixel response.');
+      const data = new Uint8Array(buffer);
+      for (let row = 0; row < part.height; row++) {
+        const start = row * part.width * 4;
+        out.set(data.subarray(start, start + part.width * 4), ((part.y - rect.y + row) * rect.width + part.x - rect.x) * 4);
+      }
+    }
+    return out;
+  }
+  async function write(rect: Region, pixels: Uint8Array, layerId: unknown = args.layerId, respectSelection = args.respectSelection !== false) {
+    for (const part of blocks(rect)) {
+      const data = new Uint8Array(part.width * part.height * 4);
+      for (let row = 0; row < part.height; row++) {
+        const start = ((part.y - rect.y + row) * rect.width + part.x - rect.x) * 4;
+        data.set(pixels.subarray(start, start + part.width * 4), row * part.width * 4);
+      }
+      await rpc('pixels.write', { layerId, patch: { ...part, respectSelection } }, data.buffer);
+    }
+    return { result: rect, mutated: true };
+  }
+  return { read, write };
+}
+
+function surface(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas 2D unavailable.');
+  return ctx;
+}
+function rgbaSurface(rect: Region, bytes: Uint8Array) {
+  const ctx = surface(rect.width, rect.height);
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes), rect.width, rect.height), 0, 0);
+  return ctx;
+}
+function png(ctx: CanvasRenderingContext2D) {
+  const url = ctx.canvas.toDataURL('image/png');
+  if (!url.startsWith('data:image/png;base64,')) throw new Error('Cannot encode PNG.');
+  return url.split(',')[1];
+}
+async function decodePixels(args: McpArgs, { width, height }: Region) {
+  const isPng = typeof args.pngBase64 === 'string';
+  if (isPng === (typeof args.rgbaBase64 === 'string')) throw new Error('Provide either rgbaBase64 or pngBase64.');
+  const binary = atob(String(isPng ? args.pngBase64 : args.rgbaBase64));
+  const data = new Uint8Array(binary.length);
+  for (let i = 0; i < data.length; i++) data[i] = binary.charCodeAt(i);
+  if (!isPng) {
+    if (data.length !== width * height * 4) throw new Error('RGBA length mismatch.');
+    return data;
+  }
+  const view = new DataView(data.buffer);
+  if (data.length < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+      view.getUint32(12) !== 0x49484452 || view.getUint32(16) !== width || view.getUint32(20) !== height) {
+    throw new Error('Invalid PNG signature or dimensions.');
+  }
+  const image = await createImageBitmap(new Blob([data], { type: 'image/png' }));
+  try {
+    if (image.width !== width || image.height !== height) throw new Error('PNG size mismatch.');
+    const ctx = surface(width, height);
+    ctx.drawImage(image, 0, 0);
+    return new Uint8Array(ctx.getImageData(0, 0, width, height).data);
+  } finally { image.close(); }
+}
+
+// Mix in premultiplied space; the RPC boundary uses straight RGBA.
+function compositePixels(dst: Uint8Array, src: Uint8Array, opacity: number, mode: 'replace' | 'source-over' | 'erase') {
+  for (let i = 0; i < src.length; i += 4) {
+    const alpha = src[i + 3] / 255 * opacity;
+    const keep = dst[i + 3] / 255 * (1 - (mode === 'replace' ? opacity : alpha));
+    const paint = mode === 'erase' ? 0 : alpha;
+    const sum = paint + keep;
+    for (let c = i; c < i + 3; c++) dst[c] = sum ? Math.round((src[c] * paint + dst[c] * keep) / sum) : 0;
+    dst[i + 3] = Math.round(sum * 255);
+  }
+  return dst;
+}
+
+function filterPixels(args: McpArgs, pixels: Uint8Array, rect: Region) {
+  const percent = (key: string) => numeric(args[key] ?? 0, -100, 100) / 100;
+  const hue = numeric(args.hue ?? 0, -360, 360);
+  const saturation = percent('saturation'), lightness = percent('lightness');
+  const contrast = percent('contrast'), brightness = percent('brightness');
+  const gain = (1 + contrast) / Math.max(0.001, 1 - contrast);
+  if (args.kind === 'gaussian_blur') {
+    for (let i = 0; i < pixels.length; i += 4) {
+      for (let c = i; c < i + 3; c++) pixels[c] = Math.round(pixels[c] * pixels[i + 3] / 255);
+    }
+    const result = applyGaussianBlur({ pixels, ...rect }, numeric(args.radius ?? 4, 1, 32));
+    for (let i = 0; i < result.length; i += 4) {
+      const a = result[i + 3];
+      for (let c = i; c < i + 3; c++) result[c] = a ? Math.min(255, Math.round(result[c] * 255 / a)) : 0;
+    }
+    return result;
+  }
+  const out = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.length);
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (!pixels[i + 3]) continue;
+    const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+    switch (args.kind) {
+      case 'invert': out[i] = 255 - r; out[i + 1] = 255 - g; out[i + 2] = 255 - b; break;
+      case 'grayscale': out[i] = out[i + 1] = out[i + 2] = 0.2126 * r + 0.7152 * g + 0.0722 * b; break;
+      case 'brightness_contrast':
+        for (let c = i; c < i + 3; c++) out[c] = (pixels[c] - 127.5) * gain + 127.5 + brightness * 255;
+        break;
+      case 'hsl': {
+        const hsl = rgbToHsl(r, g, b);
+        const rgb = hslToRgb(hsl.h + hue, hsl.s + saturation, hsl.l + lightness);
+        out[i] = rgb.r; out[i + 1] = rgb.g; out[i + 2] = rgb.b;
+        break;
+      }
+      default: throw new Error('Unknown filter.');
+    }
+  }
+  return pixels;
+}
+
+function drawPixels(args: McpArgs, stroke: boolean, canvas: Region) {
+  const shape = stroke ? 'stroke' : args.shape;
+  const size = numeric(stroke ? args.size ?? 4 : args.strokeWidth ?? 1, 0.01, 2048);
+  const hardness = stroke ? numeric(args.hardness ?? 1, 0, 1) : 1;
+  const blur = (1 - hardness) * size * 0.22;
+  const pad = Math.ceil(size / 2 + 3 * blur + 1);
+  const coord = (value: unknown) => numeric(value, -100000, 100000);
+  const box = shape === 'ellipse' || shape === 'rect';
+  if (!box && !['stroke', 'line', 'polygon'].includes(String(shape))) throw new Error('Invalid shape.');
+  const x = box ? coord(args.x) : 0, y = box ? coord(args.y) : 0;
+  const w = box ? numeric(args.width, 0.01, 100000) : 0, h = box ? numeric(args.height, 0.01, 100000) : 0;
+  const raw = box ? [{ x, y }, { x: x + w, y: y + h }] : args.points;
+  if (!Array.isArray(raw) || raw.length > 16384 || raw.length < (stroke ? 1 : shape === 'polygon' ? 3 : 2)) throw new Error('Invalid points.');
+  const pts = raw.map(p => ({ x: coord(p.x), y: coord(p.y), pressure: numeric(p.pressure ?? 1, 0, 1) }));
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const left = Math.max(0, Math.floor(Math.min(...xs)) - pad), top = Math.max(0, Math.floor(Math.min(...ys)) - pad);
+  const width = Math.min(canvas.width, Math.ceil(Math.max(...xs)) + pad) - left;
+  const height = Math.min(canvas.height, Math.ceil(Math.max(...ys)) + pad) - top;
+  if (width <= 0 || height <= 0) throw new Error('Drawing outside canvas.');
+  const rect = { x: left, y: top, width, height };
+  let ctx = surface(width, height);
+  ctx.translate(-left, -top);
+  ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.lineWidth = size;
+  const checked = (v: unknown) => { parseHexRgba(String(v)); return String(v).trim(); };
+  if (stroke) {
+    const ink = parseHexRgba(String(args.color ?? '#000000'));
+    ctx.fillStyle = ctx.strokeStyle = `rgb(${ink[0]},${ink[1]},${ink[2]})`;
+    let prev = pts[0];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[i + 1] ?? p;
+      const end = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, pressure: (p.pressure + q.pressure) / 2 };
+      if (p.pressure > 0) {
+        ctx.beginPath();
+        if (pts.length === 1) {
+          ctx.arc(p.x, p.y, size * p.pressure / 2, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.lineWidth = size * p.pressure;
+          ctx.moveTo(prev.x, prev.y);
+          ctx.quadraticCurveTo(p.x, p.y, end.x, end.y);
+          ctx.stroke();
+        }
+      }
+      prev = end;
+    }
+    if (blur || ink[3] !== 255) {
+      const dest = surface(width, height);
+      dest.globalAlpha = ink[3] / 255;
+      if (blur) dest.filter = `blur(${blur}px)`;
+      dest.drawImage(ctx.canvas, 0, 0);
+      ctx = dest;
+    }
+  } else {
+    ctx.beginPath();
+    if (shape === 'ellipse') ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    else if (shape === 'rect') ctx.rect(x, y, w, h);
+    else {
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (const pt of pts.slice(1)) ctx.lineTo(pt.x, pt.y);
+      if (shape === 'polygon') ctx.closePath();
+    }
+    if (args.fillColor && shape !== 'line') { ctx.fillStyle = checked(args.fillColor); ctx.fill(); }
+    if (args.strokeColor || !args.fillColor || shape === 'line') {
+      ctx.strokeStyle = checked(args.strokeColor ?? args.fillColor ?? '#000000');
+      ctx.stroke();
+    }
+  }
+  return { rect, pixels: new Uint8Array(ctx.getImageData(0, 0, width, height).data) };
+}
+
+export interface McpCanvasHostExtras {
+  createAnimationFolder?: (input: { name?: string; celCount?: number }) => Promise<{ folderId: string; celIds: string[] }>;
+  addAnimationCel?: (input: { folderId: string; name?: string; frame?: number; hold?: number }) => Promise<{ layerId: string; folderId: string; frame: number }>;
+  getCameraState?: () => unknown;
+  setCameraState?: (input: Record<string, unknown>) => Promise<unknown>;
+  setLayerEffects?: (layerId: string, effects: LayerEffectsMeta | null) => Promise<{ layerId: string; effects: LayerEffectsMeta | null }>;
+}
+
+function sampleRegionColors(
+  labels: Uint16Array,
+  regions: readonly { id: number; edge: boolean; exterior?: boolean }[],
+  colorPixels: Uint8Array,
+): (string | null)[] {
+  const sums = regions.map(() => [0, 0, 0, 0, 0]);
+  for (let i = 0; i < labels.length; i++) {
+    const id = labels[i];
+    if (id <= 0 || id > regions.length) continue;
+    const o = i * 4;
+    const a = colorPixels[o + 3];
+    if (a < 32) continue;
+    const acc = sums[id - 1];
+    acc[0] += colorPixels[o] * a;
+    acc[1] += colorPixels[o + 1] * a;
+    acc[2] += colorPixels[o + 2] * a;
+    acc[3] += a;
+    acc[4] += 1;
+  }
+  return regions.map((region, idx) => {
+    if (region.exterior || region.edge) return null;
+    const [r, g, b, a, count] = sums[idx];
+    if (count < 4 || a <= 0) return null;
+    const hex = (v: number) => Math.max(0, Math.min(255, Math.round(v / a))).toString(16).padStart(2, '0');
+    return `#${hex(r)}${hex(g)}${hex(b)}`;
+  });
+}
+
+function parseHexColor(hex: string): [number, number, number, number] {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16) || 0;
+  const g = parseInt(clean.slice(2, 4), 16) || 0;
+  const b = parseInt(clean.slice(4, 6), 16) || 0;
+  const a = clean.length >= 8 ? (parseInt(clean.slice(6, 8), 16) || 255) : 255;
+  return [r, g, b, a];
+}
+
 /**
  * Executes an incoming Local MCP Server canvas tool request through the exact same
  * PluginCanvasTransaction, ACL, and ScopedUndoManager pipeline used by v2/v2.5 plugins.
  */
 export async function executeMcpCanvasTool(options: {
   tx: PluginCanvasTransaction;
+  onUndo?: () => void | Promise<void>;
+  onRedo?: () => void | Promise<void>;
+  hostExtras?: McpCanvasHostExtras;
   canvasInfo: { width: number; height: number; dpi: number; tileSize: number };
   toolName: string;
   args: Record<string, unknown>;
@@ -553,96 +825,214 @@ export async function executeMcpCanvasTool(options: {
 
   const rpc = tx.createRpcHandler();
 
+  const { read, write } = pixelIO(rpc, args);
+  const { width, height } = canvasInfo;
+  const canvas = { x: 0, y: 0, width, height };
+  const layerId = args.layerId;
+  const point = () => ({ x: numeric(args.x, 0, width - 1, true), y: numeric(args.y, 0, height - 1, true) });
+  const region = (limit: number) => {
+    const { x, y } = point();
+    return { x, y, width: numeric(args.width, 1, Math.min(limit, width - x), true),
+      height: numeric(args.height, 1, Math.min(limit, height - y), true) };
+  };
+  const composite = args.source === 'composite' || (args.source === undefined && !layerId);
+  const call = async (method: Parameters<PluginRpcHandler>[0], mutated: boolean, params: unknown = args) =>
+    ({ result: (await rpc(method, params)).result, mutated });
+
   switch (toolName) {
-    case 'canvas.get_info':
-      return { result: canvasInfo, mutated: false };
-
-    case 'layers.list': {
-      const res = await rpc('layers.list', {});
-      return { result: res.result, mutated: false };
+    case 'canvas.get_info': {
+      const active = (await rpc('layers.getActive', {})).result as { id: string } | null;
+      const layers = (await rpc('layers.list', {})).result as unknown[];
+      const selection = (await rpc('selection.getInfo', {})).result as { hasSelection: boolean };
+      return { result: { ...canvasInfo, activeLayerId: active?.id ?? null, layerCount: layers.length, hasSelection: selection.hasSelection }, mutated: false };
     }
-
-    case 'pixels.get_bounds': {
-      const res = await rpc('pixels.getNonEmptyBounds', { layerId: args.layerId });
-      return { result: res.result, mutated: false };
-    }
-
-    case 'pixels.read_region': {
-      const w = Math.min(256, Math.max(1, Math.round(Number(args.width) || 0)));
-      const h = Math.min(256, Math.max(1, Math.round(Number(args.height) || 0)));
-      const x = Math.round(Number(args.x) || 0);
-      const y = Math.round(Number(args.y) || 0);
-      const res = await rpc('pixels.read', {
-        layerId: args.layerId,
-        rect: { x, y, width: w, height: h },
-      });
-      const bytes = res.buffer ? new Uint8Array(res.buffer) : new Uint8Array(0);
-      return {
-        result: {
-          ...(res.result as Record<string, unknown>),
-          rgbaBase64: bytesToBase64(bytes),
-        },
-        mutated: false,
-      };
-    }
-
-    case 'timeline.get_state': {
-      const res = await rpc('timeline.getState', {});
-      return { result: res.result, mutated: false };
-    }
-
-    case 'keyframes.list': {
-      const res = await rpc('keyframes.list', { layerId: args.layerId });
-      return { result: res.result, mutated: false };
-    }
-
-    case 'layers.create': {
-      const res = await rpc('layers.create', {
-        name: typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 60) : 'MCP Layer',
-        ...(typeof args.opacity === 'number' ? { opacity: args.opacity } : {}),
-      });
-      return { result: res.result, mutated: true };
-    }
-
-    case 'layers.update': {
-      const patch: Record<string, unknown> = {};
-      if (typeof args.name === 'string') patch.name = args.name;
-      if (typeof args.opacity === 'number') patch.opacity = args.opacity;
-      if (typeof args.isVisible === 'boolean') patch.isVisible = args.isVisible;
-      const res = await rpc('layers.update', { layerId: args.layerId, patch });
-      return { result: res.result, mutated: true };
-    }
-
-    case 'pixels.fill_rect': {
-      const w = Math.min(512, Math.max(1, Math.round(Number(args.width) || 0)));
-      const h = Math.min(512, Math.max(1, Math.round(Number(args.height) || 0)));
-      const x = Math.round(Number(args.x) || 0);
-      const y = Math.round(Number(args.y) || 0);
-      const [r, g, b, a] = parseHexRgba(typeof args.color === 'string' ? args.color : '');
-      const buf = new Uint8Array(w * h * 4);
-      for (let i = 0; i < buf.length; i += 4) {
-        buf[i] = r;
-        buf[i + 1] = g;
-        buf[i + 2] = b;
-        buf[i + 3] = a;
+    case 'canvas.capture_preview': {
+      const scale = Math.min(1, Math.min(1024, numeric(args.maxSide ?? 512, 1, Number.MAX_SAFE_INTEGER, true)) / Math.max(width, height));
+      const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+      const ctx = surface(w, h);
+      ctx.imageSmoothingQuality = 'high';
+      for (const part of blocks(canvas)) {
+        const tile = rgbaSurface(part, await read(part, layerId, !layerId));
+        ctx.drawImage(tile.canvas, part.x * w / width, part.y * h / height, part.width * w / width, part.height * h / height);
       }
-      const res = await rpc(
-        'pixels.write',
-        { layerId: args.layerId, patch: { x, y, width: w, height: h, respectSelection: true } },
-        buf.buffer,
-      );
-      return { result: res.result, mutated: true };
+      return { result: { width: w, height: h, pngBase64: png(ctx) }, mutated: false };
     }
-
-    case 'timeline.set_frame': {
-      const res = await rpc('timeline.setFrame', { frame: Number(args.frame) });
-      return { result: res.result, mutated: true };
+    case 'pixels.sample_color': {
+      const bytes = await read({ ...point(), width: 1, height: 1 }, layerId, composite);
+      const [r, g, b, a] = bytes;
+      const hex = '#' + Array.from(bytes, c => c.toString(16).padStart(2, '0')).join('').toUpperCase();
+      return { result: { r, g, b, a, hex }, mutated: false };
     }
-
+    case 'pixels.read_region': {
+      const rect = region(1024);
+      const data = await read(rect, layerId, composite);
+      const payload = args.format === 'png' ? { pngBase64: png(rgbaSurface(rect, data)) } : { rgbaBase64: bytesToBase64(data) };
+      return { result: { ...rect, ...payload }, mutated: false };
+    }
+    case 'pixels.get_bounds': return call('pixels.getNonEmptyBounds', false);
+    case 'pixels.fill_rect': {
+      const rect = region(2048);
+      const color = parseHexRgba(String(args.color));
+      const data = new Uint8Array(rect.width * rect.height * 4);
+      for (let i = 0; i < data.length; i += 4) data.set(color, i);
+      return write(rect, data);
+    }
+    case 'pixels.write_region': {
+      const rect = region(2048);
+      const opacity = numeric(args.opacity ?? 1, 0, 1);
+      const mode = args.blendMode ?? 'replace';
+      if (mode !== 'replace' && mode !== 'source-over') throw new Error('Invalid pixel blend mode.');
+      const data = await decodePixels(args, rect);
+      return write(rect, mode === 'replace' && opacity === 1 ? data : compositePixels(await read(rect), data, opacity, mode));
+    }
+    case 'pixels.draw_stroke':
+    case 'pixels.draw_shape': {
+      const stroke = toolName === 'pixels.draw_stroke';
+      const { rect, pixels } = drawPixels(args, stroke, canvas);
+      const mode = stroke && args.eraser === true ? 'erase' : 'source-over';
+      return write(rect, compositePixels(await read(rect), pixels, numeric(args.opacity ?? 1, 0, 1), mode));
+    }
+    case 'pixels.flood_fill': {
+      const seed = point();
+      const color = parseHexRgba(String(args.color));
+      const tolerance = numeric(args.tolerance ?? 24, 0, 255, true);
+      const gap = numeric(args.gapClosing ?? 0, 0, 12, true);
+      const expand = numeric(args.expandPx ?? 0, -4, 8, true);
+      const ref = args.referenceLayerId ?? (args.sampleAllLayers === false ? layerId : null);
+      // Match the workspace bucket's tiled path on large canvases. Avoid full RGBA and
+      // distance/queue arrays when a fill only touches a small part of the image.
+      let tiled: Awaited<ReturnType<typeof tiledBucketFill>> = null;
+      let mask: Uint8Array | null = null;
+      if (width * height >= 16_000_000 && args.contiguous !== false && expand >= 0) {
+        const readRef = (r: { x: number; y: number; w: number; h: number }) =>
+          read({ x: r.x, y: r.y, width: r.w, height: r.h }, ref, ref == null);
+        const current = () => true;
+        if (gap) tiled = await tiledGapClosedFill(width, height, [seed], tolerance, gap, expand, readRef, current);
+        tiled ??= await tiledBucketFill(width, height, [seed], tolerance, expand, false, readRef, current);
+        if (!tiled) return { result: { filled: 0 }, mutated: false };
+      } else {
+        const pixels = await read(canvas, ref, ref == null);
+        if (args.contiguous === false) {
+          mask = floodFillMagicWand(pixels, width, height, seed.x, seed.y, tolerance, false).data;
+          if (expand > 0) mask = expandSelectionMask(mask, width, height, expand);
+        } else {
+          const fill = bucketMask(pixels, width, height, [seed], tolerance, Math.max(0, expand), false, gap);
+          if (!fill) return { result: { filled: 0 }, mutated: false };
+          mask = fill.data;
+        }
+        if (mask && expand < 0) mask = contractSelectionMask(mask, width, height, -expand);
+      }
+      let filled = 0;
+      for (const part of blocks(canvas)) {
+        const tileRect = { x: part.x, y: part.y, w: part.width, h: part.height };
+        if (tiled?.isRectEmpty(tileRect)) continue;
+        const local = tiled?.maskFor(tileRect);
+        let data: Uint8Array | undefined;
+        for (let y = 0; y < part.height; y++) {
+          for (let x = 0; x < part.width; x++) {
+            if (local && !local[y * part.width + x]) continue;
+            if (mask && !mask[(part.y + y) * width + part.x + x]) continue;
+            data ??= await read(part);
+            data.set(color, (y * part.width + x) * 4);
+            filled++;
+          }
+        }
+        if (data) await write(part, data);
+      }
+      return { result: { filled }, mutated: filled > 0 };
+    }
+    case 'filters.apply':
+    case 'layers.clear': {
+      const rect = (await rpc('pixels.getNonEmptyBounds', { layerId })).result as Region | null;
+      if (!rect) return { result: { empty: true }, mutated: false };
+      if (toolName === 'layers.clear') {
+        const layer = (await rpc('layers.get', { layerId })).result as { alphaLocked?: boolean } | null;
+        if (layer?.alphaLocked) throw new Error('Unlock layer alpha before clearing.');
+        for (const part of blocks(rect)) await write(part, new Uint8Array(part.width * part.height * 4));
+        return { result: rect, mutated: true };
+      }
+      const pad = args.kind === 'gaussian_blur' ? Math.ceil(numeric(args.radius ?? 4, 1, 32)) : 0;
+      const x = Math.max(0, rect.x - pad), y = Math.max(0, rect.y - pad);
+      const area = { x, y, width: Math.min(width, rect.x + rect.width + pad) - x, height: Math.min(height, rect.y + rect.height + pad) - y };
+      return write(area, filterPixels(args, await read(area), area));
+    }
+    case 'layers.list': return call('layers.list', false);
+    case 'layers.get': return call('layers.get', false);
+    case 'layers.get_active': return call('layers.getActive', false);
+    case 'layers.reorder': return call('layers.reorder', true);
+    case 'layers.delete': return call('layers.delete', true);
+    case 'layers.set_active': return call('layers.setActive', true);
+    case 'layers.create':
+    case 'layers.duplicate': {
+      const duplicate = toolName === 'layers.duplicate';
+      const source = duplicate ? (await rpc('layers.get', { layerId })).result as McpArgs : args;
+      if (!source || (duplicate && source.layerType !== 'raster')) throw new Error('Expected raster layer.');
+      const name = String(args.name ?? (duplicate ? source.name : 'MCP Layer')).trim().slice(0, 80) || 'MCP Layer';
+      const created = (await rpc('layers.create', {
+        name, blendMode: source.blendMode, opacity: source.opacity, parentId: source.parentId,
+        aboveLayerId: duplicate ? layerId : args.aboveLayerId, select: args.select === true,
+      })).result as { id: string };
+      if (duplicate) {
+        for (const part of blocks(canvas)) await write(part, await read(part), created.id, false);
+      }
+      const patch = Object.fromEntries(['clipToBelow', 'alphaLocked', 'isVisible']
+        .filter(k => source[k] !== undefined).map(k => [k, source[k]]));
+      if (Object.keys(patch).length) await rpc('layers.update', { layerId: created.id, patch });
+      return call('layers.get', true, { layerId: created.id });
+    }
+    case 'layers.update': {
+      const { layerId, ...patch } = args;
+      return call('layers.update', true, { layerId, patch });
+    }
+    case 'selection.get_state': return call('selection.getInfo', false);
+    case 'selection.set_rect':
+    case 'selection.set_ellipse':
+      return call(toolName === 'selection.set_rect' ? 'selection.selectRect' : 'selection.selectEllipse', true,
+        { rect: args.rect ?? args, mode: args.mode });
+    case 'selection.set_polygon': return call('selection.selectPolygon', true);
+    case 'selection.from_layer': {
+      for (const part of blocks(canvas)) {
+        const bytes = await read(part);
+        const mask = new Uint8Array(part.width * part.height);
+        for (let i = 0; i < mask.length; i++) mask[i] = bytes[4 * i + 3];
+        await rpc('selection.writeMask', { patch: part, mode: 'replace' }, mask.buffer);
+      }
+      return call('selection.getInfo', true);
+    }
+    case 'selection.modify': {
+      const action = args.action;
+      if (action !== 'clear' && action !== 'invert' && action !== 'expand' && action !== 'contract' && action !== 'feather') throw new Error('Invalid selection action.');
+      return call(`selection.${action}`, true, { radius: args.radius ?? 1 });
+    }
+    case 'brush.get_state': return call('brush.get', false);
+    case 'brush.set_state': return call('brush.set', true);
+    case 'timeline.get_state': return call('timeline.getState', false);
+    case 'timeline.set_frame': return call('timeline.setFrame', true);
+    case 'timeline.configure': {
+      if (args.fps !== undefined) await rpc('timeline.setFps', args);
+      if (args.length !== undefined) await rpc('timeline.setLength', args);
+      if (args.loop !== undefined) await rpc('timeline.setLoop', args);
+      if (args.rangeStart !== undefined || args.rangeEnd !== undefined) {
+        const state = (await rpc('timeline.getState', {})).result as { length: number; range: { start: number; end: number } | null };
+        await rpc('timeline.setRange', { range: {
+          start: args.rangeStart ?? state.range?.start ?? 0, end: args.rangeEnd ?? state.range?.end ?? state.length - 1,
+        } });
+      }
+      return call('timeline.getState', true);
+    }
+    case 'keyframes.list': return call('keyframes.list', false);
     case 'keyframes.set': {
-      const { layerId, ...kf } = args;
-      const res = await rpc('keyframes.set', { layerId, keyframe: kf });
-      return { result: res.result, mutated: true };
+      const { layerId, ...keyframe } = args;
+      return call('keyframes.set', true, { layerId, keyframe });
+    }
+    case 'keyframes.remove': return call('keyframes.remove', true);
+    case 'keyframes.clear': return call('keyframes.clear', true);
+    case 'history.undo':
+    case 'history.redo': {
+      const handler = toolName === 'history.undo' ? options.onUndo : options.onRedo;
+      if (!handler) throw new Error('History unavailable.');
+      await handler();
+      return { result: { requested: true }, mutated: true };
     }
 
     case 'scene3d.get_state': {
@@ -789,6 +1179,176 @@ export async function executeMcpCanvasTool(options: {
       if (typeof args.foilGrain === 'number' && Number.isFinite(args.foilGrain)) patch.foilGrain = Math.max(0, Math.min(1, args.foilGrain));
       if (Object.keys(patch).length > 0) materialBrushStore.update(patch);
       return { result: materialBrushStore.get(), mutated: false };
+    }
+
+    case 'animation.inbetween': {
+      const fromLayerId = typeof args.fromLayerId === 'string' && args.fromLayerId.trim() ? args.fromLayerId.trim() : '';
+      const toLayerId = typeof args.toLayerId === 'string' && args.toLayerId.trim() ? args.toLayerId.trim() : '';
+      if (!fromLayerId || !toLayerId) throw new Error('fromLayerId and toLayerId are required.');
+      const gap = numeric(args.gapClosing ?? 2, 0, 16);
+      const fromPx = await read(canvas, fromLayerId, false);
+      const toPx = await read(canvas, toLayerId, false);
+      const session = new TweenSession(width, height);
+      const loaded = session.load({ pixels: fromPx }, { pixels: toPx }, gap);
+      if (loaded.problem) {
+        throw new Error(`In-between source issue on ${loaded.problem.side}: ${loaded.problem.why}`);
+      }
+      const matched = session.find([]);
+      const stepCount = args.steps !== undefined ? numeric(args.steps, 1, 16, true) : 1;
+      const fractions = args.steps !== undefined
+        ? Array.from({ length: stepCount }, (_, i) => (i + 1) / (stepCount + 1))
+        : [numeric(args.t ?? 0.5, 0.01, 0.99)];
+      const prefix = typeof args.namePrefix === 'string' && args.namePrefix.trim() ? args.namePrefix.trim().slice(0, 48) : 'Inbetween';
+      const createdLayerIds: string[] = [];
+      const targetLayerIds: string[] = [];
+      for (let i = 0; i < fractions.length; i++) {
+        const fraction = fractions[i];
+        let destId = fractions.length === 1 && typeof args.targetLayerId === 'string' && args.targetLayerId.trim()
+          ? args.targetLayerId.trim()
+          : '';
+        if (!destId) {
+          const created = (await rpc('layers.create', {
+            name: fractions.length === 1 ? prefix : `${prefix} ${i + 1}/${fractions.length}`,
+          })).result as { id: string };
+          destId = created.id;
+          createdLayerIds.push(destId);
+        }
+        const drawn = session.draw(fraction, [0, 0]);
+        await write(canvas, drawn, destId, false);
+        targetLayerIds.push(destId);
+      }
+      return {
+        result: {
+          createdLayerIds,
+          targetLayerIds,
+          fractions,
+          matchedRatio: matched.found,
+          gapsCount: matched.gaps.length,
+        },
+        mutated: true,
+      };
+    }
+
+    case 'animation.auto_color': {
+      const refLineId = typeof args.referenceLineLayerId === 'string' ? args.referenceLineLayerId.trim() : '';
+      const refColorId = typeof args.referenceColorLayerId === 'string' ? args.referenceColorLayerId.trim() : '';
+      const targetLines = Array.isArray(args.targetLineLayerIds)
+        ? args.targetLineLayerIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      if (!refLineId || !refColorId || !targetLines.length) {
+        throw new Error('referenceLineLayerId, referenceColorLayerId and non-empty targetLineLayerIds are required.');
+      }
+      const targetColorsArg = Array.isArray(args.targetColorLayerIds) ? args.targetColorLayerIds : [];
+      const gap = numeric(args.gapClosing ?? 2, 0, 16);
+      const prefix = typeof args.namePrefix === 'string' && args.namePrefix.trim() ? args.namePrefix.trim().slice(0, 48) : 'AutoColor';
+      const refLinePx = await read(canvas, refLineId, false);
+      const refColorPx = await read(canvas, refColorId, false);
+      const refSeg = segmentLines(refLinePx, width, height, { gap, threshold: 48 });
+      const refColors = sampleRegionColors(refSeg.labels, refSeg.map.regions, refColorPx);
+      const refs: ColoredFrame[] = [{ map: refSeg.map, colors: refColors }];
+      const frames: Array<{ lineLayerId: string; colorLayerId: string; filledRegions: number; uncertainRegions: number; leakBlockedCount: number }> = [];
+      for (let i = 0; i < targetLines.length; i++) {
+        const lineId = targetLines[i];
+        const linePx = await read(canvas, lineId, false);
+        const targetSeg = segmentLines(linePx, width, height, { gap, threshold: 48 });
+        const guesses = guessColors(refs, targetSeg.map);
+        const paletteByRegion = new Map<number, [number, number, number, number]>();
+        let filledRegions = 0;
+        let uncertainRegions = 0;
+        let leakBlockedCount = 0;
+        for (let r = 0; r < targetSeg.map.regions.length; r++) {
+          const region = targetSeg.map.regions[r];
+          if (region.exterior || region.edge) continue;
+          const g = guesses[r];
+          if (!g) continue;
+          if (g.braked) {
+            leakBlockedCount++;
+            continue;
+          }
+          if (typeof g.color !== 'string') continue;
+          if (g.sure >= SURE_ENOUGH) {
+            paletteByRegion.set(region.id, parseHexColor(g.color));
+            filledRegions++;
+          } else {
+            uncertainRegions++;
+          }
+        }
+        const out = new Uint8Array(width * height * 4);
+        const sourceLabels = targetSeg.labels;
+        for (let p = 0; p < sourceLabels.length; p++) {
+          const rid = sourceLabels[p];
+          if (rid <= 0) continue;
+          const rgba = paletteByRegion.get(rid);
+          if (!rgba) continue;
+          const o = p * 4;
+          out[o] = rgba[0];
+          out[o + 1] = rgba[1];
+          out[o + 2] = rgba[2];
+          out[o + 3] = rgba[3];
+        }
+        let colorLayerId = typeof targetColorsArg[i] === 'string' && targetColorsArg[i].trim()
+          ? (targetColorsArg[i] as string).trim()
+          : '';
+        if (!colorLayerId) {
+          const created = (await rpc('layers.create', {
+            name: targetLines.length === 1 ? prefix : `${prefix} ${i + 1}`,
+          })).result as { id: string };
+          colorLayerId = created.id;
+        }
+        await write(canvas, out, colorLayerId, false);
+        frames.push({ lineLayerId: lineId, colorLayerId, filledRegions, uncertainRegions, leakBlockedCount });
+      }
+      return { result: { frames }, mutated: true };
+    }
+
+    case 'animation.create_folder': {
+      if (!options.hostExtras?.createAnimationFolder) {
+        throw new Error('Animation folder creation is unavailable in this environment.');
+      }
+      const celCount = args.celCount !== undefined ? numeric(args.celCount, 1, 24, true) : 1;
+      const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 60) : undefined;
+      return { result: await options.hostExtras.createAnimationFolder({ name, celCount }), mutated: true };
+    }
+
+    case 'animation.add_cel': {
+      if (!options.hostExtras?.addAnimationCel) {
+        throw new Error('Animation cel creation is unavailable in this environment.');
+      }
+      const folderId = typeof args.folderId === 'string' ? args.folderId.trim() : '';
+      if (!folderId) throw new Error('folderId is required.');
+      const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 60) : undefined;
+      const frame = args.frame !== undefined ? numeric(args.frame, 0, 10000, true) : undefined;
+      const hold = args.hold !== undefined ? numeric(args.hold, 1, 240, true) : undefined;
+      return { result: await options.hostExtras.addAnimationCel({ folderId, name, frame, hold }), mutated: true };
+    }
+
+    case 'camera.get_state': {
+      if (!options.hostExtras?.getCameraState) {
+        return { result: { enabled: false, cameras: [] }, mutated: false };
+      }
+      return { result: options.hostExtras.getCameraState(), mutated: false };
+    }
+
+    case 'camera.set': {
+      if (!options.hostExtras?.setCameraState) {
+        throw new Error('2D camera control is unavailable in this environment.');
+      }
+      return { result: await options.hostExtras.setCameraState(args), mutated: true };
+    }
+
+    case 'layers.set_effects': {
+      if (!options.hostExtras?.setLayerEffects) {
+        throw new Error('Layer effects update is unavailable in this environment.');
+      }
+      const targetId = typeof args.layerId === 'string' ? args.layerId.trim() : '';
+      if (!targetId) throw new Error('layerId is required.');
+      const rawEffects = args.effects === null
+        ? null
+        : normalizeLayerEffectsMeta({
+            ...(typeof args.effects === 'object' && args.effects ? (args.effects as Record<string, unknown>) : {}),
+            ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+          });
+      return { result: await options.hostExtras.setLayerEffects(targetId, rawEffects), mutated: true };
     }
 
     default:

@@ -10,7 +10,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
  *    to prevent DNS Rebinding and cross-origin browser CSRF.
  * 4. Read-only by default; write tools require explicit opt-in and delegate to Renderer
  *    PluginCanvasTransaction (single-step undo + ACL + collab-room block + stabilizer immutability).
- * 5. Hard body-size (4 MiB) and concurrency (4) limits.
+ * 5. Hard body-size (16 MiB) and concurrency (4) limits.
  */
 
 export interface McpServerStatus {
@@ -19,6 +19,12 @@ export interface McpServerStatus {
   endpointUrl: string | null;
   token: string | null;
   allowWrite: boolean;
+  autoStart?: boolean;
+  preferredPort?: number;
+  persistWrite?: boolean;
+  connectionFilePath?: string | null;
+  bridgePath?: string | null;
+  toolCount?: number;
   requestCount: number;
   activeCalls: number;
 }
@@ -37,13 +43,91 @@ interface McpToolDescriptor {
 }
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_CONCURRENT_CALLS = 4;
 
+const str = { type: 'string' };
+const num = { type: 'number' };
+const int = { type: 'integer' };
+const bool = { type: 'boolean' };
+const choice = (...values: string[]) => ({ type: 'string', enum: values });
+const unit = { ...num, minimum: 0, maximum: 1 };
+const color = { ...str, pattern: '^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$' };
+const layer = { layerId: str };
+const target = { ...layer, respectSelection: { ...bool, default: true } };
+const xy = { x: int, y: int };
+const rect = { ...xy, width: int, height: int };
+const region = (maximum: number) => {
+  const side = { ...int, minimum: 1, maximum };
+  return { ...xy, width: side, height: side };
+};
+const points = { type: 'array', items: { type: 'object', properties: { x: num, y: num, pressure: unit }, required: ['x', 'y'] } };
+const props = { name: str, opacity: unit, blendMode: str, alphaLocked: bool, clipToBelow: bool, isVisible: bool };
+const source = { ...layer, ...xy, source: choice('layer', 'composite') };
+const mode = choice('replace', 'add', 'subtract', 'intersect');
+const tool = (name: string, write: boolean, description: string, properties: Record<string, unknown> = {}, required: string[] = []): McpToolDescriptor =>
+  ({ name, write, description, inputSchema: { type: 'object', properties, required } });
+
 const MCP_TOOLS: readonly McpToolDescriptor[] = [
+  tool('canvas.capture_preview', false, 'Scaled PNG preview of visible layers or one layer.', { ...layer, maxSide: { ...int, default: 512, maximum: 1024, minimum: 1 } }),
+  tool('pixels.sample_color', false, 'Sample straight RGBA and hex. Defaults to composite without layerId.', source, ['x', 'y']),
+  tool('pixels.read_region', false, 'Read straight RGBA or PNG as base64.', { ...source, ...region(1024), format: choice('rgba', 'png') }, Object.keys(rect)),
+  tool('pixels.write_region', true, 'Write exactly one base64 payload. Defaults to replace at full opacity.', {
+    ...target, ...region(2048), rgbaBase64: str, pngBase64: str, blendMode: choice('replace', 'source-over'), opacity: unit,
+  }, ['layerId', ...Object.keys(rect)]),
+  tool('pixels.fill_rect', true, 'Fill a rectangle with RGBA.', { ...target, ...region(2048), color }, ['layerId', ...Object.keys(rect), 'color']),
+  tool('pixels.flood_fill', true, 'Bucket fill using visible layers, or referenceLayerId if provided. Negative expansion contracts.', {
+    ...target, ...xy, color, tolerance: { ...int, minimum: 0, maximum: 255, default: 24 },
+    gapClosing: { ...int, minimum: 0, maximum: 12, default: 0 }, expandPx: { ...int, minimum: -4, maximum: 8, default: 0 },
+    sampleAllLayers: { ...bool, default: true }, referenceLayerId: str, contiguous: { ...bool, default: true },
+  }, ['layerId', 'x', 'y', 'color']),
+  tool('pixels.draw_stroke', true, 'Pressure-sensitive round stroke or eraser.', {
+    ...target, points, color, size: num, hardness: unit, opacity: unit, eraser: bool,
+  }, ['layerId', 'points']),
+  tool('pixels.draw_shape', true, 'Use a rectangle for rect/ellipse, points for line/polygon.', {
+    ...target, ...rect, points, shape: choice('ellipse', 'rect', 'polygon', 'line'), fillColor: color, strokeColor: color, strokeWidth: num,
+  }, ['layerId', 'shape']),
+  tool('layers.get', false, 'Inspect layer properties.', layer, ['layerId']),
+  tool('layers.get_active', false, 'Inspect active layer.'),
+  tool('layers.create', true, 'Create a raster layer.', { ...props, parentId: str, aboveLayerId: str, select: bool }),
+  tool('layers.update', true, 'Change layer properties.', { ...layer, ...props }, ['layerId']),
+  tool('layers.reorder', true, 'Move layer above another layer or to bottom.', { ...layer, aboveLayerId: str, parentId: str }, ['layerId']),
+  tool('layers.delete', true, 'Delete layer.', layer, ['layerId']),
+  tool('layers.set_active', true, 'Select layer.', layer, ['layerId']),
+  tool('layers.clear', true, 'Clear selected pixels or whole layer.', target, ['layerId']),
+  tool('layers.duplicate', true, 'Copy raster pixels and properties above original.', { ...layer, name: str }, ['layerId']),
+  tool('selection.get_state', false, 'Inspect selection and bounds.'),
+  tool('selection.set_rect', true, 'Select rectangle.', { ...rect, mode }, Object.keys(rect)),
+  tool('selection.set_ellipse', true, 'Select ellipse.', { ...rect, mode }, Object.keys(rect)),
+  tool('selection.set_polygon', true, 'Select polygon.', { points, mode }, ['points']),
+  tool('selection.from_layer', true, 'Replace selection with layer alpha.', layer, ['layerId']),
+  tool('selection.modify', true, 'Modify current selection.', { action: choice('clear', 'invert', 'expand', 'contract', 'feather'), radius: int }, ['action']),
+  tool('brush.get_state', false, 'Read current brush.'),
+  tool('brush.set_state', true, 'Update brush settings.', {
+    color: str, secondaryColor: str, size: num, minSize: unit, opacity: unit, flow: unit, hardness: unit,
+    spacing: num, scatter: num, dabCount: int, roundness: num, tipAngle: num, tiltSize: unit, colorMixing: unit,
+    paintAmount: unit, colorStretch: unit, fgBgMix: unit, wetEdgeStrength: unit,
+    wetEdgeWidth: num, wetEdgeDarkness: unit, pigmentStrength: unit, chargeDepletion: unit,
+    hueJitter: unit, satJitter: unit, valJitter: unit, textureDensity: unit, textureScale: num,
+    textureMovement: unit, dualSize: num, dualSpacing: num, dualScatter: num, wetEdges: bool,
+    textureInvert: bool, dualBrush: bool, scatterBoth: bool, flipX: bool, flipY: bool,
+    mixMode: choice('blend', 'smudge', 'dilute'), textureBlendMode: choice('subtract', 'multiply', 'overlay'),
+    dualBlendMode: choice('multiply', 'subtract', 'darken', 'screen', 'overlay'),
+    angleMode: choice('direction', 'pen', 'fixed'), dualTipShape: str, tipPlayMode: str, pigmentBlendMode: str,
+    tipUrls: { type: 'array', items: str }, colorDynamics: { type: 'object' }, dynamics: { type: 'object' },
+  }),
+  tool('filters.apply', true, 'Adjust layer. Hue in degrees, other adjustments in percent (-100 to 100), blur radius in pixels.', {
+    ...target, kind: choice('hsl', 'brightness_contrast', 'invert', 'grayscale', 'gaussian_blur'),
+    hue: num, saturation: num, lightness: num, brightness: num, contrast: num, radius: num,
+  }, ['layerId', 'kind']),
+  tool('timeline.configure', true, 'Update playback settings.', { fps: num, length: int, loop: bool, rangeStart: int, rangeEnd: int }),
+  tool('keyframes.remove', true, 'Remove one keyframe.', { ...layer, frame: int }, ['layerId', 'frame']),
+  tool('keyframes.clear', true, 'Clear layer keyframes.', layer, ['layerId']),
+  tool('history.undo', true, 'Request workspace undo.'),
+  tool('history.redo', true, 'Request workspace redo.'),
   {
     name: 'canvas.get_info',
-    description: 'Read active local canvas dimensions, DPI, and tile size.',
+    description: 'Read dimensions, DPI, tile size, active layer, layer count and selection status.',
     write: false,
     inputSchema: { type: 'object', properties: {} },
   },
@@ -63,22 +147,7 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
       required: ['layerId'],
     },
   },
-  {
-    name: 'pixels.read_region',
-    description: 'Read a small RGBA pixel region (max 256x256) as base64.',
-    write: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        layerId: { type: 'string' },
-        x: { type: 'integer' },
-        y: { type: 'integer' },
-        width: { type: 'integer' },
-        height: { type: 'integer' },
-      },
-      required: ['layerId', 'x', 'y', 'width', 'height'],
-    },
-  },
+
   {
     name: 'timeline.get_state',
     description: 'Read animation timeline FPS, frame length, current frame, and tracks.',
@@ -93,50 +162,6 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
       type: 'object',
       properties: { layerId: { type: 'string' } },
       required: ['layerId'],
-    },
-  },
-  {
-    name: 'layers.create',
-    description: 'Create a new raster layer (requires Allow Canvas Writes; single-step undo).',
-    write: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string' },
-        opacity: { type: 'number' },
-      },
-    },
-  },
-  {
-    name: 'layers.update',
-    description: 'Update permitted layer name, visibility, or opacity (cannot alter ownership/locks).',
-    write: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        layerId: { type: 'string' },
-        name: { type: 'string' },
-        opacity: { type: 'number' },
-        isVisible: { type: 'boolean' },
-      },
-      required: ['layerId'],
-    },
-  },
-  {
-    name: 'pixels.fill_rect',
-    description: 'Fill a rectangle on an editable layer with RGBA color (single-step undo).',
-    write: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        layerId: { type: 'string' },
-        x: { type: 'integer' },
-        y: { type: 'integer' },
-        width: { type: 'integer' },
-        height: { type: 'integer' },
-        color: { type: 'string' },
-      },
-      required: ['layerId', 'x', 'y', 'width', 'height', 'color'],
     },
   },
   {
@@ -270,6 +295,106 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
       },
     },
   },
+  {
+    name: 'animation.inbetween',
+    description: 'Generate one or more automatic in-between line-art frames between two keyframe layers (single-step undo).',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fromLayerId: { type: 'string' },
+        toLayerId: { type: 'string' },
+        targetLayerId: { type: 'string' },
+        t: { type: 'number' },
+        steps: { type: 'integer' },
+        gapClosing: { type: 'number' },
+        namePrefix: { type: 'string' },
+      },
+      required: ['fromLayerId', 'toLayerId'],
+    },
+  },
+  {
+    name: 'animation.auto_color',
+    description: 'Automatically transfer closed-region colors from a colored reference frame onto one or more target line-art layers with leak protection (single-step undo).',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        referenceLineLayerId: { type: 'string' },
+        referenceColorLayerId: { type: 'string' },
+        targetLineLayerIds: { type: 'array', items: { type: 'string' } },
+        targetColorLayerIds: { type: 'array', items: { type: 'string' } },
+        gapClosing: { type: 'number' },
+        namePrefix: { type: 'string' },
+      },
+      required: ['referenceLineLayerId', 'referenceColorLayerId', 'targetLineLayerIds'],
+    },
+  },
+  {
+    name: 'animation.create_folder',
+    description: 'Create an animation folder with initial cel layers on the timeline.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        celCount: { type: 'integer' },
+      },
+    },
+  },
+  {
+    name: 'animation.add_cel',
+    description: 'Add a new drawable cel layer inside an existing animation folder.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        folderId: { type: 'string' },
+        name: { type: 'string' },
+        frame: { type: 'integer' },
+        hold: { type: 'integer' },
+      },
+      required: ['folderId'],
+    },
+  },
+  {
+    name: 'camera.get_state',
+    description: 'Read the active 2D animation camera frame, transform, and keyframes.',
+    write: false,
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'camera.set',
+    description: 'Create or update the 2D animation camera frame dimensions, position, scale, rotation, or keyframe.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        scale: { type: 'number' },
+        rotation: { type: 'number' },
+        frame: { type: 'integer' },
+      },
+    },
+  },
+  {
+    name: 'layers.set_effects',
+    description: 'Configure layer style effects including 2D foil, border stroke, drop shadow, and glow.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        layerId: { type: 'string' },
+        enabled: { type: 'boolean' },
+        effects: { type: 'object' },
+      },
+      required: ['layerId'],
+    },
+  },
 ];
 
 function timingSafeTokenEquals(actual: string, expected: string): boolean {
@@ -287,6 +412,11 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
     'X-Content-Type-Options': 'nosniff',
   });
   res.end(payload);
+}
+
+function containsStabilizer(value: unknown): boolean {
+  return !!value && typeof value === 'object' && ('stabilizerLevel' in value || 'stabilizer' in value ||
+    'stabilizerMode' in value || Object.values(value).some(containsStabilizer));
 }
 
 export class LocalMcpServer {
@@ -308,6 +438,7 @@ export class LocalMcpServer {
       port: this.port,
       endpointUrl: this.port !== null ? `http://127.0.0.1:${this.port}/mcp` : null,
       token: this.token,
+      toolCount: MCP_TOOLS.filter(t => this.allowWrite || !t.write).length,
       allowWrite: this.allowWrite,
       requestCount: this.requestCount,
       activeCalls: this.activeCalls,
@@ -315,7 +446,7 @@ export class LocalMcpServer {
   }
 
   setAllowWrite(allowWrite: boolean): McpServerStatus {
-    this.allowWrite = Boolean(allowWrite);
+    this.allowWrite = allowWrite === true;
     return this.getStatus();
   }
 
@@ -326,9 +457,9 @@ export class LocalMcpServer {
     return this.getStatus();
   }
 
-  async start(options?: { port?: number; allowWrite?: boolean }): Promise<McpServerStatus> {
+  async start(options?: { port?: number; allowWrite?: boolean; token?: string }): Promise<McpServerStatus> {
     if (this.server) {
-      if (options?.allowWrite !== undefined) this.allowWrite = Boolean(options.allowWrite);
+      if (options?.allowWrite !== undefined) this.allowWrite = options.allowWrite === true;
       return this.getStatus();
     }
 
@@ -337,8 +468,9 @@ export class LocalMcpServer {
         ? options.port
         : 0;
 
-    this.allowWrite = Boolean(options?.allowWrite);
-    this.token = crypto.randomBytes(32).toString('hex');
+    this.allowWrite = options?.allowWrite === true;
+    this.token = typeof options?.token === 'string' && /^[a-f0-9]{32,}$/i.test(options.token)
+      ? options.token : crypto.randomBytes(32).toString('hex');
     this.requestCount = 0;
     this.activeCalls = 0;
 
@@ -346,13 +478,19 @@ export class LocalMcpServer {
       void this.handleRequest(req, res);
     });
 
-    await new Promise<void>((resolve, reject) => {
-      srv.once('error', reject);
-      srv.listen(requestedPort, '127.0.0.1', () => {
-        srv.removeListener('error', reject);
-        resolve();
-      });
+    const listen = (port: number) => new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => { srv.off('listening', onReady); reject(err); };
+      const onReady = () => { srv.off('error', onError); resolve(); };
+      srv.once('error', onError);
+      srv.once('listening', onReady);
+      srv.listen(port, '127.0.0.1');
     });
+    try {
+      await listen(requestedPort);
+    } catch (error) {
+      if (!requestedPort || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      await listen(0);
+    }
 
     const address = srv.address();
     if (!address || typeof address === 'string') {
@@ -436,6 +574,11 @@ export class LocalMcpServer {
     }
 
     // 6. Body read with hard size limit
+    if (Number(req.headers['content-length']) > MAX_BODY_BYTES) {
+      res.setHeader('Connection', 'close');
+      sendJson(res, 413, { error: 'Request payload exceeds 16 MiB limit.' });
+      return;
+    }
     let rawBody: string;
     try {
       rawBody = await new Promise<string>((resolve, reject) => {
@@ -445,23 +588,28 @@ export class LocalMcpServer {
           total += chunk.byteLength;
           if (total > MAX_BODY_BYTES) {
             reject(new Error('PAYLOAD_TOO_LARGE'));
-            req.destroy();
+            chunks.length = 0;
             return;
           }
           chunks.push(chunk);
         });
-        req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        req.on('end', () => { if (total <= MAX_BODY_BYTES) resolve(Buffer.concat(chunks).toString('utf8')); });
         req.on('error', reject);
       });
     } catch (err) {
       if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
-        sendJson(res, 413, { error: 'Request payload exceeds 4 MiB limit.' });
+        sendJson(res, 413, { error: 'Request payload exceeds 16 MiB limit.' });
         return;
       }
       sendJson(res, 400, { error: 'Failed to read request body.' });
       return;
     }
 
+    // A slow upload can outlive a token rotation or server stop.
+    if (!this.token || !timingSafeTokenEquals(providedToken, this.token)) {
+      sendJson(res, 401, { error: 'Unauthorized: credentials changed.' });
+      return;
+    }
     let message: { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
     try {
       message = JSON.parse(rawBody);
@@ -479,6 +627,10 @@ export class LocalMcpServer {
       return;
     }
 
+    if (this.activeCalls >= MAX_CONCURRENT_CALLS) {
+      sendJson(res, 429, { error: 'Too many concurrent MCP calls.' });
+      return;
+    }
     this.requestCount += 1;
     this.activeCalls += 1;
     try {
@@ -540,13 +692,17 @@ export class LocalMcpServer {
       const args = (obj.arguments && typeof obj.arguments === 'object' && !Array.isArray(obj.arguments)
         ? obj.arguments
         : {}) as Record<string, unknown>;
-      if ('stabilizerLevel' in args || 'stabilizer' in args || 'stabilizerMode' in args) {
+      if (containsStabilizer(args)) {
         throw new Error('Stabilizer settings cannot be modified via MCP.');
       }
       const data = await this.executor(descriptor.name, args, this.allowWrite);
+      if (descriptor.name === 'canvas.capture_preview' && data && typeof data === 'object' &&
+          'pngBase64' in data && typeof data.pngBase64 === 'string') {
+        return { content: [{ type: 'image', data: data.pngBase64, mimeType: 'image/png' }], structuredContent: data };
+      }
       return {
-        content: [{ type: 'text', text: JSON.stringify(data) }],
-        structuredContent: data,
+        content: [{ type: 'text', text: JSON.stringify(data ?? null) }],
+        structuredContent: data && typeof data === 'object' && !Array.isArray(data) ? data : { result: data ?? null },
       };
     }
 

@@ -432,6 +432,12 @@ export function validateLoopbackMcpUrl(rawUrl: string): URL {
 }
 
 export const MCP_CANVAS_READ_TOOLS = [
+  'canvas.capture_preview',
+  'pixels.sample_color',
+  'layers.get',
+  'layers.get_active',
+  'selection.get_state',
+  'brush.get_state',
   'canvas.get_info',
   'layers.list',
   'pixels.get_bounds',
@@ -439,11 +445,33 @@ export const MCP_CANVAS_READ_TOOLS = [
   'timeline.get_state',
   'keyframes.list',
   'scene3d.get_state',
+  'camera.get_state',
   'materials.list',
   'material_brush.get_state',
 ] as const;
 
 export const MCP_CANVAS_WRITE_TOOLS = [
+  'pixels.flood_fill',
+  'pixels.write_region',
+  'pixels.draw_stroke',
+  'pixels.draw_shape',
+  'layers.reorder',
+  'layers.delete',
+  'layers.set_active',
+  'layers.clear',
+  'layers.duplicate',
+  'selection.set_rect',
+  'selection.set_ellipse',
+  'selection.set_polygon',
+  'selection.from_layer',
+  'selection.modify',
+  'brush.set_state',
+  'filters.apply',
+  'timeline.configure',
+  'keyframes.remove',
+  'keyframes.clear',
+  'history.undo',
+  'history.redo',
   'layers.create',
   'layers.update',
   'pixels.fill_rect',
@@ -454,7 +482,16 @@ export const MCP_CANVAS_WRITE_TOOLS = [
   'scene3d.set_keyframe',
   'scene3d.snap_to_surface',
   'material_brush.set_preset',
+  'animation.inbetween',
+  'animation.auto_color',
+  'animation.create_folder',
+  'animation.add_cel',
+  'camera.set',
+  'layers.set_effects',
 ] as const;
+
+export const MCP_READ_ONLY_TOOLS = MCP_CANVAS_READ_TOOLS;
+export const MCP_WRITE_TOOLS = MCP_CANVAS_WRITE_TOOLS;
 
 export type McpCanvasReadTool = (typeof MCP_CANVAS_READ_TOOLS)[number];
 export type McpCanvasWriteTool = (typeof MCP_CANVAS_WRITE_TOOLS)[number];
@@ -470,7 +507,7 @@ export function assertMcpToolAllowed(toolName: string, allowWrite: boolean): voi
   if (!isRead && !isWrite) {
     throw new Error(`Unknown MCP canvas tool: ${toolName}`);
   }
-  if (isWrite && !allowWrite) {
+  if (isWrite && allowWrite !== true) {
     throw new Error(`MCP server is in read-only mode; write tool "${toolName}" is blocked.`);
   }
 }
@@ -484,4 +521,5 @@ export function assertNoStabilizerMutation(payload: unknown): void {
   if ('stabilizerLevel' in obj || 'stabilizer' in obj || 'stabilizerMode' in obj) {
     throw new Error('Stabilizer algorithm and settings are immutable and cannot be modified by plugins or MCP.');
   }
+  for (const value of Object.values(obj)) assertNoStabilizerMutation(value);
 }

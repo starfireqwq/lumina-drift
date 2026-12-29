@@ -1,3 +1,4 @@
+import stdioSource from '../../scripts/mcp-stdio-bridge.mjs?raw';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Check,
@@ -46,7 +47,7 @@ export function PluginV3BridgeModal({
   const [mcpClients, setMcpClients] = useState<TrustedMcpClientProfileView[]>([]);
   const [mcpStatus, setMcpStatus] = useState<McpServerStatusView | null>(null);
   const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'stdio' | 'http' | null>(null);
 
   // New tool profile form state
   const [toolId, setToolId] = useState('');
@@ -146,22 +147,29 @@ export function PluginV3BridgeModal({
     onNotice?.(strings.v3KillAllDone);
   };
 
-  const handleCopyMcpConfig = async () => {
-    if (!mcpStatus?.endpointUrl || !mcpStatus.token) return;
-    const snippet = JSON.stringify(
-      {
-        luminaDriftLocalMcp: {
-          url: mcpStatus.endpointUrl,
-          headers: { Authorization: `Bearer ${mcpStatus.token}` },
-        },
+  const updateMcpConfig = (patch: Pick<McpServerStatusView, 'autoStart' | 'preferredPort' | 'persistWrite'>) => {
+    setError('');
+    void desktop?.mcpServer.setConfig(patch).then(setMcpStatus).catch(err => setError(String(err)));
+  };
+  const handleCopyMcpConfig = async (stdio = false) => {
+    if (!mcpStatus || (stdio ? !mcpStatus.connectionFilePath : !mcpStatus.endpointUrl || !mcpStatus.token)) return;
+    // Installed builds omit scripts/. Embed the same dependency-free module in that case.
+    const snippet = JSON.stringify(stdio ? {
+      mcpServers: { luminaDriftLocalMcp: {
+        command: 'node',
+        args: mcpStatus.bridgePath ? [mcpStatus.bridgePath] : ['--input-type=module', '-e', stdioSource],
+        env: { LUMINA_MCP_CONNECTION_FILE: mcpStatus.connectionFilePath },
+      } },
+    } : {
+      luminaDriftLocalMcp: {
+        url: mcpStatus.endpointUrl,
+        headers: { Authorization: 'Bearer ' + mcpStatus.token },
       },
-      null,
-      2,
-    );
+    }, null, 2);
     try {
       await navigator.clipboard.writeText(snippet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      setCopied(stdio ? 'stdio' : 'http');
+      setTimeout(() => setCopied(null), 1800);
     } catch {
       setError('Clipboard unavailable.');
     }
@@ -364,6 +372,9 @@ export function PluginV3BridgeModal({
                 <span className="font-medium text-neutral-100">
                   {mcpStatus?.running ? strings.v3ServerStatusOn : strings.v3ServerStatusOff}
                 </span>
+                {mcpStatus?.running && <span className="rounded-full bg-emerald-950 px-2 py-0.5 text-emerald-200">
+                  {strings.v3ToolCount} {mcpStatus.toolCount}
+                </span>}
               </div>
               {desktop && policy.allowed && (
                 <button
@@ -373,7 +384,7 @@ export function PluginV3BridgeModal({
                     setError('');
                     const task = mcpStatus?.running
                       ? desktop.mcpServer.stop()
-                      : desktop.mcpServer.start({ allowWrite: false });
+                      : desktop.mcpServer.start();
                     void task.then((st) => {
                       setMcpStatus(st);
                       setV3McpServerRunningHint(Boolean(st?.running));
@@ -388,6 +399,38 @@ export function PluginV3BridgeModal({
 
             <p className="text-[11px] text-neutral-400">{strings.v3ServerReadOnlyNote}</p>
 
+            {desktop && policy.allowed && mcpStatus && (
+              <div className="space-y-3 border-t border-neutral-800 pt-3 text-neutral-200">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={!!mcpStatus.autoStart}
+                    onChange={e => updateMcpConfig({ autoStart: e.target.checked })} />
+                  {strings.v3AutoStart}
+                </label>
+                <label className="flex flex-wrap items-center gap-2">
+                  {strings.v3PreferredPort}
+                  <input type="number" min={1024} max={65535} step={1}
+                    key={mcpStatus.preferredPort} defaultValue={mcpStatus.preferredPort ?? 47831}
+                    className="w-24 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 font-mono"
+                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                    onBlur={e => {
+                      const input = e.currentTarget;
+                      if (!input.validity.valid || !input.value) input.value = String(mcpStatus.preferredPort ?? 47831);
+                      else if (input.valueAsNumber !== mcpStatus.preferredPort) updateMcpConfig({ preferredPort: input.valueAsNumber });
+                    }} />
+                  <span className="text-[11px] text-neutral-400">{strings.v3PortHint}</span>
+                </label>
+                <label className="flex items-center gap-2 text-amber-200">
+                  <input type="checkbox" className="accent-amber-400" checked={!!mcpStatus.persistWrite}
+                    onChange={e => updateMcpConfig({ persistWrite: e.target.checked })} />
+                  {strings.v3PersistWrite}
+                </label>
+                <button type="button" disabled={!mcpStatus.connectionFilePath} className={modalButton.secondary}
+                  onClick={() => void handleCopyMcpConfig(true)}>
+                  <Copy className="h-3.5 w-3.5" /> {copied === 'stdio' ? strings.v3ServerCopied : strings.v3CopyStdio}
+                </button>
+              </div>
+            )}
+
             {desktop && policy.allowed && mcpStatus?.running && (
               <div className="space-y-2.5 border-t border-neutral-800 pt-2.5">
                 <label className="flex items-center gap-2 text-xs text-neutral-200">
@@ -395,7 +438,7 @@ export function PluginV3BridgeModal({
                     type="checkbox"
                     checked={mcpStatus.allowWrite}
                     onChange={(e) => {
-                      void desktop.mcpServer.setAllowWrite(e.target.checked).then((st) => setMcpStatus(st));
+                      void desktop.mcpServer.setAllowWrite(e.target.checked).then(setMcpStatus).catch(err => setError(String(err)));
                     }}
                     className="h-3.5 w-3.5 accent-amber-400"
                   />
@@ -422,13 +465,13 @@ export function PluginV3BridgeModal({
                     onClick={() => void handleCopyMcpConfig()}
                     className={modalButton.secondary}
                   >
-                    {copied ? <Check /> : <Copy />}
-                    <span>{copied ? strings.v3ServerCopied : strings.v3ServerCopyConfig}</span>
+                    {copied === 'http' ? <Check /> : <Copy />}
+                    <span>{copied === 'http' ? strings.v3ServerCopied : strings.v3ServerCopyConfig}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      void desktop.mcpServer.rotateToken().then((st) => setMcpStatus(st));
+                      void desktop.mcpServer.rotateToken().then(setMcpStatus).catch(err => setError(String(err)));
                     }}
                     className={modalButton.secondary}
                   >

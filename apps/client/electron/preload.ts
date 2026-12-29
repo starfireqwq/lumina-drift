@@ -1,3 +1,4 @@
+import type { McpServerStatus } from './mcpServer';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { WinTabUpdate } from './tabletProtocol';
 import type { LanSignalingRoomMeta } from './lanSignaling';
@@ -351,13 +352,15 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
     abortRun: (runId: string) => ipcRenderer.invoke('atelier:plugin-v3-abort-run', runId),
     killAll: () => ipcRenderer.invoke('atelier:plugin-v3-kill-all'),
     mcpServer: {
-      getStatus: () => ipcRenderer.invoke('atelier:plugin-v3-mcp-server-status'),
-      start: (options?: { port?: number; allowWrite?: boolean }) =>
+      setConfig: (config: { autoStart?: boolean; preferredPort?: number; persistWrite?: boolean }): Promise<McpServerStatus> =>
+        ipcRenderer.invoke('atelier:plugin-v3-mcp-server-set-config', config),
+      getStatus: (): Promise<McpServerStatus | null> => ipcRenderer.invoke('atelier:plugin-v3-mcp-server-status'),
+      start: (options?: { port?: number; allowWrite?: boolean }): Promise<McpServerStatus> =>
         ipcRenderer.invoke('atelier:plugin-v3-mcp-server-start', options),
-      stop: () => ipcRenderer.invoke('atelier:plugin-v3-mcp-server-stop'),
-      setAllowWrite: (allowWrite: boolean) =>
+      stop: (): Promise<McpServerStatus | null> => ipcRenderer.invoke('atelier:plugin-v3-mcp-server-stop'),
+      setAllowWrite: (allowWrite: boolean): Promise<McpServerStatus | null> =>
         ipcRenderer.invoke('atelier:plugin-v3-mcp-server-set-write', allowWrite),
-      rotateToken: () => ipcRenderer.invoke('atelier:plugin-v3-mcp-server-rotate-token'),
+      rotateToken: (): Promise<McpServerStatus | null> => ipcRenderer.invoke('atelier:plugin-v3-mcp-server-rotate-token'),
       onCanvasRequest: (
         callback: (payload: {
           requestId: string;

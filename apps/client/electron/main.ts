@@ -1918,7 +1918,7 @@ const localMcpServer = new LocalMcpServer(async (toolName, args, allowWrite) => 
     const timer = setTimeout(() => {
       pendingMcpCanvasCalls.delete(requestId);
       reject(new Error('MCP canvas execution timed out.'));
-    }, 15000);
+    }, 55000);
     pendingMcpCanvasCalls.set(requestId, { resolve, reject, timer });
     mainWindow!.webContents.send('lumina:mcp-canvas-request', {
       requestId,
@@ -2002,7 +2002,7 @@ ipcMain.handle('atelier:plugin-v3-kill-all', async (event) => {
   if (!isAuthorizedMainSender(event)) return { stoppedRuns: 0, mcpStopped: false };
   const stoppedRuns = pluginV3Bridge.killAll();
   const wasRunning = localMcpServer.getStatus().running;
-  await localMcpServer.stop();
+  await stopMcp();
   for (const [id, pending] of pendingMcpCanvasCalls.entries()) {
     clearTimeout(pending.timer);
     pending.reject(new Error('Stopped by emergency kill switch.'));
@@ -2011,32 +2011,131 @@ ipcMain.handle('atelier:plugin-v3-kill-all', async (event) => {
   return { stoppedRuns, mcpStopped: wasRunning };
 });
 
+type McpPreferences = { autoStart: boolean; preferredPort: number; token: string; allowWrite: boolean };
+const mcpFile = (name: string) => path.join(app.getPath('userData'), name);
+const validPort = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p >= 1024 && p <= 65535;
+function readMcpPreferences(): McpPreferences {
+  let data: Partial<McpPreferences> = {};
+  try { data = JSON.parse(fs.readFileSync(mcpFile('mcp-server-config.json'), 'utf8')) ?? {}; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Cannot read MCP preferences. Using safe defaults.');
+  }
+  return {
+    autoStart: data.autoStart === true, allowWrite: data.allowWrite === true,
+    preferredPort: validPort(data.preferredPort) ? data.preferredPort : 47831,
+    token: typeof data.token === 'string' && /^[a-f0-9]{32,}$/i.test(data.token) ? data.token : crypto.randomBytes(32).toString('hex'),
+  };
+}
+const mcpPrefs = readMcpPreferences();
+function writeMcpFile(name: string, data: unknown) {
+  const file = mcpFile(name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+function mcpStatus() {
+  const bridge = path.resolve(__dirname, '../scripts/mcp-stdio-bridge.mjs');
+  return {
+    ...localMcpServer.getStatus(), preferredPort: mcpPrefs.preferredPort, autoStart: mcpPrefs.autoStart,
+    persistWrite: mcpPrefs.allowWrite, connectionFilePath: mcpFile('mcp-connection.json'),
+    bridgePath: !app.isPackaged && fs.existsSync(bridge) ? bridge : null,
+  };
+}
+function publishMcpStatus() {
+  const status = mcpStatus();
+  const { running, port, endpointUrl, token, allowWrite } = status;
+  writeMcpFile('mcp-connection.json', { running, port, endpointUrl, token, allowWrite, pid: process.pid, updatedAt: new Date().toISOString() });
+  return status;
+}
+let startingMcp: Promise<ReturnType<typeof mcpStatus>> | undefined;
+let mcpGeneration = 0;
+async function startMcp(options?: { port?: number; allowWrite?: boolean }) {
+  if (startingMcp) return startingMcp;
+  const generation = mcpGeneration;
+  writeMcpFile('mcp-server-config.json', mcpPrefs);
+  startingMcp = (async () => {
+    await localMcpServer.start({
+      port: validPort(options?.port) ? options.port : mcpPrefs.preferredPort,
+      allowWrite: options?.allowWrite ?? mcpPrefs.allowWrite, token: mcpPrefs.token,
+    });
+    if (generation !== mcpGeneration) await localMcpServer.stop();
+    try { return publishMcpStatus(); }
+    catch (error) { await localMcpServer.stop(); throw error; }
+  })();
+  try { return await startingMcp; } finally { startingMcp = undefined; }
+}
+async function stopMcp() {
+  mcpGeneration++;
+  const closing = localMcpServer.stop();
+  // stop() clears the live credentials synchronously, before waiting for open requests.
+  try { return publishMcpStatus(); } finally { await closing; }
+}
+async function initializeMcp() {
+  if (!gotSingleLock) return;
+  try {
+    if (mcpPrefs.autoStart) await startMcp();
+    else publishMcpStatus();
+  } catch (error) { console.warn('MCP startup failed', error); }
+}
+function shutdownMcp() {
+  if (gotSingleLock) void stopMcp().catch(error => console.warn('MCP shutdown failed', error));
+}
+
+ipcMain.handle('atelier:plugin-v3-mcp-server-set-config', (event, patch: {
+  autoStart?: boolean; preferredPort?: number; persistWrite?: boolean;
+}) => {
+  if (!isAuthorizedMainSender(event)) throw new Error('Unauthorized IPC sender.');
+  const next = { ...mcpPrefs };
+  if (patch.preferredPort !== undefined) {
+    if (!validPort(patch.preferredPort)) throw new Error('Port must be between 1024 and 65535.');
+    next.preferredPort = patch.preferredPort;
+  }
+  if (typeof patch.autoStart === 'boolean') next.autoStart = patch.autoStart;
+  if (typeof patch.persistWrite === 'boolean') next.allowWrite = patch.persistWrite;
+  writeMcpFile('mcp-server-config.json', next);
+  Object.assign(mcpPrefs, next);
+  if (typeof patch.persistWrite === 'boolean' && localMcpServer.getStatus().running) localMcpServer.setAllowWrite(next.allowWrite);
+  return publishMcpStatus();
+});
+
 ipcMain.handle('atelier:plugin-v3-mcp-server-status', (event) => {
   if (!isAuthorizedMainSender(event)) return null;
-  return localMcpServer.getStatus();
+  return mcpStatus();
 });
 
 ipcMain.handle(
   'atelier:plugin-v3-mcp-server-start',
   async (event, options?: { port?: number; allowWrite?: boolean }) => {
     if (!isAuthorizedMainSender(event)) throw new Error('Unauthorized IPC sender.');
-    return localMcpServer.start(options);
+    return startMcp(options);
   },
 );
 
 ipcMain.handle('atelier:plugin-v3-mcp-server-stop', async (event) => {
   if (!isAuthorizedMainSender(event)) return null;
-  return localMcpServer.stop();
+  return stopMcp();
 });
 
 ipcMain.handle('atelier:plugin-v3-mcp-server-set-write', (event, allowWrite: unknown) => {
   if (!isAuthorizedMainSender(event)) return null;
-  return localMcpServer.setAllowWrite(allowWrite === true);
+  localMcpServer.setAllowWrite(allowWrite === true);
+  if (allowWrite !== true && mcpPrefs.allowWrite) {
+    mcpPrefs.allowWrite = false;
+    writeMcpFile('mcp-server-config.json', mcpPrefs);
+  }
+  return publishMcpStatus();
 });
 
 ipcMain.handle('atelier:plugin-v3-mcp-server-rotate-token', (event) => {
   if (!isAuthorizedMainSender(event)) return null;
-  return localMcpServer.rotateToken();
+  mcpPrefs.token = localMcpServer.rotateToken().token ?? crypto.randomBytes(32).toString('hex');
+  writeMcpFile('mcp-server-config.json', mcpPrefs);
+  return publishMcpStatus();
 });
 
 ipcMain.handle(
@@ -2087,6 +2186,7 @@ app.whenReady().then(async () => {
   }
   Menu.setApplicationMenu(null);
   createWindow();
+  await initializeMcp();
 
   // Check if local server is already running in background (non-blocking)
   void checkServerHealth(SERVER_PORT).then((isUp) => {
@@ -2096,6 +2196,7 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+      void initializeMcp();
     }
   });
 });
@@ -2110,6 +2211,7 @@ function flushWebStorage(window?: BrowserWindow | null) {
 }
 
 app.on('before-quit', () => flushWebStorage(mainWindow));
+app.on('before-quit', shutdownMcp);
 // The browser may hold small settings back for minutes; 3D scenes are among them and a crash would lose them
 setInterval(() => flushWebStorage(mainWindow), 10_000).unref();
 ipcMain.handle('atelier:ffmpeg-probe', async (event, payload?: { customPath?: unknown }) => {
@@ -2252,7 +2354,7 @@ app.on('before-quit', () => {
 app.on('window-all-closed', () => {
   void lanSignaling.stop();
   pluginV3Bridge.killAll('Application closing.');
-  void localMcpServer.stop();
+  shutdownMcp();
   stopCloudflareTunnel();
   stopLocalServer();
   if (process.platform !== 'darwin') {
