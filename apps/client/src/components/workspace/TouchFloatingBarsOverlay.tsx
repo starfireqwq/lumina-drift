@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { ToolType } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
+import { popoverTargetForButton, useToolPopoverButtons, type ToolPopoverTriggers } from './AnchoredToolPopover';
 import { startColorDrop } from './ColorDropController';
 import { TouchToolStripSection } from './TouchToolStripSection';
 import {
@@ -21,7 +22,7 @@ const icons = {
   undo: Undo2, redo: Redo2, mirrorX: FlipHorizontal2, grayscale: Contrast, timeline: Film,
   reference3d: Box, settings: Settings, simpleMode: Sparkles,
 };
-type Props = {
+type Props = ToolPopoverTriggers & {
   header: HTMLDivElement | null;
   bars: TouchFloatingBarConfig[];
   simpleModeActive: boolean;
@@ -45,7 +46,9 @@ const button = 'relative flex h-9 w-9 shrink-0 items-center justify-center round
 export function TouchFloatingBarsOverlay({
   header, bars, simpleModeActive, currentTool, color, canUndo, canRedo, keepTop, onClose, onSelectTool,
   onPickBrush, actions, onOpenOptions, onToggleBars, barsShown,
+  ...popoverTriggers
 }: Props) {
+  const { bindPopover, hint } = useToolPopoverButtons(popoverTriggers, onPickBrush);
   const { t } = useI18n();
   const s = t.touchUi.floatingBars;
   const root = useRef<HTMLDivElement>(null);
@@ -99,9 +102,9 @@ export function TouchFloatingBarsOverlay({
     d.moved = true;
     setGuide(point(e).edge);
   };
-  function invoke(item: TouchFloatingBarItemId, anchor: HTMLElement) {
+  function invoke(item: TouchFloatingBarItemId) {
     switch (item) {
-      case 'brush': return currentTool === 'brush' ? onPickBrush(anchor) : onSelectTool('brush');
+      case 'brush': return onSelectTool('brush');
       case 'vector': return onSelectTool('vector_pen');
       case 'smudge': case 'eraser': case 'bucket': case 'eyedropper': case 'lasso':
       case 'transform': case 'shape': case 'text': case 'ruler': case 'hand': return onSelectTool(item);
@@ -109,20 +112,21 @@ export function TouchFloatingBarsOverlay({
     }
   }
   function control(item: TouchFloatingBarItemId) {
+    const target = popoverTargetForButton(item);
+    const active = currentTool === target || (target === 'brush' && currentTool === 'pencil');
     const Icon = item === 'simpleMode' && simpleModeActive ? X : icons[item];
     const label = item === 'simpleMode' ? (simpleModeActive ? t.simpleMode.exit : t.simpleMode.enter) : s[item];
     return <button type="button" key={item} title={label} aria-label={label} className={button}
-      aria-pressed={currentTool === (item === 'vector' ? 'vector_pen' : item) || undefined}
+      aria-pressed={active || undefined}
       disabled={(item === 'undo' && !canUndo) || (item === 'redo' && !canRedo)}
       style={item === 'color' ? { touchAction: 'none' } : undefined}
-      onPointerDown={item === 'color' ? e => {
+      {...bindPopover(target, active, () => invoke(item), item === 'color' ? e => {
         e.stopPropagation();
         startColorDrop(e.nativeEvent, color, { source: e.currentTarget });
-      } : undefined}
-      onClick={e => invoke(item, e.currentTarget)}>
+      } : undefined)}>
       {item === 'color' ? <span className="h-6 w-6 rounded-full border-2 border-white/80 shadow" style={{ backgroundColor: color }} />
         : <Icon size={20} />}
-      {item === 'brush' && <span className="absolute bottom-1 right-1 border-b-[5px] border-l-[5px] border-b-current border-l-transparent" />}
+      {hint(target)}
     </button>;
   }
   return <div ref={root} className="pointer-events-none absolute inset-0 z-30 text-neutral-100"

@@ -15,10 +15,10 @@ import { zhTW } from '../src/locales/zh-TW.ts';
 
 const expectedSections = {
   general: ['ui-scale', 'theme', 'motion', 'language'],
-  workspace: ['panels', 'canvas-cursor', 'desktop-popup-palette'],
+  workspace: ['panels', 'canvas-cursor', 'desktop-popup-palette', 'workspace-tool-popover'],
   drawing: ['quickshape', 'wheel-rotation', 'color-wheel', 'colordrop'],
   pressure: ['tablet-input', 'simulated-pressure', 'pressure-test'],
-  touch: ['touch-gestures', 'touch-tool-strip'],
+  touch: ['touch-gestures', 'tool-popover', 'touch-tool-strip'],
   shortcuts: ['shortcuts', 'spring-tool-keys', 'tourbox', 'tablet-express-keys', 'gamepad'],
   backup: ['autosave', 'software-updates'],
   performance: ['resource-monitor', 'undo-memory', 'performance-status-bar', 'navigation-preview', 'selection-ants', 'diagnostics'],

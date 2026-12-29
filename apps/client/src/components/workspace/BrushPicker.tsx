@@ -12,31 +12,17 @@ import { BRUSH_FILE_ACCEPT, importBrushFile } from '../../services/brushFileImpo
 import { resolveTheme } from '../../theme/themes';
 import { BrushStroke } from '../BrushToolset';
 import { OverlayPresence } from '../OverlayPresence';
+import { placeAnchoredPopover } from './toolPopoverLogic';
 
 const RECENT = '\u0000recent';
 const FAVORITE = '\u0000favorite';
-const MARGIN = 8;
 
 export interface PickerBox { left: number; top: number; width: number; height: number; above: boolean }
 
 /** Beside the button, on the side of it with more room, always inside the window */
 export function placeBrushPicker(anchor: { left: number; right: number; top: number; bottom: number }, vw: number, vh: number): PickerBox {
-  const width = Math.min(384, vw - MARGIN * 2);
-  const roomAbove = anchor.top - MARGIN * 2;
-  const roomBelow = vh - anchor.bottom - MARGIN * 2;
-  const left = (x: number) => Math.round(Math.max(MARGIN, Math.min(vw - width - MARGIN, x)));
-  // Lying phone: neither side has room for a list, so it goes beside the button instead
-  if (Math.max(roomAbove, roomBelow) < 220) {
-    const height = Math.min(520, vh - MARGIN * 2);
-    const right = anchor.right + MARGIN;
-    return { left: left(right + width <= vw - MARGIN ? right : anchor.left - MARGIN - width), top: Math.round((vh - height) / 2), width, height, above: false };
-  }
-  const above = roomAbove > roomBelow;
-  const height = Math.round(Math.min(520, above ? roomAbove : roomBelow));
-  return {
-    left: left((anchor.left + anchor.right) / 2 - width / 2), width, height, above,
-    top: Math.round(above ? anchor.top - MARGIN - height : anchor.bottom + MARGIN),
-  };
+  const { left, top, width, height, above } = placeAnchoredPopover(anchor, vw, vh);
+  return { left, top, width, height, above };
 }
 
 export interface BrushPickerProps {
@@ -59,34 +45,9 @@ export function BrushPicker(props: BrushPickerProps) {
 }
 
 function PickerWindow({ anchor, selectedId, onPick, onOpenSettings, onClose }: BrushPickerProps & { anchor: HTMLElement }) {
-  const { t, themeId, customTheme } = useI18n();
-  const labels = t.brushPreset;
-  const isLight = resolveTheme(themeId, customTheme).base === 'light';
-  const library = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
-  const usage = useSyncExternalStore(subscribeBrushUsage, getBrushUsage);
-  const favorites = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState).favoriteBrushIds;
-  const recent = recentBrushes(library.brushes, usage);
-  const starred = library.brushes.filter((brush) => favorites.includes(brush.id));
-  const [chosen, setChosen] = useState<string>(() => {
-    const selected = library.brushes.find((brush) => brush.id === selectedId);
-    return selected ? brushGroup(selected) : recent.length ? RECENT : library.groups[0] ?? '';
-  });
+  const labels = useI18n().t.brushPreset;
   const [box, setBox] = useState(() => placeBrushPicker(anchor.getBoundingClientRect(), window.innerWidth, window.innerHeight));
-  const [importing, setImporting] = useState(false);
-  const [error, setError] = useState('');
   const root = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const file = useRef<HTMLInputElement>(null);
-
-  const groups = [
-    ...(recent.length ? [{ id: RECENT, label: labels.recent, icon: Clock }] : []),
-    ...(starred.length ? [{ id: FAVORITE, label: t.brushM5.tagFavorite, icon: Star }] : []),
-    ...library.groups.map((id) => ({ id, label: brushGroupLabel(id, t), icon: Brush })),
-  ];
-  const group = groups.some((item) => item.id === chosen) ? chosen : groups[0]?.id ?? '';
-  const brushes = group === RECENT ? recent : group === FAVORITE ? starred
-    : library.brushes.filter((brush) => brushGroup(brush) === group);
-
   useEffect(() => {
     const place = () => setBox(placeBrushPicker(anchor.getBoundingClientRect(), window.innerWidth, window.innerHeight));
     const outside = (event: PointerEvent) => {
@@ -108,6 +69,47 @@ function PickerWindow({ anchor, selectedId, onPick, onOpenSettings, onClose }: B
       window.removeEventListener('keydown', key, true);
     };
   }, [anchor, onClose]);
+
+  return (
+    <div ref={root} role="dialog" aria-label={labels.groupsLabel} data-testid="brush-picker"
+      onPointerDown={(e) => e.stopPropagation()}
+      style={{ left: box.left, top: box.top, width: box.width, height: box.height, transformOrigin: box.above ? 'bottom' : 'top' }}
+      className="atelier-popover pointer-events-auto fixed z-[70] flex flex-col overflow-hidden !rounded-2xl text-xs text-neutral-100 shadow-2xl">
+      <BrushPickerContent selectedId={selectedId} onPick={onPick} onOpenSettings={onOpenSettings} />
+    </div>
+  );
+}
+
+type BrushPickerContentProps = Pick<BrushPickerProps, 'selectedId' | 'onPick' | 'onOpenSettings'> & {
+  compactHeader?: boolean;
+};
+
+export function BrushPickerContent({ selectedId, onPick, onOpenSettings, compactHeader }: BrushPickerContentProps) {
+  const { t, themeId, customTheme } = useI18n();
+  const labels = t.brushPreset;
+  const isLight = resolveTheme(themeId, customTheme).base === 'light';
+  const library = useSyncExternalStore(subscribeBrushLibrary, getBrushLibrary);
+  const usage = useSyncExternalStore(subscribeBrushUsage, getBrushUsage);
+  const favorites = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState).favoriteBrushIds;
+  const recent = recentBrushes(library.brushes, usage);
+  const starred = library.brushes.filter((brush) => favorites.includes(brush.id));
+  const [chosen, setChosen] = useState<string>(() => {
+    const selected = library.brushes.find((brush) => brush.id === selectedId);
+    return selected ? brushGroup(selected) : recent.length ? RECENT : library.groups[0] ?? '';
+  });
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState('');
+  const list = useRef<HTMLDivElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+
+  const groups = [
+    ...(recent.length ? [{ id: RECENT, label: labels.recent, icon: Clock }] : []),
+    ...(starred.length ? [{ id: FAVORITE, label: t.brushM5.tagFavorite, icon: Star }] : []),
+    ...library.groups.map((id) => ({ id, label: brushGroupLabel(id, t), icon: Brush })),
+  ];
+  const group = groups.some((item) => item.id === chosen) ? chosen : groups[0]?.id ?? '';
+  const brushes = group === RECENT ? recent : group === FAVORITE ? starred
+    : library.brushes.filter((brush) => brushGroup(brush) === group);
 
   // Opening a group shows the brush in use, wherever it is in the list
   useLayoutEffect(() => {
@@ -131,11 +133,8 @@ function PickerWindow({ anchor, selectedId, onPick, onOpenSettings, onClose }: B
   };
 
   return (
-    <div ref={root} role="dialog" aria-label={labels.groupsLabel} data-testid="brush-picker"
-      onPointerDown={(e) => e.stopPropagation()}
-      style={{ left: box.left, top: box.top, width: box.width, height: box.height, transformOrigin: box.above ? 'bottom' : 'top' }}
-      className="atelier-popover pointer-events-auto fixed z-[70] flex flex-col overflow-hidden !rounded-2xl text-xs text-neutral-100 shadow-2xl">
-      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-700/60 pl-3 pr-1.5">
+    <>
+      <div className={`${compactHeader ? 'h-9' : 'h-11'} flex shrink-0 items-center gap-1 border-b border-neutral-700/60 pl-3 pr-1.5`}>
         <span className="min-w-0 flex-1 truncate text-sm font-semibold">{groups.find((item) => item.id === group)?.label}</span>
         <button type="button" data-testid="brush-picker-settings" onClick={onOpenSettings} title={t.studio.brushSettings}
           aria-label={t.studio.brushSettings} className="atelier-icon-btn h-9 w-9 shrink-0"><Sliders className="h-4 w-4" /></button>
@@ -174,6 +173,6 @@ function PickerWindow({ anchor, selectedId, onPick, onOpenSettings, onClose }: B
           ))}
         </div>
       </div>
-    </div>
+    </>
   );
 }

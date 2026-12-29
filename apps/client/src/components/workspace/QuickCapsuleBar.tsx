@@ -31,6 +31,7 @@ import {
 import type { ToolType } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
 import { clampFloatingToolbarPosition } from '../../utils/floatingToolbar';
+import { popoverTargetForButton, useToolPopoverButtons, type ToolPopoverTriggers } from './AnchoredToolPopover';
 import { startColorDrop } from './ColorDropController';
 import {
   useWorkspaceModeState,
@@ -63,7 +64,7 @@ export interface QuickCapsuleHandlers {
   onToggleFullscreen: () => void;
 }
 
-export interface QuickCapsuleBarProps extends QuickCapsuleHandlers {
+export interface QuickCapsuleBarProps extends QuickCapsuleHandlers, ToolPopoverTriggers {
   variant: 'tablet' | 'desktop';
   isPhone?: boolean;
   onOpenSettings?: () => void;
@@ -122,8 +123,10 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   onClearLayer,
   onOpenPlugins,
   onToggleFullscreen,
+  ...popoverTriggers
 }) => {
   const { t } = useI18n();
+  const { bindPopover, hint } = useToolPopoverButtons(popoverTriggers, onPickBrush);
   const wm = t.workspaceModes;
   const state = useWorkspaceModeState();
   const [customizerOpen, setCustomizerOpen] = useState(false);
@@ -158,11 +161,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
     return false;
   };
 
-  const runAction = (id: QuickCapsuleActionId, anchor: HTMLElement) => {
-    if (id === 'brush' && isActionActive('brush')) {
-      onPickBrush(anchor);
-      return;
-    }
+  const runAction = (id: QuickCapsuleActionId) => {
     switch (id) {
       case 'brush':
       case 'eraser':
@@ -328,6 +327,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
         {!collapsed && (
           <div className={`no-scrollbar flex items-center gap-1 ${isVertical ? 'flex-col overflow-y-auto' : 'flex-row overflow-x-auto'}`}>
             {items.map((id) => {
+              const target = popoverTargetForButton(id);
               const Icon = ACTION_ICONS[id];
               const active = isActionActive(id);
               const disabled = (id === 'undo' && !canUndo) || (id === 'redo' && !canRedo);
@@ -338,11 +338,10 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                     type="button"
                     data-testid="capsule-action-color"
                     data-color-drop-source={variant}
-                    onClick={onOpenColor}
-                    onPointerDown={(e) => {
+                    {...bindPopover('color', false, onOpenColor, e => {
                       e.stopPropagation();
-                      startColorDrop(e.nativeEvent, color);
-                    }}
+                      startColorDrop(e.nativeEvent, color, { source: e.currentTarget });
+                    })}
                     title={wm.actions.color}
                     aria-label={wm.actions.color}
                     style={{ touchAction: 'none' }}
@@ -361,14 +360,15 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                   aria-pressed={active}
                   title={wm.actions[id]}
                   aria-label={wm.actions[id]}
-                  onClick={(e) => runAction(id, e.currentTarget)}
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition disabled:opacity-35 ${
+                  {...bindPopover(target, active, () => runAction(id))}
+                  className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition disabled:opacity-35 ${
                     active
                       ? 'bg-indigo-500/30 text-indigo-100 ring-1 ring-indigo-400/80'
                       : 'text-neutral-200 hover:bg-neutral-800/70'
                   }`}
                 >
                   <Icon className="h-4 w-4" aria-hidden />
+                  {hint(target)}
                 </button>
               );
             })}

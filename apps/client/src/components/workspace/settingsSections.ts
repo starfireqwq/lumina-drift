@@ -30,6 +30,14 @@ export interface SettingsSection {
 }
 
 export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
+  const popover = t.touchUi.toolPopover;
+  const popoverSearch = {
+    title: popover.title, description: popover.desc,
+    keywords: [popover.click, popover.longPress, popover.off, ...Object.values(popover.tabs),
+      '彈出式懸浮視窗', '弹出式悬浮窗', '長按開啟', '點擊開啟', '长按打开', '点击打开', '圖層效果', '工具屬性', '图层效果', '工具属性',
+      'tool popover', 'floating popover', 'long press', 'click to open', 'layer effects', 'tool properties',
+      'ポップオーバー', '長押しで開く', 'タップで開く', 'レイヤー効果', 'ツールのプロパティ'],
+  };
   const { settings: s, touchGestures: touch, simulatedPressure: simulated, updateNotice: update } = t;
   const d = s.searchDescriptions;
   return [
@@ -47,6 +55,7 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
       keywords: ['crosshair', 'brush cursor', 'arrow', 'cursor', s.showBrushCrosshair, s.canvasCursorStyle, '十字游標', '十字光标', '十字カーソル', '箭頭', '游標樣式'] },
     { id: 'desktop-popup-palette', tab: 'workspace', title: s.popupPaletteTitle, description: s.popupPaletteEnabledDesc,
       keywords: ['popup palette', 'right-click', 'pen side button', s.popupPaletteTriggerRightClick, s.popupPaletteTriggerPenSide, '調色盤', '调色盘', '右鍵', '右键', '右クリック'] },
+    { id: 'workspace-tool-popover', tab: 'workspace', ...popoverSearch },
     { id: 'quickshape', tab: 'drawing', title: s.quickShapeTitle, description: s.quickShapeEnabledDesc,
       keywords: ['QuickShape', 'hold to snap', 'shape correction', '按住拉直', '形狀修正', '形状修正', '図形補正', '停筆變形', '停笔成型', s.quickShapeDelayLabel, s.quickShapeSensitivity, s.quickShapeKindsLabel, s.quickShapeEditAfterLift] },
     { id: 'wheel-rotation', tab: 'drawing', title: s.wheelRotationTitle, description: d.wheelRotation,
@@ -68,6 +77,7 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
         touch.quickPinchToFit, touch.fourFingerFullscreen, touch.rapidUndoRedoHold, touch.threeFingerCopyPaste,
         touch.longPressAction, touch.longPressDelay, touch.singleFingerMode, touch.palmRejection,
         touch.predictedStroke, t.simpleMode.setting, t.simpleMode.handFlip] },
+    { id: 'tool-popover', tab: 'touch', ...popoverSearch },
     { id: 'touch-tool-strip', tab: 'touch', title: t.touchUi.floatingBars.title, description: t.touchUi.floatingBars.edit,
       keywords: ['懸浮條', '多懸浮條', '簡單模式編輯', '四周移動', '悬浮条', 'floating bars', 'simple mode', 'フローティングバー', 'toolbar', 'tool strip', 'tool order', 'hide tools', '工具列', '工具栏', 'ツールバー', t.touchUi.toolStripTop, t.touchUi.toolStripPick] },
     { id: 'shortcuts', tab: 'shortcuts', title: s.shortcutCustomTitle, description: s.shortcutCustomDesc,

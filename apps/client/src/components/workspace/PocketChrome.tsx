@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Blend,
   Box,
   ChevronDown,
   ChevronUp,
   Eraser,
+  Hand,
   Lasso,
   Layers,
   MoreHorizontal,
@@ -27,13 +28,14 @@ import {
 } from 'lucide-react';
 import type { ToolType } from '@atelier/shared';
 import { useI18n } from '../../context/I18nContext';
+import { popoverTargetForButton, useToolPopoverButtons, type ToolPopoverTriggers } from './AnchoredToolPopover';
 import { startColorDrop } from './ColorDropController';
 import { useSidePosition } from './touchSidePosition';
 import { sizeToSliderPos, sliderPosToSize } from './touchCanvasPrefs';
 import { workspaceModeActions } from './workspaceModeStore';
 import type { MobilePanelDef } from './DockSystem';
 
-export interface PocketChromeProps {
+export interface PocketChromeProps extends ToolPopoverTriggers {
   currentTool: ToolType;
   color: string;
   size: number;
@@ -64,6 +66,7 @@ const POCKET_EXTRA_TOOLS: ReadonlyArray<{ id: ToolType; icon: React.ComponentTyp
   { id: 'transform', icon: Move },
   { id: 'shape', icon: Shapes },
   { id: 'text', icon: Type },
+  { id: 'hand', icon: Hand },
 ];
 
 export const PocketChrome: React.FC<PocketChromeProps> = ({
@@ -84,16 +87,27 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   onOpenSheet,
   onOpenMixPad,
   onOpenSettings,
+  ...popoverTriggers
 }) => {
   const { t } = useI18n();
+  const { bindPopover, hint } = useToolPopoverButtons(popoverTriggers, onPickBrush);
   const wm = t.workspaceModes;
   const [collapsed, setCollapsed] = useState(false);
   const strip = useSidePosition(sliderSide, { bottom: 56 });
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const moreButton = useRef<HTMLButtonElement>(null);
+  // The menu unmounts when a tool is chosen. Keep the anchor on the capsule.
+  const { bindPopover: bindMore } = useToolPopoverButtons({
+    ...popoverTriggers,
+    onOpenToolPopover: popoverTriggers.onOpenToolPopover && ((target, anchor) => {
+      setMoreOpen(false);
+      popoverTriggers.onOpenToolPopover?.(target, moreButton.current ?? anchor);
+    }),
+  });
   const inBrush = currentTool === 'brush' || currentTool === 'pencil';
   const btn = (active: boolean) =>
-    `flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+    `relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
       active
         ? 'bg-indigo-500/30 text-indigo-100 ring-1 ring-indigo-400/80'
         : 'text-neutral-200 hover:bg-neutral-800/70 active:scale-95'
@@ -156,7 +170,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
           data-testid="pocket-more-popover"
           onPointerDown={(e) => e.stopPropagation()}
           style={{ bottom: 'calc(max(0.65rem, env(safe-area-inset-bottom, 0px)) + 3.8rem)' }}
-          className="atelier-popover pointer-events-auto absolute left-1/2 z-30 flex w-[min(352px,calc(100vw-20px))] -translate-x-1/2 flex-col gap-2.5 rounded-2xl border p-3 text-xs text-neutral-100 shadow-2xl"
+          className="atelier-popover pointer-events-auto absolute left-1/2 z-30 flex max-h-[calc(100dvh-6rem)] overflow-y-auto w-[min(352px,calc(100vw-20px))] -translate-x-1/2 flex-col gap-2.5 rounded-2xl border p-3 text-xs text-neutral-100 shadow-2xl"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-neutral-300">{wm.pocketTools}</span>
@@ -180,15 +194,16 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
                 type="button"
                 data-testid={`pocket-tool-${id}`}
                 aria-pressed={currentTool === id}
-                onClick={() => {
+                {...bindMore(popoverTargetForButton(id), currentTool === id, () => {
                   onSelectTool(id);
                   setMoreOpen(false);
-                }}
-                className={`flex flex-col items-center gap-1 rounded-xl border py-2 text-[11px] ${
+                })}
+                className={`relative flex flex-col items-center gap-1 rounded-xl border py-2 text-[11px] ${
                   currentTool === id ? 'border-indigo-400/70 bg-indigo-500/25 text-white' : 'border-white/10 bg-white/[0.03] text-neutral-300'
                 }`}
               >
                 <Icon className="h-4 w-4" aria-hidden />
+                {hint(popoverTargetForButton(id))}
                 <span>{wm.actions[id as keyof typeof wm.actions] ?? (t.tools as Record<string, string>)[id]}</span>
               </button>
             ))}
@@ -197,7 +212,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
             <button
               type="button"
               data-testid="pocket-open-brushes"
-              onClick={() => { onOpenSheet('brushToolset'); setMoreOpen(false); }}
+              {...bindMore('brushes', false, () => { onOpenSheet('brushToolset'); setMoreOpen(false); })}
               className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
             >
               <Sparkles className="h-4 w-4 text-indigo-300" aria-hidden />
@@ -215,7 +230,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
             <button
               type="button"
               data-testid="pocket-open-3d"
-              onClick={() => { onOpenSheet('reference3d'); setMoreOpen(false); }}
+              {...bindMore('reference3d', false, () => { onOpenSheet('reference3d'); setMoreOpen(false); })}
               className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
             >
               <Box className="h-4 w-4 text-emerald-300" aria-hidden />
@@ -224,7 +239,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
             <button
               type="button"
               data-testid="pocket-open-mixpad"
-              onClick={() => { onOpenMixPad(); setMoreOpen(false); }}
+              {...bindMore('color', false, () => { onOpenMixPad(); setMoreOpen(false); })}
               className="flex flex-col items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] py-2 text-[11px] text-neutral-200"
             >
               <Palette className="h-4 w-4 text-amber-300" aria-hidden />
@@ -283,22 +298,23 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
                 type="button"
                 data-testid="pocket-color-ball"
                 data-color-drop-source="pocket"
-                onClick={() => onOpenSheet('color')}
-                onPointerDown={(e) => {
+                {...bindPopover('color', false, () => onOpenSheet('color'), e => {
                   e.stopPropagation();
-                  startColorDrop(e.nativeEvent, color);
-                }}
+                  startColorDrop(e.nativeEvent, color, { source: e.currentTarget });
+                })}
                 aria-label={wm.actions.color}
                 style={{ touchAction: 'none' }}
                 className={btn(false)}
               >
                 <span className="h-6 w-6 rounded-full border-2 border-white/85 shadow" style={{ backgroundColor: color }} />
               </button>
-              <button type="button" data-testid="pocket-brush" onClick={(e) => (inBrush ? onPickBrush(e.currentTarget) : onSelectTool('brush'))} aria-pressed={inBrush} aria-haspopup="dialog" aria-label={wm.actions.brush} className={btn(inBrush)}>
+              <button type="button" data-testid="pocket-brush" {...bindPopover('brush', inBrush, () => onSelectTool('brush'))} aria-pressed={inBrush} aria-haspopup="dialog" aria-label={wm.actions.brush} className={btn(inBrush)}>
                 <Paintbrush className="h-4 w-4" />
+                {hint('brush')}
               </button>
-              <button type="button" data-testid="pocket-eraser" onClick={() => onSelectTool('eraser')} aria-pressed={currentTool === 'eraser'} aria-label={wm.actions.eraser} className={btn(currentTool === 'eraser')}>
+              <button type="button" data-testid="pocket-eraser" {...bindPopover('eraser', currentTool === 'eraser', () => onSelectTool('eraser'))} aria-pressed={currentTool === 'eraser'} aria-label={wm.actions.eraser} className={btn(currentTool === 'eraser')}>
                 <Eraser className="h-4 w-4" />
+                {hint('eraser')}
               </button>
               <button type="button" data-testid="pocket-undo" disabled={!canUndo} onClick={onUndo} aria-label={wm.actions.undo} className={`${btn(false)} disabled:opacity-35`}>
                 <Undo2 className="h-4 w-4" />
@@ -306,13 +322,16 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
               <button type="button" data-testid="pocket-redo" disabled={!canRedo} onClick={onRedo} aria-label={wm.actions.redo} className={`${btn(false)} disabled:opacity-35`}>
                 <Redo2 className="h-4 w-4" />
               </button>
-              <button type="button" data-testid="pocket-layers" onClick={() => onOpenSheet('layers')} aria-label={wm.actions.layers} className={`${btn(false)} relative`}>
+              <button type="button" data-testid="pocket-layers" {...bindPopover('layers', false, () => onOpenSheet('layers'))} aria-label={wm.actions.layers} className={btn(false)}>
                 <Layers className="h-4 w-4" />
                 <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-500 px-1 text-[9px] font-bold text-white">
                   {layerCount}
                 </span>
               </button>
-              <button type="button" data-testid="pocket-more-btn" aria-pressed={moreOpen} onClick={() => setMoreOpen((v) => !v)} aria-label={wm.pocketMore} className={btn(moreOpen)}>
+              <button type="button" ref={moreButton} data-testid="pocket-more-btn" aria-pressed={moreOpen} onClick={() => {
+                popoverTriggers.onCloseToolPopover?.();
+                setMoreOpen(v => !v);
+              }} aria-label={wm.pocketMore} className={btn(moreOpen)}>
                 <MoreHorizontal className="h-4 w-4" />
               </button>
               <button type="button" data-testid="pocket-collapse-toggle" onClick={() => { setMoreOpen(false); setCollapsed(true); }} aria-label={wm.capsuleCollapse} className="flex h-9 w-8 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-white">

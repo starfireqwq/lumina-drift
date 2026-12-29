@@ -118,6 +118,8 @@ import { getPredictedStrokeEnabled, setPredictedStrokeEnabled, subscribePredicte
 import {
   getSimpleMode,
   getSliderSideFlip,
+  useToolPopoverMode,
+  setToolPopoverMode,
   setSimpleMode,
   setSliderSideFlip,
   subscribeSimpleMode,
@@ -509,6 +511,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const touchGestures = useSyncExternalStore(subscribeTouchGestureSettings, getTouchGestureSettings, getTouchGestureSettings);
   const predictedStroke = useSyncExternalStore(subscribePredictedStroke, getPredictedStrokeEnabled, getPredictedStrokeEnabled);
   const simpleModePref = useSyncExternalStore(subscribeSimpleMode, getSimpleMode, getSimpleMode);
+  const popoverMode = useToolPopoverMode();
+  const popover = t.touchUi.toolPopover;
+  const popoverCard = (
+    <div className="flex flex-col gap-2.5 rounded-xl border border-neutral-800 p-3 text-xs">
+      <h3 className="font-bold text-neutral-200">{popover.title}</h3>
+      <p className="text-neutral-400">{popover.desc}</p>
+      <div role="radiogroup" aria-label={popover.title} className="grid grid-cols-3 gap-1 rounded-lg bg-neutral-950/50 p-1">
+        {(['click', 'long-press', 'off'] as const).map(mode => (
+          <button key={mode} type="button" role="radio" aria-checked={popoverMode === mode}
+            data-setting={`tool-popover-mode-${mode}`} onClick={() => setToolPopoverMode(mode)}
+            className="rounded-md px-1 py-2 text-neutral-300 hover:bg-white/10 aria-checked:bg-indigo-500/30 aria-checked:text-indigo-100">
+            {mode === 'long-press' ? popover.longPress : popover[mode]}
+          </button>
+        ))}
+      </div>
+      <p aria-live="polite" className="text-neutral-400">
+        {popoverMode === 'click' ? popover.clickDesc : popoverMode === 'long-press' ? popover.longPressDesc : popover.offDesc}
+      </p>
+    </div>
+  );
   const sliderSideFlip = useSyncExternalStore(subscribeSliderSideFlip, getSliderSideFlip, getSliderSideFlip);
   const wheelRotation = useSyncExternalStore(subscribeWheelRotationSettings, getWheelRotationSettings, getWheelRotationSettings);
   const autoSave = useSyncExternalStore(subscribeAutoSaveSettings, getAutoSaveSettings, getAutoSaveSettings);
@@ -1724,6 +1746,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                 </div>
               </div>
+              <section data-settings-section="workspace-tool-popover">{popoverCard}</section>
             </div>
           )}
 
@@ -2223,6 +2246,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
               </section>
+              <section data-settings-section="tool-popover">{popoverCard}</section>
               <div data-settings-section="touch-tool-strip"><TouchToolStripSection /></div>
             </div>
           )}

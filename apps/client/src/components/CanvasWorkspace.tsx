@@ -307,6 +307,7 @@ import {
   setSimpleMode,
   setLandscapeBars,
   subscribeLandscapeBars,
+  getToolPopoverMode,
   getToolStripTop,
   setToolStripTop,
   subscribeToolStripTop,
@@ -315,12 +316,14 @@ import {
 } from './workspace/touchCanvasPrefs';
 import { useShortLandscape } from './workspace/touchSidePosition';
 import { setRoomBarSlot } from './workspace/roomBarSlot';
-import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, MAX_PIXEL_TOOL_SIZE, nextSizeStep } from './workspace/toolCatalog';
+import { ALL_SUB_TOOLS, ALL_TOOLS, TOOL_CATEGORIES, findCategoryForTool, findSubTool, getLocalizedCategoryLabel, getLocalizedSubTool, MAX_BRUSH_SIZE, MAX_PIXEL_TOOL_SIZE, nextSizeStep } from './workspace/toolCatalog';
 import { cloneGradientConfig, defaultGradientConfig, normalizeGradientConfig } from '../engine/gradientTool';
 import type { SubToolDef, SubToolId, SubToolParams, ToolCategoryId } from './workspace/toolCatalog';
 import { subToolStore, useSubToolStore } from './workspace/subToolStore';
 import { SubToolPanel } from './workspace/SubToolPanel';
-import { BrushPicker } from './workspace/BrushPicker';
+import { BrushPickerContent } from './workspace/BrushPicker';
+import { AnchoredToolPopover } from './workspace/AnchoredToolPopover';
+import { getToolPopoverTabs, isToolPopoverPanelTarget, type ToolPopoverTarget, type ToolPopoverTabId } from './workspace/toolPopoverLogic';
 import { RulerToolPropertiesPanel } from './workspace/RulerToolPropertiesPanel';
 import { RemoteCursorsLayer } from './workspace/RemoteCursorsLayer';
 import { OpLogPanel } from './workspace/OpLogPanel';
@@ -552,7 +555,7 @@ import { assessFilterCompositeMemory, filterNewLayerPlacement } from '../utils/f
 import type { FilterTargetOptions } from './FilterTargetBar';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
-import { AlertCircle, Compass, Eye, Grid2x2, Image as ImageIcon, ImagePlus, Layers, ListVideo, Loader2, Minimize2, Paintbrush, Palette, Sliders } from 'lucide-react';
+import { AlertCircle, Box, Clock, Layers2, Sparkles, SwatchBook, Compass, Eye, Grid2x2, Image as ImageIcon, ImagePlus, Layers, ListVideo, Loader2, Minimize2, Paintbrush, Palette, Sliders } from 'lucide-react';
 import { captureLayersForChat } from '../utils/layerChatCapture';
 import { LaserPointerOverlay } from './LaserPointerOverlay';
 import { type DroppedImages, type ImageDropTarget, ImageImportError, imageEntries, isImageDrag, isVideoFile, loadImageEntry, readDroppedImages } from '../utils/imageImport';
@@ -985,7 +988,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const railRight = !isTouchCanvasMode && dockLayout.railSide === 'right';
   const [mobileSheet, setMobileSheet] = useState<MobilePanelDef['id'] | null>(null);
   const touchFloats = useTouchFloats();
+  const [toolPopover, setToolPopover] = useState<{
+    target: ToolPopoverTarget; anchor: HTMLElement; initialTab?: ToolPopoverTabId;
+  } | null>(null);
+  const closeToolPopover = useCallback(() => setToolPopover(null), []);
   const openMobileSheet = (id: MobilePanelDef['id']) => {
+    closeToolPopover();
     if (id !== 'toolPicker' && touchFloats.includes(id)) {
       // Already out as a window or ball: bring that one up instead of a second copy in the drawer
       if (dockLayout.panels[id].visible) {
@@ -1006,10 +1014,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       || mobileSheet === 'mirrorView' || mobileSheet === 'history') dockActions.hide(mobileSheet);
     setMobileSheet(null);
   };
-  // 筆刷選單: opened from the brush button of the touch layouts and the minimal bars
-  const [brushPickerAnchor, setBrushPickerAnchor] = useState<HTMLElement | null>(null);
-  const closeBrushPicker = useCallback(() => setBrushPickerAnchor(null), []);
-  const toggleBrushPicker = (anchor: HTMLElement) => setBrushPickerAnchor((open) => (open ? null : anchor));
+  const openToolPopover = (target: ToolPopoverTarget, anchor: HTMLElement, initialTab?: ToolPopoverTabId) => {
+    if (getToolPopoverMode() === 'off') return;
+    if (mobileSheet) closeMobileSheet();
+    // A long press may already have switched tools in this event, before React renders.
+    const tool = currentToolRef.current;
+    if (!isToolPopoverPanelTarget(target) && tool !== target && !(target === 'brush' && tool === 'pencil')) {
+      handleSelectTool(target);
+    }
+    setToolPopover({ target, anchor, initialTab });
+  };
+  const toggleBrushPicker = (anchor: HTMLElement) => {
+    if (getToolPopoverMode() === 'off') return;
+    if (toolPopover?.target === 'brush') closeToolPopover();
+    else openToolPopover('brush', anchor, 'brushes');
+  };
   const openBrushToolset = () => {
     if (isTouchCanvasMode) openMobileSheet('brushToolset');
     else dockActions.activate('brushToolset');
@@ -13372,19 +13391,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     onClose: adjustmentInMainWindow ? () => closeAdjustmentDialog() : closeFilters,
     render: () => <ToolDockSlot host={toolDockHosts.filters} />,
   });
-  const mobilePanel: MobilePanelDef | null = mobileSheet === 'toolPicker' ? {
-    id: mobileSheet,
+  const closeToolPicker = () => {
+    setMobileSheet(null);
+    closeToolPopover();
+  };
+  const toolPickerPanel: MobilePanelDef = {
+    id: 'toolPicker',
     title: t.navbar.tools,
     icon: <Grid2x2 />,
     render: () => <ToolRail orientation="grid" currentTool={currentTool}
       railMode={subToolState.railMode} onChangeRailMode={subToolStore.setRailMode}
       activeCategoryId={subToolState.activeCategoryId} activeSubToolId={subToolState.activeSubToolId}
       lastSubToolByCategory={subToolState.lastSubToolByCategory} onSelectCategory={handleSelectCategory}
-      onSelectSubTool={(id) => { handleSelectSubTool(id); setMobileSheet(null); }}
-      onSelectTool={(tool) => { handleSelectTool(tool); setMobileSheet(null); }}
+      onSelectSubTool={(id) => { handleSelectSubTool(id); closeToolPicker(); }}
+      onSelectTool={(tool) => { handleSelectTool(tool); closeToolPicker(); }}
       pluginTools={pluginTools} activePluginToolKey={activePluginTool?.key ?? null}
-      onSelectPluginTool={(tool, key) => { setMobileSheet(null); selectPluginTool(tool, key); }} />,
-  } : panelDefs.find((p) => p.id === mobileSheet) ?? null;
+      onSelectPluginTool={(tool, key) => { closeToolPicker(); selectPluginTool(tool, key); }} />,
+  };
+  const mobilePanel: MobilePanelDef | null = mobileSheet === 'toolPicker' ? toolPickerPanel
+    : panelDefs.find((p) => p.id === mobileSheet) ?? null;
 
   const brushInHand = selectedBrushId && isBrushTool(currentTool) ? libraryBrushes.find((brush) => brush.id === selectedBrushId) : undefined;
   const activeBrushName = brushInHand && brushDisplayName(brushInHand, t);
@@ -13619,6 +13644,41 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       dockActions.activate(id);
     }
   };
+
+  const popoverTriggers = {
+    activePopoverTarget: toolPopover?.target ?? null,
+    onOpenToolPopover: openToolPopover,
+    onCloseToolPopover: closeToolPopover,
+    longPressDelayMs: touchGestureSettings.longPressDelayMs,
+  };
+  const popoverLabels = t.touchUi.toolPopover;
+  const popoverPanelId = (id: ToolPopoverTabId): MobilePanelDef['id'] =>
+    id === 'brushes' || id === 'subTools' ? 'brushToolset' : id;
+  const hasMultipleSubTools = toolPopover && !isToolPopoverPanelTarget(toolPopover.target)
+    && (findCategoryForTool(toolPopover.target)?.subTools.length ?? 0) > 1;
+  const popoverTabs = toolPopover ? getToolPopoverTabs(toolPopover.target, !!hasMultipleSubTools).map(id => {
+    const Icon = {
+      brushes: Paintbrush, subTools: Layers2, toolProps: Sliders, layers: Layers, layerProps: Sparkles,
+      color: Palette, swatches: SwatchBook, colorHistory: Clock, reference3d: Box, toolPicker: Grid2x2,
+    }[id];
+    return {
+      id, label: popoverLabels.tabs[id], icon: <Icon size={15} />,
+      render: () => {
+        switch (id) {
+          case 'brushes':
+            return <BrushPickerContent selectedId={selectedBrushId} onPick={handleApplyPreset}
+              onOpenSettings={() => { closeToolPopover(); setIsBrushSettingsOpen(true); }} />;
+          case 'color':
+            return <div className="p-2">
+              <ColorWheelStudio isOpen onClose={() => {}} brushProps={brushProps} onUpdateBrushProps={handleBrushPropsChange}
+                onActivateCanvasEyedropper={() => handleSelectTool('eyedropper')} embedded />
+            </div>;
+          case 'toolPicker': return toolPickerPanel.render();
+          default: return panelDefs.find(panel => panel.id === popoverPanelId(id))?.render();
+        }
+      },
+    };
+  }) : [];
 
   const openUnifiedReference = () => {
     const popped = getPanelPopout('subView');
@@ -14738,6 +14798,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   onRedo={handleScopedRedo}
                 />
                 <TouchFloatingBarsOverlay
+                  {...popoverTriggers}
                   header={touchHeader}
                   bars={visibleBars}
                   simpleModeActive={simpleModeActive}
@@ -14783,6 +14844,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <QuickCapsuleBar
+                  {...popoverTriggers}
                   variant="tablet"
                   isPhone={isPhone}
                   onOpenSettings={onOpenSettings}
@@ -14829,6 +14891,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showPocketChrome && (
               <PocketChrome
+                {...popoverTriggers}
                 currentTool={currentTool}
                 color={brushProps.color}
                 size={sizeValue}
@@ -14866,6 +14929,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showDesktopMinimalCapsule && (
               <QuickCapsuleBar
+                {...popoverTriggers}
                 variant="desktop"
                 isPhone={isPhone}
                 onOpenSettings={onOpenSettings}
@@ -15613,8 +15677,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onClose={closeMobileSheet}
       />
 
-      <BrushPicker anchor={brushPickerAnchor} selectedId={selectedBrushId} onPick={handleApplyPreset} onClose={closeBrushPicker}
-        onOpenSettings={() => { closeBrushPicker(); setIsBrushSettingsOpen(true); }} />
+      <AnchoredToolPopover anchor={toolPopover?.anchor ?? null} target={toolPopover?.target ?? null}
+        initialTab={toolPopover?.initialTab} tabs={popoverTabs} title={popoverLabels.title}
+        expandLabel={popoverLabels.expandPanel} closeLabel={t.common.close} onClose={closeToolPopover}
+        onExpand={id => {
+          closeToolPopover();
+          openPanelOrDrawer(popoverPanelId(id));
+        }} />
       <GamepadLayer />
       <TabletExpressKeysLayer />
 

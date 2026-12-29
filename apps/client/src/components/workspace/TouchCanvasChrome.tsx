@@ -30,6 +30,7 @@ import type { MobilePanelDef } from './DockSystem';
 import { useI18n } from '../../context/I18nContext';
 import { OverlayPresence } from '../OverlayPresence';
 import { useAnchoredPopover } from '../../utils/popoverPosition';
+import { popoverTargetForButton, useToolPopoverButtons, type ToolPopoverTriggers } from './AnchoredToolPopover';
 import { startColorDrop, type ColorDropController, type ColorDropState } from './ColorDropController';
 import { useColorDropSettings } from './colorDropSettings';
 import { jellyTransform, startJelly, stepJelly } from './jellyDrop';
@@ -452,7 +453,7 @@ export const TouchSideIsland: React.FC<TouchSideIslandProps> = ({
   );
 };
 
-export interface TouchToolIslandProps {
+export interface TouchToolIslandProps extends ToolPopoverTriggers {
   /** 'top': a row of buttons for the bar above the canvas; 'bottom': the dock floating over the canvas */
   placement?: 'bottom' | 'top';
   /** The edge the size / opacity strip starts at */
@@ -583,9 +584,11 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   onOpenBrushToolset,
   onToggleMembers,
   onToggleSimpleMode,
+  ...popoverTriggers
 }) => {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(() => readBool(DOCK_COLLAPSED_KEY));
+  const { bindPopover, hint } = useToolPopoverButtons(popoverTriggers, onPickBrush);
   const [subToolDisclosure, setSubToolDisclosure] = useState<{ categoryId: ToolCategoryId; expanded: boolean }>();
   const swipeStartYRef = useRef<number | null>(null);
   const currentSubTool = (activeSubToolId ? findSubTool(activeSubToolId) : undefined) ?? findSubToolForTool(currentTool);
@@ -622,7 +625,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
   const toolPickerButton = (
     <button
       type="button"
-      onClick={() => onOpenSheet('toolPicker')}
+      {...bindPopover('toolPicker', false, () => onOpenSheet('toolPicker'))}
       aria-label={t.navbar.tools}
       aria-haspopup="dialog"
       className={toolBtnClass(activeSheet === 'toolPicker')}
@@ -634,6 +637,12 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
     const active = id === categoryId;
     const hasSubTools = subTools.length > 1;
     const activeSubTool = active && currentSubTool?.categoryId === id ? currentSubTool : undefined;
+    // Categories without a dedicated target use the current category's sub-tool panel.
+    const target = popoverTargetForButton(activeSubTool?.tool ?? id) ?? 'brushes';
+    const selectCategory = () => {
+      if (onSelectCategory) onSelectCategory(id);
+      else onSelectTool((activeSubTool ?? subTools.find(sub => sub.id === defaultSubToolId) ?? subTools[0]).tool);
+    };
     const Icon = activeSubTool?.icon ?? icon;
     const categoryLabel = getLocalizedCategoryLabel(id, t);
     const subToolLabel = hasSubTools && activeSubTool
@@ -643,25 +652,17 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
       <button key={id} type="button" data-touch-category={id}
         aria-label={label} title={label} aria-pressed={active}
         aria-expanded={hasSubTools ? active && showSubTools : undefined}
-        onClick={(e) => {
-          if (onPickBrush && active && id === 'paint' && (currentTool === 'brush' || currentTool === 'pencil')) {
-            setSubToolDisclosure({ categoryId: id, expanded: false }); // the brush list takes its place
-            onPickBrush(e.currentTarget);
-            return;
-          }
+        {...bindPopover(target, active, () => {
           if (hasSubTools) {
             setSubToolDisclosure({ categoryId: id, expanded: !active || !showSubTools });
             if (active) return;
           }
           if (id === 'eyedropper' && active) onSelectTool('brush');
-          else if (onSelectCategory) onSelectCategory(id);
-          else {
-            const subTool = subTools.find((sub) => sub.id === defaultSubToolId);
-            if (subTool) onSelectTool(subTool.tool);
-          }
-        }}
-        className={`${toolBtnClass(active)} ${subToolLabel ? '!w-auto gap-1 px-2' : ''}`}>
+          else selectCategory();
+        }, undefined, selectCategory)}
+        className={`relative ${toolBtnClass(active)} ${subToolLabel ? '!w-auto gap-1 px-2' : ''}`}>
         <Icon className="h-4 w-4 shrink-0" />
+        {hint(target, true)}
         {subToolLabel && <span className="max-w-24 truncate text-xs">{subToolLabel}</span>}
       </button>
     );
@@ -671,8 +672,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
       <button
         type="button"
         data-color-drop-source="dock"
-        onClick={() => onOpenSheet('color')}
-        onPointerDown={colorBallPointerDown(color)}
+        {...bindPopover('color', false, () => onOpenSheet('color'), colorBallPointerDown(color))}
         aria-label="色彩"
         title={t.colorDrop.hint}
         style={{ touchAction: 'none' }}
@@ -682,7 +682,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
       </button>
       <button
         type="button"
-        onClick={onOpenBrushToolset}
+        {...bindPopover('brushes', false, onOpenBrushToolset)}
         aria-label={t.brushPreset.toolset}
         className={toolBtnClass(activeSheet === 'brushToolset')}
       >
@@ -690,7 +690,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
       </button>
       <button
         type="button"
-        onClick={() => onOpenSheet('layers')}
+        {...bindPopover('layers', false, () => onOpenSheet('layers'))}
         aria-label="圖層"
         className={toolBtnClass(activeSheet === 'layers')}
       >
@@ -791,7 +791,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
         >
           <button
             type="button"
-            onClick={() => onOpenSheet('toolPicker')}
+            {...bindPopover('toolPicker', false, () => onOpenSheet('toolPicker'))}
             aria-label={t.navbar.tools}
             aria-haspopup="dialog"
             className="atelier-icon-btn h-8 w-8 rounded-full"
@@ -801,8 +801,7 @@ export const TouchToolIsland: React.FC<TouchToolIslandProps> = ({
           <button
             type="button"
             data-color-drop-source="dock-collapsed"
-            onClick={() => onOpenSheet('color')}
-            onPointerDown={colorBallPointerDown(color)}
+            {...bindPopover('color', false, () => onOpenSheet('color'), colorBallPointerDown(color))}
             aria-label="色彩"
             title={t.colorDrop.hint}
             style={{ touchAction: 'none' }}

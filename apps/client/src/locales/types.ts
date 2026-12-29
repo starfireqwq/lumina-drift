@@ -4309,6 +4309,29 @@ export interface Translations {
     toolStripTitle: string;
     toolStripPick: string;
     toolStripPickDesc: string;
+    toolPopover: {
+      title: string;
+      desc: string;
+      click: string;
+      clickDesc: string;
+      longPress: string;
+      longPressDesc: string;
+      off: string;
+      offDesc: string;
+      expandPanel: string;
+      tabs: {
+        brushes: string;
+        subTools: string;
+        toolProps: string;
+        layers: string;
+        layerProps: string;
+        color: string;
+        swatches: string;
+        colorHistory: string;
+        reference3d: string;
+        toolPicker: string;
+      };
+    };
     toolStripMove: string;
   };
 

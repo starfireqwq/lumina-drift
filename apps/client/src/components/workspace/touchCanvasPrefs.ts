@@ -17,6 +17,12 @@ export const SLIDER_BOOKMARKS_KEY = 'atelier_slider_bookmarks_v1';
 export const SIMPLE_MODE_KEY = 'atelier_touch_simple_mode_v1';
 export const SLIDER_SIDE_FLIP_KEY = 'atelier_slider_side_flip_v1';
 export const TOOL_STRIP_TOP_KEY = 'atelier_touch_tool_strip_top_v1';
+export type ToolPopoverMode = 'click' | 'long-press' | 'off';
+export const TOOL_POPOVER_MODE_KEY = 'atelier_tool_popover_mode_v1';
+
+export function normalizeToolPopoverMode(raw: unknown): ToolPopoverMode {
+  return raw === 'long-press' || raw === 'off' ? raw : 'click';
+}
 /** Size sliders run on a log scale (0–1), so 1–20 px stays easy to hit while the range reaches the maximum */
 const LOG_MAX_SIZE = Math.log(MAX_BRUSH_SIZE);
 export const sizeToSliderPos = (size: number) => Math.log(Math.max(1, Math.min(MAX_BRUSH_SIZE, size))) / LOG_MAX_SIZE;
@@ -128,21 +134,26 @@ export function subscribeSliderBookmarks(listener: () => void): () => void {
   };
 }
 
-// ---------- Boolean preferences (Simple Mode, left/right-hand flip) ----------
+// ---------- Local canvas preferences ----------
 
-function booleanPreference(key: string) {
+function localPreference<T>(key: string, decode: (raw: string | null) => T, encode: (value: T) => string) {
   const listeners = new Set<() => void>();
-  let cached: boolean | undefined;
-  const get = (): boolean => {
-    if (cached === undefined) cached = storage()?.getItem(key) === '1';
+  let cached: T | undefined;
+  const get = (): T => {
+    if (cached === undefined) {
+      let raw: string | null = null;
+      try { raw = storage()?.getItem(key) ?? null; } catch { /* storage unavailable */ }
+      cached = decode(raw);
+    }
     return cached;
   };
-  const set = (value: boolean): boolean => {
-    const next = Boolean(value);
+  const set = (value: T): T => {
+    const serialized = encode(value);
+    const next = decode(serialized);
     if (next === get()) return next;
     cached = next;
     try {
-      storage()?.setItem(key, next ? '1' : '0');
+      storage()?.setItem(key, serialized);
     } catch {
       // ignore storage failures
     }
@@ -160,6 +171,16 @@ function booleanPreference(key: string) {
   };
   return { get, set, subscribe, reset };
 }
+
+function booleanPreference(key: string) {
+  return localPreference(key, (raw) => raw === '1', (value) => value ? '1' : '0');
+}
+
+const popoverMode = localPreference<ToolPopoverMode>(TOOL_POPOVER_MODE_KEY, normalizeToolPopoverMode, normalizeToolPopoverMode);
+export const getToolPopoverMode = popoverMode.get;
+export const setToolPopoverMode = popoverMode.set;
+export const subscribeToolPopoverMode = popoverMode.subscribe;
+export const useToolPopoverMode = () => useSyncExternalStore(subscribeToolPopoverMode, getToolPopoverMode, getToolPopoverMode);
 
 const simpleMode = booleanPreference(SIMPLE_MODE_KEY);
 const sliderSideFlip = booleanPreference(SLIDER_SIDE_FLIP_KEY);
@@ -216,5 +237,6 @@ export function resetTouchCanvasPrefsCache(): void {
   simpleMode.reset();
   sliderSideFlip.reset();
   toolStripTop.reset();
+  popoverMode.reset();
   simpleActive = false;
 }
