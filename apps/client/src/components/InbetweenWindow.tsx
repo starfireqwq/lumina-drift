@@ -19,11 +19,12 @@ export const InbetweenWindow: React.FC<{ ops: InbetweenOps }> = ({ ops }) => {
   const c = t.inbetween;
   const phone = usePhoneLayout();
   const { open } = useSpacingChart();
-  const { loaded, result, finding, index, playing, start, gap, hand, redoHand, lineName, lineNames } = useInbetweenStore();
+  const { loaded, look, result, finding, index, playing, start, gap, hand, redoHand, lineName, lineNames, guideMode, guides, addingGuide, history } = useInbetweenStore();
   const locked = useIsCanvasBusyLocked();
   if (!open) return null;
   const { stops, pins = [] } = open.draft;
   const n = stops.length;
+  const gaps = look?.gaps ?? result?.gaps ?? [];
   const found = result ? Math.min(...result.found) : 0;
   const enough = found >= MIN_FOUND;
   const go = (to: number) => inbetweenStore.set({ index: Math.max(0, Math.min(n + 1, to)), playing: false });
@@ -62,20 +63,45 @@ export const InbetweenWindow: React.FC<{ ops: InbetweenOps }> = ({ ops }) => {
           {loaded?.problem ? c[loaded.problem.why].replace('{key}', loaded.problem.side === 'a' ? c.firstKey : c.secondKey)
             : finding || !result ? c.finding : (enough ? c.found : c.tooLittle).replace('{n}', String(Math.floor(found * 100)))}
         </p>
-        {result && !finding && result.gaps.length > 0 && (
+        {result && !finding && gaps.length > 0 && (
           <div className="flex items-center justify-between gap-2">
-            <span data-testid="inbetween-gaps" className="text-amber-300">{c.gaps.replace('{n}', String(result.gaps.length))}</span>
-            <button type="button" data-testid="inbetween-next-gap" onClick={ops.nextGap} className={`${button} flex shrink-0 items-center gap-1`}><SkipForward className="h-3.5 w-3.5" />{gap === null ? c.showGap : `${gap + 1}/${result.gaps.length}`}</button>
+            <span data-testid="inbetween-gaps" className="text-amber-300">{c.gaps.replace('{n}', String(gaps.length))}</span>
+            <button type="button" data-testid="inbetween-next-gap" onClick={ops.nextGap} className={`${button} flex shrink-0 items-center gap-1`}><SkipForward className="h-3.5 w-3.5" />{gap === null ? c.showGap : `${gap + 1}/${gaps.length}`}</button>
           </div>
         )}
       </div>
 
       <section className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-semibold text-neutral-300">{c.pins}</h3>
-          {(pins.length > 0 || start) && <button type="button" data-testid="inbetween-clear" onClick={() => { inbetweenStore.set({ start: null }); ops.setPins([]); }} className="text-neutral-400 underline-offset-2 hover:text-white hover:underline">{start && !pins.length ? c.cancelPin : c.clearPins}</button>}
+          <h3 className="font-semibold text-neutral-300">{c.motionGuides}</h3>
+          <AtelierSwitch label={c.motionGuides} checked={guideMode} testId="inbetween-guides"
+            onChange={enabled => inbetweenStore.set({ guideMode: enabled, addingGuide: false, playing: false, start: null })} />
         </div>
-        <p data-testid="inbetween-hint" className="leading-relaxed text-neutral-400">{start ? c.pinSecond : c.pinFirst}</p>
+        {guideMode && <>
+          <div className="flex flex-wrap gap-1">
+            <button type="button" className={button} disabled={!result || finding} data-testid="inbetween-add-guide"
+              onClick={() => inbetweenStore.set({ addingGuide: !addingGuide, start: null, playing: false })}>
+              {addingGuide ? c.cancelGuide : c.addGuide}
+            </button>
+            <button type="button" className={button} disabled={!guides.length} onClick={() => inbetweenStore.editGuides([])}>{c.clearGuides}</button>
+            <button type="button" className={button} disabled={!history.length} onClick={inbetweenStore.undoGuide}>{c.undoGuide}</button>
+          </div>
+          <p className="leading-relaxed text-neutral-400">{c.guideHint}</p>
+          <div className="flex flex-wrap gap-1">
+            {guides.map((g, i) => <button type="button" key={g.id} className={button}
+              aria-label={c.removeGuide + ' ' + (i+1)} title={c.removeGuide}
+              onClick={() => inbetweenStore.editGuides(guides.filter(item => item.id !== g.id))}>
+              {i+1} <X className="inline h-3 w-3" />
+            </button>)}
+          </div>
+        </>}
+      </section>
+      <section className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-semibold text-neutral-300">{c.pins}</h3>
+          {(pins.length > 0 || (start && !addingGuide)) && <button type="button" data-testid="inbetween-clear" onClick={() => { inbetweenStore.set({ start: null }); ops.setPins([]); }} className="text-neutral-400 underline-offset-2 hover:text-white hover:underline">{start && !pins.length ? c.cancelPin : c.clearPins}</button>}
+        </div>
+        <p data-testid="inbetween-hint" className="leading-relaxed text-neutral-400">{addingGuide ? null : start ? c.pinSecond : c.pinFirst}</p>
         <div className="flex gap-3 text-neutral-300">{key(TWEEN_BLUE, c.firstKey)}{key(TWEEN_ORANGE, c.secondKey)}</div>
         {pins.length > 0 && (
           <div className="flex flex-wrap gap-1">

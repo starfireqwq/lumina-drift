@@ -5544,6 +5544,13 @@ export interface Translations {
     pins: string;
     pinFirst: string;
     pinSecond: string;
+    motionGuides: string;
+    addGuide: string;
+    clearGuides: string;
+    removeGuide: string;
+    undoGuide: string;
+    guideHint: string;
+    cancelGuide: string;
     pinsFull: string;
     removePin: string;
     clearPins: string;

@@ -76,10 +76,11 @@ export function useInbetween(deps: Deps): InbetweenOps {
   const worker = useRef<TweenWorker | null>(null);
   const looks = useRef(new Map<number, TweenPicture>());
   const { open } = useSpacingChart();
-  const { on, loaded, result, index, playing, lineName } = useInbetweenStore();
+  const { on, loaded, result, index, playing, lineName, guides, guideMode } = useInbetweenStore();
   const draft = open?.draft;
   const pinKey = JSON.stringify(draft?.pins ?? []);
-  const shapeKey = JSON.stringify([draft?.stops, draft?.path]);
+  const activeGuides = guideMode ? guides : undefined;
+  const shapeKey = JSON.stringify([draft?.stops, draft?.path, activeGuides]);
 
   const layerOf = (id: string) => ref.current.layersRef.current.find((l) => l.id === id);
   const readPixels = async (layer: LayerModel) => {
@@ -195,6 +196,7 @@ export function useInbetween(deps: Deps): InbetweenOps {
   useEffect(() => { looks.current.clear(); }, [shapeKey]);
   useEffect(() => {
     if (!on || !loaded || !result || !draft) return;
+    inbetweenStore.set({ gap: null });
     const n = draft.stops.length;
     if (index > n + 1) return inbetweenStore.set({ index: n + 1 });
     if (index === 0 || index === n + 1) return inbetweenStore.set({ look: index ? loaded.b : loaded.a });
@@ -202,7 +204,7 @@ export function useInbetween(deps: Deps): InbetweenOps {
     if (known) return inbetweenStore.set({ look: known });
     let live = true;
     const timer = setTimeout(() => {
-      worker.current?.ask({ do: 'look', t: draft.stops[index - 1], shift: shifts(draft)[index - 1] })
+      worker.current?.ask({ do: 'look', guides: activeGuides, t: draft.stops[index - 1], shift: shifts(draft)[index - 1] })
         .then((look) => { if (live) { looks.current.set(index, look); inbetweenStore.set({ look }); } }, (error) => { if (live) fail(error); });
     }, playing ? 0 : 30);
     return () => { live = false; clearTimeout(timer); };
@@ -227,6 +229,14 @@ export function useInbetween(deps: Deps): InbetweenOps {
     const { canvas, screenToCanvas, warn, t } = ref.current;
     const at = screenToCanvas(sx, sy), { start, loaded: ready } = inbetweenStore.get();
     if (!canvas || !at || !ready || at.x < 0 || at.y < 0 || at.x >= canvas.width || at.y >= canvas.height) return;
+    const state = inbetweenStore.get();
+    if (state.addingGuide) {
+      if (!start) return inbetweenStore.set({ start: at, playing: false });
+      return inbetweenStore.editGuides([...state.guides, {
+        id: crypto.randomUUID(), startX: start.x, startY: start.y, endX: at.x, endY: at.y,
+        ctrlX: (start.x+at.x)/2, ctrlY: (start.y+at.y)/2,
+      }]);
+    }
     const pins = spacingChart.get().open?.draft.pins ?? [];
     if (pins.length >= MAX_TWEEN_PINS) return warn(t.inbetween.pinsFull, 3000);
     if (!start) return inbetweenStore.set({ start: at, playing: false });
@@ -235,9 +245,10 @@ export function useInbetween(deps: Deps): InbetweenOps {
   };
 
   const nextGap = () => {
-    const { result: now, gap } = inbetweenStore.get();
-    if (!now?.gaps.length) return;
-    const next = gap === null ? 0 : (gap + 1) % now.gaps.length, g = now.gaps[next];
+    const { result: now, gap, look } = inbetweenStore.get();
+    const gaps = look?.gaps ?? now?.gaps;
+    if (!gaps?.length) return;
+    const next = gap === null ? 0 : (gap + 1) % gaps.length, g = gaps[next];
     inbetweenStore.set({ gap: next });
     ref.current.reveal(g.x + g.w / 2, g.y + g.h / 2);
   };
@@ -250,7 +261,7 @@ export function useInbetween(deps: Deps): InbetweenOps {
     const undo = { opId: `op_inbetween_${crypto.randomUUID()}`, userId: userRef.current?.id || 'guest', layerId: layer.id, opType: 'STROKE' as const, timestamp: Date.now(), desc };
     if (layer.layerType === 'vector') {
       const engine = vectorEngineRef.current!;
-      const added = (await worker.current.ask({ do: 'strokes', t, shift })).map((s) => ({ ...s, id: newVectorStrokeId(), layerId: layer.id, createdAt: Date.now() }));
+      const added = (await worker.current.ask({ do: 'strokes', t, shift, guides: activeGuides })).map((s) => ({ ...s, id: newVectorStrokeId(), layerId: layer.id, createdAt: Date.now() }));
       const edit = engine.replaceStrokes(engine.targetForLayer(lm, layer.id), layer.id, engine.getStrokes(layer.id).map((s) => s.id), added);
       commitOp(layer.id, 'VECTOR_EDIT', { tiles: edit.dirtyTiles, vectorRemovedIds: edit.removed.map((s) => s.id), vectorAdded: edit.added, actionDesc: desc });
       const afterTiles = await tilesAsync(lm, layer.id, edit.beforeTiles);
@@ -258,7 +269,7 @@ export function useInbetween(deps: Deps): InbetweenOps {
       updateUndoRedoState();
       return;
     }
-    const pixels = await worker.current.ask({ do: 'draw', t, shift });
+    const pixels = await worker.current.ask({ do: 'draw', t, shift, guides: activeGuides });
     const before = await snapshotLayerTiles(layer);
     const after = await changedTiles(pixels, canvas.width, canvas.height, tileSize(), before);
     if (!after.length) return;

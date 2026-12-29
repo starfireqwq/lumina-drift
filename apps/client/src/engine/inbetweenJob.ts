@@ -1,12 +1,13 @@
+import { detectSelfIntersectionAndFoldZones, mergeTweenGaps } from './inbetweenV2';
 import { computeStrokeBounds, sampleBezierSegment, type VectorAnchor, type VectorStroke } from '@atelier/shared';
-import { matchLines, tweenLines, type LineAreas, type TweenGap, type TweenMatch, type TweenPin } from './inbetween';
+import { matchLines, tweenLines, type LineAreas, type TweenGap, type TweenMatch, type TweenPin, type TweenMotionGuide } from './inbetween';
 import { drawLines, scaleLines, traceLines, type TracedLines } from './lineTrace';
 import { segmentLines, strengthOf } from './regionColor';
 
 /** A line drawing: the strokes of a vector layer, or pixels (premultiplied RGBA) */
 export interface TweenSource { pixels: Uint8Array; strokes?: VectorStroke[] }
 export type TweenProblem = 'empty' | 'notLines';
-export interface TweenPicture { width: number; height: number; pixels: Uint8Array }
+export interface TweenPicture { gaps?: TweenGap[]; width: number; height: number; pixels: Uint8Array }
 export interface TweenLoaded {
   /** Which of the two drawings cannot be used, and why */
   problem: { side: 'a' | 'b'; why: TweenProblem } | null;
@@ -182,10 +183,13 @@ export class TweenSession {
   }
 
   /** The lines at `t`, moved by `shift` canvas px, at canvas size */
-  private at(t: number, shift: readonly [number, number]): TracedLines {
+  private at(t: number, shift: readonly [number, number], guides: readonly TweenMotionGuide[] = []): TracedLines {
     const { k, match } = this;
     if (!match) throw new Error('nothing matched yet');
-    return scaleLines(tweenLines(this.a, this.b, match, t, [shift[0] / k, shift[1] / k]), k);
+    const scaled = guides.map(g => ({ ...g, startX: g.startX/k, startY: g.startY/k,
+      ctrlX: g.ctrlX/k, ctrlY: g.ctrlY/k, endX: g.endX/k, endY: g.endY/k,
+      radius: (g.radius ?? Math.max(24, Math.hypot(g.endX-g.startX, g.endY-g.startY)/2))/k }));
+    return scaleLines(tweenLines(this.a, this.b, match, t, [shift[0] / k, shift[1] / k], scaled), k);
   }
 
   private picture(lines: TracedLines): TweenPicture {
@@ -196,15 +200,28 @@ export class TweenSession {
     return { width, height, pixels: drawLines({ ...small, r: small.r.map((v) => Math.max(0.6, v)), opacity: small.opacity.map(() => 1) }, width, height) };
   }
 
-  look(t: number, shift: readonly [number, number]): TweenPicture { return this.picture(scaleLines(this.at(t, shift), 1 / this.k)); }
-  draw(t: number, shift: readonly [number, number]): Uint8Array { return drawLines(this.at(t, shift), this.width, this.height); }
-  strokes(t: number, shift: readonly [number, number]): NewStroke[] { return linesToStrokes(this.at(t, shift)); }
+  look(t: number, shift: readonly [number, number], guides?: readonly TweenMotionGuide[]): TweenPicture {
+    const moved = scaleLines(this.at(t, shift, guides), 1 / this.k);
+    const picture = this.picture(moved);
+    const { match, k } = this;
+    if (match && t > 0 && t < 1) {
+      const size = Math.max(this.width, this.height)/k;
+      const zones = detectSelfIntersectionAndFoldZones(t <= 0.5 ? this.a : this.b, moved,
+        t <= 0.5 ? match.ab : match.ba, size, undefined, t <= 0.5 ? 'a' : 'b');
+      picture.gaps = mergeTweenGaps([...match.gaps, ...zones], size*0.002).map(g => ({
+        ...g, x: g.x*k, y: g.y*k, w: g.w*k, h: g.h*k, length: g.length*k,
+      }));
+    }
+    return picture;
+  }
+  draw(t: number, shift: readonly [number, number], guides?: readonly TweenMotionGuide[]): Uint8Array { return drawLines(this.at(t, shift, guides), this.width, this.height); }
+  strokes(t: number, shift: readonly [number, number], guides?: readonly TweenMotionGuide[]): NewStroke[] { return linesToStrokes(this.at(t, shift, guides)); }
 }
 
 export type TweenAsk =
   | { do: 'load'; width: number; height: number; a: TweenSource; b: TweenSource; gap: number }
   | { do: 'find'; pins: TweenPin[] }
-  | { do: 'look' | 'draw' | 'strokes'; t: number; shift: [number, number] };
+  | { do: 'look' | 'draw' | 'strokes'; t: number; shift: [number, number]; guides?: readonly TweenMotionGuide[] };
 export type TweenAnswer<A extends TweenAsk> = A extends { do: 'load' } ? TweenLoaded : A extends { do: 'find' } ? TweenResult
   : A extends { do: 'look' } ? TweenPicture : A extends { do: 'draw' } ? Uint8Array : NewStroke[];
 
@@ -215,7 +232,7 @@ export function tweenDesk(): (ask: TweenAsk) => unknown {
     if (ask.do === 'load') { session = new TweenSession(ask.width, ask.height); return session.load(ask.a, ask.b, ask.gap); }
     if (!session) throw new Error('no keys loaded');
     if (ask.do === 'find') return session.find(ask.pins);
-    return session[ask.do](ask.t, ask.shift);
+    return session[ask.do](ask.t, ask.shift, ask.guides);
   };
 }
 

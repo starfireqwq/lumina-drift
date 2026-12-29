@@ -6,7 +6,9 @@ const answer = tweenDesk();
 self.onmessage = ({ data }: MessageEvent<{ id: number; ask: TweenAsk }>) => {
   try {
     const result = answer(data.ask);
-    self.postMessage({ id: data.id, result }, { transfer: result instanceof Uint8Array ? [result.buffer as ArrayBuffer] : [] });
+    // Both guided previews and final raster frames own their buffers.
+    const pixels = data.ask.do === 'look' ? (result as { pixels: Uint8Array }).pixels : result;
+    self.postMessage({ id: data.id, result }, { transfer: pixels instanceof Uint8Array ? [pixels.buffer as ArrayBuffer] : [] });
   } catch (error) {
     self.postMessage({ id: data.id, error: String(error) });
   }

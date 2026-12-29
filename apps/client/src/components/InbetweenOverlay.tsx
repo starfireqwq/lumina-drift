@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import type { TweenPin } from '@atelier/shared';
 import type { TweenPicture } from '../engine/inbetweenJob';
-import { useInbetweenStore } from './workspace/inbetweenStore';
+import { inbetweenStore, useInbetweenStore } from './workspace/inbetweenStore';
 import { useSpacingChart } from './workspace/spacingChartStore';
 
 interface Props {
@@ -15,7 +15,10 @@ export const TWEEN_BLUE = '#2563eb', TWEEN_ORANGE = '#ea580c';
 
 /** The two keys in blue and orange with the drawing between them. Only on this screen, never in an exported file */
 export const InbetweenOverlay: React.FC<Props> = ({ canvasToScreen, screenToCanvas, canvas, setPins }) => {
-  const { on, loaded, look, start, result, gap, index, playing } = useInbetweenStore();
+  const { on, loaded, look, start, result, gap, index, playing, guideMode, guides, addingGuide } = useInbetweenStore();
+  const [preview, setPreview] = React.useState<typeof guides | null>(null);
+  const guidePointer = useRef<number | null>(null);
+  useEffect(() => { guidePointer.current = null; setPreview(null); }, [guideMode, guides, on]);
   const { open } = useSpacingChart();
   const ref = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ pin: number; end: 0 | 2; id: number } | null>(null);
@@ -53,6 +56,29 @@ export const InbetweenOverlay: React.FC<Props> = ({ canvasToScreen, screenToCanv
     return [[g.x - pad, g.y - pad], [g.x + g.w + pad, g.y - pad], [g.x + g.w + pad, g.y + g.h + pad], [g.x - pad, g.y + g.h + pad]]
       .map(([u, v]) => canvasToScreen(u, v)).map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   };
+  const guideHandle = (id: string, part: 'start' | 'end' | 'ctrl') => {
+    const update = (e: React.PointerEvent) => {
+      const p = screenToCanvas(e.clientX, e.clientY);
+      return guides.map(g => g.id === id ? { ...g, [part+'X']: p.x, [part+'Y']: p.y } : g);
+    };
+    const cancel = () => { guidePointer.current = null; setPreview(null); };
+    return {
+      className: 'pointer-events-auto cursor-move touch-none',
+      onPointerDown: (e: React.PointerEvent) => {
+        if (e.button !== 0 || guidePointer.current !== null) return;
+        e.stopPropagation(); e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        guidePointer.current = e.pointerId;
+      },
+      onPointerMove: (e: React.PointerEvent) => { if (guidePointer.current === e.pointerId) setPreview(update(e)); },
+      onPointerUp: (e: React.PointerEvent) => {
+        if (guidePointer.current !== e.pointerId) return;
+        if (preview) inbetweenStore.editGuides(update(e));
+        cancel();
+      },
+      onPointerCancel: cancel, onLostPointerCapture: cancel,
+    };
+  };
   const grab = (pin: number, end: 0 | 2) => ({
     className: 'pointer-events-auto cursor-move touch-none',
     onPointerDown: (e: React.PointerEvent) => {
@@ -82,7 +108,7 @@ export const InbetweenOverlay: React.FC<Props> = ({ canvasToScreen, screenToCanv
     <div className="pointer-events-none absolute inset-0 z-[21] select-none overflow-hidden" data-testid="inbetween-overlay" data-index={index} data-look={look ? 'ready' : undefined}>
       <canvas ref={ref} width={w} height={h} className="absolute left-0 top-0 max-w-none" style={{ width: w, height: h, transformOrigin: '0 0', transform: `matrix(${matrix})` }} />
       <svg className="absolute inset-0 h-full w-full overflow-visible">
-        {!playing && !start && result?.gaps.map((g, i) => (
+        {!playing && !start && (look?.gaps ?? result?.gaps)?.map((g, i) => (
           <polygon key={i} data-testid={`inbetween-gap-${i}`} points={box(g)} fill={gap === i ? 'rgba(220,38,38,0.12)' : 'none'} stroke="#dc2626" strokeWidth={gap === i ? 2.5 : 1.25} strokeDasharray="5 4" />
         ))}
         {!playing && pins.map(([ax, ay, bx, by], i) => {
@@ -95,7 +121,23 @@ export const InbetweenOverlay: React.FC<Props> = ({ canvasToScreen, screenToCanv
             </g>
           );
         })}
-        {start && mark(canvasToScreen(start.x, start.y), TWEEN_BLUE, String(pins.length + 1))}
+        {guideMode && !playing && !addingGuide && <>
+          <defs><marker id="tween-guide-arrow" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L10 5 L0 10 Z" fill="#0d9488" />
+          </marker></defs>
+          {(preview ?? guides).map((g, i) => {
+            const a = canvasToScreen(g.startX,g.startY), b = canvasToScreen(g.endX,g.endY), m = canvasToScreen(g.ctrlX,g.ctrlY);
+            const cx = 2*m.x-(a.x+b.x)/2, cy = 2*m.y-(a.y+b.y)/2;
+            return <g key={g.id} data-testid={'inbetween-guide-'+i}>
+              <path d={['M',a.x,a.y,'Q',cx,cy,b.x,b.y].join(' ')} stroke="#0d9488" strokeWidth={2}
+                fill="none" strokeDasharray="6 4" markerEnd="url(#tween-guide-arrow)" />
+              <g {...guideHandle(g.id,'start')}>{mark(a,TWEEN_BLUE,String(i+1))}</g>
+              <g {...guideHandle(g.id,'end')}>{mark(b,TWEEN_ORANGE,String(i+1))}</g>
+              <g {...guideHandle(g.id,'ctrl')}>{mark(m,'#0d9488',String(i+1))}</g>
+            </g>;
+          })}
+        </>}
+        {start && mark(canvasToScreen(start.x, start.y), TWEEN_BLUE, String((addingGuide ? guides : pins).length + 1))}
       </svg>
     </div>
   );

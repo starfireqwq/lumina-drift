@@ -1,3 +1,6 @@
+import { computeTurningSignature, turningDistance, detectCurveIntersections, interpolateCurveArcRotation,
+  regularizeArapFrame, applyMotionGuides, detectSelfIntersectionAndFoldZones, mergeTweenGaps, type TweenMotionGuide } from './inbetweenV2';
+export type { TweenMotionGuide } from './inbetweenV2';
 import { PointIndex, type TracedLines } from './lineTrace';
 import type { TweenPin } from '@atelier/shared';
 import { matchRegions, type RegionMap } from './regionColor';
@@ -533,6 +536,27 @@ const sizeOf = (lines: TracedLines) => {
   return lines.x.length ? Math.hypot(x1 - x0, y1 - y0) : 0;
 };
 
+function features(lines: TracedLines) {
+  const adjacency = detectCurveIntersections(lines);
+  return { curve: curvesOf(lines), turns: lines.curves.map((_, i) => computeTurningSignature(lines, i)),
+    topology: adjacency.map(group => [group.size, [...group].reduce((sum, j) => sum + adjacency[j].size, 0)]) };
+}
+
+function withFeatures(a: ReturnType<typeof features>, b: ReturnType<typeof features>, regions: Agree | null): Agree {
+  const cache = new Map<number, number>();
+  return (i, j, along) => {
+    const u = a.curve[i], v = b.curve[j], key = (u*b.turns.length + v)*2 + Number(along);
+    let penalty = cache.get(key);
+    if (penalty === undefined) {
+      const distance = turningDistance(a.turns[u], b.turns[v], !along);
+      const [degree, peers] = a.topology[u], [other, adjacent] = b.topology[v];
+      penalty = 0.19 * Math.min(1, distance / 1.5) + 0.11 * Math.min(1, Math.abs(degree-other) + 0.2*Math.abs(peers-adjacent));
+      cache.set(key, penalty);
+    }
+    return (regions ? regions(i,j,along) : 1) * (1-penalty);
+  };
+}
+
 export function matchLines(a: TracedLines, b: TracedLines, named: readonly TweenPin[] = [], areas?: { a: LineAreas; b: LineAreas } | null): TweenMatch | null {
   if (a.x.length < 2 || b.x.length < 2) return null;
   const size = Math.max(40, (sizeOf(a) + sizeOf(b)) / 2);
@@ -548,10 +572,13 @@ export function matchLines(a: TracedLines, b: TracedLines, named: readonly Tween
   const start = wholeStart(A, B, size, pins);
   const [m, k, ex, ey] = start.sim, det = m * m + k * k;
   const back = pins.map(([x, y, u, v]) => [u, v, x, y] as TweenPin);
-  const ab = align(A, B, size, pins, start, agreement(A, B, areas?.a, areas?.b, start, pins), areas ? (x, y) => solidAt(areas.a, x, y) : undefined);
+  const fa = features(a), fb = features(b);
+  const ab = align(A, B, size, pins, start, withFeatures(fa, fb, agreement(A, B, areas?.a, areas?.b, start, pins)), areas ? (x, y) => solidAt(areas.a, x, y) : undefined);
   const home: typeof start = { c: [ex, ey], sim: [m / det, -k / det, start.c[0], start.c[1]] };
-  const ba = align(B, A, size, back, home, agreement(B, A, areas?.b, areas?.a, home, back), areas ? (x, y) => solidAt(areas.b, x, y) : undefined);
+  const ba = align(B, A, size, back, home, withFeatures(fb, fa, agreement(B, A, areas?.b, areas?.a, home, back)), areas ? (x, y) => solidAt(areas.b, x, y) : undefined);
   // Found only when the way back leads to where it came from, and the line there keeps its shape
+  const zones = [...detectSelfIntersectionAndFoldZones(a, ab, ab, size, ba, 'b'),
+    ...detectSelfIntersectionAndFoldZones(b, ba, ba, size, ab, 'a')];
   const bent = [bentOf(a, ab), bentOf(b, ba)];
   const check = (one: LineMatch, two: LineMatch, from: TracedLines, bend: Uint8Array) => {
     const ok = Uint8Array.from(one.on, (j, i) => (j >= 0 && !bend[i] && Math.hypot(two.x[j] - from.x[i], two.y[j] - from.y[i]) < 0.05 * size ? 1 : 0));
@@ -560,7 +587,7 @@ export function matchLines(a: TracedLines, b: TracedLines, named: readonly Tween
   };
   const on = Int32Array.from(ab.on);
   const found: [number, number] = [check(ab, ba, a, bent[0]), check(ba, { ...ab, on }, b, bent[1])];
-  return { ab, ba, found, gaps: [...gapsOf(a, ab.on, 'a', size), ...gapsOf(b, ba.on, 'b', size)].sort((p, q) => q.length - p.length) };
+  return { ab, ba, found, gaps: mergeTweenGaps([...gapsOf(a, ab.on, 'a', size), ...gapsOf(b, ba.on, 'b', size), ...zones], size*0.002) };
 }
 
 /** Points where the line would be pulled long or folded: more than a drawing does between two keys */
@@ -606,41 +633,12 @@ function gapsOf(lines: TracedLines, on: Int32Array, side: 'a' | 'b', size: numbe
   return out;
 }
 
-interface TweenGraph {
-  links: LineLinks;
-  /** The link on this drawing, and how it is changed once its turn is taken out */
-  x: Float32Array; y: Float32Array; addX: Float32Array; addY: Float32Array;
-  angle: Float32Array;
-}
-
-/** How each link turns and changes on the way to the other drawing */
-function graphOf(lines: TracedLines, match: LineMatch): TweenGraph {
-  const links = match.links, m = links.from.length;
-  const g: TweenGraph = { links, x: new Float32Array(m), y: new Float32Array(m), addX: new Float32Array(m), addY: new Float32Array(m), angle: new Float32Array(m) };
-  for (let k = 0; k < m; k++) {
-    const i = links.from[k], j = links.to[k];
-    const dx = lines.x[j] - lines.x[i], dy = lines.y[j] - lines.y[i], ex = match.x[j] - match.x[i], ey = match.y[j] - match.y[i];
-    let turn = Math.atan2(match.b[i] + match.b[j], match.a[i] + match.a[j]);
-    if (links.weight[k] >= 1) {
-      // A piece of line keeps its length: it takes its own turn, unless that is a wild one
-      const c = Math.cos(turn), s = Math.sin(turn), rx = c * dx - s * dy, ry = s * dx + c * dy;
-      const own = Math.atan2(cross(rx, ry, ex, ey), rx * ex + ry * ey);
-      if (Math.abs(own) < 1.2) turn += own;
-    }
-    const c = Math.cos(turn), s = Math.sin(turn);
-    g.x[k] = dx; g.y[k] = dy; g.angle[k] = turn;
-    g.addX[k] = c * ex + s * ey - dx; g.addY[k] = c * ey - s * ex - dy;
-  }
-  return g;
-}
-
 /**
  * The lines part of the way (0–1) to where they were found on the other drawing. Every piece turns while it
  * moves, so an arm swings on an arc and keeps its length instead of cutting across.
  */
-export function moveLines(lines: TracedLines, match: LineMatch, other: TracedLines, t: number, shift: readonly [number, number] = [0, 0]): TracedLines {
+export function moveLines(lines: TracedLines, match: LineMatch, other: TracedLines, t: number, shift: readonly [number, number] = [0, 0], guides: readonly TweenMotionGuide[] = []): TracedLines {
   const n = lines.x.length;
-  const g = graphOf(lines, match);
   // Start: the whole drawing on its arc. The middle of the drawing stays on it
   const angle = Math.atan2(match.whole[1], match.whole[0]), grow = Math.log(Math.hypot(match.whole[0], match.whole[1]) || 1);
   const exp = (s: number): [number, number] => [Math.exp(grow * s) * Math.cos(angle * s), Math.exp(grow * s) * Math.sin(angle * s)];
@@ -653,10 +651,28 @@ export function moveLines(lines: TracedLines, match: LineMatch, other: TracedLin
     x[i] = lines.x[i] + kr * dx - ki * dy; y[i] = lines.y[i] + ki * dx + kr * dy;
   }
   // Then every link takes its own turn and length: least squares by conjugate gradients
-  const { from, to, weight } = g.links, m = from.length, wx = new Float64Array(m), wy = new Float64Array(m);
-  for (let k = 0; k < m; k++) {
-    const c = Math.cos(g.angle[k] * t), s = Math.sin(g.angle[k] * t), dx = g.x[k] + g.addX[k] * t, dy = g.y[k] + g.addY[k] * t;
-    wx[k] = c * dx - s * dy; wy[k] = s * dx + c * dy;
+  const { from, to, weight } = match.links, m = from.length, wx = new Float64Array(m), wy = new Float64Array(m);
+  // linksOf puts ordered stroke edges before the joints and cross-stroke constraints.
+  let edge = 0;
+  for (const { from: first, to: end, closed } of lines.curves) {
+    const ids = Array.from({ length: end-first }, (_, i) => first+i);
+    if (closed && ids.length > 2) ids.push(first);
+    const points = (p: Pick<TracedLines, 'x' | 'y'>) => ids.map(i => ({ x: p.x[i], y: p.y[i] }));
+    const curve = interpolateCurveArcRotation(points(lines), points(match), t);
+    for (let i = 1; i < curve.length; i++, edge++) {
+      wx[edge] = curve[i].x - curve[i-1].x;
+      wy[edge] = curve[i].y - curve[i-1].y;
+    }
+  }
+  // Joints and soft links across strokes follow the fitted neighborhood rotation.
+  for (let k = edge; k < m; k++) {
+    const i = from[k], j = to[k];
+    const turn = Math.atan2(match.b[i]+match.b[j], match.a[i]+match.a[j]);
+    const a = turn*t, b = turn*(t-1);
+    const dx = lines.x[j]-lines.x[i], dy = lines.y[j]-lines.y[i];
+    const ex = match.x[j]-match.x[i], ey = match.y[j]-match.y[i];
+    wx[k] = (1-t)*(Math.cos(a)*dx-Math.sin(a)*dy) + t*(Math.cos(b)*ex-Math.sin(b)*ey);
+    wy[k] = (1-t)*(Math.sin(a)*dx+Math.cos(a)*dy) + t*(Math.sin(b)*ex+Math.cos(b)*ey);
   }
   for (const [v, want] of [[x, wx], [y, wy]] as const) {
     const r = new Float64Array(n), q = new Float64Array(n);
@@ -677,12 +693,28 @@ export function moveLines(lines: TracedLines, match: LineMatch, other: TracedLin
       rr = next;
     }
   }
+  if (t > 0 && t < 1) {
+    const scale = 1 + t * (Math.exp(grow) - 1);
+    const rest = (v: Float32Array) => Float64Array.from(v, z => z * scale);
+    const rigid = regularizeArapFrame(rest(lines.x), rest(lines.y), x, y, match.links);
+    const blend = 4 * t * (1-t);
+    for (let i = 0; i < n; i++) {
+      x[i] += blend * (rigid.x[i] - x[i]);
+      y[i] += blend * (rigid.y[i] - y[i]);
+      if (guides.length) {
+        const p = applyMotionGuides(x[i], y[i], lines.x[i], lines.y[i], match.x[i], match.y[i], t, guides);
+        x[i] = p.x; y[i] = p.y;
+      }
+    }
+  }
   const r = Float32Array.from(lines.r, (v, i) => (match.on[i] >= 0 ? v + (other.r[match.on[i]] - v) * t : v));
   const opacity = Float32Array.from(lines.opacity, (v, i) => (match.on[i] >= 0 ? v + (other.opacity[match.on[i]] - v) * t : v));
   return { ...lines, x: Float32Array.from(x, (v) => v + shift[0]), y: Float32Array.from(y, (v) => v + shift[1]), r, opacity };
 }
 
 /** The drawing at `t`: the first one's lines up to halfway, the second one's after that */
-export function tweenLines(a: TracedLines, b: TracedLines, match: TweenMatch, t: number, shift?: readonly [number, number]): TracedLines {
-  return t <= 0.5 ? moveLines(a, match.ab, b, t, shift) : moveLines(b, match.ba, a, 1 - t, shift);
+export function tweenLines(a: TracedLines, b: TracedLines, match: TweenMatch, t: number, shift?: readonly [number, number], guides: readonly TweenMotionGuide[] = []): TracedLines {
+  if (t <= 0.5) return moveLines(a, match.ab, b, t, shift, guides);
+  return moveLines(b, match.ba, a, 1-t, shift, guides.map(g => ({ ...g,
+    startX: g.endX, startY: g.endY, endX: g.startX, endY: g.startY })));
 }
