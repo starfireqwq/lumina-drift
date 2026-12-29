@@ -91,9 +91,9 @@ export function runRegionColorJob(job: RegionColorJob): RegionColorResult {
   const { width, height, line, paint } = job;
   const step = Math.max(1, Math.ceil(Math.sqrt((width * height) / MAX_PIXELS)));
   const w = Math.ceil(width / step), h = Math.ceil(height / step);
-  const cut = () => {
+  const cut = (retryAt?: (p: number) => boolean) => {
     const px = step === 1 ? line : shrink(line, width, height, step).px;
-    return segmentLines(px, w, h, { gap: job.gap / step, threshold: lineFrom(px, w, h) });
+    return segmentLines(px, w, h, { gap: job.gap / step, retryAt, threshold: lineFrom(px, w, h) });
   };
   const { map, labels } = job.cut ?? cut();
   const { regions } = map;
@@ -219,16 +219,31 @@ export function runRegionColorJob(job: RegionColorJob): RegionColorResult {
   }
   if (job.refs) {
     const guesses = guessColors(job.refs, map);
+    const gap = Math.round(job.gap / step);
+    if (!job.cut && gap > 0 && gap <= 3 && guesses.some((g, i) => g.braked && states[i] !== 'sure')) {
+      const suspect = (p: number) => !!guesses[labels[p] - 1]?.braked && states[labels[p] - 1] !== 'sure';
+      const retry = cut(suspect);
+      if (retry.map.regions.length > regions.length) {
+        const checked = guessColors(job.refs, retry.map);
+        const recovered = retry.map.regions.some((r, i) => !r.edge && suspect(r.seed[1] * w + r.seed[0]) &&
+          checked[i].color && checked[i].sure >= SURE_ENOUGH);
+        if (recovered) return runRegionColorJob({ ...job, cut: retry });
+      }
+    }
     const small = smallArea(w, h);
     regions.forEach((r, i) => {
       if (states[i] === 'sure') return;
+      if (guesses[i].braked) {
+        colors[i] = null; shades[i] = 0; states[i] = 'ask';
+        return;
+      }
       const { color, sure } = guesses[i];
       [colors[i], shades[i]] = readKey(color);
       states[i] = color !== null && sure >= SURE_ENOUGH ? 'auto' : r.area < small ? 'small' : 'ask';
     });
     // Unsure, but marked in the drawing: what this marker colour got in the other cels is the better suggestion
     regions.forEach((r, i) => {
-      if (states[i] !== 'ask' || !r.mark) return;
+      if (guesses[i].braked || states[i] !== 'ask' || !r.mark) return;
       const votes = new Map<string | number, number>();
       let all = 0;
       for (const ref of job.refs!) ref.map.regions.forEach((other, k) => {
@@ -288,6 +303,7 @@ export function runRegionColorJob(job: RegionColorJob): RegionColorResult {
       for (let x = step; x < width - step; x++) {
         const row = Math.floor(y / step) * w, u = Math.floor(x / step);
         const id = labels[row + u];
+        if (!id || !settled[id - 1] || !lies[id - 1]) continue;
         if (labels[row + u - 1] === id && labels[row + u + 1] === id && labels[row + u - w] === id && labels[row + u + w] === id) continue;
         let n = 0;
         low.fill(255); high.fill(0); sum.fill(0);

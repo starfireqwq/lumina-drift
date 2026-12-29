@@ -1,3 +1,4 @@
+import { bridgeLineGaps, extendRidges, growIntoLineCenter } from './celPaintV2';
 import { chamferDistanceTransform, clampGapPx } from './gapClosingFill';
 
 /**
@@ -19,6 +20,8 @@ export interface LineRegion {
   seed: [number, number];
   /** Touches the edge of the picture */
   edge: boolean;
+  narrow?: boolean;
+  exterior?: boolean;
   /** Areas across a line: [id, length of the shared line] */
   near: Array<[number, number]>;
   /** The part of `near` where only a coloured line or the edge of a marker patch is between them */
@@ -43,6 +46,8 @@ export interface SegmentOptions {
   gap: number;
   /** How dense a pixel must be to count as line (1–255) */
   threshold: number;
+  /** Permit a second, longer projection only within a suspected leak. */
+  retryAt?: (p: number) => boolean;
 }
 
 export const MAX_REGIONS = 1200;
@@ -203,7 +208,7 @@ function faintLines(ink: Uint8Array, wall: Uint8Array, width: number, height: nu
   }
 }
 
-/** Areas smaller than this are specks between lines: they take the colour next to them */
+/** Areas smaller than this are left unlabelled */
 export const speckArea = (width: number, height: number) => Math.max(8, Math.round((width * height) / 90000));
 
 /**
@@ -223,7 +228,17 @@ export function segmentLines(
   const patches = markedPatches(px, width, height), patch = patches?.at;
   const wall = new Uint8Array(n);
   for (let p = 0; p < n; p++) if (ink[p] >= threshold && !patch?.[p]) wall[p] = 1;
+  const queue = new Int32Array(n);
+  extendRidges(wall, ink, patch, width, height, Math.max(page ? 16 : 8, Math.round(threshold * 0.28)), queue);
   faintLines(ink, wall, width, height, Math.max(page ? 24 : 10, Math.round(threshold * 0.3)));
+  if (gap > 0) {
+    const bridge = bridgeLineGaps(wall, width, height, gap);
+    for (let p = 0; p < n; p++) wall[p] |= bridge[p];
+    if (options.retryAt) {
+      const extra = bridgeLineGaps(wall, width, height, gap + 2);
+      for (let p = 0; p < n; p++) if (extra[p] && options.retryAt(p)) wall[p] = 1;
+    }
+  }
   for (let p = 0; p < n; p++) dist[p] = wall[p] ? 0 : 0xffff;
   // Where a patch ends without a line around it, its edge is the line
   if (patch) {
@@ -239,7 +254,6 @@ export function segmentLines(
 
   // Areas are numbered in 32 bits first: a messy drawing can have more pieces than fit the small map
   const wide = new Int32Array(n);
-  const queue = new Int32Array(n);
   let count = 0;
   const areas: number[] = [0];
   const flood = (start: number, inside: (p: number) => boolean) => {
@@ -257,69 +271,11 @@ export function segmentLines(
     }
     areas[count] = tail;
   };
-  /**
-   * Closing gaps also cuts a shape where it only gets narrow (the tip of a strand of hair). There the
-   * opening is about as wide as the piece itself, while a gap in a line is small next to both sides.
-   */
-  const joinTapers = () => {
-    const inner = new Uint16Array(count + 1);
-    const open = new Map<number, number>();
-    const meet = (a: number, b: number) => {
-      if (a === b || !a || !b) return;
-      const key = Math.min(a, b) * 4194304 + Math.max(a, b);
-      open.set(key, (open.get(key) ?? 0) + 1);
-    };
-    for (let y = 0, p = 0; y < height; y++) {
-      for (let x = 0; x < width; x++, p++) {
-        const id = wide[p];
-        if (!id) continue;
-        if (dist[p] > inner[id]) inner[id] = dist[p];
-        if (x + 1 < width) meet(id, wide[p + 1]);
-        if (y + 1 < height) meet(id, wide[p + width]);
-      }
-    }
-    const root = new Int32Array(count + 1).map((_, i) => i);
-    const find = (a: number): number => { while (root[a] !== a) a = root[a] = root[root[a]]; return a; };
-    for (const [key, length] of open) {
-      const a = Math.floor(key / 4194304), b = key % 4194304;
-      const across = (Math.min(inner[a], inner[b]) / 3) * 2;
-      if (length >= across * 0.6) {
-        const x = find(a), y = find(b);
-        if (x !== y) { root[y] = x; areas[x] += areas[y]; areas[y] = 0; }
-      }
-    }
-    for (let p = 0; p < n; p++) if (wide[p]) wide[p] = find(wide[p]);
-  };
   const speck = speckArea(width, height);
-  const far = gap * 3;
-  if (gap > 0) for (let p = 0; p < n; p++) if (!wide[p] && dist[p] > far) flood(p, (q) => dist[q] > far);
-  /** Grows every area by the same speed through the pixels allowed */
-  const grow = (allowed: (p: number) => boolean, steps: number) => {
-    let head = 0, tail = 0;
-    for (let p = 0; p < n; p++) {
-      if (!wide[p]) continue;
-      const x = p % width;
-      if ((x > 0 && !wide[p - 1]) || (x + 1 < width && !wide[p + 1]) || (p >= width && !wide[p - width]) || (p + width < n && !wide[p + width])) queue[tail++] = p;
-    }
-    for (let step = 0; step < steps && head < tail; step++) {
-      const end = tail;
-      while (head < end) {
-        const p = queue[head++];
-        const x = p % width;
-        const id = wide[p];
-        if (x > 0 && !wide[p - 1] && allowed(p - 1)) { wide[p - 1] = id; areas[id]++; queue[tail++] = p - 1; }
-        if (x + 1 < width && !wide[p + 1] && allowed(p + 1)) { wide[p + 1] = id; areas[id]++; queue[tail++] = p + 1; }
-        if (p >= width && !wide[p - width] && allowed(p - width)) { wide[p - width] = id; areas[id]++; queue[tail++] = p - width; }
-        if (p + width < n && !wide[p + width] && allowed(p + width)) { wide[p + width] = id; areas[id]++; queue[tail++] = p + width; }
-      }
-    }
-  };
-  if (gap > 0) grow((p) => !wall[p], 0x7fffffff);
-  // What is thinner than the gap has no middle: such places are areas of their own
-  for (let p = 0; p < n; p++) if (!wide[p] && !wall[p]) flood(p, (q) => !wall[q]);
-  if (gap > 0) joinTapers();
+  const inside = (q: number) => !wall[q];
+  for (let p = 0; p < n; p++) if (!wide[p] && !wall[p]) flood(p, inside);
 
-  // The biggest areas keep a number; specks are left to whatever grows into them
+  // Discarded interiors remain unlabelled.
   const order = areas.map((area, id) => [area, id]).slice(1).filter(([area]) => area >= speck).sort((a, b) => b[0] - a[0]).slice(0, MAX_REGIONS);
   const renumber = new Int32Array(count + 1);
   const regions: LineRegion[] = order.map(([, old], i) => {
@@ -346,13 +302,16 @@ export function segmentLines(
     }
   }
   for (const r of regions) {
+    r.exterior = r.edge;
+    const w = r.box[2] - r.box[0] + 1, h = r.box[3] - r.box[1] + 1;
+    r.narrow = best[r.id - 1] <= 10.5 || Math.max(w, h) >= 6 * Math.min(w, h);
     r.cx /= r.area; r.cy /= r.area;
     r.mxx = r.mxx / r.area - r.cx * r.cx;
     r.myy = r.myy / r.area - r.cy * r.cy;
     r.mxy = r.mxy / r.area - r.cx * r.cy;
     for (const [id, count] of marked[r.id - 1]) if (count > r.area * 0.6) r.mark = patches!.colors[id - 1];
   }
-  grow(() => true, Math.max(12, Math.round(Math.max(width, height) / 128)));
+  growIntoLineCenter(wide, wall, dist, width, height, queue);
 
   const labels = new Uint16Array(n);
   for (let p = 0; p < n; p++) labels[p] = wide[p];
@@ -401,6 +360,14 @@ export interface ColoredFrame {
 /** How likely each area of `to` is each area of `from`: rows of [index in from, share, how badly it fits], the rest is "something new". `known`: pairs of indices (from, to) that are certain */
 export const matchRegions = (from: RegionMap, to: RegionMap, known?: ReadonlyArray<readonly [number, number]>) => matchMoved(from, to, known).rows;
 
+const exterior = (r: LineRegion) => r.edge || r.exterior === true;
+function unsafeTransfer(s: LineRegion, t: LineRegion) {
+  if (!exterior(s) && exterior(t)) return true;
+  if (t.area <= 2.5 * s.area) return false;
+  return t.box[2] - t.box[0] + 1 > 1.8 * (s.box[2] - s.box[0] + 1) ||
+    t.box[3] - t.box[1] + 1 > 1.8 * (s.box[3] - s.box[1] + 1);
+}
+
 function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonly [number, number]> = []): { rows: Array<Array<[number, number, number]>>; swallowed: Array<[number, number]>; within: Array<Array<[number, number]>> } {
   const S = from.regions, T = to.regions;
   if (!S.length || !T.length) return { rows: T.map(() => []), swallowed: [], within: T.map(() => []) };
@@ -415,6 +382,7 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
   const sSpread = S.map(spread), tSpread = T.map(spread), sShape = S.map(elong), tShape = T.map(elong);
   // What does not depend on the movement
   const still = T.map((t, i) => S.map((s, j) => {
+    if (unsafeTransfer(s, t)) return Infinity;
     const area = Math.abs(Math.log(t.area / s.area));
     const wide = Math.abs(Math.log(tSpread[i] / sSpread[j]));
     const long = Math.abs(tShape[i].ratio - sShape[j].ratio);
@@ -437,6 +405,8 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
   const costs = T.map(() => new Float64Array(S.length));
   const near = (r: LineRegion) => { const all = r.near.reduce((a, [, w]) => a + Math.sqrt(w), 0) || 1; return r.near.map(([id, w]) => [id - 1, Math.sqrt(w) / all] as const); };
   const sNear = S.map(near), tNear = T.map(near);
+  const thin = S.map((s, j) => s.narrow || sCells[j].length < 4);
+  const flow = new Uint8Array(S.length);
   const ROUNDS = 6;
   /** Source areas lying whole in an area, with the share of it each takes */
   let within: Array<Array<[number, number]>> = [];
@@ -458,6 +428,7 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
       const row = new Float64Array(S.length);
       for (let j = 0; j < S.length; j++) {
         const s = S[j];
+        if (!Number.isFinite(still[i][j])) { costs[i][j] = Infinity; continue; }
         const reach = sSpread[j] + tSpread[i] + size * 0.012 * (round ? 1 : 2);
         const off = Math.hypot(t.cx - s.cx - dx[j], t.cy - s.cy - dy[j]) / reach;
         const cells = Math.min(tCells[i], sCells[j].length);
@@ -473,6 +444,21 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
             support += w * hit;
           }
           cost += 1.3 * (1 - support);
+          if (thin[j] && (t.narrow || tCells[i] < 4) && flow[j]) {
+            // Pixel geometry survives even when neither strip has a sample.
+            const cx = t.cx - s.cx - dx[j], cy = t.cy - s.cy - dy[j];
+            const boxError = Math.hypot(t.box[0] - s.box[0] - dx[j], t.box[1] - s.box[1] - dy[j],
+              t.box[2] - s.box[2] - dx[j], t.box[3] - s.box[3] - dy[j]);
+            let fingerprint = 0;
+            for (const [a, wa] of tNear[i]) {
+              let best = 0;
+              for (const [b, wb] of sNear[j]) if (P[a][b] >= 0.65) best = Math.max(best, Math.min(wa, wb) * P[a][b]);
+              fingerprint += best;
+            }
+            const turn = Math.abs(Math.sin(tShape[i].angle - sShape[j].angle));
+            const error = (Math.hypot(cx, cy) + boxError * 0.35) / Math.max(5, tSpread[i] * 0.3);
+            cost = still[i][j] + error + turn + 1.6 * (1 - fingerprint);
+          }
         }
         if (sureOf.has(i) || sureTo.has(j)) cost = sureOf.get(i) === j ? 0 : 12;
         costs[i][j] = cost;
@@ -510,6 +496,23 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     for (let j = 0; j < S.length; j++) {
       let w = sure[j] * 1.5 + 1e-3, x = ownX[j] * sure[j] * 1.5, y = ownY[j] * sure[j] * 1.5;
       for (const [k, share] of sNear[j]) { const v = share * sure[k]; w += v; x += v * ownX[k]; y += v * ownY[k]; }
+      if (thin[j]) {
+        let total = 0, mx = 0, my = 0;
+        const anchor = (k: number) => !thin[k] && !exterior(S[k]) && sure[k] >= 0.45;
+        for (const [k, share] of sNear[j]) if (anchor(k)) {
+          const weight = share * sure[k];
+          total += weight; mx += weight * ownX[k]; my += weight * ownY[k];
+        }
+        if (!total) {
+          let nearest = Infinity;
+          for (let k = 0; k < S.length; k++) if (anchor(k)) {
+            const d = Math.hypot(S[j].cx - S[k].cx, S[j].cy - S[k].cy);
+            if (d < nearest) { nearest = d; total = 1; mx = ownX[k]; my = ownY[k]; }
+          }
+        }
+        flow[j] = total ? 1 : 0;
+        if (total) { dx[j] = mx / total; dy[j] = my / total; continue; }
+      }
       dx[j] = x / w; dy[j] = y / w;
     }
   }
@@ -539,6 +542,7 @@ const JOINED = 0.6, STRANGE = 0.12;
 const HALF = 0.38;
 
 export interface ColorGuess {
+  braked?: boolean;
   color: RegionColor;
   /** 0–1: how clearly this colour wins */
   sure: number;
@@ -552,6 +556,7 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
   const out: ColorGuess[] = to.regions.map(() => ({ color: null, sure: 0 }));
   /** Per colour: the chance that every frame so far is wrong about it */
   const doubt = to.regions.map(() => new Map<string | number, number>());
+  const braked = new Set<number>();
   const leaks: Array<[number, RegionColor]> = [];
   /** Areas that are plainly one nobody has coloured yet */
   const open = new Set<number>();
@@ -571,7 +576,9 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
       }
       // Several areas of one colour that have become one: none of them looks like it, together they are it.
       // Only from the nearest frame: over a larger movement other things lie in this place
-      const parts = (k ? [] : within[i]).filter(([j]) => ref.colors[j] !== null);
+      const t = to.regions[i];
+      const parts = (k ? [] : within[i]).filter(([j]) => ref.colors[j] !== null &&
+        (!exterior(t) || exterior(ref.map.regions[j])));
       const joined = new Map<string | number, [number, number]>();
       for (const [j, share] of parts) { const was = joined.get(ref.colors[j]!) ?? [0, 0]; joined.set(ref.colors[j]!, [was[0] + share, was[1] + 1]); }
       const [most, next] = [...joined].sort((x, y) => y[1][0] - x[1][0]);
@@ -579,7 +586,14 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
         const own = says.get(most[0]) ?? 0;
         says.clear();
         says.set(most[0], Math.max(own, 0.9 * trust));
-      } else if (next && next[1][0] >= HALF) leaks.push([i, next[0]], [i, most[0]]); // two colours have run together
+      } else if (!k) {
+        const lost = swallowed.some(([j, target]) => target === i && ref.colors[j] && unsafeTransfer(ref.map.regions[j], t));
+        const suspect = within[i].some(([j]) => ref.colors[j] && unsafeTransfer(ref.map.regions[j], t)) ||
+          (!row.length && ref.map.regions.some((s, j) => ref.colors[j] && unsafeTransfer(s, t) &&
+            s.cx >= t.box[0] && s.cx <= t.box[2] && s.cy >= t.box[1] && s.cy <= t.box[3]));
+        if (lost || (suspect && (!row.length || row[0][1] < 0.5 || ref.colors[row[0][0]] === null)) ||
+            (next && next[1][0] >= HALF)) braked.add(i);
+      }
       for (const [color, v] of says) doubt[i].set(color, (doubt[i].get(color) ?? 1) * (1 - Math.min(0.99, v)));
       const list = [...doubt[i]].map(([color, d]) => [color, 1 - d] as const).sort((x, y) => y[1] - x[1]);
       if (list.length) out[i] = { color: list[0][0], sure: list[0][1] - (list[1]?.[1] ?? 0) };
@@ -590,6 +604,10 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
   for (const i of open) if (out[i].sure < FAR_FETCHED && to.regions[i].area < tiny) out[i] = { color: null, sure: 0 };
   // Something with another colour has run into this area: ask, the line art probably has a gap there
   for (const [i, color] of leaks) if (out[i].color !== color) out[i] = { ...out[i], sure: Math.min(out[i].sure, SURE_ENOUGH - 0.01) };
+  to.regions.forEach((t, i) => {
+    if (exterior(t) && out[i].sure < SURE_ENOUGH) braked.add(i);
+  });
+  for (const i of braked) out[i] = { color: null, sure: 0, braked: true };
   return out;
 }
 /** Certain enough that older frames are not asked */
