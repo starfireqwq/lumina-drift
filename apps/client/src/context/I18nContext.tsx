@@ -1,9 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   applyGlassOpacity,
   applyLuminaGlowSettings,
   applySurfaceStyle,
   applyTheme,
+  detectSystemThemeBase,
+  SYSTEM_LIGHT_QUERY,
   clampGlassOpacity,
   CustomThemeSettings,
   loadGlassOpacity,
@@ -22,6 +24,9 @@ import {
 } from '../theme/themes';
 import {
   detectLanguage,
+  loadLanguagePreference,
+  resolveSystemLanguage,
+  type LanguagePreference,
   getLoadedTranslations,
   LANGUAGE_STORAGE_KEY,
   loadLocale,
@@ -32,8 +37,30 @@ import {
 
 export type { Language, Translations };
 
+function subscribeSystemTheme(update: () => void) {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
+  let media: MediaQueryList;
+  try {
+    media = window.matchMedia(SYSTEM_LIGHT_QUERY);
+  } catch {
+    return () => {};
+  }
+  if (!media) return () => {};
+  if (media.addEventListener) {
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }
+  media.addListener?.(update);
+  return () => media.removeListener?.(update);
+}
+
+const noSubscription = () => () => {};
+const defaultBase = () => 'dark' as const;
+
 interface I18nContextType {
   language: Language;
+  languagePreference: LanguagePreference;
+  setLanguagePreference: (pref: LanguagePreference) => void;
   setLanguage: (lang: Language) => void;
   t: Translations;
   /** Light or dark family of the active theme (gray counts as dark). */
@@ -76,11 +103,17 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     if (dict) setActiveLanguage(lang);
     return { language: lang, t: dict };
   });
+  const [languagePreference, setPreference] = useState(loadLanguagePreference);
   const requestSeqRef = useRef(0);
 
   const [themeState, setThemeState] = useState(loadThemeSettings);
   const { id: themeId, custom: customTheme } = themeState;
-  const theme: 'dark' | 'light' = resolveTheme(themeId, customTheme).base === 'light' ? 'light' : 'dark';
+  const systemBase = useSyncExternalStore(
+    themeId === 'system' ? subscribeSystemTheme : noSubscription,
+    themeId === 'system' ? detectSystemThemeBase : defaultBase,
+    defaultBase,
+  );
+  const theme: 'dark' | 'light' = resolveTheme(themeId, customTheme, systemBase).base === 'light' ? 'light' : 'dark';
   const [surfaceStyle, setSurfaceStyleState] = useState<SurfaceStyle>(loadSurfaceStyle);
   const [glassOpacity, setGlassOpacityState] = useState<number>(loadGlassOpacity);
   const [luminaGlowSettings, setLuminaGlowState] = useState<LuminaGlowSettings>(loadLuminaGlowSettings);
@@ -99,13 +132,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     });
   }, [localeState.language, localeState.t]);
 
-  const setLanguage = useCallback((lang: Language) => {
-    try {
-      localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
-    } catch {
-      // ignore storage quota/privacy mode errors
-    }
-
+  const activateLanguage = useCallback((lang: Language) => {
     const cached = getLoadedTranslations(lang);
     if (cached) {
       requestSeqRef.current += 1;
@@ -124,6 +151,23 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     });
   }, []);
 
+  const setLanguagePreference = useCallback((pref: LanguagePreference) => {
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, pref);
+    } catch {
+      // Keep the selection for this session when storage is unavailable.
+    }
+    setPreference(pref);
+    activateLanguage(pref === 'auto' ? resolveSystemLanguage() : pref);
+  }, [activateLanguage]);
+
+  useEffect(() => {
+    if (languagePreference !== 'auto' || typeof window === 'undefined') return;
+    const update = () => activateLanguage(resolveSystemLanguage());
+    window.addEventListener('languagechange', update);
+    return () => window.removeEventListener('languagechange', update);
+  }, [languagePreference, activateLanguage]);
+
   const setThemeId = (id: ThemeId) => setThemeState((prev) => ({ ...prev, id }));
   const setCustomTheme = (custom: CustomThemeSettings) => setThemeState({ id: 'custom', custom });
   const setTheme = (newTheme: 'dark' | 'light') => setThemeId(newTheme);
@@ -134,7 +178,10 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
 
   // Layout effect: the theme is on the page in the same commit (the animated switch snapshots right after it)
   useLayoutEffect(() => {
-    applyTheme(themeId, customTheme);
+    applyTheme(themeId, customTheme, undefined, systemBase);
+  }, [themeId, customTheme, systemBase]);
+
+  useLayoutEffect(() => {
     saveThemeSettings(themeId, customTheme);
   }, [themeId, customTheme]);
 
@@ -159,7 +206,9 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
 
   const value: I18nContextType = {
     language: localeState.language,
-    setLanguage,
+    languagePreference,
+    setLanguagePreference,
+    setLanguage: setLanguagePreference,
     t: localeState.t,
     theme,
     toggleTheme,

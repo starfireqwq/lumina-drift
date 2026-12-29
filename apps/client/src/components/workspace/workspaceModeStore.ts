@@ -97,6 +97,37 @@ const TABLET_CAPSULE_ITEMS: readonly QuickCapsuleActionId[] = [
   'brush', 'eraser', 'liquify', 'undo', 'redo', 'color', 'layers', 'brushes',
 ];
 
+// Keep saved defaults compatible. Add the shortcut only when displaying the stock layout.
+export function visibleCapsuleItems(items: QuickCapsuleActionId[], desktop: boolean): QuickCapsuleActionId[] {
+  const defaults = desktop ? DEFAULT_CAPSULE.items : TABLET_CAPSULE_ITEMS;
+  if (items.length !== defaults.length || !items.every((id, i) => id === defaults[i])) return items;
+  const index = items.indexOf('layers') + 1;
+  return [...items.slice(0, index), 'clearLayer', ...items.slice(index)];
+}
+
+// The navbar and workspace are siblings. Never dispatch a command to a different canvas.
+type ClearCommand = { hasSelection: boolean; onClearLayer: () => void };
+const clearCommands = new Map<string, ClearCommand>();
+const clearListeners = new Set<() => void>();
+export function registerClearCommand(id: string, command: ClearCommand) {
+  clearCommands.set(id, command);
+  clearListeners.forEach(fn => fn());
+  return () => {
+    if (clearCommands.get(id) !== command) return;
+    clearCommands.delete(id);
+    clearListeners.forEach(fn => fn());
+  };
+}
+
+function subscribeClearCommand(fn: () => void) {
+  clearListeners.add(fn);
+  return () => { clearListeners.delete(fn); };
+}
+
+export function useClearCommand(id?: string) {
+  return useSyncExternalStore(subscribeClearCommand, () => id ? clearCommands.get(id) : undefined);
+}
+
 export const BUILTIN_DESKTOP_MINIMAL_PRESETS: readonly DesktopMinimalPreset[] = [
   {
     id: 'minimal-lineart', name: 'Line Art', builtin: true, updatedAt: 0, edgeToEdgeCanvas: false,

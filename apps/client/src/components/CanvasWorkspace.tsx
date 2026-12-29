@@ -294,7 +294,7 @@ import { PocketChrome } from './workspace/PocketChrome';
 import {
   BUILTIN_DESKTOP_MINIMAL_PRESETS,
   resolveWorkspaceChromeVisibility,
-  useWorkspaceModeState,
+  registerClearCommand, useWorkspaceModeState,
   workspaceModeActions,
 } from './workspace/workspaceModeStore';
 import { ColorDropController, registerColorDropController } from './workspace/ColorDropController';
@@ -332,6 +332,7 @@ import { QuickKeysPanel } from './workspace/QuickActions';
 import { ValuePickerPanel } from './valuePicker/ValuePickerPanel';
 import { Reference3DPanel } from './reference3d/Reference3DPanel';
 import { Reference3DOverlay } from './reference3d/Reference3DOverlay';
+import { ObjectSelectOverlay } from './workspace/ObjectSelectOverlay';
 import { useWorkspace3DLayers } from './workspace/useWorkspace3DLayers';
 import { MaterialLibraryPanel } from './MaterialLibraryPanel';
 import { scene3dStore } from '../engine/reference3d/scene3dStore';
@@ -361,6 +362,7 @@ import { resolveRigOriginalEditState } from './workspace/toolWindowBall';
 import type { ToolContext } from './workspace/tools/toolContext';
 import { LIQUIFY_TOOLS, useLiquifyTool } from './workspace/tools/useLiquifyTool';
 import { SHAPE_TOOLS, useShapeTools } from './workspace/tools/useShapeTools';
+import { resolveClearLayerTargets, type AnimationFolderClearScope } from './workspace/clearLayerTargets';
 import { useSelectionTools } from './workspace/tools/useSelectionTools';
 import { useFillTools } from './workspace/tools/useFillTools';
 import { useVectorTools } from './workspace/tools/useVectorTools';
@@ -2793,7 +2795,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const liquify = useLiquifyTool(toolCtx, selectedLayerIdsRef);
   const shapes = useShapeTools(toolCtx);
   const { shapeSubtype, setShapeSubtype, shapeFillMode, setShapeFillMode, shapeLineWidth, setShapeLineWidth, shapeCornerRadius, setShapeCornerRadius, shapePolygonSides, setShapePolygonSides, gradientConfig, setGradientConfig } = shapes;
-  const selection = useSelectionTools(toolCtx);
+  const selection = useSelectionTools(toolCtx, () => clearActiveLayerWithUndo());
   const { wandTolerance, setWandTolerance, wandContiguous, setWandContiguous, hasSelectionState, setHasSelectionState, selectionMode, setSelectionMode, handleClearSelection, growSelection } = selection;
   const { selectionAntialias, setSelectionAntialias, selectionFeather, setSelectionFeather } = selection;
   const editSelectionFromUser = (kind: 'selection.grow' | 'selection.invert' | 'selection.clear', px = 0) => {
@@ -2898,7 +2900,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // The stroke pipeline is built once per canvas: it reaches the latest commit handler through this
   const brushCommitRef = useRef(brush.commitStroke);
   brushCommitRef.current = brush.commitStroke;
-  const transform = useTransformTool(toolCtx, selection.refreshSelection, applyVectorPayload, selectedLayerIdsRef);
+  const transform = useTransformTool(toolCtx, selection.refreshSelection, applyVectorPayload, selectedLayerIdsRef,
+    (id, meta) => { void sendLayerProps?.(id, { meta }); });
   const {
     isTransformActive, transformPreviewUrl, transformBox, setTransformBox, distortMode, setDistortMode, isMeshWarpActive, isPuppetWarpActive,
     transformLayerIdRef, transformTargetIdsRef, transformSourceCanvasRef, transformInitialBoxRef, meshWarpInitialBoundsRef, startTransformMode, startFloatingPaste, applyTransform, cancelTransform, applyMeshWarp,
@@ -11068,7 +11071,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     recordLayerCreation, applyLayerProps, waitForLayerItem, applyVectorPayload, commitOp,
     commitTilePatch, updateUndoRedoState, trackAutoActionEdit, rejectAdjustmentPixels, pasteClipboard,
     // Touch cut reads the clear handler after the workspace has rendered.
-    get clearActiveLayerWithUndo() { return clearActiveLayerWithUndo; },
+    get clearActiveLayerWithUndo() {
+      return () => {
+        if (activeLayer && activeLayerRef.current?.id === activeLayer.id && !selectionEngineRef.current?.hasSelection()) {
+          clearActiveLayerWithUndo({ targetLayerId: activeLayer.id });
+        }
+      };
+    },
   });
 
   /** Ctrl+drag on a free-transform corner hands the box over to 遠近歪斜 */
@@ -11817,45 +11826,63 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     metaKey: e.metaKey,
   });
 
-  const clearActiveLayerWithUndo = () => {
-    const layer = activeLayerRef.current;
-    if (rejectPixelEdit(layer)) return;
-    if (selectionEngineRef.current?.hasSelection()) {
-      selection.deleteSelection('清除選取內容');
+  type ClearOptions = { targetLayerId?: string; animationScope?: AnimationFolderClearScope };
+  const [clearDialog, setClearDialog] = useState<{
+    canvasId: string; ids: Set<string>; frame: number; count: number;
+    mask: ReturnType<SelectionEngine['getMaskData']>; signature: string;
+  } | null>(null);
+
+  const clearActiveLayerWithUndo = (options: ClearOptions = {}) => {
+    if (!canvas || canvasBusyLock.isLocked() || autoActionBusyRef.current || transformLayerIdRef.current) {
+      warn(t.layers.clearChanged);
       return;
     }
-    const lm = layerManagerRef.current;
-    const te = tileEngineRef.current;
-    if (!layer || !lm || !te || !canvas) return;
-    if (layer.layerType === 'group' || !canEditPixels(layer)) {
-      warn('請先選取自己可編輯、未鎖定的圖層。', 2500);
+    const pending = options.animationScope ? clearDialog : null;
+    if (pending) setClearDialog(null);
+    const layers = layersRef.current;
+    const engine = selectionEngineRef.current;
+    const mask = engine?.hasSelection() ? engine.getMaskData() : null;
+    const selected = selectedLayerIdsRef.current;
+    const active = activeLayerRef.current;
+    const ids = pending?.ids ?? (options.targetLayerId ? new Set([options.targetLayerId])
+      : selected.size ? new Set(selected) : new Set(active ? [active.id] : []));
+    const frame = pending?.frame ?? animEngineRef.current?.getTime() ?? 0;
+    const signature = () => JSON.stringify(layers.map(l => [l.id, l.parentId, l.layerType, l.sortOrder, l.meta?.animation, l.meta?.cel]));
+    if (pending && (pending.canvasId !== canvas.id || pending.mask !== mask || pending.signature !== signature())) {
+      warn(t.layers.clearChanged);
       return;
     }
-    const coords = te.getDirtyTilesForBounds(0, 0, canvas.width, canvas.height);
-    const layerId = layer.id;
-    commitInOrder(() => {
-      const diff = diffTilesAsync(lm, layerId, coords, () => {
-        lm.clearLayer(layerId);
-      }, 'before');
-      lm.syncPingPong(layerId);
-      return diff;
-    }, (res) => {
-      if (!res || (!res.beforeTiles.length && !res.afterTiles.length)) return;
-      scopedUndoRef.current.push({
-        opId: `op_clear_layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        userId: userRef.current?.id || user?.id || 'guest',
-        layerId,
-        opType: 'STROKE',
-        beforeTiles: res.beforeTiles,
-        afterTiles: res.afterTiles,
-        timestamp: Date.now(),
-        desc: `清除圖層「${layer.name}」`,
-      });
-      updateUndoRedoState();
-      commitTilePatch(layerId, res.afterTiles, false, '清除圖層');
-      warn('🧹 已清除圖層內容', 1600);
+    const { targets, animationFolders, skippedCount } = resolveClearLayerTargets({
+      layers, selectedLayerIds: ids, canEditPixels, animationScope: options.animationScope, currentFrame: frame,
+      resolveCurrentCelLayer: (folder, time) => {
+        const entries = celEntriesOf(layers, folder.id);
+        const id = celLayerOf(entries[entryIndexAt(entries, time)]);
+        return layers.find(l => l.id === id);
+      },
     });
+    if (animationFolders.length) {
+      const count = animationFolders.reduce((sum, folder) => sum + celEntriesOf(layers, folder.id).length, 0);
+      setClearDialog({ canvasId: canvas.id, ids, frame, count, mask, signature: signature() });
+      return;
+    }
+    const report = (changed: number, extraSkipped: number) => {
+      const skipped = skippedCount + extraSkipped;
+      const message = !changed ? (!targets.length || extraSkipped ? t.layers.clearNothingEditable : t.layers.clearAlreadyEmpty)
+        : mask ? t.layers.clearedSelection : changed === 1 ? t.layers.clearedSingle : t.layers.clearedMultiple;
+      warn([message.replace('{count}', String(changed)), skipped ? t.layers.clearedSkipped.replace('{count}', String(skipped)) : '']
+        .filter(Boolean).join(' · '), skipped || !changed ? 3200 : 1800);
+    };
+    if (!targets.length) return report(0, 0);
+    selection.clearLayerContents(targets, mask ? t.layers.clearSelectionContent : t.layers.clearContent,
+      Boolean(mask), applyVectorPayload, report);
   };
+  const clearCommandRef = useRef(clearActiveLayerWithUndo);
+  clearCommandRef.current = clearActiveLayerWithUndo;
+  useEffect(() => {
+    if (!canvas?.id || !isCanvasPresented) return;
+    return registerClearCommand(canvas.id, { hasSelection: hasSelectionState, onClearLayer: () => clearCommandRef.current() });
+  }, [canvas?.id, isCanvasPresented, hasSelectionState]);
+  useEffect(() => { setClearDialog(null); }, [canvas?.id]);
 
   const { runBatchLayers, autoActionsDebug } = useWorkspaceAutoActions({
     canvas,
@@ -12173,6 +12200,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const pointer = useCanvasPointer(toolCtx, { brush, liquify, shapes, selection, fill, vector, transform }, {
+    selectedLayerIdsRef, setSelectedLayerIds,
     prepareAnimationStroke,
     lassoOutline: outlineBrush,
     setEraserHover,
@@ -12192,7 +12220,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     onThreeFingerScrubClear: () => {
       clearActiveLayerWithUndo();
-      warn(t.touchGestures.threeFingerScrubCleared, 1800);
     },
     onQuickFitCanvas: () => {
       fitViewport(true);
@@ -13039,7 +13066,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {renderToolOptions(true)}
             </>
           )}
-          {currentTool === 'ruler' ? (
+          {currentTool === 'object_select' ? (!isTouchCanvasMode && renderToolOptions(true)) : currentTool === 'ruler' ? (
             <RulerToolPropertiesPanel
               canvasWidth={canvas?.width ?? 2048}
               canvasHeight={canvas?.height ?? 2048}
@@ -13158,6 +13185,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       badge: activeLayer ? <span className="ml-1 truncate text-[10px] font-normal text-neutral-400">{activeLayer.name}</span> : undefined,
       render: () => (
         <LayerPanel
+          onClearLayer={(targetLayerId) => clearActiveLayerWithUndo({ targetLayerId })}
+          hasSelection={hasSelectionState}
           key={canvas.id}
           layers={shotLayers}
           canvasWidth={canvas.width}
@@ -13608,6 +13637,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const renderToolOptions = (inPanel = false) => (
       <ToolOptionsBar
+        objectSelectionCount={selectedLayerIds.size}
+        clearObjectSelection={() => setSelectedLayerIds(new Set())}
         currentTool={currentTool}
         brushName={activeBrushName}
         markedReferenceCount={fill.referenceLayerIds.filter((id) => layers.some((l) => l.id === id)).length}
@@ -14699,6 +14730,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 </WorkspaceAnimRuntimeConsumer>
               )}
 
+              {currentTool === 'object_select' && (
+                <ViewportConsumer subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>
+                  {() => <ObjectSelectOverlay lm={layerManagerRef.current} layers={layers} selected={selectedLayerIds}
+                    active3D={activeLayer?.layerType === 'scene3d'} feedback={pointer.objectFeedback}
+                    project={(x, y) => viewportRef.current?.canvasToScreen(x, y) ?? { x, y }} />}
+                </ViewportConsumer>
+              )}
               <Reference3DOverlay
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
@@ -15029,6 +15067,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   />
                 )}
                 <QuickCapsuleBar
+                  hasSelection={hasSelectionState}
                   onToggleTimeline={() => setIsAnimationTimelineOpen(v => !v)}
                   isTransformActive={isTransformActive}
                   onImportMedia={openMediaImportPicker}
@@ -15079,6 +15118,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showPocketChrome && (
               <PocketChrome
+                onClearLayer={clearActiveLayerWithUndo}
+                hasSelection={hasSelectionState}
                 onImportMedia={openMediaImportPicker}
                 {...popoverTriggers}
                 currentTool={currentTool}
@@ -15118,6 +15159,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             )}
             {chrome.showDesktopMinimalCapsule && (
               <QuickCapsuleBar
+                hasSelection={hasSelectionState}
                 onToggleTimeline={() => setIsAnimationTimelineOpen(v => !v)}
                 isTransformActive={isTransformActive}
                 onImportMedia={openMediaImportPicker}
@@ -16108,6 +16150,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onClose={() => setIsColorRangeOpen(false)}
         />
         </Suspense>
+      )}
+
+      {clearDialog && clearDialog.canvasId === canvas?.id && (
+        <AtelierModal title={t.layers.clearAnimFolderTitle} icon={<AlertCircle />} width="sm" dialogKind="confirm"
+          onClose={() => setClearDialog(null)}>
+          <div data-testid="clear-anim-folder-dialog" className="flex flex-col gap-3">
+            <p className="text-sm text-neutral-300">{t.layers.clearAnimFolderDesc}</p>
+            <button type="button" autoFocus data-testid="clear-anim-current-frame" className={modalButton.primary}
+              onClick={() => clearActiveLayerWithUndo({ animationScope: 'current-frame' })}>
+              {clearDialog.mask ? t.layers.clearAnimCurrentSelection : t.layers.clearAnimCurrentFrame}
+            </button>
+            <button type="button" data-testid="clear-anim-all-frames" className={modalButton.danger}
+              onClick={() => clearActiveLayerWithUndo({ animationScope: 'all-frames' })}>
+              {(clearDialog.mask ? t.layers.clearAnimAllSelection : t.layers.clearAnimAllFrames).replace('{count}', String(clearDialog.count))}
+            </button>
+            <button type="button" data-testid="clear-anim-cancel" className={modalButton.secondary}
+              onClick={() => setClearDialog(null)}>{t.common.cancel}</button>
+          </div>
+        </AtelierModal>
       )}
 
       <OverlayPresence open={fill.fullFillLayer !== null} kind="dialog">

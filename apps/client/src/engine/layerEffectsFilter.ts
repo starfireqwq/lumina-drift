@@ -7,6 +7,7 @@ import {
   UniformGroup,
   type Container,
   type FilterSystem,
+  type Matrix,
   type RenderSurface,
 } from 'pixi.js';
 import {
@@ -526,12 +527,36 @@ const overlayUniforms = () => ({
 
 /** Every layer style on screen, so that a preview can turn the light of all foil at once */
 const living = new Set<LayerEffectsFilter>();
+// Each retained view owns its textures. Ordinary painting never enters this scope.
+const sessions = new Set<symbol>();
+let activeTilt: symbol | undefined;
+export function retainFoilTiltCache(): symbol {
+  const id = Symbol('foil');
+  sessions.add(id);
+  return id;
+}
+
+export function releaseFoilTiltCache(id: symbol): void {
+  if (sessions.delete(id)) for (const filter of living) filter.dropTiltCache(id);
+}
+
+const cachedInputs = ['uDistance', 'uShapes', 'uBleed', 'uGaps', 'uHeights', 'uFoilHeights'] as const;
+type TiltMaps = {
+  source: Texture['source'];
+  key: string;
+  textures: Set<Texture>;
+  inputs: Texture['source'][];
+};
+
 /** Draws with the light of all foil as on a card leaning `x` to the right and `y` up; afterwards it is as before */
-export function withTurnedFoil<T>(x: number, y: number, draw: () => T): T {
-  for (const filter of living) filter.turnFoil(x, y);
+export function withTurnedFoil<T>(x: number, y: number, draw: () => T, session?: symbol): T {
+  const previous = activeTilt;
+  activeTilt = session && sessions.has(session) ? session : undefined;
   try {
+    for (const filter of living) filter.turnFoil(x, y);
     return draw();
   } finally {
+    activeTilt = previous;
     for (const filter of living) filter.turnFoil(0, 0);
   }
 }
@@ -555,6 +580,16 @@ export class LayerEffectsFilter extends Filter {
   private patternSource: BufferImageSource | null = null;
   private readonly stopListening: () => void;
   private currentKey = '';
+  private readonly tiltMaps = new Map<symbol, TiltMaps>();
+
+  dropTiltCache(session?: symbol): void {
+    for (const [id, maps] of this.tiltMaps) {
+      if (session && id !== session) continue;
+      this.tiltMaps.delete(id);
+      for (const texture of maps.textures) TexturePool.returnTexture(texture);
+    }
+  }
+
   private basePadding = 0;
   private needs = { distance: false, distanceForFinal: false, shapes: false, bleed: false, edge: false, gaps: false, heights: false, foilHeights: false };
   private refContainer: Container | null = null;
@@ -640,6 +675,7 @@ export class LayerEffectsFilter extends Filter {
   public setEffects(effects: LayerEffectsMeta): void {
     const key = layerEffectsKey(effects);
     if (key === this.currentKey) return;
+    this.dropTiltCache();
     this.currentKey = key;
     this.effects = effects;
 
@@ -792,7 +828,28 @@ export class LayerEffectsFilter extends Filter {
   }
 
   public override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: boolean): void {
-    this.placement.place(filterManager, input, this.fxUniforms, this.passes.map(({ group }) => group));
+    const stride = this.placement.place(filterManager, input, this.fxUniforms, this.passes.map(({ group }) => group));
+    const session = activeTilt;
+    let key = '';
+    if (session) {
+      // tx/ty are the canvas origin. A pooled source can also change its frame.
+      const m = this.fxUniforms.uniforms.uCanvasMatrix as Matrix;
+      const { pixelWidth, pixelHeight, resolution } = input.source;
+      const { x, y, width, height } = input.frame;
+      key = [pixelWidth, pixelHeight, resolution, x, y, width, height, stride,
+        m.a, m.b, m.c, m.d, m.tx, m.ty, this.currentKey].join(':');
+      const maps = this.tiltMaps.get(session);
+      if (maps && maps.source === input.source && maps.key === key) {
+        try {
+          cachedInputs.forEach((name, i) => { this.resources[name] = maps.inputs[i]; });
+          filterManager.applyFilter(this, input, output, clearMode);
+        } finally {
+          for (const name of cachedInputs) this.resources[name] = EMPTY;
+        }
+        return;
+      }
+      if (maps) this.dropTiltCache(session);
+    }
     const live = new Set<Texture>();
     const release = (tex: Texture) => {
       if (live.delete(tex)) TexturePool.returnTexture(tex);
@@ -824,9 +881,14 @@ export class LayerEffectsFilter extends Filter {
       this.resources.uHeights = this.needs.heights ? run(this.heights).source : EMPTY;
       this.resources.uFoilHeights = this.needs.foilHeights ? run(this.foilHeights).source : EMPTY;
       for (const pass of edgeReaders) pass.resources.uEdge = EMPTY;
-      if (edge) release(edge);
+      if (edge && !session) release(edge);
 
       filterManager.applyFilter(this, input, output, clearMode);
+      if (session && live.size) {
+        const inputs = cachedInputs.map(name => this.resources[name]);
+        this.tiltMaps.set(session, { source: input.source, key, textures: new Set(live), inputs });
+        live.clear();
+      }
     } finally {
       this.resources.uDistance = this.across.resources.uDistance = EMPTY;
       this.resources.uShapes = this.resources.uBleed = this.resources.uGaps = this.resources.uHeights = this.resources.uFoilHeights = EMPTY;
@@ -836,6 +898,7 @@ export class LayerEffectsFilter extends Filter {
   }
 
   public override destroy(): void {
+    this.dropTiltCache();
     this.stopListening();
     living.delete(this);
     for (const pass of this.passes) pass.destroy();

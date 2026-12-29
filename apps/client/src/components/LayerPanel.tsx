@@ -64,6 +64,7 @@ import {
   Grip,
   Spline,
   Square,
+  Eraser,
   Trash2,
   Unlock,
   UserCheck,
@@ -356,6 +357,8 @@ interface LayerPanelProps {
   onRequestCreateMyLayer?: () => void;
   onToggleLock: (layer: LayerModel) => void;
   onToggleVisibility: (layer: LayerModel) => void;
+  onClearLayer?: (layerId?: string) => void;
+  hasSelection?: boolean;
   onDeleteLayer: (layerId: string) => void;
   onReleaseLayer: (layerId: string) => void;
   onClaimLayer: (layerId: string, force?: boolean) => void;
@@ -704,6 +707,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onRequestCreateMyLayer,
   onToggleLock,
   onToggleVisibility,
+  onClearLayer, hasSelection,
   onDeleteLayer,
   onReleaseLayer,
   onClaimLayer,
@@ -1839,6 +1843,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 title={t.layers.moveUp} aria-label={t.layers.moveUp} className="atelier-icon-btn h-6 w-6"><ArrowUp className="h-3.5 w-3.5" /></button>
               <button type="button" disabled={!canMoveActive || activeIndex < 0 || activeIndex >= activeSiblings.length - 1} onClick={() => active && handleMoveOrder(active, 'down')}
                 title={t.layers.moveDown} aria-label={t.layers.moveDown} className="atelier-icon-btn h-6 w-6"><ArrowDown className="h-3.5 w-3.5" /></button>
+              {onClearLayer && (
+                <button type="button" data-testid="layer-clear-content" onClick={() => onClearLayer()}
+                  title={hasSelection ? t.layers.clearSelectionContent : t.layers.clearContentTooltip}
+                  aria-label={hasSelection ? t.layers.clearSelectionContent : t.layers.clearContentTooltip}
+                  className="atelier-icon-btn h-6 w-6 text-sky-300"><Eraser className="h-3.5 w-3.5" /></button>
+              )}
               <button type="button" disabled={!canDeleteActive}
                 onClick={async () => {
                   if (active && await atelierConfirm(t.layers.deleteConfirm, { tone: 'danger', targetWindow: panelWin })) onDeleteLayer(active.id);
@@ -1918,6 +1928,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               <button type="button" disabled={selectedLayerIds.size === 0} onClick={() => onOpenAlign()}
                 className="rounded border border-indigo-500/60 bg-indigo-500/20 px-2 py-0.5 text-[11px] font-medium text-indigo-200 disabled:opacity-40">
                 {t.align.title}
+              </button>
+            )}
+            {onClearLayer && (
+              <button type="button" data-testid="layer-batch-clear-content" disabled={!selectedLayerIds.size} onClick={() => onClearLayer()}
+                className="flex items-center gap-1 rounded border border-sky-500/50 px-2 py-0.5 text-[11px] text-sky-200 disabled:opacity-40">
+                <Eraser className="h-3.5 w-3.5" />{hasSelection ? t.layers.clearSelectionContent : t.layers.clearContent}
               </button>
             )}
             <button type="button" disabled={selectedLayerIds.size === 0} onClick={handleBatchGroupSelected}
@@ -2903,6 +2919,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 )
               )
             )}
+            {onClearLayer && <MenuItem testId="layer-ctx-clear-content"
+              label={hasSelection ? t.layers.clearSelectionContent : t.layers.clearContentTooltip}
+              onClick={close(() => onClearLayer(layer.id))} />}
             <MenuItem label={t.layers.renameLayer} hint="F2" disabledReason={canManage(layer) ? null : t.layers.notYourLayer} onClick={close(() => handleStartRename(layer))} />
             <div className="my-1 h-px bg-neutral-700/70" />
             <MenuItem label={t.layers.deleteLayer} danger disabledReason={canManage(layer) && layers.length > 1 ? null : t.layers.cannotDelete}

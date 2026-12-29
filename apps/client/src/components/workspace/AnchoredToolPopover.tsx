@@ -23,6 +23,7 @@ export function popoverTargetForButton(id: string): ToolPopoverTarget | undefine
     case 'vector': return 'vector_pen';
     case 'paint': case 'pencil': return 'brush';
     case 'select': return 'lasso';
+    case 'object': case 'object_select': return 'object_select';
     case 'blend': return 'smudge';
     case 'fill': return 'bucket';
     case 'brush': case 'eraser': case 'smudge': case 'bucket': case 'eyedropper': case 'lasso':

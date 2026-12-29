@@ -1,3 +1,4 @@
+import { useObjectSelectSettings } from '../workspace/tools/objectSelectLogic';
 /**
  * 3D 參考 on the canvas: the scene seen through the perspective ruler's camera, laid over the
  * drawing as a see-through guide (never painted into a layer; 轉成圖層 does that on request).
@@ -231,9 +232,11 @@ export function Reference3DOverlay({
     transform: `translateX(calc(-50% + ${barOffset.x}px))`,
   };
 
-  const isObjectMode = currentTool === 'object_select' || active3DLayerMode;
+  const objSettings = useObjectSelectSettings();
+  const passThrough = currentTool === 'object_select' && objSettings.target === '2d';
+  const isObjectMode = !passThrough && (currentTool === 'object_select' || active3DLayerMode);
   const visible = (scene.overlay.visible || active3DLayerMode) && scene.objects.some((o) => o.visible);
-  const isInteractivePaint = surfacePaintActive && visible;
+  const isInteractivePaint = !passThrough && surfacePaintActive && visible;
   const isInteractive = visible && (isObjectMode || isInteractivePaint);
   const showLiveOverlayCanvas = visible && (!active3DLayerMode || jointPoseMode || isInteractivePaint || currentTool === 'object_select');
   const { lens } = scene.camera;
@@ -989,7 +992,7 @@ export function Reference3DOverlay({
         </div>
       )}
 
-      {isObjectMode && !isInteractivePaint && (
+      {isObjectMode && !isInteractivePaint && (visible || active3DLayerMode || objSettings.target === '3d') && (
         <div
           className="atelier-popover pointer-events-auto absolute left-1/2 z-[20] flex max-w-[calc(100%-16px)] flex-wrap items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] shadow-2xl"
           style={barStyle}

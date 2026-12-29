@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import type { Translations } from '../../locales/types';
 
-export const moduleIds = ['quickStart', 'canvasBasics', 'layersEffects', 'foil2d', 'animationFlow', 'uniqueFeatures'] as const;
+export const moduleIds = ['quickStart', 'canvasBasics', 'layersEffects', 'foil2d', 'animationFlow', 'perspective3d', 'uniqueFeatures'] as const;
 export type OnboardingModuleId = typeof moduleIds[number];
 type Lesson = keyof Translations['onboarding']['lessons'];
-type Interaction = 'info' | 'draw' | 'foil-tilt' | 'mask-paint' | 'quickshape' | 'anim-draw' | 'action';
+type Interaction = 'info' | 'draw' | 'foil-tilt' | 'mask-paint' | 'quickshape' | 'anim-draw' | 'action'
+  | 'rig-pose' | 'camera-pan' | 'perspective-draw' | 'perspective-3d';
 export interface OnboardingStepDef {
   id: string;
   moduleId: OnboardingModuleId;
@@ -22,14 +23,17 @@ const outlines: Record<OnboardingModuleId, Lesson[]> = {
   canvasBasics: ['setup', 'bars', 'stroke', 'fill'],
   layersEffects: ['layers', 'styles', 'mask'],
   foil2d: ['foil', 'tilt', 'export'],
-  animationFlow: ['keys', 'between', 'paint', 'play'],
-  uniqueFeatures: ['shape', 'space', 'reference', 'room'],
+  animationFlow: ['keys', 'between', 'paint', 'play', 'skeletonRig', 'camera2d'],
+  perspective3d: ['perspectiveRuler', 'perspective3d', 'space'],
+  uniqueFeatures: ['shape', 'reference', 'room'],
 };
 const interactions: Partial<Record<Lesson, Interaction>> = {
   stroke: 'draw', fill: 'action', mask: 'mask-paint', foil: 'draw', tilt: 'foil-tilt',
+  skeletonRig: 'rig-pose', camera2d: 'camera-pan', perspectiveRuler: 'perspective-draw', perspective3d: 'perspective-3d',
   keys: 'anim-draw', between: 'action', paint: 'action', play: 'action', shape: 'quickshape',
 };
 const targets: Partial<Record<Lesson, string>> = {
+  skeletonRig: 'layer-add-group', camera2d: 'timeline-xsheet-btn', perspective3d: 'layer-add-3d',
   setup: 'touch-mode-top-bar', bars: 'brush-sliders-grip', stroke: 'brush-side-sliders',
   layers: 'layer-add-raster', styles: 'layer-open-properties', mask: 'layer-add-adjustment',
   tilt: 'foil-motion', export: 'foil-motion-preset', keys: 'timeline-xsheet-btn',
@@ -58,9 +62,12 @@ function readProgress(): OnboardingState {
   try {
     const data = JSON.parse(localStorage.getItem(storageKey) || 'null');
     if (!data) return empty();
+    // The space lesson moved in v1. Keep earned module badges and transfer its step credit.
+    const completed = new Set<string>(Array.isArray(data.completedSteps) ? data.completedSteps : []);
+    if (completed.has('uniqueFeatures.space')) completed.add('perspective3d.space');
     return {
       completedModules: moduleIds.filter(id => data.completedModules?.includes(id)),
-      completedSteps: moduleIds.flatMap(getOnboardingSteps).map(s => s.id).filter(id => data.completedSteps?.includes(id)),
+      completedSteps: moduleIds.flatMap(getOnboardingSteps).map(s => s.id).filter(id => completed.has(id)),
       inviteDismissed: data.inviteDismissed === true,
       inviteSnoozedUntil: Number(data.inviteSnoozedUntil) || 0,
       lastModuleId: moduleIds.includes(data.lastModuleId) ? data.lastModuleId : null,
@@ -83,6 +90,15 @@ export function evaluatePracticeStrokeProgress(points: readonly Point[], minDist
     if (distance >= minDistancePx) return true;
   }
   return false;
+}
+export function evaluateRigPoseProgress(dx: number, dy: number, minPx = 22): boolean {
+  return Math.hypot(dx, dy) >= minPx;
+}
+export function evaluateCameraPanProgress(dx: number, dy: number, scaleDelta: number, rotDeltaDeg: number): boolean {
+  return Math.hypot(dx, dy) >= 18 || Math.abs(scaleDelta) >= 0.12 || Math.abs(rotDeltaDeg) >= 8;
+}
+export function evaluatePerspective3DProgress(yawDeltaDeg: number, pitchDeltaDeg: number, fovDeltaMm: number): boolean {
+  return Math.hypot(yawDeltaDeg, pitchDeltaDeg) >= 10 || Math.abs(fovDeltaMm) >= 6;
 }
 export function evaluateFoilTiltProgress(dx: number, dy: number, threshold = 0.22) {
   return Math.hypot(dx, dy) >= threshold;

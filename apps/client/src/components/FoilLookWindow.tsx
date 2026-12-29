@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState, type RefObject } from 'react';
 import { Check, ChevronRight, Pause, Play, RotateCcw, Sparkles } from 'lucide-react';
 import { foilMotionAt, setFoilKey, type FoilMotion, type LayerModel } from '@atelier/shared';
 import { useI18n } from '../context/I18nContext';
-import { FoilCard } from '../engine/foilCard';
+import { FoilCard, quantizeFoilTilt, resolveFoilPreviewSides } from '../engine/foilCard';
+import { detectConstrainedDevice } from '../engine/gpuProfile';
 import type { LayerManager } from '../engine/LayerManager';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { FoilMotionPanel } from './workspace/FoilMotionPanel';
@@ -33,6 +34,7 @@ export const FoilLookWindow: React.FC<{
   const { t } = useI18n();
   const c = t.layers.effects, words = t.layers.foilMotion;
   const phone = usePhoneLayout();
+  const [affine, setAffine] = useState(false);
   const locked = useIsCanvasBusyLocked();
   const picture = useRef<HTMLCanvasElement>(null), head = useRef<HTMLDivElement>(null), clock = useRef<HTMLSpanElement>(null);
   const lean = useRef({ x: 0, y: 0 }), grab = useRef<{ x: number; y: number; from: { x: number; y: number }; moved: boolean } | null>(null);
@@ -62,26 +64,55 @@ export const FoilLookWindow: React.FC<{
   }, [motion]);
 
   useEffect(() => {
-    let on = true, waiting = 0, opening = false, checked = 0, view: Awaited<ReturnType<LayerManager['openFoilView']>> = null, shown = '', shownOn: HTMLCanvasElement | null = null, card: FoilCard | null = null;
+    type View = NonNullable<Awaited<ReturnType<LayerManager['openFoilView']>>>;
+    const sides = resolveFoilPreviewSides(detectConstrainedDevice(), phone);
+    const views = new Map<number, View>();
+    const opening = new Set<number>();
+    const retryAfter = new Map<number, number>();
     const began = performance.now();
-    const openView = async (lm: LayerManager) => {
-      opening = true;
-      const next = await lm.openFoilView(phone ? 720 : 1024).catch(() => null);
-      opening = false;
-      if (!next) return;
-      if (!on) return next.close();
-      view?.close();
-      view = next;
+    let on = true, waiting = 0, checked = -Infinity, lastMove = began;
+    let owner: LayerManager | null = null, version = '', shown = '', previous = '';
+    let shownOn: HTMLCanvasElement | null = null, card: FoilCard | null = null;
+    const clearViews = () => {
+      for (const view of views.values()) view.close();
+      views.clear();
+      retryAfter.clear();
       shown = '';
+    };
+    const openView = async (lm: LayerManager, side: number) => {
+      opening.add(side);
+      const expected = version;
+      const wanted = () => on && owner === lm && expected === version &&
+        (side === sides.interactive || (!grab.current && !live.current.playing && performance.now() - lastMove >= 180));
+      const next = await lm.openFoilView(side, wanted, { reuse: true }).catch(() => null);
+      opening.delete(side);
+      if (!next) {
+        if (wanted()) retryAfter.set(side, performance.now() + 400);
+        return;
+      }
+      if (!wanted() || next.version !== expected) return next.close();
+      views.set(side, next);
+    };
+    const lost = () => { if (on) setAffine(true); };
+    const disposeCard = () => {
+      shownOn?.removeEventListener('webglcontextlost', lost);
+      card?.close();
+      card = null;
+      shownOn = null;
     };
     const tick = (now: number) => {
       if (!on) return;
       waiting = requestAnimationFrame(tick);
       const lm = layerManagerRef.current, { latest } = work, m = latest.current;
       if (!lm) return;
-      if (!opening && now - checked > 400) {
+      if (lm !== owner || now - checked > 400) {
         checked = now;
-        if (lm.getVisibleCompositeVersion() !== view?.version) void openView(lm);
+        const current = lm.getVisibleCompositeVersion();
+        if (owner !== lm || version !== current) {
+          clearViews();
+          owner = lm;
+          version = current;
+        }
       }
       if (live.current.playing && !grab.current) {
         if (live.current.keyed) {
@@ -94,39 +125,50 @@ export const FoilLookWindow: React.FC<{
       }
       if (head.current) head.current.style.left = `${(frame.current / m.length) * 100}%`;
       if (clock.current) clock.current.textContent = `${(frame.current / m.fps).toFixed(2)} / ${(m.length / m.fps).toFixed(2)}`;
-      const { x, y } = lean.current, shineOnly = live.current.open && m.shineOnly, background = live.current.open ? m.background : '#101014';
-      const key = `${x.toFixed(4)}:${y.toFixed(4)}:${shineOnly}:${background}`, out = picture.current;
-      if (!out || !view || (key === shown && out === shownOn)) return;
-      shownOn = out;
-      const drawn = view.draw(x, y);
-      if (!drawn) return;
+      const moving = !!grab.current || live.current.playing;
+      const exact = quantizeFoilTilt(lean.current.x, lean.current.y, false);
+      if (moving || previous !== exact.key) lastMove = now;
+      previous = exact.key;
+      const interactive = moving || now - lastMove < 180;
+      const side = interactive ? sides.interactive : sides.settled;
+      if (!views.has(side) && !opening.has(side) && now >= (retryAfter.get(side) ?? 0) &&
+          (interactive || !opening.has(sides.interactive))) void openView(lm, side);
+      const view = views.get(side) ?? (!interactive ? views.get(sides.interactive) : undefined);
+      const out = picture.current;
+      if (!out || !view) return;
+      const low = view === views.get(sides.interactive);
+      const pose = low ? quantizeFoilTilt(lean.current.x, lean.current.y, true) : exact;
+      const shineOnly = live.current.open && m.shineOnly, background = live.current.open ? m.background : '#101014';
+      const key = `${low}:${pose.key}:${shineOnly}:${background}`;
+      if (key === shown && out === shownOn) return;
+      const drawn = view.draw(pose.x, pose.y);
+      if (!drawn) {
+        clearViews();
+        checked = -Infinity;
+        return;
+      }
+      if (shownOn !== out || !card) {
+        disposeCard();
+        shownOn = out;
+        card = new FoilCard(out, affine);
+        if (!affine) out.addEventListener('webglcontextlost', lost);
+      }
+      if (!card.drawLive(drawn, { ...pose, shineOnly, background }, out)) {
+        lost();
+        return;
+      }
       shown = key;
-      if (out.width !== drawn.width || out.height !== drawn.height) {
-        out.width = drawn.width;
-        out.height = drawn.height;
-      }
-      try {
-        card ??= new FoilCard();
-        card.draw(drawn, { x, y, shineOnly, background }, out);
-      } catch {
-        // The device took the 3D context back: made again for the next picture, this one is shown flat
-        card = null;
-        const paint = out.getContext('2d')!;
-        paint.clearRect(0, 0, out.width, out.height);
-        paint.drawImage(drawn, 0, 0);
-      }
-      drawn.width = drawn.height = 0;
       setReady(true);
     };
     waiting = requestAnimationFrame(tick);
     return () => {
       on = false;
       cancelAnimationFrame(waiting);
-      view?.close();
-      card?.close();
+      clearViews();
+      disposeCard();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `latest` is one ref for the life of the window
-  }, [layerManagerRef, phone]);
+  }, [layerManagerRef, phone, affine]);
 
   const flat = () => {
     lean.current = { x: 0, y: 0 };
@@ -167,7 +209,7 @@ export const FoilLookWindow: React.FC<{
           setLeaning(true);
         }}
         onPointerUp={letGo} onPointerCancel={() => { grab.current = null; }}>
-        <canvas ref={picture} data-testid="foil-look-picture" className="block" style={{ aspectRatio: String(ratio), width: `min(100%, calc(${tall} * ${ratio}))` }} />
+        <canvas key={`${phone}:${affine}`} ref={picture} data-testid="foil-look-picture" className="block" style={{ aspectRatio: String(ratio), width: `min(100%, calc(${tall} * ${ratio}))` }} />
       </div>
       <p data-testid="foil-look-hint" className={foils.length ? 'text-neutral-400' : 'text-amber-300'}>{foils.length ? (ready ? (open ? words.hint : c.foilLookHint) : c.foilLookWait) : c.foilLookNone}</p>
     </>

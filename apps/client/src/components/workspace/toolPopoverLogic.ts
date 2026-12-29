@@ -1,7 +1,7 @@
 import type { ToolPopoverMode } from './touchCanvasPrefs';
 
 export type ToolPopoverToolTarget = 'brush' | 'eraser' | 'smudge' | 'bucket' | 'eyedropper' | 'lasso'
-  | 'transform' | 'vector_pen' | 'shape' | 'text' | 'ruler' | 'liquify' | 'hand';
+  | 'object_select' | 'transform' | 'vector_pen' | 'shape' | 'text' | 'ruler' | 'liquify' | 'hand';
 export type ToolPopoverPanelTarget = 'layers' | 'color' | 'brushes' | 'reference3d' | 'toolPicker';
 export type ToolPopoverTarget = ToolPopoverToolTarget | ToolPopoverPanelTarget;
 export type ToolPopoverTabId = 'brushes' | 'subTools' | 'toolProps' | 'layers' | 'layerProps'

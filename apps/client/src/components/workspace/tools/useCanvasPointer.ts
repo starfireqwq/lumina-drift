@@ -1,3 +1,9 @@
+import { Matrix } from 'pixi.js';
+import { useI18n } from '../../../context/I18nContext';
+import {
+  createObjectFeedback, normalizeMarqueeRect, objectSelectStore, resolveObjectClickSelection,
+  resolveObjectMarqueeSelection, shouldStartObjectDrag, unionObjectBounds,
+} from './objectSelectLogic';
 import { startHoldTimer } from '../../../engine/holdTimer';
 import { useEffect, useRef } from 'react';
 import type React from 'react';
@@ -70,6 +76,8 @@ export interface CanvasTools {
 }
 
 interface PointerDeps {
+  selectedLayerIdsRef: { current: Set<string> };
+  setSelectedLayerIds: (ids: Set<string>) => void;
   prepareAnimationStroke?: (target: LayerModel) => Promise<LayerModel | null> | undefined;
   containerRef: React.RefObject<HTMLDivElement | null>;
   lassoOutline?: OutlineSettings;
@@ -338,6 +346,118 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     return () => window.removeEventListener('blur', onBlur);
   }, []);
 
+  const { t: { tools: labels } } = useI18n();
+  const feedback = useRef<ReturnType<typeof createObjectFeedback> | null>(null);
+  const objectFeedback = feedback.current ??= createObjectFeedback();
+  const objectGesture = useRef<{
+    id: number; released: boolean; update: (event: PointerEvent, end: boolean) => void; cancel: () => void;
+  } | null>(null);
+  const cancelObject = () => objectGesture.current?.cancel();
+  useEffect(() => {
+    window.addEventListener('blur', cancelObject);
+    const unsubscribe = objectSelectStore.subscribe(cancelObject);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('blur', cancelObject);
+      cancelObject();
+    };
+  }, [currentTool, ctx.canvas?.id]);
+
+  const startObject = (down: PointerEvent) => {
+    const lm = layerManagerRef.current, vp = viewportRef.current;
+    const { mode, pierceThrough, target } = objectSelectStore.get();
+    if (!lm || !vp || target === '3d' || transform.objectBusy.current) return;
+    cancelObject();
+    const start = vp.screenToCanvas(down.clientX, down.clientY);
+    const screen = { x: down.clientX, y: down.clientY };
+    const currentSelectedIds = deps.selectedLayerIdsRef.current;
+    const currentActiveId = activeLayerRef.current?.id ?? null;
+    const shiftKey = down.shiftKey;
+    const box = mode === 'marquee' && !shiftKey && unionObjectBounds([...currentSelectedIds].flatMap(id =>
+      lm.isLayerShown(id) ? lm.getLayerContentBoundsFast(id) ?? [] : []));
+    const inside = box && start.x >= box.minX && start.x < box.maxX && start.y >= box.minY && start.y < box.maxY;
+    const marquee = mode === 'marquee' && !inside;
+    let ids: string[] | undefined = inside ? [...currentSelectedIds] : undefined;
+    let dragIds: string[] | undefined;
+    const versions = new Map<string, number>();
+    let at = start, moved = false, preview = false;
+    const current = () => objectGesture.current === gesture && layerManagerRef.current === lm;
+    const finish = () => {
+      if (objectGesture.current !== gesture) return;
+      objectGesture.current = null;
+      if (preview) lm.setTransformPreview(null);
+      objectFeedback.set({});
+    };
+    const fail = () => {
+      if (current()) warn(labels.objectFailed, 3000);
+      finish();
+    };
+    const select = (result: { selectedIds: string[]; activeId: string | null }) => {
+      const next = new Set(result.selectedIds);
+      deps.selectedLayerIdsRef.current = next;
+      deps.setSelectedLayerIds(next);
+      if (result.activeId && result.activeId !== currentActiveId) onSelectLayer?.(result.activeId);
+    };
+    const advance = () => {
+      if (!current() || !ids) return;
+      if (!moved || !ids.length) {
+        if (gesture.released) finish();
+        return;
+      }
+      if (!dragIds) {
+        dragIds = transform.movableObjectIds(ids);
+        for (const id of dragIds) versions.set(id, lm.getLayerVersion(id));
+      }
+      if (!dragIds.length) {
+        warn(labels.objectLocked, 3000);
+        finish();
+        return;
+      }
+      if (gesture.released && dragIds.some(id => lm.getLayerVersion(id) !== versions.get(id))) {
+        fail();
+        return;
+      }
+      const dx = Math.round(at.x - start.x), dy = Math.round(at.y - start.y);
+      preview = true;
+      lm.setTransformPreview(new Map(dragIds.map(id => [id, new Matrix().translate(dx, dy)])));
+      objectFeedback.set({ dragOffset: { ids: dragIds, dx, dy } });
+      if (gesture.released) {
+        objectGesture.current = null;
+        void transform.commitObjectDrag(dragIds, dx, dy).finally(() => objectFeedback.set({}));
+      }
+    };
+    const click = async () => {
+      const hits = await lm.pickLayersAt(start.x, start.y);
+      if (!current()) return;
+      const result = resolveObjectClickSelection({ hits, currentSelectedIds, currentActiveId, shiftKey, pierceThrough });
+      select(result);
+      if (pierceThrough && hits.length > 1) warn(labels.objectPierced.replace('{n}', String(hits.length)), 1400);
+      ids = hits.length && (!shiftKey || result.selectedIds.includes(hits[0])) ? result.selectedIds : [];
+      advance();
+    };
+    const gesture = {
+      id: down.pointerId, released: false, cancel: finish,
+      update(event: PointerEvent, end: boolean) {
+        if (gesture.released) return;
+        gesture.released = end;
+        at = vp.screenToCanvas(event.clientX, event.clientY);
+        moved ||= shouldStartObjectDrag(screen, { x: event.clientX, y: event.clientY });
+        if (mode === 'marquee' && !moved) {
+          if (end) void click().catch(fail);
+        } else if (marquee) {
+          const rect = normalizeMarqueeRect(start, at);
+          objectFeedback.set({ marquee: rect });
+          if (end) void lm.pickLayersInRect(rect).then(hits => {
+            if (current()) select(resolveObjectMarqueeSelection({ hits, currentSelectedIds, shiftKey }));
+            finish();
+          }).catch(fail);
+        } else advance();
+      },
+    };
+    objectGesture.current = gesture;
+    if (mode === 'click') void click().catch(fail);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pendingStroke.current) return;
     if (filterModalOpenRef.current || radialMenuOpenRef.current || desktopPopupOpenRef.current || clipboardMenuOpenRef?.current) return;
@@ -417,6 +537,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
     // Multi-touch gestures (Pinch-zoom / Quick-pinch fit / 2-finger Undo / 3-finger Redo / 3-finger Swipe / 4-finger Fullscreen)
     if (e.pointerType === 'touch' && activePointersRef.current.size >= 2) {
+      cancelObject();
       isMultiTouchGestureRef.current = true;
       cancelPaintUnfilled();
       cancelMarquee();
@@ -510,6 +631,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       // listed, so a second finger still turns it into a two-finger undo / pinch.
       if (gestures.singleFingerMode !== 'pan' && palmRejector.decide(e.nativeEvent, gestures.palmRejectionMode) !== 'allow') {
         palmPointersRef.current.add(e.pointerId);
+        return;
+      }
+      if (currentTool === 'object_select' && gestures.singleFingerMode !== 'pan') {
+        startCanvasTool(e.nativeEvent);
         return;
       }
       const down = e.nativeEvent;
@@ -607,14 +732,18 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
     // Object select, ruler tool, or active 3D surface painting interacts with overlays directly (never paints 2D pixels)
-    if (currentTool === 'object_select' || currentTool === 'ruler' || (scene3dStore.getSurfacePaintActive() && scene3dStore.get().overlay.visible)) return;
+    if (currentTool === 'object_select') {
+      startObject(e);
+      return;
+    }
+    if (currentTool === 'ruler' || (scene3dStore.getSurfacePaintActive() && scene3dStore.get().overlay.visible)) return;
     if (currentTool === 'bucket' && ctx.celColor?.isOpen()) {
       if (e.pointerType !== 'touch') ctx.celColor.fillAt(e.clientX, e.clientY);
       else if (touchSessionRef.current && activePointersRef.current.size === 1) touchSessionRef.current.pendingBucketTarget = 'celColor';
       return;
     }
     // Check & Auto-select Active Layer (Always allow seamless painting on reconnect)
-    const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'object_select', 'ruler'].includes(currentTool);
+    const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'ruler'].includes(currentTool);
     let targetLayer = activeLayer;
     if (!isReadOnlyTool && ctx.rejectAdjustmentPixels(targetLayer)) return;
     if (targetLayer?.layerType === 'group') {
@@ -1004,6 +1133,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
     if (overlayBlockedPointers.current.has(e.pointerId) && !isPanningRef.current) return;
 
+    if (objectGesture.current?.id === e.pointerId && !objectGesture.current.released) {
+      objectGesture.current.update(e.nativeEvent, false);
+      return;
+    }
+
     // Active Liquify / Blur / Smudge brush execution
     if (viewportRef.current && liquify.move(viewportRef.current.screenToCanvas(e.clientX, e.clientY))) return;
 
@@ -1095,6 +1229,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     } else if (finishTail(e.pointerId, e.nativeEvent)) return;
     if (!activePointersRef.current.has(e.pointerId)) return;
     const cancelled = e.type === 'pointercancel';
+    const object = objectGesture.current;
+    if (object?.id === e.pointerId) {
+      if (cancelled) object.cancel();
+      else object.update(e.nativeEvent, true);
+    }
     if (cancelled && paintUnfilledPointerRef.current === e.pointerId) cancelPaintUnfilled();
     if (cancelled && marqueePointerRef.current === e.pointerId) cancelMarquee();
     try {
@@ -1218,6 +1357,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       touchTwistRef.current = null;
     }
 
+    if (object?.id === e.pointerId) return;
     if (overlayBlocked && !isPanningRef.current) return;
 
     if (paintUnfilledPointerRef.current === e.pointerId) {
@@ -1302,6 +1442,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   };
 
   const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (objectGesture.current?.id === e.pointerId && !objectGesture.current.released) cancelObject();
     if (pendingStroke.current?.id === e.pointerId && !pendingStroke.current.up) pendingStroke.current = null;
     if (finishTail(e.pointerId)) return;
     transform.endGroupDrag(e.pointerId);
@@ -1312,6 +1453,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
   /** Canvas switch / engine rebuild: forget every pointer, gesture and pan in progress */
   const reset = () => {
+    cancelObject();
     pendingStroke.current = null;
     if (radialLongPressTimerRef.current) clearTimeout(radialLongPressTimerRef.current);
     clearRapidTimers();
@@ -1341,5 +1483,5 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   };
 
   const hasActivePointer = () => activePointersRef.current.size > 0;
-  return { handlePointerDown, handlePointerMove, handlePointerUp, handleLostPointerCapture, isSpacePressedRef, reset, hasActivePointer };
+  return { objectFeedback, handlePointerDown, handlePointerMove, handlePointerUp, handleLostPointerCapture, isSpacePressedRef, reset, hasActivePointer };
 }

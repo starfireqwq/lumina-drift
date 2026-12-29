@@ -29,7 +29,6 @@ import {
   Shapes,
   SlidersHorizontal,
   Sparkles,
-  Trash2,
   Type,
   Undo2,
 } from 'lucide-react';
@@ -39,6 +38,7 @@ import { clampFloatingToolbarPosition } from '../../utils/floatingToolbar';
 import { popoverTargetForButton, useToolPopoverButtons, type ToolPopoverTriggers } from './AnchoredToolPopover';
 import { startColorDrop } from './ColorDropController';
 import {
+  visibleCapsuleItems,
   useWorkspaceModeState,
   workspaceModeActions,
   type QuickCapsuleActionId,
@@ -68,6 +68,7 @@ export interface QuickCapsuleHandlers {
   onToggleMirrorX: () => void;
   onFitView: () => void;
   onClearLayer: () => void;
+  hasSelection?: boolean;
   onOpenPlugins: () => void;
   onToggleFullscreen: () => void;
 }
@@ -105,7 +106,7 @@ const ACTION_ICONS: Record<QuickCapsuleActionId, React.ComponentType<{ className
   filters: SlidersHorizontal,
   mirrorX: FlipHorizontal,
   fitView: Scan,
-  clearLayer: Trash2,
+  clearLayer: Eraser,
   edgeToEdge: Maximize2,
   plugins: Plug,
   fullscreen: Minimize2,
@@ -136,7 +137,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
   onOpenFilters,
   onToggleMirrorX,
   onFitView,
-  onClearLayer,
+  onClearLayer, hasSelection,
   onOpenPlugins,
   onToggleFullscreen,
   ...popoverTriggers
@@ -153,7 +154,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
 
   const isDesktop = variant === 'desktop';
   const capsuleCfg = state.desktopMinimal.capsule;
-  const items = isDesktop ? capsuleCfg.items : state.tabletCapsuleItems;
+  const items = visibleCapsuleItems(isDesktop ? capsuleCfg.items : state.tabletCapsuleItems, isDesktop);
   const isVertical = isDesktop && capsuleCfg.orientation === 'vertical';
   const collapsed = isDesktop && capsuleCfg.collapsed;
   const dockEdge = isDesktop ? capsuleCfg.dockEdge : 'top';
@@ -353,6 +354,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
         {!collapsed && (
           <div className={`no-scrollbar flex items-center gap-1 ${isVertical ? 'flex-col overflow-y-auto' : 'flex-row overflow-x-auto'}`}>
             {items.map((id) => {
+              const label = id === 'clearLayer' && hasSelection ? t.layers.clearSelectionContent : wm.actions[id];
               const target = popoverTargetForButton(id);
               const Icon = ACTION_ICONS[id];
               const active = isActionActive(id);
@@ -384,8 +386,8 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                   data-testid={`capsule-action-${id}`}
                   disabled={disabled}
                   aria-pressed={active}
-                  title={wm.actions[id]}
-                  aria-label={wm.actions[id]}
+                  title={label}
+                  aria-label={label}
                   {...bindPopover(target, active, () => runAction(id))}
                   className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition disabled:opacity-35 ${
                     active
@@ -394,6 +396,7 @@ export const QuickCapsuleBar: React.FC<QuickCapsuleBarProps> = ({
                   }`}
                 >
                   <Icon className="h-4 w-4" aria-hidden />
+                  {id === 'clearLayer' && <span aria-hidden className="absolute bottom-1 right-1 text-[10px] text-sky-300">✦</span>}
                   {hint(target)}
                 </button>
               );

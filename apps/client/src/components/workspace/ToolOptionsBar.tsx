@@ -1,3 +1,4 @@
+import { objectSelectStore, useObjectSelectSettings } from './tools/objectSelectLogic';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -410,6 +411,8 @@ const SliderField: React.FC<{
 /* ---------- options bar ---------- */
 
 export interface ToolOptionsBarProps {
+  objectSelectionCount?: number;
+  clearObjectSelection?: () => void;
   currentTool: ToolType;
   /** Layers marked as reference (light bulb) that still exist: the eyedropper's 參考圖層 source */
   markedReferenceCount?: number;
@@ -595,6 +598,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const fillReference = isPaintUnfilled && p.bucketReference === 'none' ? 'current' : p.bucketReference;
   const isSelectTool = ['select_rect', 'select_ellipse', 'lasso', 'select_polygon', 'magic_wand', 'select_brush', 'select_eraser'].includes(t);
   const scene3d = useScene3D();
+  const obj = useObjectSelectSettings();
   const surfacePaint3D = useSurfacePaintActive();
   const [show3DVisibilityPill, setShow3DVisibilityPill] = useState(false);
   useEffect(() => {
@@ -906,6 +910,35 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
 
       {t === 'object_select' && (
         <>
+          <div role="group" aria-label={tr.tools.objectMode} className="flex shrink-0 gap-0.5 text-xs">
+            {(['click', 'marquee'] as const).map(mode => (
+              <button type="button" key={mode} data-testid={`object-select-mode-${mode}`} aria-pressed={obj.mode === mode}
+                className="rounded px-2 py-1 hover:bg-white/10 aria-pressed:bg-sky-700 aria-pressed:text-white"
+                onClick={() => objectSelectStore.update({ mode })}>
+                {mode === 'click' ? tr.tools.objectClick : tr.tools.objectMarquee}
+              </button>
+            ))}
+          </div>
+          <label className="flex shrink-0 items-center gap-1 text-xs">
+            <input type="checkbox" data-testid="object-select-pierce" checked={obj.pierceThrough}
+              onChange={e => objectSelectStore.update({ pierceThrough: e.target.checked })} />
+            {tr.tools.objectPierce}
+          </label>
+          <div role="group" aria-label={tr.tools.objectTarget} className="flex shrink-0 gap-0.5 text-xs">
+            {(['auto', '2d', '3d'] as const).map(target => (
+              <button type="button" key={target} data-testid={`object-select-target-${target}`} aria-pressed={obj.target === target}
+                className="rounded px-2 py-1 hover:bg-white/10 aria-pressed:bg-sky-700 aria-pressed:text-white"
+                onClick={() => objectSelectStore.update({ target })}>
+                {target === 'auto' ? tr.tools.objectAuto : target === '2d' ? tr.tools.object2D : tr.tools.object3D}
+              </button>
+            ))}
+          </div>
+          {(p.objectSelectionCount ?? 0) >= 2 && (
+            <div className="flex shrink-0 items-center gap-2 text-xs">
+              {tr.tools.objectSelected.replace('{n}', String(p.objectSelectionCount))}
+              <button type="button" onClick={p.clearObjectSelection} className="rounded bg-white/10 px-2 py-1">{tr.tools.objectClear}</button>
+            </div>
+          )}
           <Sep />
           <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300">
             <input

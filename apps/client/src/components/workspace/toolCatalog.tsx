@@ -108,7 +108,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
     id: 'select',
     label: '選取與變形',
     tools: [
-      { id: 'object_select', label: '物件選取', icon: MousePointerClick, shortcutId: 'tool_object_select', hint: '點選並直接在畫布上調整 3D 物件與攝影機' },
+      { id: 'object_select', label: '物件選取', icon: MousePointerClick, shortcutId: 'tool_object_select', hint: '點選或框選並拖動 2D 圖層，也可操作 3D 物件與攝影機' },
       { id: 'select_rect', label: '矩形選框', icon: SquareDashed, shortcutId: 'tool_select_rect', hint: '拖曳矩形選框，Shift 鎖定正方形，Alt 從中心展開' },
       { id: 'select_ellipse', label: '橢圓選框', icon: CircleDashed, shortcutId: 'tool_select_ellipse', hint: '拖曳橢圓選框，Shift 鎖定正圓，Alt 從中心展開' },
       { id: 'lasso', label: '套索選取', icon: Lasso, shortcutId: 'tool_lasso', hint: '拖曳圈選；Shift 加選、Ctrl 減選' },

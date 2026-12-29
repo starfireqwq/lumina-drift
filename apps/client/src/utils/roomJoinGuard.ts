@@ -1,4 +1,5 @@
 import type { CanvasModel, CanvasRole, LayerModel, ServerRole } from '@atelier/shared';
+import { detectLanguage } from '../locales';
 
 // ============================================================================
 // D1: 多人繪茶選房與進房競態防護（純邏輯）
@@ -156,6 +157,9 @@ export function getLocalizedLocalArtistName(lang?: string | null): string {
   let code = lang;
   if (!code && typeof window !== 'undefined') {
     try { code = window.localStorage.getItem('atelier_language'); } catch { /* ignore */ }
+  }
+  if (!code || code === 'auto') {
+    code = detectLanguage();
   }
   if (code && Object.prototype.hasOwnProperty.call(LOCAL_ARTIST_DEFAULT_NAMES, code)) {
     return LOCAL_ARTIST_DEFAULT_NAMES[code];

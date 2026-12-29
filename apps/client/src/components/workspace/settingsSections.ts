@@ -29,6 +29,8 @@ export interface SettingsSection {
   keywords: readonly string[];
 }
 
+const systemKeywords = ['跟隨系統', '跟随系统', 'follow system', 'システムに従う', '自動偵測', '自动检测', 'auto detect', '自動検出'];
+
 export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
   const popover = t.touchUi.toolPopover;
   const popoverSearch = {
@@ -44,11 +46,11 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
     { id: 'ui-scale', tab: 'general', title: s.uiScale, description: d.uiScale,
       keywords: ['UI scale', 'display scale', 'font size', '介面縮放', '界面缩放', '字體大小', '字体大小', '表示倍率'] },
     { id: 'theme', tab: 'general', title: s.themeColor, description: d.theme,
-      keywords: ['theme', 'light mode', 'dark mode', 'accent color', 'font', 'typeface', '主題', '主题', '深色', '淺色', '浅色', 'テーマ', '配色', '字型', '字体', 'フォント', '手寫', '圓體', '粗體'] },
+      keywords: [...systemKeywords, 'theme', 'light mode', 'dark mode', 'accent color', 'font', 'typeface', '主題', '主题', '深色', '淺色', '浅色', 'テーマ', '配色', '字型', '字体', 'フォント', '手寫', '圓體', '粗體'] },
     { id: 'motion', tab: 'general', title: s.motionTitle, description: s.motionDesc,
       keywords: ['reduced motion', 'animation', '動畫', '动画', '減少動態', '减少动态', 'アニメーション'] },
     { id: 'language', tab: 'general', title: s.language, description: d.language,
-      keywords: ['language', 'locale', '語言', '语言', '言語', '繁體中文', '简体中文', 'English', '日本語'] },
+      keywords: [...systemKeywords, 'language', 'locale', '語言', '语言', '言語', '繁體中文', '简体中文', 'English', '日本語'] },
     { id: 'panels', tab: 'workspace', title: s.panelsTitle, description: d.panels,
       keywords: ['workspace layout', 'panel visibility', 'reset layout', '工作區', '工作区', '面板', '重設排版', '重置布局', 'パネル', 'レイアウト'] },
     { id: 'canvas-cursor', tab: 'workspace', title: s.canvasCursorTitle, description: s.showBrushCrosshairDesc,
@@ -109,7 +111,11 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
     { id: 'diagnostics', tab: 'performance', title: s.diagnosticsTitle, description: s.diagnosticsDesc,
       keywords: ['diagnostics', 'bug report', 'log', '回報問題', '反馈问题', '錯誤紀錄', '错误记录', '不具合', 'ログ'] },
     { id: 'onboarding-guide', tab: 'onboarding', title: s.tabOnboarding, description: t.onboarding.modules.quickStart.name,
-      keywords: ['新手教學', '快速上手', '教學', '動畫', '自動上色', '自動中割', '燙金', '圖層效果',
+      keywords: ['骨骼', '2D 骨骼', '骨架動畫', '攝影機', '2D 攝影機', '透視尺規', '透視尺', '3D 透視', '3D透視', '消失點', '焦距',
+        '骨骼动画', '摄影机', '2D 摄影机', '透视尺规', '透视尺', '3D 透视', '3D透视', '消失点',
+        'skeleton', 'rig', 'bone', 'camera', '2D camera', 'perspective ruler', '3D perspective', 'vanishing point',
+        'ボーン', '骨格', 'カメラ', 'パース定規', '3D パース', '3Dパース',
+        '新手教學', '快速上手', '教學', '動畫', '自動上色', '自動中割', '燙金', '圖層效果',
         '新手教学', '动画', '自动上色', '自动中割', '烫金', '图层效果', 'tutorial', 'onboarding', 'quick start',
         'animation', 'auto-color', 'in-between', 'foil', 'layer effects', 'チュートリアル', 'アニメ', '自動彩色', '中割り', '箔押し', 'レイヤー効果'] },
     { id: 'server-url', tab: 'server', title: s.serverConfig, description: s.serverRemoteDesc,

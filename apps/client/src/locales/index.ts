@@ -2,6 +2,8 @@ import type { Language, Translations } from './types';
 
 export * from './types';
 
+export type LanguagePreference = 'auto' | Language;
+export const LANGUAGE_AUTO = 'auto';
 export const LANGUAGE_STORAGE_KEY = 'atelier_language';
 
 export interface LanguageOption {
@@ -68,19 +70,37 @@ const FALLBACK_SYSTEM_TRANSLATIONS = {
   },
 } as unknown as Translations;
 
-/** The language the user picked, else the browser's. */
-export function detectLanguage(): Language {
+export function resolveSystemLanguage(candidates?: readonly string[] | string | null): Language {
+  const preferred = candidates === undefined && typeof navigator !== 'undefined'
+    ? [...(navigator.languages ?? []), navigator.language]
+    : typeof candidates === 'string' ? [candidates] : candidates ?? [];
+  for (const tag of preferred) {
+    if (!tag) continue;
+    const [language, ...parts] = tag.trim().toLowerCase().replace(/_/g, '-').split('-');
+    if (language === 'zh') {
+      if (parts.includes('hans')) return 'zh-CN';
+      if (parts.includes('hant')) return 'zh-TW';
+      return parts[0] === 'cn' || parts[0] === 'sg' ? 'zh-CN' : 'zh-TW';
+    }
+    if (language === 'ja') return 'ja-JP';
+    if (language === 'en') return 'en-US';
+  }
+  return 'en-US';
+}
+
+export function loadLanguagePreference(): LanguagePreference {
   try {
     const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
     if (isSupportedLanguage(saved)) return saved;
   } catch {
-    // no storage (private mode, Node): fall back to the browser language
+    // Storage may be unavailable.
   }
-  const navLang = (typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase();
-  if (navLang.startsWith('zh-cn') || navLang.startsWith('zh-sg')) return 'zh-CN';
-  if (navLang.startsWith('zh')) return 'zh-TW';
-  if (navLang.startsWith('ja')) return 'ja-JP';
-  return 'en-US';
+  return LANGUAGE_AUTO;
+}
+
+export function detectLanguage(): Language {
+  const pref = loadLanguagePreference();
+  return pref === LANGUAGE_AUTO ? resolveSystemLanguage() : pref;
 }
 
 /** Returns the cached dictionary if `lang` has already been loaded. */

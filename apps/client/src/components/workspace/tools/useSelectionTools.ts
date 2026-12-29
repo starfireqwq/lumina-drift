@@ -3,6 +3,7 @@ import { colorDistanceRgba, SparseSelectionMask, SPARSE_MASK_PIXEL_THRESHOLD, se
 import { useI18n } from '../../../context/I18nContext';
 import { ClipboardStore } from '../../../services/clipboardStore';
 import type { SelectionMode } from '../ToolOptionsBar';
+import { sameTile } from '../../../engine/canvasSnapshots';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, diffTilesAsync } from './asyncTiles';
 import { writeCanvasToSystemClipboard } from '../../../utils/clipboardImage';
@@ -35,7 +36,9 @@ function snapshotsEqual(a: SelectionSnapshot | null, b: SelectionSnapshot | null
 }
 
 /** Selection gestures and commands (grow, clear, to layer mask). */
-export function useSelectionTools(ctx: ToolContext) {
+export function useSelectionTools(ctx: ToolContext, clearSelected?: () => void) {
+  const latestContext = useRef(ctx);
+  latestContext.current = ctx;
   const { t } = useI18n();
   const { canvas, layerManagerRef, tileEngineRef, selectionEngineRef, brushRendererRef } = ctx;
   const [wandTolerance, setWandTolerance] = useState<number>(32);
@@ -392,9 +395,114 @@ export function useSelectionTools(ctx: ToolContext) {
     return true;
   };
 
+  /** One queued edit keeps every layer adjacent in history and in room commit order. */
+  const clearLayerContents = (
+    targets: readonly LayerModel[], desc: string, selectionOnly: boolean,
+    applyVector: (id: string, payload: { vectorRemovedIds: string[] }) => void,
+    done: (changed: number, skipped: number) => void,
+  ) => {
+    const lm = layerManagerRef.current;
+    const te = tileEngineRef.current;
+    const maskData = selectionOnly ? selectionEngineRef.current?.getMaskData() : null;
+    if (!canvas || !lm || !te || (selectionOnly && !maskData)) return done(0, targets.length);
+    const mask = maskData && selectionMaskView(maskData);
+    const x = Math.max(0, maskData?.bounds.minX ?? 0);
+    const y = Math.max(0, maskData?.bounds.minY ?? 0);
+    const w = Math.min(canvas.width, maskData ? maskData.bounds.maxX + 1 : canvas.width) - x;
+    const h = Math.min(canvas.height, maskData ? maskData.bounds.maxY + 1 : canvas.height) - y;
+    if (w <= 0 || h <= 0) return done(0, 0);
+    const coords = te.getDirtyTilesForBounds(x, y, x + w, y + h);
+    const groupId = 'clear_' + crypto.randomUUID();
+    const history = ctx.scopedUndoRef.current;
+    const userId = ctx.userRef.current?.id || 'guest';
+    const edit = async (target: LayerModel) => {
+      const layerId = target.id;
+      const item = lm.getLayerItem(layerId);
+      const version = lm.getLayerVersion(layerId);
+      const valid = () => {
+        const live = ctx.layersRef.current.find(l => l.id === layerId);
+        return live && live.layerType === target.layerType && !live.isLocked && latestContext.current.canEditPixels(live)
+          && !latestContext.current.livePaintBlock?.(live) && lm === layerManagerRef.current && !lm.isContextLost()
+          && item && lm.getLayerItem(layerId) === item && lm.getLayerVersion(layerId) === version;
+      };
+      if (!valid()) return null;
+      let pixels: Uint8Array | undefined;
+      if (mask) {
+        const [px] = await lm.readAsync(layerId, [{ x, y, w, h }]);
+        if (!valid()) return null;
+        for (let row = 0; row < h; row++) {
+          for (let col = 0; col < w; col++) {
+            const keep = 1 - mask[(y + row) * canvas.width + x + col] / 255;
+            if (keep === 1) continue;
+            const i = (row * w + col) * 4;
+            for (let c = 0; c < 4; c++) px[i + c] = Math.round(px[i + c] * keep);
+          }
+        }
+        pixels = px;
+      }
+      const engine = ctx.vectorEngineRef.current;
+      if (target.layerType === 'vector' && !engine) return null;
+      // Keep crossing paths editable. Only discard geometry fully inside an opaque mask.
+      const removed = target.layerType === 'vector' ? engine!.getStrokes(layerId).filter(stroke => {
+        if (!mask) return true;
+        const b = stroke.bounds;
+        const left = Math.max(0, Math.floor(b.minX)), top = Math.max(0, Math.floor(b.minY));
+        const right = Math.min(canvas.width, Math.ceil(b.maxX)), bottom = Math.min(canvas.height, Math.ceil(b.maxY));
+        if (left >= right || top >= bottom || left < x || top < y || right > x + w || bottom > y + h) return false;
+        for (let j = top; j < bottom; j++) {
+          for (let i = left; i < right; i++) if (mask[j * canvas.width + i] !== 255) return false;
+        }
+        return true;
+      }) : [];
+      const diff = diffTilesAsync(lm, layerId, coords, () => {
+        if (pixels) lm.writeRegion(layerId, x, y, w, h, pixels);
+        else lm.clearLayer(layerId);
+      }, 'before');
+      lm.syncPingPong(layerId);
+      const vectorRemovedIds = removed.map(stroke => stroke.id);
+      if (removed.length) applyVector(layerId, { vectorRemovedIds });
+      const { beforeTiles, afterTiles } = await diff;
+      const changed = afterTiles.map((tile, i) => !sameTile(tile, beforeTiles[i]));
+      if (!removed.length && !changed.some(Boolean)) return false;
+      // Retain tile data for geometry-only edits as well (room history needs a baseline).
+      const keep = (_: unknown, i: number) => changed[i] || removed.length > 0;
+      return { layerId, beforeTiles: beforeTiles.filter(keep), afterTiles: afterTiles.filter(keep), removed, vectorRemovedIds };
+    };
+    commitInOrder(async () => {
+      const edits = [];
+      let skipped = 0;
+      for (const layer of targets) {
+        try {
+          const result = await edit(layer);
+          if (result) edits.push(result);
+          else if (result === null) skipped++;
+        } catch (error) {
+          console.warn('[clear]', error);
+          skipped++;
+        }
+      }
+      return { edits, skipped };
+    }, ({ edits, skipped }) => {
+      if (lm !== layerManagerRef.current || history !== ctx.scopedUndoRef.current) return;
+      for (const { layerId, beforeTiles, afterTiles, removed, vectorRemovedIds } of edits) {
+        history.push({
+          opId: groupId + '_' + layerId, groupId, userId, layerId, opType: 'STROKE',
+          beforeTiles, afterTiles, timestamp: Date.now(), desc,
+          ...(removed.length ? { vectorRemovedStrokes: removed } : {}),
+        });
+        if (removed.length) ctx.commitOp(layerId, 'VECTOR_EDIT', { tiles: afterTiles, vectorRemovedIds }, true);
+        else if (mask) ctx.commitOp(layerId, 'STROKE', { tool: 'selection_delete', tiles: afterTiles }, true);
+        else ctx.commitTilePatch(layerId, afterTiles, false, desc, true);
+      }
+      if (edits.length) ctx.updateUndoRedoState();
+      done(edits.length, skipped);
+    });
+  };
+
   /** 刪除: clears the selected pixels of the active layer (feathered edges partly) as one op and undo step */
   const deleteSelection = (desc = '刪除選取內容', override?: ReturnType<typeof selectedRegion>) => {
     const cels = override ? null : ctx.celScope?.resolve(ctx.activeLayerRef.current?.id);
+    if (!override && !cels && clearSelected && selectionEngineRef.current?.hasSelection()) return clearSelected();
     if (cels) {
       const region = selectedRegion();
       if (!region) return;
@@ -926,7 +1034,7 @@ export function useSelectionTools(ctx: ToolContext) {
     copySelection,
     copyMerged,
     cutSelection,
-    deleteSelection,
+    clearLayerContents, deleteSelection,
     clipboardRef,
     hasClipboard,
     loadClipboard,

@@ -92,7 +92,7 @@ export const useUiFontPreset = () => useSyncExternalStore(subscribeFontPreset, g
  * (see tailwind.config.js), so a theme is just a set of variable values.
  */
 export type ThemeBase = 'dark' | 'gray' | 'light';
-export type ThemeId = 'dark' | 'gray' | 'light' | 'sakura' | 'matcha' | 'midnight' | 'custom';
+export type ThemeId = 'system' | 'dark' | 'gray' | 'light' | 'sakura' | 'matcha' | 'midnight' | 'custom';
 export type SurfaceStyle = 'solid' | 'liquid-glass' | 'chromatic-glass' | 'frosted-matte' | 'lumina-glow' | 'soft-paper';
 
 export interface SurfaceStylePreset {
@@ -203,7 +203,7 @@ export interface CustomThemeSettings {
 }
 
 export interface ThemePreset {
-  id: Exclude<ThemeId, 'custom'>;
+  id: Exclude<ThemeId, 'system' | 'custom'>;
   label: string;
   base: ThemeBase;
   tint: string;
@@ -285,8 +285,25 @@ export interface ResolvedTheme {
   vars: Record<string, string>;
 }
 
-export const resolveTheme = (id: ThemeId, custom: CustomThemeSettings): ResolvedTheme => {
-  const preset = THEME_PRESETS.find((p) => p.id === id);
+export const SYSTEM_LIGHT_QUERY = '(prefers-color-scheme: light)';
+
+export function detectSystemThemeBase(
+  matchMediaFn?: (q: string) => { matches: boolean } | null,
+): 'dark' | 'light' {
+  try {
+    const media = matchMediaFn ? matchMediaFn(SYSTEM_LIGHT_QUERY)
+      : typeof window !== 'undefined' && window.matchMedia?.(SYSTEM_LIGHT_QUERY);
+    return media && media.matches ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+export const resolveTheme = (
+  id: ThemeId, custom: CustomThemeSettings, systemBase?: 'dark' | 'light',
+): ResolvedTheme => {
+  const presetId = id === 'system' ? systemBase ?? detectSystemThemeBase() : id;
+  const preset = THEME_PRESETS.find((p) => p.id === presetId);
   const settings = preset ?? custom;
   const base = settings.base;
   const isLight = base === 'light';
@@ -428,9 +445,9 @@ export const applySurfaceStyle = (surface: SurfaceStyle) => {
   document.documentElement.dataset.surface = next;
 };
 
-export const applyTheme = (id: ThemeId, custom: CustomThemeSettings, surface?: SurfaceStyle) => {
+export const applyTheme = (id: ThemeId, custom: CustomThemeSettings, surface?: SurfaceStyle, systemBase?: 'dark' | 'light') => {
   if (typeof document === 'undefined') return;
-  const { base, vars } = resolveTheme(id, custom);
+  const { base, vars } = resolveTheme(id, custom, systemBase);
   const root = document.documentElement;
   for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
   root.classList.toggle('light', base === 'light');
@@ -477,7 +494,7 @@ export const loadThemeSettings = (): { id: ThemeId; custom: CustomThemeSettings 
   let custom = DEFAULT_CUSTOM_THEME;
   try {
     const saved = localStorage.getItem(THEME_KEY) as ThemeId | null;
-    if (saved && (saved === 'custom' || THEME_PRESETS.some((p) => p.id === saved))) id = saved;
+    if (saved && (saved === 'system' || saved === 'custom' || THEME_PRESETS.some((p) => p.id === saved))) id = saved;
     const raw = localStorage.getItem(CUSTOM_KEY);
     if (raw) custom = { ...DEFAULT_CUSTOM_THEME, ...JSON.parse(raw) };
   } catch {

@@ -41,7 +41,7 @@ const swatchFor = (id: ThemeId, custom: CustomThemeSettings) => {
   };
 };
 
-const THEME_LABEL_KEYS: Record<ThemeId, keyof Translations['settings']> = {
+const THEME_LABEL_KEYS: Record<Exclude<ThemeId, 'system'>, keyof Translations['settings']> = {
   dark: 'themePresetDark',
   gray: 'themePresetGray',
   light: 'themePresetLight',
@@ -150,7 +150,7 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
     surfaceStyle, setSurfaceStyle, glassOpacity, setGlassOpacity, luminaGlowSettings, setLuminaGlowSettings,
   } = useI18n();
   const fontPreset = useUiFontPreset();
-  const ids: ThemeId[] = [...THEME_PRESETS.map((p) => p.id), 'custom'];
+  const ids: ThemeId[] = ['system', ...THEME_PRESETS.map((p) => p.id), 'custom'];
   const [anim, setAnim] = useState<ThemeAnim>(loadThemeAnim);
   const [bounce, setBounce] = useState<ThemeId | null>(null);
   const [surfaceBounce, setSurfaceBounce] = useState<SurfaceStyle | null>(null);
@@ -266,19 +266,19 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
           const s = swatchFor(id, draft);
           const active = themeId === id;
           return (
-            <button key={id} type="button" role="radio" aria-checked={active}
+            <button key={id} type="button" data-testid={`theme-option-${id}`} role="radio" aria-checked={active}
               onClick={(e) => { if (!active) switchTo(() => (id === 'custom' ? setCustomTheme(draftRef.current) : setThemeId(id)), e, id); }}
               onAnimationEnd={() => setBounce(null)}
               className={`group flex flex-col items-stretch overflow-hidden rounded-lg border text-left transition ${bounce === id ? 'animate-jelly' : ''} ${active ? 'border-indigo-500 ring-2 ring-indigo-500/40' : 'border-neutral-700 hover:border-neutral-500'}`}>
-              <div className="flex h-10 w-full items-stretch" style={{ background: s.bg }}>
-                <div className="w-1/3" style={{ background: s.panel }} />
+              <div className="flex h-10 w-full items-stretch" style={{ background: id === 'system' ? '#eceef2' : s.bg }}>
+                <div className={id === 'system' ? 'w-1/2 bg-[#1a1b23]' : 'w-1/3'} style={{ background: id === 'system' ? undefined : s.panel }} />
                 <div className="flex flex-1 flex-col justify-center gap-1 px-2">
-                  <div className="h-1.5 w-3/4 rounded" style={{ background: s.text }} />
+                  <div className="h-1.5 w-3/4 rounded" style={{ background: id === 'system' ? '#353844' : s.text }} />
                   <div className="h-1.5 w-1/2 rounded" style={{ background: s.accent }} />
                 </div>
               </div>
               <div className="flex w-full items-center justify-between bg-neutral-900 px-2 py-1 text-[11px] font-medium text-neutral-200">
-                <span>{String(t.settings[THEME_LABEL_KEYS[id]])}</span>
+                <span>{id === 'system' ? t.themes.system : String(t.settings[THEME_LABEL_KEYS[id]])}</span>
                 {active && <Check className="h-3.5 w-3.5 text-indigo-400" />}
               </div>
             </button>

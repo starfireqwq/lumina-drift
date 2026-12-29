@@ -47,6 +47,7 @@ import {
   setUiFontScale, UI_FONT_SCALE_DEFAULT, UI_FONT_SCALE_MAX, UI_FONT_SCALE_MIN, useUiFontScale,
 } from '../theme/uiScale';
 import { isReducedMotion, setMotionMode, useMotionMode, type MotionMode } from '../theme/motion';
+import { resolveSystemLanguage, SUPPORTED_LANGUAGES } from '../locales';
 import { useI18n, Language } from '../context/I18nContext';
 import { ShortcutItem, ShortcutManager, ANIMATION_SHORTCUT_PRESET } from '../engine/ShortcutManager';
 import { localizeShortcut } from '../utils/shortcutLabels';
@@ -367,7 +368,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   initialTab,
 }) => {
-  const { t, language, setLanguage, theme } = useI18n();
+  const { t, languagePreference, setLanguagePreference, setLanguage, theme } = useI18n();
+  const [systemLanguage, setSystemLanguage] = useState(() => resolveSystemLanguage());
+  useEffect(() => {
+    if (!isOpen) return;
+    const update = () => setSystemLanguage(resolveSystemLanguage());
+    update();
+    window.addEventListener('languagechange', update);
+    return () => window.removeEventListener('languagechange', update);
+  }, [isOpen]);
+  const systemLanguageName = SUPPORTED_LANGUAGES.find(l => l.code === systemLanguage)?.nativeLabel ?? systemLanguage;
   const panelWin = usePanelWindow();
   const dockLayout = useDockLayout();
   const [activeTab, setActiveTab] = useState(() => resolveInitialSettingsTab(initialTab));
@@ -1624,13 +1634,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
 
                 <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2">
+                  <button
+                    type="button"
+                    data-testid="language-option-auto"
+                    aria-pressed={languagePreference === 'auto'}
+                    onClick={() => setLanguagePreference('auto')}
+                    className={`col-span-full flex items-center justify-between gap-2 p-3 text-left rounded-xl border text-xs font-medium transition ${
+                      languagePreference === 'auto'
+                        ? 'bg-indigo-600/20 border-indigo-500 text-white'
+                        : 'bg-neutral-900/60 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
+                    }`}
+                  >
+                    <span>
+                      {t.settings.languageAuto}
+                      <span className="block mt-1 font-normal">{t.settings.languageAutoCurrent.replace('{lang}', systemLanguageName)}</span>
+                    </span>
+                    {languagePreference === 'auto' && <Check className="h-4 w-4 shrink-0 text-indigo-400" />}
+                  </button>
                   {languages.map((l) => (
                     <button
                       key={l.code}
                       type="button"
+                      aria-pressed={languagePreference === l.code}
                       onClick={() => setLanguage(l.code)}
                         className={`flex items-center justify-between gap-2 p-3 text-left rounded-xl border text-xs font-medium transition ${
-                        language === l.code
+                        languagePreference === l.code
                           ? 'bg-indigo-600/20 border-indigo-500 text-white'
                           : 'bg-neutral-900/60 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
                       }`}
@@ -1639,7 +1667,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span>{l.flag}</span>
                         <span>{l.name}</span>
                       </span>
-                      {language === l.code && <Check className="h-4 w-4 shrink-0 text-indigo-400" />}
+                      {languagePreference === l.code && <Check className="h-4 w-4 shrink-0 text-indigo-400" />}
                     </button>
                   ))}
                 </div>

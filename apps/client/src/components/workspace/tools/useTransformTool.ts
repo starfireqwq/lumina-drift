@@ -1,7 +1,8 @@
 import { getSelectionMaskAlpha, SPARSE_MASK_PIXEL_THRESHOLD, SparseSelectionMask } from '@atelier/shared';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Container, Matrix, RenderTexture, Sprite, Texture } from 'pixi.js';
-import type { LayerModel, LiveAffine, SelectionSnapshot, VectorStroke } from '@atelier/shared';
+import { useI18n } from '../../../context/I18nContext';
+import type { LayerMeta, LayerModel, LiveAffine, SelectionSnapshot, VectorStroke } from '@atelier/shared';
 import { findContentBounds } from '../../../utils/pixelBounds';
 import { DISTORT_MODES, type DistortMode } from '../../../utils/distortModes';
 import type { TransformBox } from '../../TransformOverlay';
@@ -91,6 +92,7 @@ export function useTransformTool(
   refreshSelection: () => void,
   applyVectorPayload: (layerId: string, payload: { vectorRemovedIds: string[]; vectorAdded: VectorStroke[] }) => void,
   selectedLayerIdsRef?: { readonly current: ReadonlySet<string> },
+  updateObjectMeta?: (id: string, meta: LayerMeta) => void,
 ) {
   const { canvas, user, pixiAppRef, layerManagerRef, tileEngineRef, selectionEngineRef, activeLayerRef, layersRef, scopedUndoRef, updateUndoRedoState, commitOp, commitTilePatch, canEditPixels, warn } = ctx;
 
@@ -1595,7 +1597,23 @@ export function useTransformTool(
     updateDistortMode('transform');
   };
 
+  const { t: { tools: objectLabels } } = useI18n();
+  const objectBusy = useRef(false);
+  const movableObjectIds = (ids: readonly string[]) => {
+    const lm = layerManagerRef.current;
+    return [...new Set(ids)].filter(id => {
+      const layer = layersRef.current.find(l => l.id === id);
+      return layer && !layer.isLocked && canEditPixels(layer) && lm?.isLayerShown(id) && lm.canPreviewTransformInPlace([id])
+        && layer.layerType !== 'scene3d' && layer.layerType !== 'mask'
+        && (!ctx.livePaintBlock?.(layer) || Boolean(ctx.fileObject?.corners(layer)));
+    });
+  };
+
   return {
+    commitObjectDrag: commitObjectDrag.bind({
+      ctx, objectBusy, movableObjectIds, baseline, applyVectorPayload, updateObjectMeta, objectLabels,
+    }),
+    movableObjectIds, objectBusy,
     isTransformActive,
     transformPreviewUrl,
     transformBox, setTransformBox,
@@ -1621,4 +1639,108 @@ export function useTransformTool(
     applyMeshWarp,
     reset,
   };
+}
+
+interface ObjectDragContext {
+  ctx: ToolContext;
+  objectBusy: { current: boolean };
+  movableObjectIds: (ids: readonly string[]) => string[];
+  baseline: (id: string) => void;
+  applyVectorPayload: (id: string, payload: { vectorRemovedIds: string[]; vectorAdded: VectorStroke[] }) => void;
+  updateObjectMeta?: (id: string, meta: LayerMeta) => void;
+  objectLabels: Pick<ReturnType<typeof useI18n>['t']['tools'], 'objectMove' | 'objectLocked' | 'objectFailed'>;
+}
+
+/** Bound by useTransformTool to this workspace. Queue the gesture so undo cannot overtake tile reads. */
+export async function commitObjectDrag(
+  this: ObjectDragContext, layerIds: readonly string[], dx: number, dy: number,
+): Promise<boolean> {
+  const { ctx, objectBusy, movableObjectIds, baseline, applyVectorPayload, updateObjectMeta, objectLabels } = this;
+  const { layerManagerRef, layersRef, scopedUndoRef, user, warn, updateUndoRedoState, commitOp } = ctx;
+  const lm = layerManagerRef.current;
+  if (!lm || objectBusy.current) return false;
+  dx = Math.round(dx);
+  dy = Math.round(dy);
+  const ids = movableObjectIds(layerIds);
+  if ((!dx && !dy) || !ids.length) {
+    lm.setTransformPreview(null);
+    if ((dx || dy) && !ids.length) warn(objectLabels.objectLocked, 3000);
+    return false;
+  }
+  const matrix: LiveAffine = [1, 0, 0, 1, dx, dy];
+  const undo = scopedUndoRef.current;
+  const userId = ctx.userRef.current?.id || user?.id || 'guest';
+  const targets = ids.map(id => layersRef.current.find(l => l.id === id)!);
+  const items = ids.map(id => lm.getLayerItem(id));
+  const files = targets.filter(layer => ctx.fileObject?.corners(layer));
+  objectBusy.current = true;
+  const run = async () => {
+    try {
+      if (files.length) await Promise.all(files.map(layer => ctx.fileObject!.drawn(layer.id)));
+      const valid = () => layerManagerRef.current === lm && !lm.isContextLost() &&
+        movableObjectIds(ids).length === ids.length && scopedUndoRef.current === undo &&
+        ids.every((id, i) => lm.getLayerItem(id) === items[i]);
+      if (!valid()) throw new Error('Object selection changed');
+      if (files.length === 1 && ids.length === 1 && ctx.liveTransform) {
+        if (ctx.liveTransform(ids[0], { kind: 'affine', matrix }) !== 'handled') return false;
+        await ctx.fileObject!.drawn(ids[0]);
+        return true;
+      }
+      const versions = ids.map(id => lm.getLayerVersion(id));
+      const edits: GroupTransformEdit[] = [];
+      for (const layer of targets) {
+        const edit: GroupTransformEdit = await lm.prepareObjectTranslation(layer.id, dx, dy);
+        const text = layer.layerType === 'text' && layer.meta?.text;
+        if (text) {
+          edit.metaBefore = layer.meta ?? null;
+          edit.metaAfter = { ...layer.meta, text: { ...text, x: text.x + dx, y: text.y + dy } };
+        }
+        const strokes = layer.layerType === 'vector' && ctx.vectorEngineRef.current?.getStrokes(layer.id);
+        if (strokes && strokes.length) {
+          edit.vectorRemovedStrokes = strokes;
+          edit.vectorAddedStrokes = strokes.map(s => mapVectorStroke(s, { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy }));
+        }
+        edits.push(edit);
+      }
+      if (!valid() || ids.some((id, i) => lm.getLayerVersion(id) !== versions[i] ||
+        layersRef.current.find(l => l.id === id)?.meta !== targets[i].meta)) throw new Error('Layer changed while reading');
+      // All reads and compression completed. Swap every layer before the next frame.
+      const written: GroupTransformEdit[] = [];
+      try {
+        for (const edit of edits) {
+          written.push(edit);
+          lm.applyTiles(edit.layerId, edit.afterTiles);
+          baseline(edit.layerId);
+        }
+      } catch (error) {
+        for (const edit of written) {
+          lm.applyTiles(edit.layerId, edit.beforeTiles);
+          baseline(edit.layerId);
+        }
+        throw error;
+      }
+      for (const edit of edits) {
+        if (edit.metaAfter) updateObjectMeta?.(edit.layerId, edit.metaAfter);
+        else Object.assign(edit, ctx.fileObject?.follow(edit.layerId, matrix));
+      }
+      pushGroupTransformUndo(undo, `op_object_${Date.now()}_${nextGroupOp++}`, edits, userId, objectLabels.objectMove, null, null);
+      updateUndoRedoState();
+      for (const { layerId, afterTiles, vectorRemovedStrokes, vectorAddedStrokes } of edits) {
+        const vector = vectorRemovedStrokes && vectorAddedStrokes && {
+          vectorRemovedIds: vectorRemovedStrokes.map(s => s.id), vectorAdded: vectorAddedStrokes,
+        };
+        if (vector) applyVectorPayload(layerId, vector);
+        commitOp(layerId, 'STROKE', { tool: 'transform', tiles: afterTiles, ...vector }, true);
+      }
+      return true;
+    } catch {
+      warn(objectLabels.objectFailed, 3500);
+      return false;
+    } finally {
+      objectBusy.current = false;
+      lm.setTransformPreview(null);
+      ctx.requestRender();
+    }
+  };
+  return new Promise<boolean>(resolve => commitInOrder(run, resolve));
 }

@@ -52,7 +52,8 @@ import { DEFAULT_LAYER_SUB_COLOR, resolveEffectiveLayerColor, type LayerColorMet
 import { computeLayerEffectsPadding, filterMasksReach, hasActiveLayerEffects, layerEffectsKey, resolveFolderBorders, type LayerEffectsMeta } from '@atelier/shared';
 import { AdjustmentFilter } from './adjustmentFilter';
 import { LayerColorFilter } from './layerColorFilter';
-import { LayerEffectsFilter, withTurnedFoil } from './layerEffectsFilter';
+import { findStaticBaseCutoff } from './foilCard';
+import { LayerEffectsFilter, releaseFoilTiltCache, retainFoilTiltCache, withTurnedFoil } from './layerEffectsFilter';
 import { LayerHierarchy } from './layerHierarchy';
 import { solveLayerMergePixels, type LayerMergePlan } from '../components/workspace/layerMergePlan';
 import { canvasCompositeOp } from './layerComposite';
@@ -411,6 +412,20 @@ type Job =
 type HydrateTile = TileCoord & { item: LayerItem; key: string; cpu: CpuTile };
 type TilePreview = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
 type SparsePreview = TilePreview & { sprite: Sprite; version: number; tiles: Map<string, CpuTile>; dirty: boolean };
+type FoilFrame = {
+  preparing?: HTMLCanvasElement;
+  reuse?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; image: ImageData };
+  base?: {
+    target: RenderTexture;
+    sprite: Sprite;
+    below: Container[];
+    above: Container[];
+    items: Set<LayerItem>;
+    groups: Set<string>;
+    baked: boolean;
+  };
+};
+
 /** `kept`: for a view drawn again and again, the layer as it is on the GPU, and which of its tiles were left out of it */
 type NavigatorLayerPreview = TilePreview & { image: ImageData; keys: Set<string>; kept?: { texture: Texture; without: string } };
 
@@ -5329,22 +5344,163 @@ export class LayerManager {
    * display order, top first. Layers at 0 % opacity, masks, folders and adjustment layers never match.
    */
   public async pickLayerAt(x: number, y: number, alphaMin = 16): Promise<string | null> {
-    if (this.isContextLost()) return null;
-    const px = Math.floor(x);
-    const py = Math.floor(y);
-    if (px < this.minPixel || py < this.minPixel || px >= this.worldRight || py >= this.worldBottom) return null;
-    const candidates = [...this.layersMap.values()]
-      .filter((item) => item.shown && !item.destroyed && item.display.alpha > 0 && item.model.opacity > 0
-        && item.model.layerType !== 'group' && item.model.layerType !== 'adjustment' && item.model.layerType !== 'mask')
+    return (await this.pickLayersAt(x, y, alphaMin))[0] ?? null;
+  }
+
+  private objectCandidates() {
+    return [...this.layersMap.values()]
+      .filter(item => item.shown && !item.destroyed && item.display.alpha > 0 && item.model.opacity > 0
+        && (item.effectsOpacity?.alpha ?? 1) > 0
+        && !['group', 'adjustment', 'mask', 'scene3d'].includes(item.model.layerType ?? ''))
       .sort((a, b) => b.display.zIndex - a.display.zIndex);
-    if (!candidates.length) return null;
+  }
+
+  public async pickLayersAt(x: number, y: number, alphaMin = 16): Promise<string[]> {
+    const px = Math.floor(x), py = Math.floor(y);
+    if (this.isContextLost() || px < this.minPixel || py < this.minPixel || px >= this.worldRight || py >= this.worldBottom) return [];
     const rect = { x: px, y: py, w: 1, h: 1 };
-    const pixels = await Promise.all(candidates.map((item) => this.readNativeAsync(item.model.id, [rect]).then(([p]) => p, () => null)));
-    for (let i = 0; i < candidates.length; i++) {
-      const alpha = pixels[i]?.[this.pixelBytes - 1] ?? 0;
-      if (alpha * candidates[i].display.alpha * (candidates[i].effectsOpacity?.alpha ?? 1) >= alphaMin) return candidates[i].model.id;
+    const candidates = this.objectCandidates();
+    const pixels = await Promise.all(candidates.map(item => this.readNativeAsync(item.model.id, [rect]).then(([p]) => p, () => null)));
+    return candidates.filter((item, i) => !item.destroyed && item.shown &&
+      (pixels[i]?.[this.pixelBytes - 1] ?? 0) * item.display.alpha * (item.effectsOpacity?.alpha ?? 1) >= alphaMin)
+      .map(item => item.model.id);
+  }
+
+  private readonly objectBounds = new WeakMap<LayerItem, {
+    version: number; bounds: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  }>();
+
+  /** Refine the initial tile envelope once per revision, outside the pointer move path. */
+  public async refineObjectBounds(layerId: string, cancelled: () => boolean) {
+    const item = this.layersMap.get(layerId);
+    if (!item || this.objectBounds.get(item)?.version === item.version) return;
+    const version = item.version;
+    const tiles = this.occupiedTiles(layerId) ?? Array.from({ length: this.cols * this.rows }, (_, i) =>
+      ({ col: i % this.cols, row: Math.floor(i / this.cols) }));
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < tiles.length; i += 16) {
+      if (cancelled() || item.destroyed || version !== item.version || this.isContextLost()) return;
+      const regions = tiles.slice(i, i + 16).map(({ col, row }) =>
+        ({ x: col * TS, y: row * TS, ...this.tileSize(col, row) }))
+        .filter(r => r.x < minX || r.y < minY || r.x + r.w > maxX || r.y + r.h > maxY);
+      if (!regions.length) continue;
+      const parts = await this.readNativeAsync(layerId, regions);
+      parts.forEach((bytes, j) => {
+        const { x, y, w } = regions[j];
+        const stride = this.pixelBytes;
+        for (let row = 0; row < regions[j].h; row++) {
+          const alpha = (row * w + 1) * stride - 1;
+          let left = 0, right = w - 1;
+          while (left < w && !bytes[alpha + left * stride]) left++;
+          if (left === w) continue;
+          while (right > left && !bytes[alpha + right * stride]) right--;
+          minX = Math.min(minX, x + left);
+          minY = Math.min(minY, y + row);
+          maxX = Math.max(maxX, x + right + 1);
+          maxY = Math.max(maxY, y + row + 1);
+        }
+      });
     }
-    return null;
+    if (!cancelled() && !item.destroyed && version === item.version && !this.isContextLost()) {
+      this.objectBounds.set(item, { version, bounds: minX === Infinity ? null : { minX, minY, maxX, maxY } });
+    }
+  }
+
+  public getLayerContentBoundsFast(layerId: string) {
+    const item = this.layersMap.get(layerId);
+    if (!item || item.destroyed) return null;
+    const cached = this.objectBounds.get(item);
+    if (cached?.version === item.version) return cached.bounds;
+    const b = this.getContentBounds({ layerId });
+    return b && { minX: b.x, minY: b.y, maxX: Math.min(this.worldRight, b.x + b.width), maxY: Math.min(this.worldBottom, b.y + b.height) };
+  }
+
+  public async pickLayersInRect(rect: { minX: number; minY: number; maxX: number; maxY: number }, alphaMin = 16): Promise<string[]> {
+    const hits: string[] = [];
+    if (this.isContextLost() || rect.maxX <= rect.minX || rect.maxY <= rect.minY) return hits;
+    for (const item of this.objectCandidates()) {
+      const id = item.model.id, b = this.getLayerContentBoundsFast(id);
+      if (!b) continue;
+      const x = Math.max(b.minX, Math.floor(rect.minX)), y = Math.max(b.minY, Math.floor(rect.minY));
+      const right = Math.min(b.maxX, Math.ceil(rect.maxX)), bottom = Math.min(b.maxY, Math.ceil(rect.maxY));
+      if (x >= right || y >= bottom) continue;
+      const threshold = alphaMin / (item.display.alpha * (item.effectsOpacity?.alpha ?? 1));
+      if (threshold > 255) continue;
+      const regions: Rect[] = [];
+      const add = (tx: number, ty: number) => {
+        const ox = Math.max(x, tx), oy = Math.max(y, ty);
+        const w = Math.min(right, tx + TS) - ox, h = Math.min(bottom, ty + TS) - oy;
+        if (w > 0 && h > 0) regions.push({ x: ox, y: oy, w, h });
+      };
+      const tiles = this.occupiedTiles(id);
+      if (tiles) for (const { col, row } of tiles) add(col * TS, row * TS);
+      else for (let ty = y; ty < bottom; ty += TS) for (let tx = x; tx < right; tx += TS) add(tx, ty);
+      // Bound readback memory and stop at the first hit without skipping thin strokes.
+      for (let i = 0; i < regions.length; i += 16) {
+        if (item.destroyed || !item.shown || this.isContextLost()) break;
+        const parts = await this.readNativeAsync(id, regions.slice(i, i + 16));
+        if (parts.some(bytes => {
+          for (let j = this.pixelBytes - 1; j < bytes.length; j += this.pixelBytes) if (bytes[j] >= threshold) return true;
+          return false;
+        })) {
+          if (!item.destroyed && item.shown) hits.push(id);
+          break;
+        }
+      }
+    }
+    return hits;
+  }
+
+  /** Stage native-depth translated tiles before changing any layer in a multi-layer move. */
+  public async prepareObjectTranslation(id: string, dx: number, dy: number) {
+    if (!this.reader || this.isContextLost()) throw new Error('Layer reader unavailable');
+    const occupied = this.occupiedTiles(id);
+    const coords = new Map<string, TileCoord>();
+    const add = (col: number, row: number) => {
+      if (this.isValidTile(col, row)) coords.set(keyOf(col, row), { col, row });
+    };
+    if (occupied) {
+      for (const { col, row } of occupied) {
+        add(col, row);
+        for (let y = Math.floor(dy / TS); y <= Math.ceil(dy / TS); y++)
+          for (let x = Math.floor(dx / TS); x <= Math.ceil(dx / TS); x++) add(col + x, row + y);
+      }
+    } else {
+      for (let row = 0; row < this.rows; row++) for (let col = 0; col < this.cols; col++) add(col, row);
+    }
+    const beforeTiles: TileData[] = [], afterTiles: TileData[] = [];
+    const all = [...coords.values()];
+    for (let i = 0; i < all.length; i += 16) {
+      const batch = all.slice(i, i + 16);
+      const before = await this.readTilesAsync(id, batch);
+      if (before.length !== batch.length) throw new Error('Layer read interrupted');
+      const sources = before.map(({ col, row, width, height }) => {
+        const sx = col * TS - dx, sy = row * TS - dy;
+        const x = Math.max(this.minPixel, sx), y = Math.max(this.minPixel, sy);
+        return { x, y, w: Math.max(0, Math.min(this.worldRight, sx + width) - x),
+          h: Math.max(0, Math.min(this.worldBottom, sy + height) - y), ox: x - sx, oy: y - sy };
+      });
+      const reads = sources.filter(r => r.w && r.h);
+      const pixels = reads.length ? await this.readNativeAsync(id, reads) : [];
+      let index = 0;
+      const after = before.map((tile, j) => {
+        const { w, h, ox, oy } = sources[j];
+        const data = new Uint8Array(tile.width * tile.height * this.pixelBytes);
+        if (w && h) {
+          const src = pixels[index++], stride = w * this.pixelBytes;
+          for (let y = 0; y < h; y++) data.set(src.subarray(y * stride, (y + 1) * stride), ((y + oy) * tile.width + ox) * this.pixelBytes);
+        }
+        return { ...tile, data };
+      });
+      const [oldTiles, newTiles] = await Promise.all([compressTiles(before), compressTiles(after)]);
+      // The compression worker returns the payload and dimensions only.
+      if (this.pixelBytes === 8) {
+        for (const tile of [...oldTiles, ...newTiles]) tile.bitDepth = 16;
+      }
+      beforeTiles.push(...oldTiles);
+      afterTiles.push(...newTiles);
+    }
+    return { layerId: id, beforeTiles, afterTiles };
   }
 
   /** Effective model visibility, including ancestor groups, independent of render caches. */
@@ -7437,7 +7593,7 @@ export class LayerManager {
 
   private async buildColdPreview(
     tw: number, th: number, scale: number, current: () => boolean, paper: NavigatorPaperMode = 'asIs',
-    forNavigator = false, keep?: Map<LayerItem, NavigatorLayerPreview>,
+    forNavigator = false, keep?: Map<LayerItem, NavigatorLayerPreview>, foil?: FoilFrame,
   ): Promise<HTMLCanvasElement | null> {
     const previews = keep ?? new Map<LayerItem, NavigatorLayerPreview>();
     const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -7486,7 +7642,7 @@ export class LayerManager {
         }
         if (!pending.length && readyToRender) {
           if (!forNavigator || this.canReadNavigator()) {
-            const frame = () => this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator, Boolean(keep));
+            const frame = () => this.renderNavigatorFrame(tw, th, scale, true, previews, paper, forNavigator, Boolean(keep), foil);
             return forNavigator ? frame() : this.withoutGuides(frame);
           }
           await nextFrame();
@@ -7546,10 +7702,15 @@ export class LayerManager {
     });
   }
 
-  private prepareNavigatorMaskSamples(tw: number, th: number, coldSprites: Map<LayerItem, Sprite>, restore: (() => void)[]) {
+  private prepareNavigatorMaskSamples(
+    tw: number, th: number, coldSprites: Map<LayerItem, Sprite>, restore: (() => void)[], dynamic?: FoilFrame['base'],
+  ) {
+    const groups = dynamic
+      ? [...this.isolatedGroups].filter(([id]) => dynamic.groups.has(id)).map(([, entry]) => entry)
+      : [...this.isolatedGroups.values()];
     const filters = [
-      ...[...this.layersMap.values()].flatMap((item) => [...(item.maskFilters?.values() ?? [])]),
-      ...[...this.isolatedGroups.values()].flatMap((entry) => [...entry.masks.values()]),
+      ...[...(dynamic?.items ?? this.layersMap.values())].flatMap((item) => [...(item.maskFilters?.values() ?? [])]),
+      ...groups.flatMap((entry) => [...entry.masks.values()]),
     ];
     const sources = new Set(filters.map((filter) => filter.sprite));
     const samples = new Map<Sprite, Sprite>();
@@ -7567,13 +7728,13 @@ export class LayerManager {
       samples.set(source, sprite);
       return { target, sprite };
     };
-    for (const entry of this.isolatedGroups.values()) {
+    for (const entry of groups) {
       const original = entry.sample;
       if (!original) continue;
       entry.sample = { ...newSample(original.sprite, this.layersContainer), key: '' };
       restore.push(() => { entry.sample = original; });
     }
-    for (const item of this.layersMap.values()) {
+    for (const item of dynamic?.items ?? this.layersMap.values()) {
       const source = this.maskSample(item);
       if (item.rt || !sources.has(source)) continue;
       const { target } = newSample(source, item.display);
@@ -7605,7 +7766,7 @@ export class LayerManager {
 
   private renderNavigatorFrame(
     tw: number, th: number, scale: number, complete: boolean, previews?: Map<LayerItem, NavigatorLayerPreview>,
-    paper: NavigatorPaperMode = 'asIs', forNavigator = false, keepTextures = false,
+    paper: NavigatorPaperMode = 'asIs', forNavigator = false, keepTextures = false, foil?: FoilFrame,
   ): HTMLCanvasElement {
     if (this.navigatorRT?.width !== tw || this.navigatorRT.height !== th) {
       this.navigatorRT?.destroy(true);
@@ -7613,6 +7774,10 @@ export class LayerManager {
     }
     const restore: (() => void)[] = [];
     const coldSprites = new Map<LayerItem, Sprite>();
+    const base = foil?.base;
+    // A dynamic view needs only its static prefix prepared before the first requested pose.
+    if (foil?.preparing && !base) return foil.preparing;
+    const dynamic = base?.baked ? base : undefined;
     const transform = new Matrix().scale(tw / this.canvasWidth, th / this.canvasHeight);
     const rect = { x: 0, y: 0, w: this.canvasWidth, h: this.canvasHeight };
     try {
@@ -7638,7 +7803,7 @@ export class LayerManager {
         display.renderable = true;
         restore.push(() => { display.renderable = false; });
       }
-      for (const item of this.layersMap.values()) {
+      for (const item of dynamic?.items ?? this.layersMap.values()) {
         if (!item.shown && item.model.layerType !== 'mask') continue;
         for (const { sprite } of item.gpu?.values() ?? []) {
           if (sprite.visible) continue;
@@ -7686,12 +7851,13 @@ export class LayerManager {
         coldSprites.set(item, sprite);
       }
       if (complete) {
-        this.prepareNavigatorMaskSamples(tw, th, coldSprites, restore);
-        this.refreshGroupSamples(rect, scale, true);
+        this.prepareNavigatorMaskSamples(tw, th, coldSprites, restore, dynamic);
+        this.refreshGroupSamples(rect, scale, true, dynamic?.groups);
         let updatedScopes = false;
         for (const id of this.adjustmentOrder) {
           const item = this.layersMap.get(id);
           const view = item?.adjust;
+          if (dynamic && item && !dynamic.items.has(item)) continue;
           if (!item?.shown || !view?.paramsKey || (view.scope.kind !== 'clip' && view.scope.kind !== 'group')) continue;
           const target = RenderTexture.create({ width: tw, height: th, resolution: 1 });
           const sprite = new Sprite(target);
@@ -7712,11 +7878,38 @@ export class LayerManager {
           });
           updatedScopes = true;
         }
-        if (updatedScopes) this.refreshGroupSamples(rect, scale, true);
+        if (updatedScopes) this.refreshGroupSamples(rect, scale, true, dynamic?.groups);
+      }
+      if (base) {
+        // Sample masks and scoped adjustments before replacing the bottom of the stack.
+        if (!base.baked) {
+          const visible = base.above.filter(node => node.visible);
+          try {
+            for (const node of visible) node.visible = false;
+            this.renderer.render({ container: this.rootContainer, target: base.target, clear: true, clearColor: [0, 0, 0, 0], transform });
+            base.baked = true;
+          } finally {
+            for (const node of visible) node.visible = true;
+          }
+        }
+        if (foil?.preparing) return foil.preparing;
+        for (const node of [this.backgroundGraphic, this.paperCheckerGraphic, ...base.below]) {
+          if (!node?.visible) continue;
+          node.visible = false;
+          restore.push(() => { node.visible = true; });
+        }
+        this.rootContainer.addChildAt(base.sprite, this.rootContainer.getChildIndex(this.layersContainer));
+        restore.push(() => { base.sprite.removeFromParent(); });
       }
       this.renderer.render({
         container: this.rootContainer, target: this.navigatorRT, clear: true, clearColor: [0, 0, 0, 0], transform,
       });
+      if (foil?.reuse) {
+        const { canvas, ctx, image } = foil.reuse;
+        image.data.set(this.renderer.extract.pixels({ target: this.navigatorRT }).pixels);
+        ctx.putImageData(image, 0, 0);
+        return canvas;
+      }
       if (forNavigator) this.navigatorLastReadAt = performance.now();
       return this.renderer.extract.canvas({ target: this.navigatorRT }) as HTMLCanvasElement;
     } finally {
@@ -7798,29 +7991,125 @@ export class LayerManager {
     return Math.floor(Math.min(this.maxTextureSize, constrained ? 1920 : 3840, Math.sqrt(pixels * (long / short))));
   }
 
-  public async openFoilView(maxSide: number, wanted: () => boolean = () => true): Promise<{ version: string; draw: (x: number, y: number) => HTMLCanvasElement | null; close: () => void } | null> {
+  private foilBase(tw: number, th: number): FoilFrame['base'] | null {
+    this.layersContainer.sortChildren();
+    const nodes = [...this.layersContainer.children];
+    const indices = new Map<Container, number>(nodes.map((node, i) => [node, i]));
+    const byId = new Map<string, number>();
+    const descriptors = nodes.map(() => ({ children: [] as { effects: LayerEffectsMeta | null | undefined }[], clipToBelow: false }));
+    const register = (model: LayerModel, display: Container) => {
+      let top = display;
+      while (top.parent && top.parent !== this.layersContainer) top = top.parent;
+      const index = indices.get(top);
+      if (index === undefined) return;
+      byId.set(model.id, index);
+      descriptors[index].children.push({ effects: this.effectsOf(model) });
+      if (top === display && model.clipToBelow) descriptors[index].clipToBelow = true;
+    };
+    for (const item of this.layersMap.values()) register(item.model, item.display);
+    for (const [id, group] of this.isolatedGroups) {
+      const model = this.hierarchy.byId.get(id);
+      if (model) register(model, group.container);
+    }
+    let cut = findStaticBaseCutoff(descriptors);
+    if (cut < 0) return null; // No foil: keep the first extracted canvas.
+    // A clip base need not be adjacent (mask and sample sprites can intervene).
+    // Scoped adjustments render individual members; whole-stack ones read the merged target.
+    let before: number;
+    do {
+      before = cut;
+      for (const [id, index] of byId) {
+        if (index < cut) continue;
+        const model = this.hierarchy.byId.get(id);
+        const clip = model && this.hierarchy.clipBase(model);
+        if (clip) cut = Math.min(cut, byId.get(clip.id) ?? 0);
+        for (const dep of this.layersMap.get(id)?.adjust?.dependencyIds ?? []) {
+          cut = Math.min(cut, byId.get(dep) ?? 0);
+        }
+      }
+    } while (cut !== before && cut >= 2);
+    if (cut < 2) return undefined;
+    const target = RenderTexture.create({ width: tw, height: th, resolution: 1 });
+    const sprite = new Sprite(target);
+    sprite.width = this.canvasWidth;
+    sprite.height = this.canvasHeight;
+    const items = new Set([...this.layersMap.values()].filter(item =>
+      item.model.layerType === 'mask' || (byId.get(item.model.id) ?? cut) >= cut));
+    const groups = new Set([...this.isolatedGroups.keys()].filter(id => (byId.get(id) ?? cut) >= cut));
+    return { target, sprite, below: nodes.slice(0, cut), above: nodes.slice(cut), items, groups, baked: false };
+  }
+
+  public async openFoilView(maxSide: number, wanted: () => boolean = () => true, options: { reuse?: boolean } = {}): Promise<{ version: string; draw: (x: number, y: number) => HTMLCanvasElement | null; close: () => void } | null> {
     if (this.destroyed || this.isContextLost() || this.replaying) return null;
     const scale = Math.min(1, maxSide / Math.max(this.canvasWidth, this.canvasHeight));
     const tw = Math.max(1, Math.round(this.canvasWidth * scale)), th = Math.max(1, Math.round(this.canvasHeight * scale));
     const version = this.getVisibleCompositeVersion(), previews = new Map<LayerItem, NavigatorLayerPreview>();
+    const foil: FoilFrame = {};
+    const session = retainFoilTiltCache();
+    let closed = false, still: HTMLCanvasElement | null = null;
     const close = () => {
+      if (closed) return;
+      closed = true;
+      releaseFoilTiltCache(session);
+      foil.base?.sprite.destroy();
+      foil.base?.target.destroy(true);
+      const output = still ?? foil.reuse?.canvas;
+      if (output) output.width = output.height = 0;
       for (const { canvas, kept } of previews.values()) {
         kept?.texture.destroy(true);
         canvas.width = canvas.height = 0;
       }
       previews.clear();
     };
-    const usable = () => !this.destroyed && !this.isContextLost() && !this.replaying;
-    const first = await this.buildColdPreview(tw, th, scale, () => wanted() && usable() && version === this.getVisibleCompositeVersion(), 'asIs', false, previews);
-    if (!first) {
+    const usable = () => !closed && !this.destroyed && !this.isContextLost() && !this.replaying &&
+      version === this.getVisibleCompositeVersion();
+    try {
+      const base = this.foilBase(tw, th);
+      if (base) foil.base = base;
+      if (options.reuse) {
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d')!;
+        foil.reuse = { canvas, ctx, image: ctx.createImageData(tw, th) };
+      }
+      if (base !== null) foil.preparing = foil.reuse?.canvas ?? document.createElement('canvas');
+      const first = await this.buildColdPreview(tw, th, scale, () => wanted() && usable(), 'asIs', false, previews, foil);
+      if (!first) {
+        close();
+        return null;
+      }
+      foil.preparing = undefined;
+      // Baked pixels no longer need per-layer CPU images or uploaded cold tiles.
+      for (const [item, preview] of previews) {
+        if (base === undefined || base?.items.has(item)) continue;
+        preview.kept?.texture.destroy(true);
+        preview.canvas.width = preview.canvas.height = 0;
+        previews.delete(item);
+      }
+      if (base === null) still = first;
+      else if (!options.reuse) first.width = first.height = 0;
+      return {
+        version, close,
+        draw: (x, y) => {
+          if (!usable()) {
+            close();
+            return null;
+          }
+          if (still) {
+            if (options.reuse) return still;
+            const copy = still.cloneNode(false) as HTMLCanvasElement;
+            copy.getContext('2d')!.drawImage(still, 0, 0);
+            return copy;
+          }
+          return withTurnedFoil(x, y, () => this.withoutGuides(() =>
+            this.renderNavigatorFrame(tw, th, scale, true, previews, 'asIs', false, true, foil)), session);
+        },
+      };
+    } catch (error) {
       close();
-      return null;
+      throw error;
     }
-    first.width = first.height = 0;
-    return {
-      version, close,
-      draw: (x, y) => (usable() ? withTurnedFoil(x, y, () => this.renderNavigatorFrame(tw, th, scale, true, previews, 'asIs', false, true)) : null),
-    };
   }
 
   /**

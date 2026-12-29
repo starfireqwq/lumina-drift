@@ -53,6 +53,8 @@ export interface PocketChromeProps extends ToolPopoverTriggers {
   onUndo: () => void;
   onRedo: () => void;
   onOpenSheet: (id: MobilePanelDef['id']) => void;
+  onClearLayer?: () => void;
+  hasSelection?: boolean;
   onImportMedia?: () => void;
   onOpenMixPad: () => void;
   /** This layout hides the top bar, which is where settings are otherwise opened */
@@ -87,6 +89,7 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
   onUndo,
   onRedo,
   onOpenSheet,
+  onClearLayer, hasSelection,
   onImportMedia,
   onOpenMixPad,
   onOpenSettings,
@@ -248,6 +251,13 @@ export const PocketChrome: React.FC<PocketChromeProps> = ({
               <Palette className="h-4 w-4 text-amber-300" aria-hidden />
               <span>{wm.actions.mixPad}</span>
             </button>
+            {onClearLayer && (
+              <button type="button" data-testid="pocket-clear-layer" onClick={() => { setMoreOpen(false); onClearLayer(); }}
+                className="col-span-2 flex min-h-11 items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] text-xs text-neutral-200">
+                <Eraser className="h-4 w-4 text-sky-300" aria-hidden />
+                {hasSelection ? t.layers.clearSelectionContent : wm.actions.clearLayer}
+              </button>
+            )}
             {onImportMedia && (
               <button
                 type="button"

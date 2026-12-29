@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import {
   Archive,
   Camera,
+  Eraser,
   BarChart3,
   Check,
   ChevronDown,
@@ -100,7 +101,7 @@ import {
 } from '../engine/ShortcutManager';
 import { getPluginToolIcon } from './workspace/pluginToolIcons';
 import { makePluginToolKey } from '../plugins/pluginTools';
-import { useWorkspaceModeState, workspaceModeActions } from './workspace/workspaceModeStore';
+import { useClearCommand, useWorkspaceModeState, workspaceModeActions } from './workspace/workspaceModeStore';
 import { getUserColor } from '../utils/userColors';
 import { formatLocalArtistDisplayName } from '../utils/roomJoinGuard';
 import {
@@ -123,6 +124,8 @@ const PainterLevelBadge: React.FC<{ visible: boolean }> = ({ visible }) => {
 
 interface TopNavbarProps {
   currentCanvas?: CanvasModel | null;
+  onClearLayer?: () => void;
+  hasSelection?: boolean;
   wrapAroundEnabled?: boolean;
   onToggleWrapAround?: () => void;
   onCreateAdjustmentLayer?: (kind: AdjustmentKind) => void;
@@ -328,6 +331,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   isPollOpen,
   hasOpenPoll,
   onOpenResize,
+  onClearLayer, hasSelection,
   onImportImages,
   onOpenProject,
   onOpenBatchMigrate,
@@ -403,6 +407,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     ...(onOpenServer ? [{ kind: 'item' as const, label: t.server.title, icon: <Server />, onSelect: onOpenServer, disabled: busyLocked }] : []),
   ];
 
+  const clearCommand = useClearCommand(currentCanvas?.id);
+  const clear = onClearLayer ?? clearCommand?.onClearLayer;
+  const editItems: MenuItem[] = currentCanvas && clear ? [{
+    kind: 'item', testId: 'menu-edit-clear-layer', icon: <Eraser />,
+    label: (hasSelection ?? clearCommand?.hasSelection) ? t.layers.clearSelectionContent : t.workspaceModes.actions.clearLayer,
+    onSelect: clear, disabled: busyLocked,
+  }] : [];
   const layerItems: MenuItem[] = onCreateAdjustmentLayer ? [
     { kind: 'title', label: t.layers.adjustment.add },
     ...ADJUSTMENT_KINDS.map((kind): MenuItem => {
@@ -787,6 +798,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       {showDesktopMenus ? (
         <div className="flex shrink-0 items-center">
           <DropdownMenu label={<>{t.navbar.file}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.file} items={fileItems} disabled={busyLocked} testId="navbar-file-menu" />
+          {editItems.length > 0 && <DropdownMenu label={<>{t.common.edit}<ChevronDown className="h-3 w-3" /></>}
+            title={t.common.edit} items={editItems} disabled={busyLocked} />}
           {layerItems.length > 0 && (
             <DropdownMenu label={<>{t.navbar.layerMenu}<ChevronDown className="h-3 w-3" /></>} title={t.navbar.layerMenu} items={layerItems} disabled={busyLocked} />
           )}
@@ -809,6 +822,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
                     { kind: 'item' as const, label: t.navbar.logout, icon: <LogOut />, onSelect: logout },
                   ]), { kind: 'sep' as const }] : []),
               { kind: 'title', label: t.navbar.file }, ...fileItems, { kind: 'sep' },
+              ...(editItems.length ? [{ kind: 'title' as const, label: t.common.edit }, ...editItems, { kind: 'sep' as const }] : []),
               ...(layerItems.length > 0 ? [{ kind: 'title' as const, label: t.navbar.layerMenu }, ...layerItems, { kind: 'sep' as const }] : []),
               { kind: 'title', label: t.navbar.view }, ...viewItems, { kind: 'sep' },
               { kind: 'title', label: t.navbar.window }, ...windowItems, { kind: 'sep' },
