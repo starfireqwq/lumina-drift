@@ -1,3 +1,4 @@
+import { CANVAS_MAX_DIMENSION } from '../types/canvas';
 import {
   Affine2D,
   EvaluatedTransform,
@@ -111,8 +112,8 @@ export interface CameraPreviewViewport {
   };
 }
 
-export const MIN_CAMERA_DIM = 64;
-export const MAX_CAMERA_DIM = 8192;
+export const MIN_CAMERA_DIM = 8;
+export const MAX_CAMERA_DIM = CANVAS_MAX_DIMENSION;
 export const CAMERA_MIN_SCALE = 0.05;
 export const CAMERA_MAX_SCALE = 8;
 export const CAMERA_ACTION_SAFE_RATIO = 0.9;

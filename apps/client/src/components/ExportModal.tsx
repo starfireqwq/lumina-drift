@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { NumericDraftInput } from './NumericDraftInput';
 import JSZip from 'jszip';
 import { loadLayerComps, subscribeLayerComps } from '../engine/layerCompsStore';
 import { compFileNames, layersForComp } from '../engine/layerCompsExport';
@@ -36,7 +37,7 @@ import {
 import { ORA_MIMETYPE } from '../engine/oraCodec';
 import { canvasBusyLock } from '../services/canvasBusyLock';
 import { buildImagePdf } from '../engine/imagePdf';
-import { DEFAULT_TILE_SIZE, INFINITE_WORLD_COORD_LIMIT as WORLD_LIMIT } from '@atelier/shared';
+import { CANVAS_MAX_DIMENSION, DEFAULT_TILE_SIZE, INFINITE_WORLD_COORD_LIMIT as WORLD_LIMIT } from '@atelier/shared';
 import { assertSafeCanvasSize, computeExportDimensions } from '../engine/imageExportMetadata';
 import {
   createDefaultExportImageOptions,
@@ -141,6 +142,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     ['merged_png', 'transparent_png', 'psd'].includes(selectedFormat);
   const tileExport = showDepth && (selectedFormat !== 'psd' || exportDepth === 16);
   const [range, setRange] = useState<'all' | 'frame'>('all');
+  const [editingNumber, setEditingNumber] = useState(false);
   const [padding, setPadding] = useState(64);
   // PDF uses the same opaque image settings and encoding as JPEG.
   const [pdfPage, setPdfPage] = useState(false);
@@ -558,6 +560,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const sourceWidth = selectedRegion?.width ?? canvas.width;
   const sourceHeight = selectedRegion?.height ?? canvas.height;
+  // The shared settings panel caps manual percentages at 400. Feed it exact
+  // pixel dimensions for larger presets so its summary and the encoder agree.
+  const integerScale = imageOpts.resizeMode === 'scale' && imageOpts.scalePercent > 400
+    ? Math.min(1600, imageOpts.scalePercent) / 100 : 1;
+  const outputOptions = integerScale > 1 ? {
+    ...imageOpts, resizeMode: 'dimensions' as const, unit: 'px' as const,
+    widthValue: sourceWidth * integerScale, heightValue: sourceHeight * integerScale,
+  } : imageOpts;
+  const canScale = (factor: number) => {
+    const w = sourceWidth * factor;
+    const h = sourceHeight * factor;
+    if (Math.max(w, h) > CANVAS_MAX_DIMENSION) return false;
+    try { assertSafeCanvasSize(w, h); return true; } catch { return false; }
+  };
   const selectedFormatMeta = asPdf ? { title: 'PDF', ext: '.pdf' } : formats.find((f) => f.id === selectedFormat);
   const safeTitle = (canvas.title || 'lumina_artwork').replace(/[\\/:*?"<>|]/g, '_');
   const defaultExportFilename = (() => {
@@ -625,14 +641,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       const icc = ICC_EMBED_FORMATS.has(selectedFormat) ? resolveIccEmbedChoice(iccValue, rgbProfiles) : null;
       const flat = !tileExport && FLAT_IMAGE_FORMATS.has(selectedFormat);
+      if (flat && integerScale > 1) assertSafeCanvasSize(sourceWidth * integerScale, sourceHeight * integerScale);
       const computedDims = computeExportDimensions({
         sourceWidth, sourceHeight,
         sourceDpi: canvas.dpi || 300,
-        mode: flat ? imageOpts.resizeMode : 'scale',
+        mode: flat ? outputOptions.resizeMode : 'scale',
         scalePercent: flat ? imageOpts.scalePercent : 100,
-        targetWidthValue: imageOpts.widthValue,
-        targetHeightValue: imageOpts.heightValue,
-        unit: imageOpts.unit,
+        targetWidthValue: outputOptions.widthValue,
+        targetHeightValue: outputOptions.heightValue,
+        unit: outputOptions.unit,
         targetDpi: imageOpts.dpi,
       });
       const transform: ExportImageTransform = {
@@ -1036,7 +1053,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const { presets, saved } = upsertExportPreset(userPresets, {
       name,
       format: selectedFormat,
-      imageOpts,
+      imageOpts: outputOptions,
       bakePaper,
       iccChoice: iccValue,
       cmykOpts: isCmykFormat ? cmykOpts : undefined,
@@ -1197,7 +1214,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   return (
-    <AtelierModal
+    <AtelierModal closeOnEsc={!editingNumber}
       title={t.export.title}
       icon={<Download />}
       subtitle={t.export.subtitle}
@@ -1365,8 +1382,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <label className="flex items-center gap-2"><input type="radio" name="infinite-range" checked={range === 'all'}
             onChange={() => setRange('all')} />{labels.all}</label>
           {range === 'all' && <div className="flex flex-wrap items-center gap-1">
-            <label>{labels.padding} <input className="atelier-field w-20 px-2" type="number" min={0} max={32768} value={padding}
-              onChange={e => setPadding(Math.min(32768, Math.max(0, Math.round(Number(e.target.value) || 0))))} /> px</label>
+            <label>{labels.padding} <NumericDraftInput onEditingChange={setEditingNumber} className="atelier-field w-20 px-2" integer min={0} max={32768} value={padding}
+              onCommit={setPadding} /> px</label>
             {[0, 32, 64, 128].map(n => <button key={n} type="button" className="rounded bg-neutral-800 px-2 py-1 aria-pressed:bg-indigo-600"
               aria-pressed={padding === n} onClick={() => setPadding(n)}>{n}</button>)}
           </div>}
@@ -1383,6 +1400,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             {pickedSave?.format === selectedFormat ? pickedSave.filePath : t.export.saveLocation}
           </button>
         )}
+        {!tileExport && !asPdf && FLAT_IMAGE_FORMATS.has(selectedFormat) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-300">
+            <span>{t.canvas.integerScale}</span>
+            {[1, 2, 4, 8, 16].map(n => (
+              <button key={n} type="button" data-testid={`export-integer-scale-${n}x`}
+                disabled={!canScale(n)}
+                aria-pressed={imageOpts.resizeMode === 'scale' && imageOpts.scalePercent === n * 100 && imageOpts.resample === 'pixelated'}
+                className="rounded border border-neutral-700 px-2 py-1 hover:bg-neutral-800 aria-pressed:border-indigo-500 disabled:opacity-40"
+                // The shared encoder calls nearest-neighbor sampling "pixelated".
+                onClick={() => setImageOpts(prev => ({ ...prev, resizeMode: 'scale', scalePercent: n * 100, resample: 'pixelated' }))}>
+                {n}×
+              </button>
+            ))}
+          </div>
+        )}
         {(!tileExport || selectedFormat === 'psd') && (DPI_CAPABLE_FORMATS.has(selectedFormat) || (Boolean(desktopExportFile) && selectedFormat !== 'lumina')) && (
           <ExportImageSettingsPanel
             format={selectedFormat}
@@ -1390,8 +1422,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             sourceWidth={sourceWidth}
             sourceHeight={sourceHeight}
             sourceDpi={canvas.dpi || 300}
-            value={imageOpts}
-            onChange={setImageOpts}
+            value={outputOptions}
+            onChange={next => {
+              if (integerScale > 1 && next.resizeMode === 'dimensions' && next.unit === 'px'
+                && next.widthValue === outputOptions.widthValue && next.heightValue === outputOptions.heightValue) {
+                setImageOpts({ ...next, resizeMode: 'scale' });
+              } else if (integerScale > 1 && next.resizeMode === 'scale' && next.scalePercent > 400) {
+                setImageOpts({ ...next, scalePercent: 100 });
+              } else {
+                setImageOpts(next);
+              }
+            }}
             canPickSaveLocation={Boolean(desktopExportFile) && selectedFormat !== 'lumina'}
             pickedFilePath={pickedSave && pickedSave.format === selectedFormat ? pickedSave.filePath : null}
             onPickSaveLocation={() => void handlePickSaveLocation()}

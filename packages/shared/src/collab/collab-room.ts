@@ -1,5 +1,12 @@
 export const VIEWPORT_MIN_ZOOM = 0.05;
 export const VIEWPORT_MAX_ZOOM = 32;
+export const VIEWPORT_HARD_MAX_ZOOM = 128;
+
+export function maxZoomForCanvas(canvasWidth?: number, canvasHeight?: number): number {
+  if (!canvasWidth || !canvasHeight || canvasWidth <= 0 || canvasHeight <= 0) return VIEWPORT_MAX_ZOOM;
+  const side = Math.max(canvasWidth, canvasHeight);
+  return side <= 64 ? VIEWPORT_HARD_MAX_ZOOM : side <= 256 ? 64 : VIEWPORT_MAX_ZOOM;
+}
 
 export interface ViewportCameraState {
   /** Canvas-space X at the center of the viewport */
@@ -150,7 +157,7 @@ export function sanitizeViewportCamera(
   return {
     centerX: clampNumber(centerX, -1_000_000, 1_000_000),
     centerY: clampNumber(centerY, -1_000_000, 1_000_000),
-    zoom: clampNumber(zoom, VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM),
+    zoom: clampNumber(zoom, VIEWPORT_MIN_ZOOM, VIEWPORT_HARD_MAX_ZOOM),
     rotation: signedRot,
     mirrorX: Boolean(input.mirrorX),
     updatedAt: typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : now,
@@ -187,7 +194,7 @@ export function viewportStateToCamera(
   return {
     centerX,
     centerY,
-    zoom: clampNumber(safeZoom * safeDisplayScale, VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM),
+    zoom: clampNumber(safeZoom * safeDisplayScale, VIEWPORT_MIN_ZOOM, maxZoomForCanvas(canvasWidth, canvasHeight)),
     rotation: rot,
     mirrorX,
     updatedAt: now,
@@ -206,7 +213,7 @@ export function cameraToViewportState(
   displayScale = 1
 ): { panX: number; panY: number; zoom: number; rotation: number; mirrorX: boolean } {
   const safeDisplayScale = Number.isFinite(displayScale) && displayScale > 0 ? displayScale : 1;
-  const zoom = clampNumber(camera.zoom / safeDisplayScale, VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM);
+  const zoom = clampNumber(camera.zoom / safeDisplayScale, VIEWPORT_MIN_ZOOM, maxZoomForCanvas(canvasWidth, canvasHeight));
   const rot = Number.isFinite(camera.rotation) ? camera.rotation : 0;
   const mirrorX = Boolean(camera.mirrorX);
   const cos = Math.cos(rot);
@@ -326,7 +333,7 @@ export function getGridSlotCamera(
     (viewWidth * paddingRatio) / Math.max(1, rect.width),
     (viewHeight * paddingRatio) / Math.max(1, rect.height)
   );
-  const physicalZoom = clampNumber(fitCssZoom * safeDisplayScale, VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM);
+  const physicalZoom = clampNumber(fitCssZoom * safeDisplayScale, VIEWPORT_MIN_ZOOM, maxZoomForCanvas(canvasWidth, canvasHeight));
   return {
     centerX: rect.x + rect.width / 2,
     centerY: rect.y + rect.height / 2,

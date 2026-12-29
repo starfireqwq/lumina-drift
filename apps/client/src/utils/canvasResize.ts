@@ -1,5 +1,5 @@
 import { CANVAS_MAX_DIMENSION } from '@atelier/shared';
-export const RESIZE_MIN = 64;
+export const RESIZE_MIN = 8;
 export const RESIZE_MAX = CANVAS_MAX_DIMENSION;
 
 export type AnchorKey = 'tl' | 't' | 'tr' | 'l' | 'c' | 'r' | 'bl' | 'b' | 'br';

@@ -128,7 +128,7 @@ test('migration preserves signed export frames and v3 while retaining legacy def
   assert.deepEqual([meta.canvas.width, meta.canvas.height], [32768, 32768]);
   const old = migrateLuminaProject({ pixelEncoding: 'ltiles-v2', canvas: { width: 1 } });
   assert.equal(old.pixelEncoding, 'ltiles-v2');
-  assert.equal(old.canvas.width, 64);
+  assert.equal(old.canvas.width, 8);
   assert.equal(old.canvas.canvasMode ?? 'fixed', 'fixed');
 });
 

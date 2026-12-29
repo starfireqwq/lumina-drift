@@ -371,7 +371,7 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
             const cy = pin.restY + d.dy;
             const sp = canvasToScreen(cx, cy);
             const selected = selectedPinId === pin.id;
-            const rotR = 26;
+            const rotR = 32; // Keep the two 16px touch radii tangent.
             const rx = sp.x + Math.cos(d.rotation) * rotR;
             const ry = sp.y + Math.sin(d.rotation) * rotR;
             const deletePos = computeDeleteButtonPos(sp, d.rotation);
@@ -387,14 +387,7 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                       stroke="#fbbf24"
                       strokeWidth={1.5}
                     />
-                    <circle
-                      cx={rx}
-                      cy={ry}
-                      r={5.5}
-                      fill="#fbbf24"
-                      stroke="#111827"
-                      strokeWidth={1.5}
-                      className={canEdit ? 'pointer-events-auto cursor-alias' : ''}
+                    <g className={canEdit ? 'pointer-events-auto cursor-alias' : ''}
                       onPointerDown={(e) => {
                         if (!canEdit) return;
                         e.stopPropagation();
@@ -410,18 +403,20 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                           startAngle: Math.atan2(start.y - cy, start.x - cx),
                           origRot: d.rotation,
                         };
-                      }}
-                    />
+                      }}>
+                      <circle cx={rx} cy={ry} r={16} fill="transparent" />
+                      <circle
+                        cx={rx}
+                        cy={ry}
+                        r={5.5}
+                        fill="#fbbf24"
+                        stroke="#111827"
+                        strokeWidth={1.5}
+                      />
+                    </g>
                   </>
                 )}
-                <circle
-                  cx={sp.x}
-                  cy={sp.y}
-                  r={selected ? 9 : 7.5}
-                  fill={selected ? '#f59e0b' : '#eab308'}
-                  stroke="#ffffff"
-                  strokeWidth={2}
-                  className={canEdit ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : ''}
+                <g className={canEdit ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : ''}
                   data-testid={`deform-pin-${pin.id}`}
                   onPointerDown={(e) => {
                     if (!canEdit) return;
@@ -445,9 +440,18 @@ export const DeformKeyframeOverlay: React.FC<DeformKeyframeOverlayProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     deletePin(pin.id);
-                  }}
-                />
-                <circle cx={sp.x} cy={sp.y} r={2} fill="#111827" />
+                  }}>
+                  <circle cx={sp.x} cy={sp.y} r={16} fill="transparent" />
+                  <circle
+                    cx={sp.x}
+                    cy={sp.y}
+                    r={selected ? 9 : 7.5}
+                    fill={selected ? '#f59e0b' : '#eab308'}
+                    stroke="#ffffff"
+                    strokeWidth={2}
+                  />
+                </g>
+                <circle className="pointer-events-none" cx={sp.x} cy={sp.y} r={2} fill="#111827" />
                 {selected && canEdit && onDeletePin && pins.length > 1 && (
                   <g
                     data-testid="deform-pin-delete-btn"

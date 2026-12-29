@@ -503,6 +503,15 @@ export const jaJP: Translations = {
     fullFillTitle: 'キャンバス全体を塗りつぶしますか？',
     fullFillMessage: '「{layer}」レイヤーのキャンバス全体を塗りつぶします。',
     applyFill: '塗りつぶす',
+    minimizeBall: 'フローティングボールに縮小',
+    restoreBall: 'ウィンドウを復元',
+    floatWindow: 'フローティング表示',
+    sheetWindow: '下部パネルに切り替え',
+    resizeSheet: 'ドラッグで高さを調整、タップで切り替え',
+    releaseToBall: '離すとボールに縮小',
+    liveDeform: '変形プレビュー（描画ロック中）',
+    editOriginal: '元の位置で加筆',
+    previewLive: 'プレビューに戻る',
     dockToolLeft: '左側にドッキング',
     dockToolRight: '右側にドッキング',
     floatTool: 'フローティング表示',
@@ -1010,6 +1019,9 @@ export const jaJP: Translations = {
     failed: '処理できませんでした。もう一度お試しください。',
   },
   canvas: {
+    pixelArt: 'ドット絵（Pixel Art）',
+    pixelGrid: '1 px ピクセルグリッド',
+    integerScale: '整数倍拡大（ニアレストネイバー）',
     webglContextLostTitle: 'キャンバスの描画が中断されました',
     webglContextLostDesc: 'グラフィックス接続の復旧を待っています。',
     webglContextRestoringTitle: 'キャンバスを復元しています',
@@ -2430,7 +2442,9 @@ export const jaJP: Translations = {
   },
 
   brushPreset: {
+    pixelBrushDescription: '筆圧にかかわらず、幅 1 px のくっきりした線を描きます。',
     builtinNames: {
+      preset_pixel_art_1px: 'ドット絵ペン（1 px ピクセルパーフェクト）',
       preset_thick_oil_impasto: '油彩厚塗りブラシ',
       preset_v3_bristle_oil: '毛束油彩ブラシ',
       preset_v3_impasto_relief: '立体厚塗りナイフ',
@@ -2448,6 +2462,7 @@ export const jaJP: Translations = {
       preset_rough_pastel: 'ざらつきパステル',
     },
     builtinGroups: {
+      '像素畫': 'ドット絵',
       '厚塗插畫': '厚塗りイラスト',
       '線稿勾勒': '線画',
       '擬真手繪': 'アナログ画材',
@@ -3299,6 +3314,15 @@ export const jaJP: Translations = {
       reference3d: "3D 参照",
       materials: "素材",
     },
+  },
+
+  panelGroups: {
+    workspace: 'ワークスペースの構成',
+    drawing: '描画とレイヤー',
+    color: 'カラーと資料',
+    animation: 'アニメーションとタイムライン',
+    advanced: '3D・整列・高度なツール',
+    layout: 'レイアウトと表示設定',
   },
 
   workspacePresets: {

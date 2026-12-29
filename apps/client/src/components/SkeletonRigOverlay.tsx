@@ -322,12 +322,7 @@ export const SkeletonRigOverlay: React.FC<SkeletonRigOverlayProps> = ({
 
           return (
             <g key={bone.id}>
-              <polygon
-                points={pts}
-                fill={selected ? 'rgba(99,102,241,0.55)' : 'rgba(56,189,248,0.28)'}
-                stroke={selected ? '#c7d2fe' : '#e0f2fe'}
-                strokeWidth={selected ? 2 : 1.25}
-                className={canEdit && mode === 'pose' ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : canEdit ? 'pointer-events-auto cursor-pointer' : ''}
+              <g className={canEdit && mode === 'pose' ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : canEdit ? 'pointer-events-auto cursor-pointer' : ''}
                 data-testid={`rig-bone-${bone.id}`}
                 onPointerDown={(e) => {
                   if (!canEdit) return;
@@ -358,10 +353,23 @@ export const SkeletonRigOverlay: React.FC<SkeletonRigOverlayProps> = ({
                       origDeltas: { ...evaluated.poseDeltas },
                     };
                   }
-                }}
-              />
+                }}>
+                {canEdit && mode === 'pose' && (
+                  <>
+                    <line x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke="transparent" strokeWidth={34} strokeLinecap="round" className="pointer-events-auto" />
+                    <circle cx={p0.x} cy={p0.y} r={18} fill="transparent" className="pointer-events-auto" />
+                    {!ik && isPinned && <circle cx={p1.x} cy={p1.y} r={18} fill="transparent" className="pointer-events-auto" />}
+                  </>
+                )}
+                <polygon
+                  points={pts}
+                  fill={selected ? 'rgba(99,102,241,0.55)' : 'rgba(56,189,248,0.28)'}
+                  stroke={selected ? '#c7d2fe' : '#e0f2fe'}
+                  strokeWidth={selected ? 2 : 1.25}
+                />
+              </g>
               {/* Joint circle */}
-              <circle
+              <circle className="pointer-events-none"
                 cx={p0.x}
                 cy={p0.y}
                 r={isRoot ? 7 : selected ? 5.5 : 4}
@@ -371,12 +379,7 @@ export const SkeletonRigOverlay: React.FC<SkeletonRigOverlayProps> = ({
               />
               {/* IK effector star/diamond handle */}
               {ik && (
-                <polygon
-                  points={`${p1.x},${p1.y - 9} ${p1.x + 8},${p1.y} ${p1.x},${p1.y + 9} ${p1.x - 8},${p1.y}`}
-                  fill={isPinned ? '#10b981' : '#fbbf24'}
-                  stroke="#111827"
-                  strokeWidth={1.5}
-                  className={canEdit && mode === 'pose' ? 'pointer-events-auto cursor-move' : ''}
+                <g className={canEdit && mode === 'pose' ? 'pointer-events-auto cursor-move' : ''}
                   data-testid={`rig-ik-handle-${bone.id}`}
                   onPointerDown={(e) => {
                     if (!canEdit || mode !== 'pose') return;
@@ -390,8 +393,15 @@ export const SkeletonRigOverlay: React.FC<SkeletonRigOverlayProps> = ({
                       poleSign: ik.poleSign,
                       origDeltas: { ...evaluated.poseDeltas },
                     };
-                  }}
-                />
+                  }}>
+                  {canEdit && mode === 'pose' && <circle cx={p1.x} cy={p1.y} r={18} fill="transparent" className="pointer-events-auto" />}
+                  <polygon
+                    points={`${p1.x},${p1.y - 9} ${p1.x + 8},${p1.y} ${p1.x},${p1.y + 9} ${p1.x - 8},${p1.y}`}
+                    fill={isPinned ? '#10b981' : '#fbbf24'}
+                    stroke="#111827"
+                    strokeWidth={1.5}
+                  />
+                </g>
               )}
             </g>
           );

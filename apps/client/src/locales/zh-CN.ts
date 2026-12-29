@@ -503,6 +503,15 @@ export const zhCN: Translations = {
     fullFillTitle: '填满整张画布？',
     fullFillMessage: '油漆桶将填满“{layer}”图层的整张画布。',
     applyFill: '填色',
+    minimizeBall: '缩成悬浮球',
+    restoreBall: '展开窗口',
+    floatWindow: '切换自由悬浮窗口',
+    sheetWindow: '切换底部抽屉',
+    resizeSheet: '拖动调整高度，轻触切换高度',
+    releaseToBall: '松开缩为悬浮球',
+    liveDeform: '实时变形预览（已锁定误画）',
+    editOriginal: '原位补线',
+    previewLive: '切换实时预览',
     dockToolLeft: '停靠左侧',
     dockToolRight: '停靠右侧',
     floatTool: '浮动窗口',
@@ -1010,6 +1019,9 @@ export const zhCN: Translations = {
     failed: '无法完成操作，请重试。',
   },
   canvas: {
+    pixelArt: '像素画（Pixel Art）',
+    pixelGrid: '1 px 像素网格',
+    integerScale: '像素整数倍放大（最近邻硬边）',
     webglContextLostTitle: '画布的图形连接已中断',
     webglContextLostDesc: '正在等待系统恢复图形连接。',
     webglContextRestoringTitle: '正在恢复画布',
@@ -2430,7 +2442,9 @@ export const zhCN: Translations = {
   },
 
   brushPreset: {
+    pixelBrushDescription: '固定 1 px 硬边，笔压不影响粗细。',
     builtinNames: {
+      preset_pixel_art_1px: '像素画笔（1 px 像素完美）',
       preset_thick_oil_impasto: '经典油画厚涂笔',
       preset_v3_bristle_oil: '物理排毛油画笔',
       preset_v3_impasto_relief: '立体厚涂油画刀',
@@ -2448,6 +2462,7 @@ export const zhCN: Translations = {
       preset_rough_pastel: '粗颗粒粉彩',
     },
     builtinGroups: {
+      '像素畫': '像素画',
       '厚塗插畫': '厚涂插画',
       '線稿勾勒': '线稿勾勒',
       '擬真手繪': '拟真手绘',
@@ -3299,6 +3314,15 @@ export const zhCN: Translations = {
       reference3d: "3D 参考",
       materials: "素材库",
     },
+  },
+
+  panelGroups: {
+    workspace: '工作区配置',
+    drawing: '绘画与图层面板',
+    color: '色彩与参考窗口',
+    animation: '动画与时间轴窗口',
+    advanced: '3D、对齐与高级工具',
+    layout: '布局与显示设置',
   },
 
   workspacePresets: {

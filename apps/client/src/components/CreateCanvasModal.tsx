@@ -27,7 +27,7 @@ const BACKGROUNDS = ['#FFFFFF', '#F3F4F6', '#E5E7EB', '#18181B', '#09090B'];
 export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, defaultTitle = '', groups, initialGroupId, onClose, onCreate }) => {
   const { t } = useI18n();
   const [title, setTitle] = useState(defaultTitle);
-  // Text, not numbers: a cleared field stays empty while typing instead of snapping to 64
+  // Text, not numbers: a cleared field stays empty while typing instead of snapping to the minimum
   const [canvasMode, setCanvasMode] = useState<CanvasMode>('fixed');
   const [colorDepth, setColorDepth] = useState<8 | 16>(8);
   const [colorSpace, setColorSpace] = useState<'srgb' | 'display-p3'>('srgb');
@@ -237,6 +237,19 @@ export const CreateCanvasModal: React.FC<CreateCanvasModalProps> = ({ isOpen, de
                 className={`rounded-md border px-2 py-1 text-[11px] transition ${Math.round(width) === p.w && Math.round(height) === p.h ? 'border-indigo-500 bg-indigo-600/20 text-white' : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'}`}>
                 {getPresetLabel(idx, p.label, t)}<span className="ml-1 text-neutral-500">{p.w}×{p.h}</span>
               </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-300">
+            <span>{t.canvas.pixelArt}</span>
+            {[16, 32, 48, 64, 128].map(side => (
+              <button key={side} type="button" aria-pressed={width === side && height === side}
+                className="rounded-md border border-neutral-700 px-2 py-1 hover:bg-neutral-800 aria-pressed:border-indigo-500"
+                onClick={() => {
+                  setUnit('px');
+                  setAspect(null);
+                  setWidthStr(String(side));
+                  setHeightStr(String(side));
+                }}>{side}×{side}</button>
             ))}
           </div>
           {valid(width) && valid(height) && (() => {

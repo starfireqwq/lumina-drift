@@ -296,6 +296,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const isPanningRef = useRef<boolean>(false);
   const lastPanPosRef = useRef<Point>({ x: 0, y: 0 });
   const isSpacePressedRef = useRef<boolean>(false);
+  const overlayBlockedPointers = useRef(new Set<number>());
   const activePointersRef = useRef<Map<number, Point>>(new Map());
   const tailRef = useRef<{ id: number; props: BrushProperties; vector?: boolean } | null>(null);
   const touchInitialDistRef = useRef<number | null>(null);
@@ -381,6 +382,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // Stylus / Samsung S-Pen is a dedicated drawing instrument
     if (e.pointerType === 'pen') {
       activePointersRef.current.clear();
+      overlayBlockedPointers.current.clear();
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     } else {
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -465,6 +467,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
     if (isMultiTouchGestureRef.current && e.pointerType === 'touch') return;
 
+    overlayBlockedPointers.current.delete(e.pointerId);
     // Middle click, Spacebar or the hand tool = Pan
     if (e.button === 1 || isSpacePressedRef.current || (currentTool === 'hand' && e.button === 0)) {
       isPanningRef.current = true;
@@ -475,6 +478,16 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
     if (e.button !== 0 && (e.buttons & 1) === 0 && e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     if (isTransformActive) return;
+
+    // Keep touch registration above this guard so a second finger can still pinch or twist.
+    if (ctx.blockCanvasPaintForOverlayRef?.current) {
+      overlayBlockedPointers.current.add(e.pointerId);
+      if (e.pointerType === 'touch' && !isPressureTouchAsStylus(e.nativeEvent) &&
+          getTouchGestureSettings().singleFingerMode === 'pan') {
+        pendingSingleFingerPanRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
 
     // Ctrl+Shift+click: pick the layer under the pointer instead of using the tool (selection and vector
     // tools keep their own Ctrl / Shift meanings).
@@ -541,6 +554,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
   const startCanvasTool = (e: PointerEvent, eraserTail = false) => {
     const currentTool = eraserTail ? 'eraser' : ctx.currentTool;
+    if (ctx.blockCanvasPaintForOverlayRef?.current) return;
     if (e.pointerType === 'touch' && touchSessionRef.current) touchSessionRef.current.toolStarted = true;
     if (ctx.canvasPick?.isOpen()) {
       if (e.pointerType !== 'touch') ctx.canvasPick.pickAt(e.clientX, e.clientY);
@@ -961,6 +975,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       startCanvasTool(touchDown);
     }
 
+    if (overlayBlockedPointers.current.has(e.pointerId) && !isPanningRef.current) return;
+
     // Active Liquify / Blur / Smudge brush execution
     if (viewportRef.current && liquify.move(viewportRef.current.screenToCanvas(e.clientX, e.clientY))) return;
 
@@ -1081,6 +1097,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (!cancelled) startCanvasTool(touchDown);
     }
     transform.endGroupDrag(e.pointerId);
+    const overlayBlocked = overlayBlockedPointers.current.delete(e.pointerId);
     const prevCount = activePointersRef.current.size;
     activePointersRef.current.delete(e.pointerId);
     if (radialTouchRef.current === e.pointerId) {
@@ -1169,6 +1186,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       touchLastMidRef.current = null;
       touchTwistRef.current = null;
     }
+
+    if (overlayBlocked && !isPanningRef.current) return;
 
     if (paintUnfilledPointerRef.current === e.pointerId) {
       paintUnfilledPointerRef.current = null;
@@ -1268,6 +1287,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     cancelMarquee();
     selection.cancelPolygonLasso();
     activePointersRef.current.clear();
+    overlayBlockedPointers.current.clear();
     tailRef.current = null;
     setEraserHover(false);
     radialTouchRef.current = null;

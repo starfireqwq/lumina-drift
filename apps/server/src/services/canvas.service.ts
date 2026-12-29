@@ -656,7 +656,7 @@ export function incrementCanvasSeq(canvasId: string): number {
 function assertCanvasSize(width: number, height: number) {
   const ok = (n: number) => Number.isInteger(n) && n >= CANVAS_MIN_DIMENSION && n <= CANVAS_MAX_DIMENSION;
   if (!ok(width) || !ok(height)) {
-    throw new Error('畫布尺寸必須介於 64x64 至 32768x32768 像素之間');
+    throw new Error(`畫布尺寸必須介於 ${CANVAS_MIN_DIMENSION}x${CANVAS_MIN_DIMENSION} 至 ${CANVAS_MAX_DIMENSION}x${CANVAS_MAX_DIMENSION} 像素之間`);
   }
 }
 

@@ -36,7 +36,7 @@ interface StoredAssets {
 
 const oldStorageKey = 'atelier_user_brush_presets';
 const databaseName = 'lumina_brush_library';
-const BRUSH_DEFAULTS_VERSION = 4;
+const BRUSH_DEFAULTS_VERSION = 5;
 /** v3 (1.7.1): these built-ins were re-tuned to match CSP's soft airbrush and mixing round brush */
 const RETUNED_BUILT_INS_V3 = new Set(['preset_soft_airbrush', 'preset_thick_oil_impasto']);
 export const previousBuiltInNames = new Map([
@@ -290,7 +290,16 @@ function withCurrentBrushDefaults(library: BrushLibrary, index?: BrushLibraryInd
       groups = Array.from(new Set([...groups, ...missingV3.map(brushGroup)]));
     }
   }
-  const changed = appended !== brushes || appended.some((brush, index) => brush !== library.brushes[index]);
+  if (version < 5) {
+    const pixel = DEFAULT_COMMUNITY_PRESETS.find(b => b.id === 'preset_pixel_art_1px');
+    if (pixel) {
+      const existing = appended.find(b => b.id === pixel.id);
+      if (!existing) appended = [...appended, pixel];
+      const group = brushGroup(existing ?? pixel);
+      if (!groups.includes(group)) groups = [...groups, group];
+    }
+  }
+  const changed = groups !== library.groups || appended !== brushes || appended.some((brush, index) => brush !== library.brushes[index]);
   return changed ? { ...library, brushes: appended, groups } : library;
 }
 

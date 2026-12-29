@@ -1,3 +1,4 @@
+import { clampSheetHeightRatio, nextSheetHeight } from './toolWindowBall';
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { VH_UNIT } from '../../utils/viewportUnits';
 import { createPortal } from 'react-dom';
@@ -375,6 +376,7 @@ export function dragDockableTool(id: ToolDockPanelId, label: string, e: PointerE
   const target = hit?.kind === 'dock' || hit?.kind === 'tab' ? hit : null;
   setDrag(done ? null : { source, label, x: e.clientX, y: e.clientY, target });
   if (done) applyDrop(source, target);
+  return target !== null;
 }
 
 /**
@@ -1541,6 +1543,50 @@ export const FloatingPanels: React.FC<{ panels: PanelDef[]; popoutPanels?: Panel
 };
 
 /** Phone & non-desktop tablet layout: one panel at a time in a frosted slide-up or slide-out drawer. */
+export function useSheetHeight(key: string, minimum = 0.28) {
+  const [ratio, setRatio] = useState<number | null>(() => {
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null) return Math.max(minimum, clampSheetHeightRatio(Number(saved)));
+    } catch { /* storage unavailable */ }
+    return null;
+  });
+  const change = (value: number, done: boolean) => {
+    const next = Math.max(minimum, clampSheetHeightRatio(value, done));
+    setRatio(next);
+    if (done) {
+      try { localStorage.setItem(key, String(next)); } catch { /* session only */ }
+    }
+  };
+  return { ratio, change };
+}
+
+export function SheetHeightHandle({ testId, ratio, change }: {
+  testId: string; ratio: number; change: (value: number, done: boolean) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button type="button" data-testid={testId} title={t.toolOptions.resizeSheet} aria-label={t.toolOptions.resizeSheet}
+      className="flex h-6 w-full shrink-0 cursor-ns-resize items-center justify-center" style={{ touchAction: 'none' }}
+      onClick={e => { if (e.detail === 0) change(nextSheetHeight(ratio), true); }}
+      onPointerDown={e => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        const vh = e.currentTarget.ownerDocument.defaultView?.innerHeight || window.innerHeight;
+        const startY = e.clientY;
+        let dragged = false;
+        startDrag(e, (_, dy) => {
+          dragged ||= Math.abs(dy) > 4;
+          if (dragged) change(ratio - dy / vh, false);
+        }, ev => {
+          if (ev.type === 'pointercancel') change(ratio, false);
+          else change(dragged ? ratio + (startY - ev.clientY) / vh : nextSheetHeight(ratio), true);
+        });
+      }}>
+      <span className="h-1.5 w-14 rounded-full bg-neutral-400/70" />
+    </button>
+  );
+}
+
 export type MobilePanelDef = Omit<PanelDef, 'id'> & { id: PanelId | 'toolPicker' };
 
 /** How far the drawer's title is pulled before the panel comes loose */
@@ -1559,6 +1605,7 @@ export const MobilePanelSheet: React.FC<{
 }> = ({ def, placement = 'bottom', quickTabs, onSelectTab, canFloat = false, onDetachFloat, onMinimizePill, onClose }) => {
   const { t } = useI18n();
   const [dragOffset, setDragOffset] = useState(0);
+  const sheetHeight = useSheetHeight('atelier_dock_sheet_height', 0.30);
   const [sheetMode, setSheetMode] = useState<'drawer' | 'split' | 'fullscreen'>('drawer');
   const dragRef = useRef<{ pointerId: number; start: number } | null>(null);
   // Pulled out of the drawer (up, or away from the edge it sits on): follows the finger until it lets go
@@ -1641,11 +1688,14 @@ export const MobilePanelSheet: React.FC<{
                   paddingBottom: 'env(safe-area-inset-bottom, 0px)',
                   paddingLeft: 'env(safe-area-inset-left, 0px)',
                   paddingRight: 'env(safe-area-inset-right, 0px)',
+                  height: ((sheetHeight.ratio ?? (isSplit ? 0.50 : 0.56)) * 100) + VH_UNIT,
                   transform: dragOffset > 0 ? `translate3d(0, ${dragOffset}px, 0)` : undefined,
                 }),
           transition: dragOffset > 0 ? 'none' : 'transform 220ms cubic-bezier(.22, 1.32, .36, 1)',
         }}
       >
+        {!isRight && !isFullscreen && <SheetHeightHandle testId="dock-sheet-handle"
+          ratio={sheetHeight.ratio ?? (isSplit ? 0.50 : 0.56)} change={sheetHeight.change} />}
         <div
           style={{ touchAction: 'none' }}
           onPointerDown={onGripDown}
@@ -1653,7 +1703,6 @@ export const MobilePanelSheet: React.FC<{
           onPointerUp={onGripUp}
           onPointerCancel={() => { dragRef.current = null; setDragOffset(0); setPull(null); }}
         >
-          {!isRight && !isFullscreen && <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-neutral-500/50" />}
           <div className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-700/70 px-3 text-sm font-semibold text-neutral-100">
             <span className="shrink-0 text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{def.icon}</span>
             <span className="min-w-0 flex-1 truncate">{def.title}</span>

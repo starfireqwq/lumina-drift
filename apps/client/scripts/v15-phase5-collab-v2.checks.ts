@@ -16,6 +16,7 @@ import {
   releaseGridSlot,
   removeRoomSwatch,
   sanitizeViewportCamera,
+  VIEWPORT_HARD_MAX_ZOOM,
   viewportStateToCamera,
 } from '@atelier/shared';
 import { getToolDisplayLabel } from '../src/utils/collabLocalStore';
@@ -43,7 +44,7 @@ export async function runV15Phase5CollabV2Checks() {
   assert.equal(sanitizeViewportCamera({ centerX: Number.NaN, centerY: 0, zoom: 1, rotation: 0 }), null);
   const clampedCam = sanitizeViewportCamera({ centerX: 100, centerY: 200, zoom: 999, rotation: Math.PI * 3 });
   assert.ok(clampedCam);
-  assert.equal(clampedCam.zoom, 32);
+  assert.equal(clampedCam.zoom, VIEWPORT_HARD_MAX_ZOOM);
 
   // 2. Grid Slots & Claiming
   const defGrid = createDefaultGridConfig(100);

@@ -65,7 +65,7 @@ test('viewport corners beyond the artwork expand the map', () => {
 
 test('frame coordinates and dimensions are rounded and bounded', () => {
   assert.deepEqual(normalizeExportFrame({ x: -LIMIT - 5, y: LIMIT + 10, width: 99999, height: 0 }),
-    { x: -LIMIT, y: LIMIT, width: 32768, height: 64 });
+    { x: -LIMIT, y: LIMIT, width: 32768, height: 8 });
   assert.deepEqual(normalizeExportFrame({ x: -45.8, y: 9.3, width: 100.6, height: 300.1 }),
     { x: -46, y: 9, width: 101, height: 300 });
 });
@@ -75,5 +75,5 @@ test('conversion translates the world origin and pads every edge', () => {
   assert.deepEqual(computeConvertToFixedParams(target), { width: 1920, height: 1080, offsetX: 900, offsetY: 321 });
   assert.deepEqual(computeConvertToFixedParams(target, 64), { width: 2048, height: 1208, offsetX: 964, offsetY: 385 });
   assert.deepEqual(computeConvertToFixedParams({ x: 5.8, y: -89.3, width: 40000, height: 1 }),
-    { width: 32768, height: 64, offsetX: -6, offsetY: 89 });
+    { width: 32768, height: 8, offsetX: -6, offsetY: 89 });
 });

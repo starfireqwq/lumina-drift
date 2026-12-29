@@ -476,6 +476,15 @@ export interface Translations {
     fullFillTitle: string;
     fullFillMessage: string;
     applyFill: string;
+    minimizeBall: string;
+    restoreBall: string;
+    floatWindow: string;
+    sheetWindow: string;
+    resizeSheet: string;
+    releaseToBall: string;
+    liveDeform: string;
+    editOriginal: string;
+    previewLive: string;
     dockToolLeft: string;
     dockToolRight: string;
     floatTool: string;
@@ -989,6 +998,9 @@ export interface Translations {
     failed: string;
   };
   canvas: {
+    pixelArt: string;
+    pixelGrid: string;
+    integerScale: string;
     webglContextLostTitle: string;
     webglContextLostDesc: string;
     webglContextRestoringTitle: string;
@@ -2371,6 +2383,7 @@ export interface Translations {
   };
 
   brushPreset: {
+    pixelBrushDescription: string;
     builtinNames: Record<string, string>;
     builtinGroups: Record<string, string>;
     toolset: string;
@@ -3211,6 +3224,15 @@ export interface Translations {
       reference3d: string;
       materials: string;
     };
+  };
+
+  panelGroups: {
+    workspace: string;
+    drawing: string;
+    color: string;
+    animation: string;
+    advanced: string;
+    layout: string;
   };
 
   workspacePresets: {

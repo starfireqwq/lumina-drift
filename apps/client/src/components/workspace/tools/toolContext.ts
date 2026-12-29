@@ -22,6 +22,7 @@ export type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
  * Tools commit through commitOp / commitTilePatch only (they sync the ping-pong buffer first).
  */
 export interface ToolContext {
+  blockCanvasPaintForOverlayRef?: MutableRefObject<boolean>;
   canvas: CanvasModel | null;
   layers: LayerModel[];
   layersRef: MutableRefObject<LayerModel[]>;

@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { VH_UNIT } from '../../utils/viewportUnits';
-import { PanelLeft, PanelRight, X } from 'lucide-react';
-import { dragDockableTool, EDGE_HANDLES, Edge, resizeRect, startDrag } from './DockSystem';
+import { BALL_HEIGHT, BALL_WIDTH, claimBallSlot, placeBall, releaseBallSlot, shouldSnapWindowToBall, snapBallToEdge, type BallSide } from './toolWindowBall';
+import { Minimize2, PanelBottom, PanelsTopLeft, PanelLeft, PanelRight, X } from 'lucide-react';
+import { SheetHeightHandle, useSheetHeight, dragDockableTool, EDGE_HANDLES, Edge, resizeRect, startDrag } from './DockSystem';
 import { dockActions, type ToolDockPanelId, usePhoneLayout } from './dockStore';
 import { useI18n } from '../../context/I18nContext';
 import { POPOUT_HEADER_PX, usePanelWindow } from './panelPopout';
@@ -105,6 +106,21 @@ const clampTo = (r: Rect, minW: number, minH: number, keepInside = false, fitVie
  * drag the title bar to move it, resize from any edge or corner, and it reopens where it was left.
  * Not modal: the canvas stays usable. On a phone it is a bottom sheet.
  */
+const PHONE_MODE = 'atelier_toolwin_phone_mode';
+const ballPositions = new WeakMap<Window, Map<string, { x: number; y: number }>>();
+
+function clampPhoneRect(view: Window, r?: Rect): Rect {
+  const vw = view.innerWidth, vh = view.innerHeight;
+  const maxH = Math.min(vh * 0.52, vh - 96);
+  const w = Math.min(vw - 16, Math.max(240, r?.w ?? Math.min(310, vw - 24)));
+  const h = Math.min(maxH, Math.max(120, r?.h ?? Math.min(360, maxH)));
+  return {
+    w, h,
+    x: Math.max(8, Math.min(vw - w - 8, r?.x ?? vw - w - 12)),
+    y: Math.max(48, Math.min(vh - h - 12, r?.y ?? 64)),
+  };
+}
+
 export const ToolWindow: React.FC<ToolWindowProps> = ({
   id, title, icon, onClose, children, footer, actions, initial, minW = 260, minH = 160, closeOnEsc = true, bodyClassName = 'p-3',
   dockPanel, embedded = false, fitViewport = false, autoPlace = true, dataAttributes,
@@ -116,6 +132,56 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   const titleId = useId();
   const [zIndex, setZIndex] = useState<number>(() => claimTopZ());
   const [rect, setRect] = useState<Rect>(() => clampTo(loadRect(id, initial, view), minW, minH, true, fitViewport, view));
+  const [floating, setFloating] = useState(() => {
+    try { return localStorage.getItem(PHONE_MODE) === 'float'; } catch { return false; }
+  });
+  const sheet = phone && !floating;
+  const sheetHeight = useSheetHeight('atelier_toolwin_sheet_height');
+  const [phoneRect, setPhoneRect] = useState(() => clampPhoneRect(view));
+  const displayRect = phone ? phoneRect : rect;
+  const [guide, setGuide] = useState<BallSide | null>(null);
+  const [ball, setBall] = useState<{ side: BallSide; y?: number } | null>(null);
+  const [position, setPosition] = useState({ x: 0, y: 0 });
+  const dragged = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!ball || embedded) return;
+    const slot = claimBallSlot(id);
+    const positions = ballPositions.get(view) ?? new Map<string, { x: number; y: number }>();
+    ballPositions.set(view, positions);
+    const arrange = () => {
+      positions.delete(id);
+      const point = placeBall(slot, ball.side, view.innerWidth, view.innerHeight, ball.y, [...positions.values()]);
+      positions.set(id, point);
+      setPosition(point);
+    };
+    arrange();
+    view.addEventListener('resize', arrange);
+    return () => {
+      view.removeEventListener('resize', arrange);
+      positions.delete(id);
+      releaseBallSlot(id);
+    };
+  }, [ball, embedded, id, view]);
+
+  const dragBall = (e: React.PointerEvent) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    dragged.current = false;
+    const origin = position;
+    const sx = e.clientX, sy = e.clientY;
+    startDrag(e, (dx, dy) => {
+      dragged.current ||= Math.hypot(dx, dy) > 6;
+      if (dragged.current) setPosition({ x: origin.x + dx, y: origin.y + dy });
+    }, ev => {
+      if (ev.type === 'pointercancel') { dragged.current = true; setPosition(origin); return; }
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      dragged.current ||= Math.hypot(dx, dy) > 6;
+      if (dragged.current) {
+        const { side, y } = snapBallToEdge(origin.x + dx, origin.y + dy, view.innerWidth, view.innerHeight);
+        setBall({ side, y });
+      }
+    });
+  };
   const previousView = useRef(view);
   const bringToFront = () => setZIndex(claimTopZ());
   const rectRef = useRef(rect);
@@ -136,7 +202,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!closeOnEsc) return;
+    if (!closeOnEsc || ball) return;
     const onKey = (e: KeyboardEvent) => {
       // A live dialog or open dropdown menu above this window handles its own Esc (ignore closing animations)
       if (e.key !== 'Escape') return;
@@ -150,7 +216,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     };
     view.addEventListener('keydown', onKey, inPanelWindow);
     return () => view.removeEventListener('keydown', onKey, inPanelWindow);
-  }, [closeOnEsc, view, inPanelWindow]);
+  }, [closeOnEsc, view, inPanelWindow, ball]);
 
   useEffect(() => {
     if (previousView.current === view) return;
@@ -159,7 +225,11 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   }, [id, initial, minW, minH, fitViewport, view]);
 
   useEffect(() => {
-    const onResize = () => setRect((r) => clampTo(r, minW, minH, true, fitViewport, view));
+    const onResize = () => {
+      setPhoneRect(r => clampPhoneRect(view, r));
+      setRect(r => clampTo(r, minW, minH, true, fitViewport, view));
+    };
+    onResize();
     view.addEventListener('resize', onResize);
     return () => view.removeEventListener('resize', onResize);
   }, [minW, minH, fitViewport, view]);
@@ -176,44 +246,84 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
   }, [minW, minH, fitViewport, view]);
 
   const save = () => {
-    if (inPanelWindow) return;
+    if (inPanelWindow || phone) return;
     try { localStorage.setItem(KEY(id), JSON.stringify({ ...rectRef.current, uiScale: getUiScale() })); } catch { /* ignore */ }
   };
 
+  const applyRect = (next: Rect) => {
+    if (phone) setPhoneRect(clampPhoneRect(view, next));
+    else {
+      rectRef.current = clampTo(next, minW, minH, false, fitViewport, view);
+      setRect(rectRef.current);
+    }
+  };
+
   const move = (e: React.PointerEvent) => {
-    if (e.button !== 0 || phone || embedded) return;
-    const start = rectRef.current;
+    if (e.button !== 0 || !e.isPrimary || sheet || embedded) return;
+    const start = displayRect;
+    const sx = e.clientX;
     let movingDock = false;
     const label = dockPanel === 'align' ? t.align.title : dockPanel === 'onion' ? t.animation.refWindowTitle : t.filters.title;
+    const edgeAt = (x: number) => {
+      const dx = x - sx;
+      const side = shouldSnapWindowToBall({ ...start, x: start.x + dx }, view.innerWidth, x);
+      return (side === 'left' && dx < -6) || (side === 'right' && dx > 6) ? side : null;
+    };
     startDrag(e, (dx, dy, ev) => {
-      setRect(clampTo({ ...start, x: start.x + dx, y: start.y + dy }, minW, minH, false, fitViewport, view));
-      if (dockPanel && !inPanelWindow && (movingDock || Math.hypot(dx, dy) >= 6)) {
+      applyRect({ ...start, x: start.x + dx, y: start.y + dy });
+      let docking = false;
+      if (dockPanel && !phone && !inPanelWindow && (movingDock || Math.hypot(dx, dy) >= 6)) {
         movingDock = true;
-        dragDockableTool(dockPanel, label, ev, boxRef.current, false);
+        docking = dragDockableTool(dockPanel, label, ev, boxRef.current, false);
       }
-    }, (ev) => {
-      save();
-      if (dockPanel && movingDock) dragDockableTool(dockPanel, label, ev, boxRef.current, true);
+      setGuide(docking ? null : edgeAt(ev.clientX));
+    }, ev => {
+      setGuide(null);
+      const docked = dockPanel && movingDock && dragDockableTool(dockPanel, label, ev, boxRef.current, true);
+      const side = edgeAt(ev.clientX);
+      if (ev.type === 'pointercancel' || (!docked && side)) {
+        applyRect(start);
+        if (ev.type !== 'pointercancel' && side) setBall({ side });
+      } else save();
     });
   };
 
   const resize = (edge: Edge) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || !e.isPrimary) return;
     // A content-sized window gets its measured height the moment it is first resized
-    const start = { ...rectRef.current, h: rectRef.current.h || boxRef.current?.offsetHeight || Math.round(minH * getUiScale()) };
+    const start = { ...displayRect, h: displayRect.h || boxRef.current?.offsetHeight || Math.round(minH * getUiScale()) };
     startDrag(e, (dx, dy) => {
       const next = resizeRect(start, edge, dx, dy);
-      setRect(clampTo(next, minW, minH, false, fitViewport, view));
+      applyRect(next);
     }, save);
   };
 
   const header = (
     <div onPointerDown={move} onDoubleClick={() => { if (!phone && !embedded) { setRect(freePlace(clampTo(loadRect('__none__', initial, view), minW, minH, false, fitViewport, view))); if (!inPanelWindow) { try { localStorage.removeItem(KEY(id)); } catch { /* ignore */ } } } }}
       style={{ touchAction: 'none' }}
-      className={`flex h-9 shrink-0 items-center gap-2 border-b border-neutral-700/70 bg-neutral-800/60 pl-3 pr-1 ${phone || embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}>
+      className={`flex h-9 shrink-0 items-center gap-2 border-b border-neutral-700/70 bg-neutral-800/60 pl-3 pr-1 ${sheet || embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}>
       {icon && <span className="shrink-0 text-indigo-400 [&>svg]:h-4 [&>svg]:w-4">{icon}</span>}
       <h2 id={titleId} className="min-w-0 flex-1 truncate text-xs font-semibold text-neutral-100">{title}</h2>
-      <div className="flex shrink-0 items-center" onPointerDown={(e) => e.stopPropagation()}>
+      <div className="flex shrink-0 items-center" onDoubleClick={e => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         {actions}
+        {!embedded && phone && (
+          <button type="button" data-testid={`toolwin-float-toggle-${id}`}
+            className="atelier-icon-btn h-8 w-8" aria-label={sheet ? t.toolOptions.floatWindow : t.toolOptions.sheetWindow}
+            title={sheet ? t.toolOptions.floatWindow : t.toolOptions.sheetWindow}
+            onClick={() => {
+              setFloating(sheet);
+              try { localStorage.setItem(PHONE_MODE, sheet ? 'float' : 'sheet'); } catch { /* session only */ }
+            }}>
+            {sheet ? <PanelsTopLeft className="h-4 w-4" /> : <PanelBottom className="h-4 w-4" />}
+          </button>
+        )}
+        {!embedded && (
+          <button type="button" data-testid={`toolwin-minimize-${id}`} title={t.toolOptions.minimizeBall}
+            aria-label={t.toolOptions.minimizeBall} className="atelier-icon-btn h-8 w-8"
+            onClick={() => setBall({ side: !sheet && displayRect.x + displayRect.w / 2 < view.innerWidth / 2 ? 'left' : 'right' })}>
+            <Minimize2 className="h-4 w-4" />
+          </button>
+        )}
         {dockPanel && !phone && !embedded && !inPanelWindow && (
           <>
             <button type="button" onClick={() => dockActions.moveTo(dockPanel, 'left')} aria-label={t.toolOptions.dockToolLeft}
@@ -244,36 +354,51 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     );
   }
 
-  if (phone) {
-    const phoneEl = (
-      <section role="dialog" aria-labelledby={titleId} data-tool-window={id} {...dataAttributes}
-        onPointerDown={bringToFront}
-        style={{ zIndex }}
-        className="atelier-popover atelier-menu-in fixed inset-x-0 bottom-0 flex max-h-[72dvh] flex-col overflow-hidden rounded-b-none pb-[env(safe-area-inset-bottom)]">
-        {body}
+  const { x, y, w, h } = displayRect;
+  const windowEl = (
+    <>
+      <section ref={boxRef} role="dialog" aria-labelledby={titleId} data-tool-window={id} {...dataAttributes}
+        onPointerDownCapture={bringToFront}
+        style={{ zIndex, display: ball ? 'none' : undefined, ...(sheet ? {
+          height: `${(sheetHeight.ratio ?? 0.56) * 100}${VH_UNIT}`,
+        } : {
+          left: x, top: y, width: w, height: h || undefined,
+          maxHeight: phone ? `min(52${VH_UNIT}, calc(100${VH_UNIT} - 96px))`
+            : fitViewport ? `calc(100${VH_UNIT} - ${y + 8}px)` : h ? undefined : `max(12rem, calc(100${VH_UNIT} - ${y + 12}px))`,
+        }) }}
+        className={sheet
+          ? 'atelier-popover atelier-menu-in fixed inset-x-0 bottom-0 flex flex-col overflow-hidden rounded-b-none pb-[env(safe-area-inset-bottom)]'
+          : 'atelier-popover atelier-window atelier-menu-in fixed flex select-none flex-col'}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
+          {sheet && <SheetHeightHandle testId={`toolwin-sheet-handle-${id}`}
+            ratio={sheetHeight.ratio ?? 0.56} change={sheetHeight.change} />}
+          {body}
+        </div>
+        {!sheet && EDGE_HANDLES.map(handle => (
+          <div key={handle.edge} onPointerDown={resize(handle.edge)} aria-hidden
+            style={{ touchAction: 'none', cursor: handle.cursor }} className={`absolute z-10 ${handle.className}`} />
+        ))}
       </section>
-    );
-    return view?.document?.body ? createPortal(phoneEl, view.document.body) : phoneEl;
-  }
-
-  const desktopEl = (
-    <section
-      ref={boxRef}
-      role="dialog"
-      aria-labelledby={titleId}
-      data-tool-window={id}
-      {...dataAttributes}
-      onPointerDown={bringToFront}
-      style={{ zIndex, left: rect.x, top: rect.y, width: rect.w, height: rect.h || undefined,
-        maxHeight: fitViewport ? `calc(100${VH_UNIT} - ${rect.y + 8}px)` : rect.h ? undefined : `max(12rem, calc(100${VH_UNIT} - ${rect.y + 12}px))` }}
-      className="atelier-popover atelier-window atelier-menu-in fixed flex select-none flex-col"
-    >
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">{body}</div>
-      {EDGE_HANDLES.map((h) => (
-        <div key={h.edge} onPointerDown={resize(h.edge)} aria-hidden
-          style={{ touchAction: 'none', cursor: h.cursor }} className={`absolute z-10 ${h.className}`} />
-      ))}
-    </section>
+      {guide && (
+        <div role="status" className="pointer-events-none fixed inset-y-0 flex items-center bg-indigo-400/30 px-2 text-xs font-semibold text-white shadow-[0_0_24px_#818cf8]"
+          style={{ [guide]: 0, zIndex: zIndex + 1, writingMode: 'vertical-rl' }}>
+          {t.toolOptions.releaseToBall}
+        </div>
+      )}
+      {ball && (
+        <button type="button" data-testid={`toolwin-ball-${id}`} data-tool-window-ball={id}
+          title={t.toolOptions.restoreBall} aria-labelledby={`${titleId}-restore ${titleId}`}
+          className="atelier-original-chip fixed flex cursor-grab select-none items-center gap-1 overflow-hidden rounded-full border border-indigo-300/60 bg-indigo-950/80 px-2 text-xs text-white shadow-[0_0_12px_#818cf866] backdrop-blur-md hover:bg-indigo-800 active:cursor-grabbing [&_svg]:h-4 [&_svg]:w-4"
+          style={{ zIndex, left: position.x, top: position.y, width: BALL_WIDTH, height: BALL_HEIGHT, touchAction: 'none' }}
+          onPointerDown={dragBall} onClick={e => {
+            if (!dragged.current || e.detail === 0) { setBall(null); bringToFront(); }
+          }}>
+          <span id={`${titleId}-restore`} className="sr-only">{t.toolOptions.restoreBall}</span>
+          <span className="shrink-0 text-indigo-200">{icon}</span>
+          <span className="truncate">{typeof title === 'string' ? title : boxRef.current?.querySelector('h2')?.textContent || id}</span>
+        </button>
+      )}
+    </>
   );
-  return view?.document?.body ? createPortal(desktopEl, view.document.body) : desktopEl;
+  return view?.document?.body ? createPortal(windowEl, view.document.body) : windowEl;
 };

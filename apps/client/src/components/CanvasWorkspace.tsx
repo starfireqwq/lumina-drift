@@ -254,7 +254,8 @@ import { NavigatorPanel } from './NavigatorPanel';
 import { CanvasMirrorViewPanel } from './CanvasMirrorViewPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { runHistoryJump, type HistoryJumpPlan } from './workspace/historyTimeline';
-import { type WorldRect, computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
+import { maxZoomForCanvas } from '@atelier/shared';
+import { bindNavigatorZoomLimit, type WorldRect, computeWheelRotationRadians, getWheelRotationSettings } from '../utils/navigatorMath';
 import { createSmoothZoomController, wheelZoomFactor } from '../utils/smoothWheelZoom';
 import { getMotionMode, getSystemPrefersReducedMotion, resolveEffectiveMotion } from '../theme/motion';
 import { UserListPanel } from './UserListPanel';
@@ -346,6 +347,7 @@ import { workspacePicture } from '../theme/workspacePicture';
 import { penTwist } from '../engine/input/androidNativeBridge';
 import { TabletExpressKeysLayer } from './tablet/TabletExpressKeysLayer';
 import { playWorkspaceEntrance } from './workspace/workspaceEntrance';
+import { resolveRigOriginalEditState } from './workspace/toolWindowBall';
 import type { ToolContext } from './workspace/tools/toolContext';
 import { LIQUIFY_TOOLS, useLiquifyTool } from './workspace/tools/useLiquifyTool';
 import { SHAPE_TOOLS, useShapeTools } from './workspace/tools/useShapeTools';
@@ -2076,6 +2078,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
   }, [canvas?.id]);
 
+  useLayoutEffect(() => bindNavigatorZoomLimit(maxZoomForCanvas(canvas?.width, canvas?.height) * 100),
+    [canvas?.width, canvas?.height]);
+
   const [isResizeModalOpen, setIsResizeModalOpen] = useState<boolean>(false);
   const openResize = () => (canResizeCanvas ? setIsResizeModalOpen(true) : warn(t.navbar.resizeNotYours, 3000));
   const resizeModalOpenRef = useRef<boolean>(false);
@@ -2187,9 +2192,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   }, []);
   const [liveKeyframePreview, setLiveKeyframePreview] = useState<{ layerId: string; frame: number; evaluated: EvaluatedTransform } | null>(null);
   const activeMovedByKeyframes = useMemo(() => movedByKeyframes(layers, activeLayer?.id), [layers, activeLayer?.id]);
-  const originalEditId = activeLayer && activeMovedByKeyframes && ORIGINAL_POSITION_TOOLS.has(currentTool) && !(isAnimationTimelineOpen && keyframePanelOpen)
-    ? activeLayer.id
-    : null;
+  const [forceOriginalEdit, setForceOriginalEdit] = useState(false);
+  const [manualPreview, setManualPreview] = useState(false);
+  useLayoutEffect(() => {
+    setForceOriginalEdit(false);
+    setManualPreview(false);
+  }, [activeLayer?.id, rigWindowOpen, deformWindowOpen, rigMode, isAnimationTimelineOpen]);
+  const { originalEditId, rigOrDeformInteractive } = resolveRigOriginalEditState({
+    layerId: activeLayer?.id, moved: activeMovedByKeyframes,
+    originalTool: ORIGINAL_POSITION_TOOLS.has(currentTool),
+    keyframeEditing: isAnimationTimelineOpen && keyframePanelOpen,
+    rigOpen: isAnimationTimelineOpen && rigWindowOpen, build: rigMode === 'build',
+    deformOpen: isAnimationTimelineOpen && deformWindowOpen, forceOriginalEdit, livePreview: manualPreview,
+  });
+  const previewLocked = rigOrDeformInteractive || manualPreview;
+  const showEditChip = Boolean(originalEditId) || previewLocked || forceOriginalEdit;
+  const blockCanvasPaintForOverlayRef = useRef(false);
+  blockCanvasPaintForOverlayRef.current = previewLocked;
   originalEditRef.current = originalEditId;
   const animationByCanvasRef = useRef(new Map<string, AnimationEngine>());
   const [timelineState, setTimelineState] = useState<{ canvasId: string; engine: AnimationEngine } | null>(null);
@@ -2663,6 +2682,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     undoNow: (groupId) => undoNow(groupId),
   });
   const toolCtx: ToolContext = {
+    blockCanvasPaintForOverlayRef,
     canvas,
     celScope,
     canvasPick: { isOpen: () => animTimelineOpenRef.current && Boolean(inbetweenRef.current?.isOpen()), pickAt: (x, y) => inbetweenRef.current?.pickAt(x, y) },
@@ -10012,7 +10032,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const activeDeformMeta = activeLayer?.meta?.deformAnim;
-  const deformPinLayerId = deformWindowOpen && isAnimationTimelineOpen && !canvasFullscreen &&
+  const deformPinLayerId = !forceOriginalEdit && deformWindowOpen && isAnimationTimelineOpen && !canvasFullscreen &&
     activeLayer && activeDeformMeta?.enabled && activeDeformMeta.mode === 'puppet' && canManageLayer(activeLayer)
     ? activeLayer.id : null;
 
@@ -13513,7 +13533,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 autoActionPointersRef.current.add(event.pointerId);
                 wheelZoomRef.current?.cancel();
                 if (selectionEngineRef.current?.hasSelection()) selectionEngineRef.current.markInteractive();
-                if (isInfiniteCanvas && (currentTool === 'bucket' || currentTool === 'magic_wand')) {
+                if (!previewLocked && isInfiniteCanvas && (currentTool === 'bucket' || currentTool === 'magic_wand')) {
                   const p = viewportRef.current?.screenToCanvas(event.clientX, event.clientY);
                   if (!selectionEngineRef.current?.hasSelection() || (p && canvas && (p.x < 0 || p.y < 0 || p.x >= canvas.width || p.y >= canvas.height)))
                     warn(t.infiniteCanvas.tool, 4500);
@@ -13588,7 +13608,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     };
                     const screen = pixiAppRef.current?.screen;
                     return <>
-                      <InfiniteCanvasToolbar {...props} topRowOccupied={!!(activeQuickShape || originalEditId || isTouchCanvasMode)} onFrame={next => {
+                      <InfiniteCanvasToolbar {...props} topRowOccupied={!!(activeQuickShape || showEditChip || isTouchCanvasMode)} onFrame={next => {
                         saveFrame(next);
                         const viewport = viewportRef.current;
                         if (!viewport || !screen) return;
@@ -13644,12 +13664,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               <WorkspaceAnimPlayingConsumer>
                 {(animPlaying) => (
                   <>
-                    <OverlayPresence open={Boolean(originalEditId) && !animPlaying} kind="popover">
-                      <div role="status" data-original-edit
-                        className="atelier-popover atelier-original-chip pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 overflow-hidden whitespace-nowrap px-3 py-1.5 text-[11px]">
-                        <span aria-hidden className="text-amber-300">◆</span>
-                        <b className="font-semibold text-white">{t.animation.originalEdit}</b>
-                        <span className="text-neutral-400">{t.animation.originalEditHint}</span>
+                    <OverlayPresence open={showEditChip && !animPlaying} kind="popover">
+                      <div role="status" data-original-edit={Boolean(originalEditId) || undefined}
+                        onPointerDown={e => e.stopPropagation()}
+                        className="atelier-popover atelier-original-chip pointer-events-auto absolute left-1/2 top-3 z-[28] flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-2 overflow-hidden px-3 py-1 text-[11px]">
+                        <b className="min-w-0 font-semibold text-white">{previewLocked ? t.toolOptions.liveDeform : t.animation.originalEdit}</b>
+                        {!previewLocked && <span className="hidden text-neutral-400 md:inline">{t.animation.originalEditHint}</span>}
+                        <button type="button" className="shrink-0 rounded-md bg-indigo-500/30 px-2 py-1.5 text-indigo-100"
+                          data-testid={previewLocked ? 'toggle-original-edit-mode' : 'toggle-live-deform-preview'}
+                          onClick={() => {
+                            setForceOriginalEdit(rigOrDeformInteractive);
+                            setManualPreview(!previewLocked && !forceOriginalEdit);
+                          }}>
+                          {previewLocked ? t.toolOptions.editOriginal : t.toolOptions.previewLive}
+                        </button>
                       </div>
                     </OverlayPresence>
                     <OverlayPresence open={isCanvasViewer} kind="popover">
@@ -13657,7 +13685,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         role="status"
                         data-viewer-readonly
                         className={`atelier-popover pointer-events-none absolute left-1/2 z-20 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border border-sky-500/50 bg-sky-950/90 px-3 py-1 text-[11px] font-medium text-sky-100 shadow-lg ${
-                          Boolean(originalEditId) && !animPlaying ? 'top-12' : 'top-3'
+                          showEditChip && !animPlaying ? 'top-12' : 'top-3'
                         }`}
                       >
                         <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" />
@@ -13674,7 +13702,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                             data-testid="follow-camera-banner"
                             data-following-user-id={followingUserId ?? ''}
                             className={`atelier-popover absolute left-1/2 z-30 flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-400/70 bg-indigo-950/95 px-3 py-1 text-[11px] font-medium text-indigo-100 shadow-xl backdrop-blur-md ${
-                              isCanvasViewer || (Boolean(originalEditId) && !animPlaying) ? 'top-12' : 'top-3'
+                              isCanvasViewer || (showEditChip && !animPlaying) ? 'top-12' : 'top-3'
                             }`}
                           >
                             <span
@@ -14065,7 +14093,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 </WorkspaceAnimRuntimeConsumer>
               )}
 
-              {!canvasFullscreen && isAnimationTimelineOpen && (deformWindowOpen || rigWindowOpen) && (
+              {!forceOriginalEdit && !canvasFullscreen && isAnimationTimelineOpen && (deformWindowOpen || rigWindowOpen) && (
                 <WorkspaceAnimRuntimeConsumer>
                   {({ animFrame }) => (
                     <ConditionalViewportConsumer active={true} subscribe={subscribeViewport} getSnapshot={getViewportSnapshot}>

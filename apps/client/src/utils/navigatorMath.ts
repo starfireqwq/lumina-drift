@@ -34,7 +34,12 @@ interface NavigatorFit extends Point {
 const MIN_ZOOM_PERCENT = 5;
 const MAX_ZOOM_PERCENT = 3200;
 const SLIDER_MAX = 1000;
-const ZOOM_RATIO = MAX_ZOOM_PERCENT / MIN_ZOOM_PERCENT;
+// Floating and docked navigators share the active workspace's limit.
+let activeMaxZoomPercent = MAX_ZOOM_PERCENT;
+export function bindNavigatorZoomLimit(limit: number) {
+  activeMaxZoomPercent = limit;
+  return () => { activeMaxZoomPercent = MAX_ZOOM_PERCENT; };
+}
 
 export function computeNavigatorFit(
   canvasWidth: number, canvasHeight: number, boxWidth: number, boxHeight: number, padding = 10,
@@ -111,14 +116,14 @@ export function canvasPointToPreview(
   };
 }
 
-export function zoomPercentToSlider(percent: number): number {
-  const zoom = Math.min(MAX_ZOOM_PERCENT, Math.max(MIN_ZOOM_PERCENT, percent));
-  return SLIDER_MAX * Math.log(zoom / MIN_ZOOM_PERCENT) / Math.log(ZOOM_RATIO);
+export function zoomPercentToSlider(percent: number, maxZoomPercent = activeMaxZoomPercent): number {
+  const zoom = Math.min(maxZoomPercent, Math.max(MIN_ZOOM_PERCENT, percent));
+  return SLIDER_MAX * Math.log(zoom / MIN_ZOOM_PERCENT) / Math.log((maxZoomPercent / MIN_ZOOM_PERCENT));
 }
 
-export function sliderToZoomPercent(slider: number): number {
+export function sliderToZoomPercent(slider: number, maxZoomPercent = activeMaxZoomPercent): number {
   const position = Math.min(SLIDER_MAX, Math.max(0, slider));
-  return MIN_ZOOM_PERCENT * ZOOM_RATIO ** (position / SLIDER_MAX);
+  return MIN_ZOOM_PERCENT * (maxZoomPercent / MIN_ZOOM_PERCENT) ** (position / SLIDER_MAX);
 }
 
 export const DEFAULT_SHIFT_WHEEL_ROTATION_DEG = 5;

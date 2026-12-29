@@ -38,7 +38,22 @@ import { scene3dStore } from '../engine/reference3d/scene3dStore';
 import type { ViewportState } from '../engine/Viewport';
 import { Compass, Grid3x3, GripVertical, Layers, Minus, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
-import { canvasGridGeometry, gridSegmentsToPath } from '../engine/canvasGrid';
+import { type GridSegment, canvasGridGeometry, gridSegmentsToPath } from '../engine/canvasGrid';
+
+const gridKey = 'atelier_pixel_grid';
+let pixelGrid = false;
+try { pixelGrid = localStorage.getItem(gridKey) === '1'; } catch { /* storage unavailable */ }
+const gridListeners = new Set<() => void>();
+function subscribeGrid(listener: () => void) {
+  gridListeners.add(listener);
+  return () => { gridListeners.delete(listener); };
+}
+export const usePixelGrid = () => useSyncExternalStore(subscribeGrid, () => pixelGrid, () => false);
+export function togglePixelGrid() {
+  pixelGrid = !pixelGrid;
+  try { localStorage.setItem(gridKey, pixelGrid ? '1' : '0'); } catch { /* session only */ }
+  gridListeners.forEach(listener => listener());
+}
 
 interface RulerOverlayProps {
   canvasWidth: number;
@@ -192,6 +207,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
 
   const hasGuides = state.guides.visible && state.guides.items.length > 0;
   const hasGrid = state.canvasGrid.enabled;
+  const pixelGridEnabled = usePixelGrid();
   const isRulerVisible = state.mode !== 'off' && state.boundSource?.enabled !== false;
   const isPerspEllipseSnapped = isRulerVisible
     && state.mode === 'persp_ellipse'
@@ -201,7 +217,7 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
   const canEdit = state.boundSource?.editable ?? true;
   const noopSub = useCallback(() => () => {}, []);
   const snap = useSyncExternalStore(
-    (isRulerVisible || hasGuides || hasGrid) && subscribeViewport ? subscribeViewport : noopSub,
+    (isRulerVisible || hasGuides || hasGrid || pixelGridEnabled) && subscribeViewport ? subscribeViewport : noopSub,
     getViewportSnapshot ?? getDefaultVp,
     getViewportSnapshot ?? getDefaultVp,
   );
@@ -244,7 +260,8 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
     return sampleCurveRulerPoints(state.curve, 28);
   }, [isRulerVisible, state.mode, state.curve]);
 
-  const showSvg = isRulerVisible || hasGuides || hasGrid;
+  const showPixels = pixelGridEnabled && viewportZoom >= 6;
+  const showSvg = isRulerVisible || hasGuides || hasGrid || pixelGridEnabled;
   useEffect(() => {
     const el = svgRef.current;
     if (!showSvg || !el) return;
@@ -521,6 +538,24 @@ export const RulerOverlay: React.FC<RulerOverlayProps> = ({
         data-testid="ruler-overlay-svg"
       >
         {/* 0. 方格／六角網格: one path per weight keeps a dense grid cheap */}
+        {showPixels && svgSize.w > 0 && svgSize.h > 0 && (() => {
+          const box = svgRef.current?.getBoundingClientRect();
+          if (!box) return null;
+          const corners = [screenToCanvas(box.left, box.top), screenToCanvas(box.right, box.top),
+            screenToCanvas(box.left, box.bottom), screenToCanvas(box.right, box.bottom)];
+          const xs = corners.map(pt => pt.x);
+          const ys = corners.map(pt => pt.y);
+          const left = Math.max(0, Math.floor(Math.min(...xs)));
+          const top = Math.max(0, Math.floor(Math.min(...ys)));
+          const right = Math.min(canvasWidth, Math.ceil(Math.max(...xs)));
+          const bottom = Math.min(canvasHeight, Math.ceil(Math.max(...ys)));
+          if (left >= right || top >= bottom) return null;
+          const lines: GridSegment[] = [];
+          for (let x = left; x <= right; x++) lines.push({ x1: x, y1: top, x2: x, y2: bottom });
+          for (let y = top; y <= bottom; y++) lines.push({ x1: left, y1: y, x2: right, y2: y });
+          return <path data-testid="pixel-grid" d={gridSegmentsToPath(lines, canvasToScreen)}
+            fill="none" stroke="#808080" strokeOpacity={0.45} strokeWidth={1} />;
+        })()}
         {hasGrid && (() => {
           const grid = state.canvasGrid;
           // screenToCanvas takes client coordinates: the overlay's own box on the page

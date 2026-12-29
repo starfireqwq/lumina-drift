@@ -1313,15 +1313,17 @@ assert.deepEqual(findContentBounds(px, w, h), { minX: 3, minY: 2, maxX: 6, maxY:
     assert.equal(preset.properties.spacing, MIN_BRUSH_SPACING, `Preset spacing must start at the minimum: ${preset.name}`);
     const pressureWorker = new StrokeWorkerEngine();
     const config: WorkerBrushConfig = { ...preset.properties, pressureCurve: 'linear' };
-    const faint = pressureWorker.initStroke(config, { x: 10, y: 10, pressure: 0.0001 });
-    if (preset.properties.brushType === 'pen') {
+    const rawFaint = pressureWorker.initStroke(config, { x: 10, y: 10, pressure: 0.0001 });
+    const faint = rawFaint.length ? rawFaint : pressureWorker.finishStroke();
+    if (preset.properties.brushType === 'pen' && preset.properties.dynamics?.size?.pressure !== false) {
       assert.ok(faint[2] > 0 && faint[2] < 1, `${preset.id}: very light pressure should produce a sub-pixel tip`);
     } else {
       assert.ok(faint[2] >= preset.properties.minSize, `${preset.id}: preserve the brush's minimum size`);
     }
-    const lifted = pressureWorker.initStroke(config, { x: 10, y: 10, pressure: 0 });
-    assert.equal(lifted[2], 0, `${preset.id}: zero pressure should have zero diameter`);
-    assert.equal(lifted[4], 0, `${preset.id}: zero pressure should deposit no paint`);
+    const rawLifted = pressureWorker.initStroke(config, { x: 10, y: 10, pressure: 0 });
+    const lifted = rawLifted.length ? rawLifted : pressureWorker.finishStroke();
+    assert.equal(lifted[2] ?? 0, 0, `${preset.id}: zero pressure should have zero diameter`);
+    assert.equal(lifted[4] ?? 0, 0, `${preset.id}: zero pressure should deposit no paint`);
     assert.ok(!/CSP|Photoshop|Clip Studio|Krita|SAI/i.test(preset.name), `Preset name must be clean: ${preset.name}`);
   }
 

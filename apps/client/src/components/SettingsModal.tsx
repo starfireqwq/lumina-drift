@@ -128,7 +128,8 @@ import { ApiService } from '../services/api';
 import { AtelierModal, modalButton } from './AtelierModal';
 import { atelierConfirm } from './atelierDialogStore';
 import { usePanelWindow } from './workspace/panelPopout';
-import { dockActions, PANEL_IDS, useDockLayout } from './workspace/dockStore';
+import { PANEL_GROUPS } from './workspace/panelGroups';
+import { dockActions, useDockLayout } from './workspace/dockStore';
 import { getPanelDisplayTitle } from './workspace/panelIcons';
 import {
   createSettingsSearchIndex,
@@ -1587,14 +1588,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Sliders className="w-3.5 h-3.5 text-indigo-400" />
                   {t.settings.panelsTitle}
                 </span>
-                <div className="grid grid-cols-2 gap-2">
-                  {PANEL_IDS.map((id) => (
-                    <label key={id} className="flex items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-xs text-neutral-200">
-                      <span>{getPanelDisplayTitle(id, t)}</span>
-                      <input type="checkbox" data-panel-toggle={id} checked={dockLayout.panels[id].visible} onChange={() => dockActions.toggle(id)} />
-                    </label>
-                  ))}
-                </div>
+                {PANEL_GROUPS.map(group => (
+                  <details key={group.id} open className="rounded-lg border border-neutral-800 p-2">
+                    <summary className="cursor-pointer text-xs font-medium text-neutral-200">{t.panelGroups[group.id]}</summary>
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {group.panels.map((id) => (
+                        <label key={id} className="flex items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-xs text-neutral-200">
+                          <span>{getPanelDisplayTitle(id, t)}</span>
+                          <input type="checkbox" data-panel-toggle={id} checked={dockLayout.panels[id].visible} onChange={() => dockActions.toggle(id)} />
+                        </label>
+                      ))}
+                    </div>
+                  </details>
+                ))}
                 <button type="button" onClick={() => dockActions.reset()} className="self-start rounded-lg border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800">
                   {t.settings.resetLayout}
                 </button>

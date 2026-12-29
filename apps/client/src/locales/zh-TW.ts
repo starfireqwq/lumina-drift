@@ -503,6 +503,15 @@ export const zhTW: Translations = {
     fullFillTitle: '填滿整張畫布？',
     fullFillMessage: '油漆桶將填滿「{layer}」圖層的整張畫布。',
     applyFill: '填色',
+    minimizeBall: '縮成懸浮球',
+    restoreBall: '展開視窗',
+    floatWindow: '切換自由懸浮視窗',
+    sheetWindow: '切換底部抽屜',
+    resizeSheet: '拖曳調整高度，輕拍切換高度',
+    releaseToBall: '放開縮為懸浮球',
+    liveDeform: '即時變形預覽（已鎖定誤畫）',
+    editOriginal: '原位補線',
+    previewLive: '切換即時預覽',
     dockToolLeft: '停靠左側',
     dockToolRight: '停靠右側',
     floatTool: '浮動視窗',
@@ -1010,6 +1019,9 @@ export const zhTW: Translations = {
     failed: '無法完成操作，請再試一次。',
   },
   canvas: {
+    pixelArt: '像素畫（Pixel Art）',
+    pixelGrid: '1 px 像素格線',
+    integerScale: '像素整數倍放大（最近鄰硬邊）',
     webglContextLostTitle: '畫布的圖形連線已中斷',
     webglContextLostDesc: '正在等待系統恢復圖形連線。',
     webglContextRestoringTitle: '正在復原畫布',
@@ -2430,7 +2442,9 @@ export const zhTW: Translations = {
   },
 
   brushPreset: {
+    pixelBrushDescription: '固定 1 px 硬邊，筆壓不影響粗細。',
     builtinNames: {
+      preset_pixel_art_1px: '像素畫筆（1 px 像素完美）',
       preset_thick_oil_impasto: '經典油畫厚塗筆',
       preset_v3_bristle_oil: '物理排毛油畫筆',
       preset_v3_impasto_relief: '立體厚塗油畫刀',
@@ -2448,6 +2462,7 @@ export const zhTW: Translations = {
       preset_rough_pastel: '粗質顆粒粉彩',
     },
     builtinGroups: {
+      '像素畫': '像素畫',
       '厚塗插畫': '厚塗插畫',
       '線稿勾勒': '線稿勾勒',
       '擬真手繪': '擬真手繪',
@@ -3299,6 +3314,15 @@ export const zhTW: Translations = {
       reference3d: "3D 參考",
       materials: "素材庫",
     },
+  },
+
+  panelGroups: {
+    workspace: '工作區配置',
+    drawing: '繪畫與圖層面板',
+    color: '色彩與參考視窗',
+    animation: '動畫與時間軸視窗',
+    advanced: '3D、對齊與進階工具',
+    layout: '版面與顯示設定',
   },
 
   workspacePresets: {

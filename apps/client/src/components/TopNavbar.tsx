@@ -63,7 +63,10 @@ import { OfflineSessionStore } from '../services/offlineStore';
 import { useIsCanvasBusyLocked } from '../hooks/useCanvasBusyLock';
 import { ApiService } from '../services/api';
 import { toggleWindowFullscreen, useWindowFullscreen } from '../services/windowFullscreen';
-import type { Translations } from '../locales';
+import { getPanelDisplayTitle } from './workspace/panelIcons';
+import { PANEL_GROUPS } from './workspace/panelGroups';
+import { useMediaQuery } from './workspace/useMediaQuery';
+import { usePixelGrid, togglePixelGrid } from './RulerOverlay';
 import { VoiceChatBar } from './VoiceChatBar';
 import { OverlayPresence } from './OverlayPresence';
 import { ADJUSTMENT_KIND_ICONS } from './adjustmentLayerMenu';
@@ -99,7 +102,7 @@ import { useWorkspaceModeState, workspaceModeActions } from './workspace/workspa
 import { getUserColor } from '../utils/userColors';
 import { formatLocalArtistDisplayName } from '../utils/roomJoinGuard';
 import {
-  BUILTIN_WORKSPACE_IDS, dockActions, PANEL_IDS, PANEL_TITLES, PanelId, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
+  BUILTIN_WORKSPACE_IDS, dockActions, useCustomWorkspaces, useDesktopModeAvailable, useDockLayout,
   usePhoneLayout, useTouchCanvasMode, workspaceActions,
 } from './workspace/dockStore';
 import { setToolStripTop, useToolStripTop } from './workspace/touchCanvasPrefs';
@@ -165,33 +168,10 @@ interface TopNavbarProps {
 }
 
 type MenuItem =
+  | { kind: 'submenu'; id: string; label: string; icon: React.ReactNode; testId?: string; items: MenuItem[] }
   | { kind: 'item'; label: string; icon: React.ReactNode; onSelect: () => void; checked?: boolean; hint?: string; title?: string; testId?: string; disabled?: boolean }
   | { kind: 'sep' }
   | { kind: 'title'; label: string };
-
-const getPanelTitle = (id: PanelId, t: Translations): string => {
-  switch (id) {
-    case 'color': return t.studio.colorWheel;
-    case 'subView': return t.subView.title;
-    case 'mirrorView': return t.mirrorView.title;
-    case 'history': return t.history.title;
-    case 'autoActions': return t.autoActions.title;
-    case 'toolProps': return t.studio.brushSettings;
-    case 'brushToolset': return t.brushPreset.toolset;
-    case 'layers': return t.layers.title;
-    case 'layerProps': return t.dock.panelNames.layerProps;
-    case 'members': return t.navbar.onlineUsers;
-    case 'oplog': return t.navbar.opLog;
-    case 'quickKeys': return t.settings.tabShortcuts;
-    case 'valuePicker': return t.valuePicker.title;
-    case 'swatches':
-    case 'colorHistory': return t.dock.panelNames[id];
-    case 'reference3d': return t.reference3d.title;
-    case 'materials': return t.materials.title;
-    case 'info': return t.dock.panelNames.info;
-    default: return PANEL_TITLES[id];
-  }
-};
 
 /** A small dropdown menu (click to open, Esc / outside click to close). Portaled so horizontal scroll never clips it. */
 const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: MenuItem[]; children?: React.ReactNode; align?: 'left' | 'right'; width?: string; buttonClass?: string; protectCanvas?: boolean; testId?: string; disabled?: boolean }> = ({
@@ -200,8 +180,79 @@ const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: Me
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const phone = usePhoneLayout();
+  const compact = useMediaQuery('(max-width: 760px), (hover: none), (pointer: coarse)');
+  const inline = phone || compact;
+  const [active, setActive] = useState<{ id: string; button: HTMLButtonElement } | null>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
+  const [flyoutStyle, setFlyoutStyle] = useState<React.CSSProperties>({ visibility: 'hidden' });
   const fallbackWidth = width === 'w-80' ? 320 : width === 'w-64' ? 256 : 224;
   const pos = useAnchoredPopover(open && !disabled, ref, menuRef, { align, gap: 4, margin: 8, fallbackWidth });
+
+  React.useLayoutEffect(() => {
+    if (!open) { setActive(null); return; }
+    if (inline || !active) return;
+    const position = () => {
+      const row = active.button.getBoundingClientRect();
+      const vw = window.visualViewport?.width ?? window.innerWidth;
+      const vh = window.visualViewport?.height ?? window.innerHeight;
+      const right = vw - row.right - 8;
+      const left = row.left - 8;
+      const width = Math.min(256, Math.max(left, right));
+      const height = Math.min(vh - 16, (flyoutRef.current?.scrollHeight ?? 0) + 2);
+      setFlyoutStyle({
+        width, left: right >= width ? row.right : row.left - width,
+        top: Math.max(8, Math.min(row.top, vh - height - 8)), maxHeight: vh - 16,
+      });
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    if (flyoutRef.current) observer.observe(flyoutRef.current);
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [open, inline, active, pos.top, pos.left]);
+
+  const renderItems = (entries: MenuItem[]): React.ReactNode => entries.map((item, i) => {
+    if (item.kind === 'sep') return <div key={i} className="my-1 h-px bg-neutral-700/70" />;
+    if (item.kind === 'title') return <div key={i} className="px-2 pb-1 pt-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-500">{item.label}</div>;
+    if (item.kind === 'submenu') {
+      const expanded = active?.id === item.id;
+      const expand = (button: HTMLButtonElement) => setActive({ id: item.id, button });
+      return (
+        <div key={item.id}>
+          <button type="button" role="menuitem" aria-expanded={expanded} aria-haspopup="menu" data-testid={item.testId}
+            onPointerEnter={event => { if (!inline && event.pointerType === 'mouse') expand(event.currentTarget); }}
+            onClick={event => inline && expanded ? setActive(null) : expand(event.currentTarget)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs hover:bg-neutral-800 aria-expanded:bg-neutral-800 [&>svg]:h-4 [&>svg]:w-4">
+            {item.icon}<span className="flex-1">{item.label}</span>
+            <span aria-hidden>{inline && expanded ? '▾' : '▸'}</span>
+          </button>
+          {expanded && (inline
+            ? <div role="menu" className="ml-3 border-l border-neutral-700 pl-1">{renderItems(item.items)}</div>
+            : createPortal(
+              <div ref={flyoutRef} role="menu" className="atelier-popover fixed z-[86] overflow-y-auto p-1.5"
+                style={flyoutStyle}>{renderItems(item.items)}</div>, document.body))}
+        </div>
+      );
+    }
+    return (
+      <button key={i} type="button" role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
+        disabled={item.disabled}
+        title={item.title} data-testid={item.testId}
+        onClick={() => { if (item.disabled) return; item.onSelect(); if (!active || item.checked === undefined) setOpen(false); }}
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:pointer-events-none disabled:opacity-45">
+        <span className="flex h-4 w-4 items-center justify-center text-neutral-400 [&>svg]:h-3.5 [&>svg]:w-3.5">{item.icon}</span>
+        <span className="flex-1">{item.label}</span>
+        {item.hint && <kbd className="atelier-kbd">{item.hint}</kbd>}
+        {item.checked !== undefined && <Check className={`h-3.5 w-3.5 ${item.checked ? 'text-indigo-400' : 'text-transparent'}`} />}
+      </button>
+    );
+  });
 
   useEffect(() => {
     if (disabled && open) setOpen(false);
@@ -211,7 +262,7 @@ const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: Me
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (document.documentElement.classList.contains('atelier-theme-vt') || ref.current?.contains(target) || menuRef.current?.contains(target)) return;
+      if (document.documentElement.classList.contains('atelier-theme-vt') || ref.current?.contains(target) || flyoutRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       if (protectCanvas && e.target instanceof Element && e.target.closest('.atelier-canvas-viewport')) {
         e.preventDefault();
         e.stopPropagation();
@@ -237,22 +288,7 @@ const DropdownMenu: React.FC<{ label: React.ReactNode; title: string; items?: Me
             style={{ top: pos.top, left: pos.left, maxHeight: pos.maxHeight }}
             className={`atelier-popover fixed z-[85] ${width} max-w-[calc(100vw-16px)] overflow-y-auto p-1.5`}>
             {children}
-            {items?.map((item, i) => {
-              if (item.kind === 'sep') return <div key={i} className="my-1 h-px bg-neutral-700/70" />;
-              if (item.kind === 'title') return <div key={i} className="px-2 pb-1 pt-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-500">{item.label}</div>;
-              return (
-                <button key={i} type="button" role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
-                  disabled={item.disabled}
-                  title={item.title} data-testid={item.testId}
-                  onClick={() => { if (item.disabled) return; item.onSelect(); setOpen(false); }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:pointer-events-none disabled:opacity-45">
-                  <span className="flex h-4 w-4 items-center justify-center text-neutral-400 [&>svg]:h-3.5 [&>svg]:w-3.5">{item.icon}</span>
-                  <span className="flex-1">{item.label}</span>
-                  {item.hint && <kbd className="atelier-kbd">{item.hint}</kbd>}
-                  {item.checked !== undefined && <Check className={`h-3.5 w-3.5 ${item.checked ? 'text-indigo-400' : 'text-transparent'}`} />}
-                </button>
-              );
-            })}
+            {items && renderItems(items)}
           </div>
         </OverlayPresence>,
         document.body
@@ -416,7 +452,11 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     { kind: 'item', label: `${t.softProof.menuSettings}…`, icon: <SlidersHorizontal />, testId: 'view-menu-proof-settings', onSelect: () => setProofSettingsOpen(true) },
   ] : [];
 
+  const pixelGrid = usePixelGrid();
   const viewItems: MenuItem[] = [{
+    kind: 'item', label: t.canvas.pixelGrid, icon: <Grid3X3 />, checked: pixelGrid,
+    testId: 'toggle-pixel-grid', onSelect: togglePixelGrid,
+  }, {
     kind: 'item',
     label: t.navbar.toggleFullscreen,
     icon: windowFullscreen ? <Minimize2 /> : <Maximize2 />,
@@ -430,129 +470,130 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const [, setShortcutTick] = useState(0);
   useEffect(() => shortcutMgr.subscribe(() => setShortcutTick((v) => v + 1)), [shortcutMgr]);
 
+  const timelineItem: MenuItem = {
+    kind: 'item' as const,
+    label: t.animation.timeline,
+    icon: <Film />,
+    hint: shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction('action_studio_timeline')) || undefined,
+    testId: 'window-toggle-timeline',
+    onSelect: () => window.dispatchEvent(new Event('atelier:toggle-timeline')),
+  };
   const windowItems: MenuItem[] = [
-    { kind: 'title', label: t.workspaceModes.title },
-    {
-      kind: 'item',
-      label: t.workspaceModes.modes.professional.name,
-      icon: <Monitor />,
-      checked: modeState.mode === 'professional',
-      title: t.workspaceModes.modes.professional.desc,
-      testId: 'window-mode-professional',
-      onSelect: () => workspaceModeActions.setMode('professional'),
-    },
-    {
-      kind: 'item',
-      label: t.workspaceModes.modes.tabletMinimal.name,
-      icon: <Tablet />,
-      checked: modeState.mode === 'tablet-minimal',
-      title: t.workspaceModes.modes.tabletMinimal.desc,
-      testId: 'window-mode-tablet-minimal',
-      onSelect: () => workspaceModeActions.setMode('tablet-minimal'),
-    },
-    {
-      kind: 'item',
-      label: t.workspaceModes.modes.pocket.name,
-      icon: <Smartphone />,
-      checked: modeState.mode === 'pocket',
-      title: t.workspaceModes.modes.pocket.desc,
-      testId: 'window-mode-pocket',
-      onSelect: () => workspaceModeActions.setMode('pocket'),
-    },
-    ...(!phoneLayout ? [{
-      kind: 'item' as const,
-      label: t.workspaceModes.modes.desktopMinimal.name,
-      icon: <SlidersHorizontal />,
-      checked: modeState.mode === 'desktop-minimal',
-      title: t.workspaceModes.modes.desktopMinimal.desc,
-      testId: 'window-mode-desktop-minimal',
-      onSelect: () => workspaceModeActions.setMode('desktop-minimal'),
-    }] : []),
-    {
-      kind: 'item',
-      label: t.workspaceModes.edgeToEdge,
-      icon: <Maximize2 />,
-      checked: modeState.edgeToEdgeCanvas,
-      title: t.workspaceModes.edgeToEdgeDesc,
-      testId: 'window-edge-to-edge',
-      onSelect: () => workspaceModeActions.setEdgeToEdgeCanvas(!modeState.edgeToEdgeCanvas),
-    },
-    ...(touchCanvas && modeState.mode === 'professional' ? [{
-      kind: 'item' as const,
-      label: t.touchUi.toolStripTop,
-      icon: <PanelTop />,
-      checked: toolStripTop,
-      title: t.touchUi.toolStripTopDesc,
-      testId: 'window-tool-strip-top',
-      onSelect: () => setToolStripTop(!toolStripTop),
-    }] : []),
-    { kind: 'sep' },
-    { kind: 'title', label: t.navbar.window },
-    ...(onToggleWrapAround ? [{
-      kind: 'item' as const,
-      label: t.canvas.wrapAround,
-      icon: <Grid3X3 />,
-      checked: Boolean(wrapAroundEnabled),
-      hint: shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction('action_view_wrap_around')) || undefined,
-      onSelect: onToggleWrapAround,
-    }, { kind: 'sep' as const }] : []),
-    ...PANEL_IDS.map((id) => ({
-      kind: 'item' as const,
-      label: getPanelTitle(id, t),
-      icon: <LayoutPanelLeft />,
-      checked: layout.panels[id].visible,
-      onSelect: () => dockActions.toggle(id),
+    { kind: 'submenu', id: 'workspace', label: t.panelGroups.workspace, icon: <LayoutDashboard />, testId: 'window-submenu-workspace', items: [
+      ...BUILTIN_WORKSPACE_IDS.map((id) => ({
+        kind: 'item' as const,
+        label: t.workspacePresets.presets[id].name,
+        icon: <LayoutDashboard />,
+        checked: layout.workspaceId === id,
+        title: t.workspacePresets.presets[id].desc,
+        testId: `window-workspace-${id}`,
+        onSelect: () => { workspaceActions.apply(id); },
+      })),
+      ...customWorkspaces.map((preset) => ({
+        kind: 'item' as const,
+        label: preset.name,
+        icon: <LayoutDashboard />,
+        checked: layout.workspaceId === preset.id,
+        onSelect: () => { workspaceActions.apply(preset.id); },
+      })),
+      { kind: 'item', label: t.workspacePresets.manage, icon: <LayoutDashboard />, testId: 'window-workspace-manage', onSelect: () => setWorkspaceMenuOpen(true) },
+    ] },
+    ...PANEL_GROUPS.map(({ id, panels }): MenuItem => ({
+      kind: 'submenu', id, label: t.panelGroups[id], testId: `window-submenu-${id}`,
+      icon: { drawing: <LayoutPanelLeft />, color: <Palette />, animation: <Film />, advanced: <SlidersHorizontal /> }[id],
+      items: [
+        ...(id === 'animation' ? [timelineItem] : []),
+        ...panels.map((panel): MenuItem => ({
+          kind: 'item', label: getPanelDisplayTitle(panel, t), icon: <LayoutPanelLeft />,
+          checked: layout.panels[panel].visible, onSelect: () => dockActions.toggle(panel),
+        })),
+      ],
     })),
-    {
-      kind: 'item' as const,
-      label: t.animation.timeline,
-      icon: <Film />,
-      hint: shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction('action_studio_timeline')) || undefined,
-      testId: 'window-toggle-timeline',
-      onSelect: () => window.dispatchEvent(new Event('atelier:toggle-timeline')),
-    },
-    { kind: 'sep' },
-    { kind: 'title', label: t.settings.tabAppearance },
-    { kind: 'item', label: t.navbar.swapPanels, icon: <ArrowLeftRight />, onSelect: () => dockActions.swapDocks() },
-    {
-      kind: 'item',
-      label: t.navbar.toolbarOnRight,
-      icon: <PanelRight />,
-      checked: layout.railSide === 'right',
-      onSelect: () => dockActions.setRailSide(layout.railSide === 'right' ? 'left' : 'right'),
-    },
-    // Phones: desktop vs phone layout. Touch tablets: floating windows. Hidden where a mouse makes it moot.
-    ...(desktopModeAvailable ? [{
-      kind: 'item' as const,
-      label: t.navbar.desktopMode,
-      icon: <Monitor />,
-      checked: layout.desktopMode,
-      title: t.navbar.desktopModeTooltip,
-      onSelect: () => dockActions.setDesktopMode(!layout.desktopMode),
-    }] : []),
-    { kind: 'item', label: t.common.reset, icon: <RotateCcw />, onSelect: () => dockActions.reset() },
-    // 工作區預設集: one click per workspace, the manager for saving / files
-    { kind: 'sep' },
-    { kind: 'title', label: t.workspacePresets.title },
-    ...BUILTIN_WORKSPACE_IDS.map((id) => ({
-      kind: 'item' as const,
-      label: t.workspacePresets.presets[id].name,
-      icon: <LayoutDashboard />,
-      checked: layout.workspaceId === id,
-      title: t.workspacePresets.presets[id].desc,
-      testId: `window-workspace-${id}`,
-      onSelect: () => { workspaceActions.apply(id); },
-    })),
-    ...customWorkspaces.map((preset) => ({
-      kind: 'item' as const,
-      label: preset.name,
-      icon: <LayoutDashboard />,
-      checked: layout.workspaceId === preset.id,
-      onSelect: () => { workspaceActions.apply(preset.id); },
-    })),
-    { kind: 'item', label: t.workspacePresets.manage, icon: <LayoutDashboard />, testId: 'window-workspace-manage', onSelect: () => setWorkspaceMenuOpen(true) },
-    { kind: 'sep' },
-    { kind: 'item', label: `${t.settings.uiScale}…`, icon: <ZoomIn />, onSelect: () => onOpenSettings?.('general') },
+    { kind: 'submenu', id: 'layout', label: t.panelGroups.layout, icon: <Monitor />, testId: 'window-submenu-layout', items: [
+      { kind: 'title', label: t.workspaceModes.title },
+      {
+        kind: 'item',
+        label: t.workspaceModes.modes.professional.name,
+        icon: <Monitor />,
+        checked: modeState.mode === 'professional',
+        title: t.workspaceModes.modes.professional.desc,
+        testId: 'window-mode-professional',
+        onSelect: () => workspaceModeActions.setMode('professional'),
+      },
+      {
+        kind: 'item',
+        label: t.workspaceModes.modes.tabletMinimal.name,
+        icon: <Tablet />,
+        checked: modeState.mode === 'tablet-minimal',
+        title: t.workspaceModes.modes.tabletMinimal.desc,
+        testId: 'window-mode-tablet-minimal',
+        onSelect: () => workspaceModeActions.setMode('tablet-minimal'),
+      },
+      {
+        kind: 'item',
+        label: t.workspaceModes.modes.pocket.name,
+        icon: <Smartphone />,
+        checked: modeState.mode === 'pocket',
+        title: t.workspaceModes.modes.pocket.desc,
+        testId: 'window-mode-pocket',
+        onSelect: () => workspaceModeActions.setMode('pocket'),
+      },
+      ...(!phoneLayout ? [{
+        kind: 'item' as const,
+        label: t.workspaceModes.modes.desktopMinimal.name,
+        icon: <SlidersHorizontal />,
+        checked: modeState.mode === 'desktop-minimal',
+        title: t.workspaceModes.modes.desktopMinimal.desc,
+        testId: 'window-mode-desktop-minimal',
+        onSelect: () => workspaceModeActions.setMode('desktop-minimal'),
+      }] : []),
+      {
+        kind: 'item',
+        label: t.workspaceModes.edgeToEdge,
+        icon: <Maximize2 />,
+        checked: modeState.edgeToEdgeCanvas,
+        title: t.workspaceModes.edgeToEdgeDesc,
+        testId: 'window-edge-to-edge',
+        onSelect: () => workspaceModeActions.setEdgeToEdgeCanvas(!modeState.edgeToEdgeCanvas),
+      },
+      ...(touchCanvas && modeState.mode === 'professional' ? [{
+        kind: 'item' as const,
+        label: t.touchUi.toolStripTop,
+        icon: <PanelTop />,
+        checked: toolStripTop,
+        title: t.touchUi.toolStripTopDesc,
+        testId: 'window-tool-strip-top',
+        onSelect: () => setToolStripTop(!toolStripTop),
+      }] : []),
+      { kind: 'sep' },
+      ...(onToggleWrapAround ? [{
+        kind: 'item' as const,
+        label: t.canvas.wrapAround,
+        icon: <Grid3X3 />,
+        checked: Boolean(wrapAroundEnabled),
+        hint: shortcutMgr.getDisplayLabel(shortcutMgr.getComboForAction('action_view_wrap_around')) || undefined,
+        onSelect: onToggleWrapAround,
+      }, { kind: 'sep' as const }] : []),
+      { kind: 'item', label: t.navbar.swapPanels, icon: <ArrowLeftRight />, onSelect: () => dockActions.swapDocks() },
+      {
+        kind: 'item',
+        label: t.navbar.toolbarOnRight,
+        icon: <PanelRight />,
+        checked: layout.railSide === 'right',
+        onSelect: () => dockActions.setRailSide(layout.railSide === 'right' ? 'left' : 'right'),
+      },
+      // Phones: desktop vs phone layout. Touch tablets: floating windows. Hidden where a mouse makes it moot.
+      ...(desktopModeAvailable ? [{
+        kind: 'item' as const,
+        label: t.navbar.desktopMode,
+        icon: <Monitor />,
+        checked: layout.desktopMode,
+        title: t.navbar.desktopModeTooltip,
+        onSelect: () => dockActions.setDesktopMode(!layout.desktopMode),
+      }] : []),
+      { kind: 'item', label: t.common.reset, icon: <RotateCcw />, onSelect: () => dockActions.reset() },
+      { kind: 'item', label: `${t.settings.uiScale}…`, icon: <ZoomIn />, onSelect: () => onOpenSettings?.('general') },
+    ] },
   ];
 
   const openPanelSet = new Set(openPluginPanels);
@@ -761,7 +802,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
               { kind: 'title', label: t.navbar.file }, ...fileItems, { kind: 'sep' },
               ...(layerItems.length > 0 ? [{ kind: 'title' as const, label: t.navbar.layerMenu }, ...layerItems, { kind: 'sep' as const }] : []),
               { kind: 'title', label: t.navbar.view }, ...viewItems, { kind: 'sep' },
-              ...windowItems, { kind: 'sep' },
+              { kind: 'title', label: t.navbar.window }, ...windowItems, { kind: 'sep' },
               { kind: 'title', label: pluginText.menu }, ...pluginItems, { kind: 'sep' }, ...helpItems,
             ]} />
         </div>

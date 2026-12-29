@@ -60,6 +60,7 @@ export interface AtelierBrushPreset {
     stabilizerFastLevel?: number;
     strokeEndingStyle?: StrokeEndingStyle;
     engineV3?: BrushEngineV3Config;
+    antiAlias?: 'none' | 'weak' | 'medium' | 'strong';
     pixelPerfect?: boolean;
     scatter: number;
     colorMixing?: number; // 0.0 to 1.0 (混色度)
@@ -206,6 +207,26 @@ export const DEFAULT_COMMUNITY_PRESETS: AtelierBrushPreset[] = [
     },
     tipDataUrl: null,
     tags: ['Lineart', 'Inking', 'Manga'],
+    createdAt: Date.now(),
+  },
+  {
+    id: 'preset_pixel_art_1px',
+    name: '像素畫筆（1 px 像素完美）',
+    description: '固定 1 px 硬邊，筆壓不影響粗細。',
+    category: '像素畫',
+    author: 'Lumina Drift Studio',
+    version: '1.0',
+    properties: {
+      size: 1, minSize: 1, color: '#000000', opacity: 1, flow: 1, hardness: 1,
+      spacing: MIN_BRUSH_SPACING, antiAlias: 'none', pixelPerfect: true,
+      isEraser: false, stabilizerLevel: 0, scatter: 0, brushType: 'pen', colorMixing: 0,
+      dynamics: {
+        size: { pressure: false, tilt: false, velocity: false, random: 0, min: 1 },
+        opacity: { pressure: false, tilt: false, velocity: false, random: 0, min: 1 },
+        flow: { pressure: false, tilt: false, velocity: false, random: 0, min: 1 },
+      },
+    },
+    tipDataUrl: null,
     createdAt: Date.now(),
   },
   {

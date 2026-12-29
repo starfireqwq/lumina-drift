@@ -1,8 +1,8 @@
+import { maxZoomForCanvas } from '@atelier/shared';
 import { Container, Point } from 'pixi.js';
 import { computePanForCanvasCenter } from '../utils/navigatorMath';
 
 const MIN_ZOOM = 0.05;
-const MAX_ZOOM = 32;
 
 export interface ViewportState {
   zoom: number;
@@ -62,7 +62,7 @@ export class CanvasViewport {
 
   public setState(next: Partial<ViewportState>) {
     if (next.zoom !== undefined && Number.isFinite(next.zoom)) {
-      this.state.zoom = Math.max(this.minZoom(), Math.min(MAX_ZOOM, next.zoom));
+      this.state.zoom = Math.max(this.minZoom(), Math.min(this.getMaxZoom(), next.zoom));
     }
     if (next.panX !== undefined && Number.isFinite(next.panX)) this.state.panX = next.panX;
     if (next.panY !== undefined && Number.isFinite(next.panY)) this.state.panY = next.panY;
@@ -72,9 +72,14 @@ export class CanvasViewport {
     this.updateTransform();
   }
 
+  public getMaxZoom(): number {
+    return maxZoomForCanvas(this.canvasWidth, this.canvasHeight);
+  }
+
   public setCanvasDimensions(width: number, height: number) {
     this.canvasWidth = width;
     this.canvasHeight = height;
+    this.state.zoom = Math.min(this.state.zoom, this.getMaxZoom());
     this.canvasContainer.pivot.set(width / 2, height / 2);
     this.updateTransform();
   }
@@ -223,7 +228,7 @@ export class CanvasViewport {
   public zoomAt(clientX: number, clientY: number, factor: number) {
     const oldZoom = this.state.zoom;
     const minZoom = Math.min(this.minZoom(), oldZoom);
-    const targetZoom = Math.max(minZoom, Math.min(MAX_ZOOM, oldZoom * factor));
+    const targetZoom = Math.max(minZoom, Math.min(this.getMaxZoom(), oldZoom * factor));
     this.applyZoomAt(clientX, clientY, this.snapWheelTarget(oldZoom, targetZoom));
   }
 
@@ -240,13 +245,13 @@ export class CanvasViewport {
     if (!this.pinch) this.beginPinch();
     const pinch = this.pinch!;
     const minZoom = Math.min(this.minZoom(), this.state.zoom);
-    pinch.rawZoom = Math.max(minZoom, Math.min(MAX_ZOOM, pinch.rawZoom * factor));
+    pinch.rawZoom = Math.max(minZoom, Math.min(this.getMaxZoom(), pinch.rawZoom * factor));
     this.applyZoomAt(clientX, clientY, this.snapWheelTarget(pinch.startZoom, pinch.rawZoom));
   }
 
   public zoomToAt(clientX: number, clientY: number, zoom: number) {
     const minZoom = Math.min(this.minZoom(), this.state.zoom);
-    this.applyZoomAt(clientX, clientY, Math.max(minZoom, Math.min(MAX_ZOOM, zoom)));
+    this.applyZoomAt(clientX, clientY, Math.max(minZoom, Math.min(this.getMaxZoom(), zoom)));
   }
 
   public snapWheelTarget(startZoom: number, targetZoom: number): number {
@@ -264,7 +269,7 @@ export class CanvasViewport {
 
   public setZoomPercentAt(clientX: number, clientY: number, percent: number) {
     if (!Number.isFinite(percent)) return;
-    const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, percent / 100)) * this.getActualSizeZoom();
+    const zoom = Math.max(MIN_ZOOM, Math.min(this.getMaxZoom(), percent / 100)) * this.getActualSizeZoom();
     this.applyZoomAt(clientX, clientY, zoom);
   }
 
@@ -286,7 +291,7 @@ export class CanvasViewport {
   }
 
   public setZoom(zoom: number) {
-    this.state.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+    this.state.zoom = Math.max(MIN_ZOOM, Math.min(this.getMaxZoom(), zoom));
     this.updateTransform();
   }
 

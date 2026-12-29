@@ -503,6 +503,15 @@ export const enUS: Translations = {
     fullFillTitle: 'Fill the entire canvas?',
     fullFillMessage: 'The bucket will fill the entire canvas on “{layer}”.',
     applyFill: 'Fill',
+    minimizeBall: 'Minimize to bubble',
+    restoreBall: 'Restore window',
+    floatWindow: 'Float window',
+    sheetWindow: 'Use bottom drawer',
+    resizeSheet: 'Drag to resize or tap to cycle heights',
+    releaseToBall: 'Release to minimize to bubble',
+    liveDeform: 'Live preview · Drawing locked',
+    editOriginal: 'Draw in place',
+    previewLive: 'Live preview',
     dockToolLeft: 'Dock left',
     dockToolRight: 'Dock right',
     floatTool: 'Float window',
@@ -1010,6 +1019,9 @@ export const enUS: Translations = {
     failed: 'Could not complete the operation. Please try again.',
   },
   canvas: {
+    pixelArt: 'Pixel Art',
+    pixelGrid: '1 px pixel grid',
+    integerScale: 'Integer scaling (nearest neighbor)',
     webglContextLostTitle: 'Canvas graphics were interrupted',
     webglContextLostDesc: 'Waiting for the graphics connection to return.',
     webglContextRestoringTitle: 'Restoring canvas',
@@ -2430,7 +2442,9 @@ export const enUS: Translations = {
   },
 
   brushPreset: {
+    pixelBrushDescription: 'Crisp 1 px strokes with a fixed width at any pressure.',
     builtinNames: {
+      preset_pixel_art_1px: 'Pixel Brush (1 px, pixel-perfect)',
       preset_thick_oil_impasto: 'Thick Impasto',
       preset_v3_bristle_oil: 'Bristle Oil',
       preset_v3_impasto_relief: 'Relief Palette Knife',
@@ -2448,6 +2462,7 @@ export const enUS: Translations = {
       preset_rough_pastel: 'Rough Pastel',
     },
     builtinGroups: {
+      '像素畫': 'Pixel Art',
       '厚塗插畫': 'Impasto Illustration',
       '線稿勾勒': 'Line Art',
       '擬真手繪': 'Traditional Media',
@@ -3299,6 +3314,15 @@ export const enUS: Translations = {
       reference3d: "3D Reference",
       materials: "Materials",
     },
+  },
+
+  panelGroups: {
+    workspace: 'Workspaces',
+    drawing: 'Drawing and layers',
+    color: 'Color and references',
+    animation: 'Animation and timeline',
+    advanced: '3D, alignment and advanced tools',
+    layout: 'Layout and display',
   },
 
   workspacePresets: {
