@@ -1,3 +1,92 @@
+import { useSyncExternalStore } from 'react';
+
+export type UiFontPresetId = 'system' | 'rounded' | 'handwriting' | 'bold' | 'serif' | 'mono';
+export const UI_FONT_PRESET_KEY = 'atelier_ui_font_preset';
+export const DEFAULT_UI_FONT_PRESET: UiFontPresetId = 'system';
+
+export interface UiFontPreset {
+  id: UiFontPresetId;
+  family: string;
+  letterSpacing: string;
+  weightBump: boolean;
+}
+
+export const UI_FONT_PRESETS: readonly UiFontPreset[] = [
+  {
+    id: 'system', letterSpacing: 'normal', weightBump: false,
+    family: "system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei UI', 'Noto Sans TC', 'Hiragino Sans', sans-serif",
+  },
+  {
+    id: 'rounded', letterSpacing: '0.015em', weightBump: false,
+    family: "'Hiragino Maru Gothic ProN', 'PingFang TC', 'YouYuan', 'STYuanti', 'Quicksand', 'Nunito', 'Microsoft JhengHei UI', ui-rounded, sans-serif",
+  },
+  {
+    id: 'handwriting', letterSpacing: '0.02em', weightBump: false,
+    family: "'LXGW WenKai TC', 'LXGW WenKai', 'Klee One', 'Kaiti TC', 'STKaiti', 'BiauKai', 'DFKai-SB', 'KaiTi', 'Segoe Print', 'Bradley Hand', cursive",
+  },
+  {
+    id: 'bold', letterSpacing: '0.01em', weightBump: true,
+    family: "system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei UI', 'Noto Sans TC', sans-serif",
+  },
+  {
+    id: 'serif', letterSpacing: '0.01em', weightBump: false,
+    family: "'Noto Serif TC', 'Songti TC', 'Hiragino Mincho ProN', 'PMingLiU', 'SimSun', Georgia, ui-serif, serif",
+  },
+  {
+    id: 'mono', letterSpacing: '0em', weightBump: false,
+    family: "'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, 'Noto Sans Mono CJK TC', ui-monospace, monospace",
+  },
+];
+
+export const isUiFontPreset = (value: unknown): value is UiFontPresetId =>
+  UI_FONT_PRESETS.some(({ id }) => id === value);
+
+export const getUiFontPresetMeta = (value: unknown): UiFontPreset =>
+  UI_FONT_PRESETS.find(({ id }) => id === value) ?? UI_FONT_PRESETS[0]!;
+
+export const loadUiFontPreset = (): UiFontPresetId => {
+  try {
+    if (typeof localStorage !== 'undefined') return getUiFontPresetMeta(localStorage.getItem(UI_FONT_PRESET_KEY)).id;
+  } catch {
+    // Storage may be blocked.
+  }
+  return DEFAULT_UI_FONT_PRESET;
+};
+
+export const saveUiFontPreset = (id: UiFontPresetId) => {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(UI_FONT_PRESET_KEY, getUiFontPresetMeta(id).id);
+  } catch {
+    // Keep the selection for the current session.
+  }
+};
+
+export const applyUiFontPreset = (id: UiFontPresetId) => {
+  if (typeof document === 'undefined') return;
+  const preset = getUiFontPresetMeta(id);
+  const root = document.documentElement;
+  root.style.setProperty('--ui-font-family', preset.family);
+  root.style.setProperty('--ui-font-letter-spacing', preset.letterSpacing);
+  root.dataset.fontPreset = preset.id;
+};
+
+let fontPreset = loadUiFontPreset();
+const fontPresetListeners = new Set<() => void>();
+const subscribeFontPreset = (listener: () => void) => {
+  fontPresetListeners.add(listener);
+  return () => fontPresetListeners.delete(listener);
+};
+export const getUiFontPreset = () => fontPreset;
+export const setUiFontPreset = (id: UiFontPresetId) => {
+  const next = getUiFontPresetMeta(id).id;
+  if (fontPreset === next) return;
+  fontPreset = next;
+  saveUiFontPreset(next);
+  applyUiFontPreset(next);
+  fontPresetListeners.forEach((listener) => listener());
+};
+export const useUiFontPreset = () => useSyncExternalStore(subscribeFontPreset, getUiFontPreset, getUiFontPreset);
+
 /**
  * UI colour themes. Every Tailwind neutral / indigo class reads a CSS variable
  * (see tailwind.config.js), so a theme is just a set of variable values.

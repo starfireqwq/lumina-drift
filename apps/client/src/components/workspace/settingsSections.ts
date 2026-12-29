@@ -36,7 +36,7 @@ export function createSettingsSearchIndex(t: Translations): SettingsSection[] {
     { id: 'ui-scale', tab: 'general', title: s.uiScale, description: d.uiScale,
       keywords: ['UI scale', 'display scale', 'font size', '介面縮放', '界面缩放', '字體大小', '字体大小', '表示倍率'] },
     { id: 'theme', tab: 'general', title: s.themeColor, description: d.theme,
-      keywords: ['theme', 'light mode', 'dark mode', 'accent color', '主題', '主题', '深色', '淺色', '浅色', 'テーマ', '配色'] },
+      keywords: ['theme', 'light mode', 'dark mode', 'accent color', 'font', 'typeface', '主題', '主题', '深色', '淺色', '浅色', 'テーマ', '配色', '字型', '字体', 'フォント', '手寫', '圓體', '粗體'] },
     { id: 'motion', tab: 'general', title: s.motionTitle, description: s.motionDesc,
       keywords: ['reduced motion', 'animation', '動畫', '动画', '減少動態', '减少动态', 'アニメーション'] },
     { id: 'language', tab: 'general', title: s.language, description: d.language,

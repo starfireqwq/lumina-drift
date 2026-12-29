@@ -24,6 +24,10 @@ import {
   externalRefsFor,
   getLightTableTransform,
   lightTableHas,
+  lightTableModifiedTransformCount,
+  lightTableTransformsEnabled,
+  resetAllLightTableTransforms,
+  setLightTableTransformsEnabled,
   pegCount,
   pegsOf,
   registeredLightCelIdsFor,
@@ -38,6 +42,7 @@ import {
 } from '../engine/lightTable';
 import { deleteLightTableAsset, saveLightTableAsset } from '../engine/lightTableAssets';
 import { ToolWindow } from './workspace/ToolWindow';
+import { NumericDraftInput } from './NumericDraftInput';
 import { AtelierSwitch } from './AtelierSwitch';
 
 export interface LightTableCelOption {
@@ -56,6 +61,10 @@ export interface LightTableWindowProps {
   celOptions: LightTableCelOption[];
   selectedRefId: string | null;
   onSelectRefId: (id: string | null) => void;
+  pegEdit?: boolean;
+  onPegEditChange?: (on: boolean) => void;
+  pegSide?: 'prev' | 'next';
+  onPegSideChange?: (side: 'prev' | 'next') => void;
   canvasDragMode: boolean;
   onToggleCanvasDragMode: () => void;
   onUpdateLightTable: (fn: (s: LightTableState) => LightTableState) => void;
@@ -79,6 +88,10 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
   celOptions,
   selectedRefId,
   onSelectRefId,
+  pegEdit,
+  onPegEditChange,
+  pegSide = 'prev',
+  onPegSideChange,
   canvasDragMode,
   onToggleCanvasDragMode,
   onUpdateLightTable,
@@ -145,6 +158,7 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
 
   if (!open) return null;
 
+  const modifiedCount = lightTableModifiedTransformCount(lightTable);
   const handleImportImage = async (file: File | undefined) => {
     if (!file || !effectiveScope) return;
     setImportError(null);
@@ -210,6 +224,14 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
         data-testid="light-table-pegs">
         <span className="font-semibold text-sky-300">{t.animPro.pegs.title}</span>
         <span className="font-mono text-[10px] text-sky-300">{t.animPro.pegs.count.replace('{count}', String(pegCount(lightTable)))}</span>
+        <AtelierSwitch checked={Boolean(pegEdit)} label={t.animPro.pegs.edit} title={t.animPro.pegs.editTooltip}
+          showLabel testId="light-table-pegs-edit" onChange={(on) => onPegEditChange?.(on)} />
+        {pegEdit && (['prev', 'next'] as const).map((side) => (
+          <button key={side} type="button" className={chip(pegSide === side)} aria-pressed={pegSide === side}
+            data-testid={`light-table-pegs-${side}`} onClick={() => onPegSideChange?.(side)}>
+            {t.animPro.pegs[side]}
+          </button>
+        ))}
         <AtelierSwitch checked={pegsOf(lightTable).enabled} label={t.animPro.pegs.apply} title={t.animPro.pegs.applyTooltip} showLabel
           testId="light-table-toggle-pegs" onChange={(on) => onUpdateLightTable((s) => setPegsEnabled(s, on))} />
         <button type="button" className={chip(pegCount(lightTable) > 0)} data-testid="light-table-reset-all-pegs" disabled={!pegCount(lightTable)} onClick={() => onUpdateLightTable(resetAllPegs)}>
@@ -255,13 +277,30 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
           <button
             type="button"
             aria-pressed={canvasDragMode}
-            disabled={!activeRefId || !lightTable.enabled}
+            disabled={!activeRefId || !lightTable.enabled || !lightTableTransformsEnabled(lightTable)}
             data-testid="light-table-canvas-drag-toggle"
-            onClick={onToggleCanvasDragMode}
+            onClick={() => {
+              if (!canvasDragMode) onSelectRefId(activeRefId);
+              onToggleCanvasDragMode();
+            }}
             className={chip(canvasDragMode)}
           >
             <Move className="h-3.5 w-3.5" />
             <span>{t.animation.lightCanvasDrag}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <AtelierSwitch checked={lightTableTransformsEnabled(lightTable)} showLabel
+            label={t.animation.lightApplyTransforms} title={t.animation.lightApplyTransformsTooltip}
+            testId="light-table-transforms-apply" onChange={(on) => {
+              if (!on && canvasDragMode) onToggleCanvasDragMode();
+              onUpdateLightTable((s) => setLightTableTransformsEnabled(s, on));
+            }} />
+          <button type="button" className={chip(modifiedCount > 0)} disabled={!modifiedCount}
+            data-testid="light-table-reset-all-transforms" onClick={() => onUpdateLightTable(resetAllLightTableTransforms)}>
+            <RotateCcw className="h-3.5 w-3.5" />
+            {t.animation.lightResetAllTransforms}
           </button>
         </div>
 
@@ -474,33 +513,29 @@ export const LightTableWindow: React.FC<LightTableWindowProps> = ({
             <div className="grid grid-cols-2 gap-1.5">
               <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                 <span className="shrink-0">X</span>
-                <input
-                  type="number"
+                <NumericDraftInput
+                  key={activeRefId}
                   step={5}
+                  min={-16384}
+                  max={16384}
                   data-testid="light-ref-x-input"
-                  value={Math.round(activeTransform.x)}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) {
-                      onUpdateLightTable((s) => updateLightTableTransform(s, activeRefId, { x: v }));
-                    }
-                  }}
+                  value={activeTransform.x}
+                  formatValue={(v) => String(Math.round(v * 100) / 100)}
+                  onCommit={(v) => onUpdateLightTable((s) => updateLightTableTransform(s, activeRefId, { x: v }))}
                   className={numInputCls}
                 />
               </label>
               <label className="flex items-center gap-1 text-[11px] text-neutral-400">
                 <span className="shrink-0">Y</span>
-                <input
-                  type="number"
+                <NumericDraftInput
+                  key={activeRefId}
                   step={5}
+                  min={-16384}
+                  max={16384}
                   data-testid="light-ref-y-input"
-                  value={Math.round(activeTransform.y)}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) {
-                      onUpdateLightTable((s) => updateLightTableTransform(s, activeRefId, { y: v }));
-                    }
-                  }}
+                  value={activeTransform.y}
+                  formatValue={(v) => String(Math.round(v * 100) / 100)}
+                  onCommit={(v) => onUpdateLightTable((s) => updateLightTableTransform(s, activeRefId, { y: v }))}
                   className={numInputCls}
                 />
               </label>

@@ -18,6 +18,8 @@ export interface LightTableItemTransform {
   scale: number;
   /** Rotation in degrees (-180..180) */
   rotation: number;
+  pivotX?: number | null;
+  pivotY?: number | null;
   flipX: boolean;
   flipY: boolean;
   /** Individual opacity multiplier (0.05–1) */
@@ -45,6 +47,8 @@ export interface LightTableState {
   cels: Record<string, string[]>;
   /** Animation folder id → cels shown under every cel of that track */
   tracks: Record<string, string[]>;
+  /** Omitted in older saves. Only false bypasses geometry. */
+  transformsEnabled?: boolean;
   /** Per-reference (celId or externalRef.id) local display transform & styling */
   transforms: Record<string, LightTableItemTransform>;
   /** External image references whose binaries live in local IndexedDB */
@@ -102,6 +106,8 @@ export const defaultLightTableTransform = (): LightTableItemTransform => ({
   y: 0,
   scale: 1,
   rotation: 0,
+  pivotX: null,
+  pivotY: null,
   flipX: false,
   flipY: false,
   opacity: 1,
@@ -142,6 +148,8 @@ const clampNum = (v: unknown, fallback: number, min: number, max: number): numbe
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
 
+const cleanPivot = (p: unknown) => (p === null || p === undefined || !Number.isFinite(Number(p)) ? null : clampNum(p, 0, -16384, 32768));
+
 export function cleanLightTableTransform(v: unknown): LightTableItemTransform {
   const base = defaultLightTableTransform();
   if (!v || typeof v !== 'object' || Array.isArray(v)) return base;
@@ -153,6 +161,8 @@ export function cleanLightTableTransform(v: unknown): LightTableItemTransform {
     y: clampNum(o.y, base.y, -16384, 16384),
     scale: clampNum(o.scale, base.scale, 0.1, 5),
     rotation: clampNum(o.rotation, base.rotation, -180, 180),
+    pivotX: cleanPivot(o.pivotX),
+    pivotY: cleanPivot(o.pivotY),
     flipX: Boolean(o.flipX),
     flipY: Boolean(o.flipY),
     opacity: clampNum(o.opacity, base.opacity, 0.05, 1),
@@ -210,6 +220,7 @@ export function cleanLightTable(v: unknown): LightTableState {
     opacity: Number.isFinite(opacity) ? Math.max(0.05, Math.min(1, opacity)) : base.opacity,
     cels: idMap(o.cels),
     tracks: idMap(o.tracks),
+    ...(o.transformsEnabled === false ? { transformsEnabled: false } : {}),
     transforms: cleanTransforms(o.transforms),
     externalRefs: cleanExternalRefs(o.externalRefs),
     pinnedTargetId,
@@ -353,12 +364,50 @@ export function setPinnedLightTarget(state: LightTableState, celId: string | nul
   };
 }
 
-/** Converts a per-reference light-table transform into an Affine2D centered around the canvas midpoint. */
+export const lightTableTransformsEnabled = (state: LightTableState): boolean => state.transformsEnabled !== false;
+
+export function setLightTableTransformsEnabled(state: LightTableState, enabled: boolean): LightTableState {
+  return { ...state, transformsEnabled: enabled };
+}
+
+export function isIdentityLightTransform(t: LightTableItemTransform): boolean {
+  return t.x === 0 && t.y === 0 && t.rotation === 0 && t.scale === 1 && !t.flipX && !t.flipY;
+}
+
+export function lightTableModifiedTransformCount(state: LightTableState): number {
+  return Object.values(state.transforms).filter((t) => !isIdentityLightTransform(t)).length;
+}
+
+export function resetAllLightTableTransforms(state: LightTableState): LightTableState {
+  const transforms: LightTableState['transforms'] = {};
+  for (const [id, tr] of Object.entries(state.transforms)) {
+    transforms[id] = { ...tr, x: 0, y: 0, scale: 1, rotation: 0, flipX: false, flipY: false, pivotX: null, pivotY: null };
+  }
+  return { ...state, transforms, transformsEnabled: true };
+}
+
+export function lightTablePivot(t: LightTableItemTransform, cw: number, ch: number) {
+  return { x: t.pivotX ?? cw / 2, y: t.pivotY ?? ch / 2 };
+}
+
+export function moveLightTablePivot(
+  t: LightTableItemTransform, newPx: number, newPy: number, cw: number, ch: number
+): LightTableItemTransform {
+  const old = lightTablePivot(t, cw, ch);
+  const { a, b, c, d } = lightTableTransformToAffine(t, cw, ch);
+  const dx = old.x - newPx;
+  const dy = old.y - newPy;
+  // Preserve the translation column by adding (I - A)(old - new), including both flips.
+  return { ...t, pivotX: newPx, pivotY: newPy, x: t.x + dx - (a * dx + c * dy), y: t.y + dy - (b * dx + d * dy) };
+}
+
 export function lightTableTransformToAffine(
   t: LightTableItemTransform,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  enabled = true
 ): Affine2D {
+  if (!enabled) return IDENTITY_AFFINE;
   const sx = t.scale * (t.flipX ? -1 : 1);
   const sy = t.scale * (t.flipY ? -1 : 1);
   const rad = (t.rotation * Math.PI) / 180;
@@ -377,8 +426,7 @@ export function lightTableTransformToAffine(
   const b = sin * sx;
   const c = -sin * sy;
   const d = cos * sy;
-  const px = canvasWidth / 2;
-  const py = canvasHeight / 2;
+  const { x: px, y: py } = lightTablePivot(t, canvasWidth, canvasHeight);
   const tx = px + t.x - (a * px + c * py);
   const ty = py + t.y - (b * px + d * py);
   return { a, b, c, d, tx, ty, isIdentity: false };
@@ -419,7 +467,6 @@ export function cleanPegOffset(v: unknown): OnionPegOffset {
   const base = defaultPegOffset();
   if (!v || typeof v !== 'object' || Array.isArray(v)) return base;
   const o = v as Record<string, unknown>;
-  const pivot = (p: unknown) => (p === null || p === undefined || !Number.isFinite(Number(p)) ? null : clampNum(p, 0, -16384, 32768));
   let rotation = clampNum(o.rotation, 0, -360, 360);
   if (rotation > 180) rotation -= 360;
   if (rotation < -180) rotation += 360;
@@ -428,8 +475,8 @@ export function cleanPegOffset(v: unknown): OnionPegOffset {
     y: clampNum(o.y, 0, -16384, 16384),
     rotation,
     scale: clampNum(o.scale, 1, 0.1, 5),
-    pivotX: pivot(o.pivotX),
-    pivotY: pivot(o.pivotY),
+    pivotX: cleanPivot(o.pivotX),
+    pivotY: cleanPivot(o.pivotY),
   };
 }
 

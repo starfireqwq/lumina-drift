@@ -4,6 +4,7 @@ import { MAX_SYNC_FILE_BYTES } from './types.ts';
 export const SYNCABLE_PREF_KEYS = Object.freeze([
   'atelier_surface_style', 'atelier_glass_opacity', 'atelier_lumina_glow_settings',
   'atelier_theme', 'atelier_custom_theme', 'atelier_theme_anim', 'atelier_motion_mode', 'atelier_ui_scale',
+  'atelier_ui_font_scale', 'atelier_ui_font_preset',
   'atelier_lasso_stabilizer_v1', 'atelier_lasso_stabilizer_config_v3', 'atelier_stylus_pressure_curve',
   'atelier_global_pressure_smoothing', 'atelier_simulated_pressure_settings', 'atelier_custom_shortcuts',
   'atelier_touch_floating_bars_v1', 'atelier_touch_float_panels_v1', 'atelier_touch_gestures_v1',

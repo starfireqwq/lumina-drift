@@ -470,6 +470,7 @@ import {
   getLightTableTransform,
   lightIdsFor,
   lightTableTransformToAffine,
+  lightTableTransformsEnabled,
   loadLightTable,
   saveLightTable,
   getPegOffset,
@@ -1324,7 +1325,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const items = new Map<string, LightTableDisplayItem>();
     for (const id of ids) {
       const tr = getLightTableTransform(state, id);
-      const affine = lightTableTransformToAffine(tr, cw, ch);
+      const affine = lightTableTransformToAffine(tr, cw, ch, lightTableTransformsEnabled(state));
       const tintNum =
         tr.tintMode !== 'original' && tr.tint
           ? parseInt(tr.tint.replace('#', ''), 16) || undefined
@@ -2215,7 +2216,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const previewLocked = rigOrDeformInteractive || manualPreview;
   const showEditChip = Boolean(originalEditId) || previewLocked || forceOriginalEdit;
   const blockCanvasPaintForOverlayRef = useRef(false);
-  blockCanvasPaintForOverlayRef.current = previewLocked;
+  blockCanvasPaintForOverlayRef.current = previewLocked || lightCanvasDragMode;
   originalEditRef.current = originalEditId;
   const animationByCanvasRef = useRef(new Map<string, AnimationEngine>());
   const [timelineState, setTimelineState] = useState<{ canvasId: string; engine: AnimationEngine } | null>(null);
@@ -9226,6 +9227,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn(on ? t.animPro.pegs.on : t.animPro.pegs.off, 1200);
   };
   const changePegEdit = (on: boolean) => {
+    if (on) setLightCanvasDragMode(false);
     const engine = animEngineRef.current;
     if (on && engine) {
       const onion = engine.getOnionSkinConfig();
@@ -9248,6 +9250,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   useEffect(() => {
     if (!isAnimationTimelineOpen) setPegEdit(false);
   }, [isAnimationTimelineOpen]);
+  useEffect(() => {
+    if (!lightCanvasDragMode) return;
+    if (!isAnimationTimelineOpen || !lightTable.enabled || !selectedLightRefId || !lightTableTransformsEnabled(lightTable)) {
+      setLightCanvasDragMode(false);
+      return;
+    }
+    const exitDrag = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLightCanvasDragMode(false);
+    };
+    window.addEventListener('keydown', exitDrag, true);
+    return () => window.removeEventListener('keydown', exitDrag, true);
+  }, [isAnimationTimelineOpen, lightCanvasDragMode, lightTable.enabled, lightTable.transformsEnabled, selectedLightRefId]);
   // 高速翻頁: hold the key, move the pointer sideways (or turn the wheel) to flip through the ±3
   // drawings around the frame being drawn; letting go returns to it. Strokes are held off meanwhile
   useEffect(() => {
@@ -14286,6 +14303,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                                   canvasWidth={canvas.width}
                                   canvasHeight={canvas.height}
                                   dragMode={lightCanvasDragMode}
+                                  onExitDragMode={() => setLightCanvasDragMode(false)}
                                   selectedRefId={selectedLightRefId}
                                   canvasToScreen={(cx, cy) => (viewportRef.current ? viewportRef.current.canvasToScreen(cx, cy) : { x: cx, y: cy })}
                                   screenToCanvas={(sx, sy) => (viewportRef.current ? viewportRef.current.screenToCanvas(sx, sy) : { x: sx, y: sy })}
@@ -15290,7 +15308,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         selectedRefId={selectedLightRefId}
                         onSelectRefId={setSelectedLightRefId}
                         canvasDragMode={lightCanvasDragMode}
-                        onToggleCanvasDragMode={() => setLightCanvasDragMode((v) => !v)}
+                        pegEdit={pegEdit}
+                        onPegEditChange={changePegEdit}
+                        pegSide={pegSide}
+                        onPegSideChange={changePegSide}
+                        onToggleCanvasDragMode={() => {
+                          if (!lightCanvasDragMode) changePegEdit(false);
+                          setLightCanvasDragMode((v) => !v);
+                        }}
                         onUpdateLightTable={updateLightTable}
                       />
                     </Suspense>,

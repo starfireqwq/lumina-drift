@@ -8,6 +8,10 @@ import {
   OnionPegOffset,
   externalRefsFor,
   getLightTableTransform,
+  cleanLightTableTransform,
+  lightTablePivot,
+  lightTableTransformsEnabled,
+  moveLightTablePivot,
   lightTableTransformToAffine,
   movePegPivot,
   FINISH_PEG_EDIT,
@@ -26,6 +30,7 @@ export interface LightTableOverlayProps {
   canvasHeight: number;
   /** Interactive on-canvas reference drag/scale/rotate mode */
   dragMode: boolean;
+  onExitDragMode?: () => void;
   selectedRefId: string | null;
   canvasToScreen: (cx: number, cy: number) => { x: number; y: number };
   screenToCanvas: (sx: number, sy: number) => { x: number; y: number };
@@ -37,10 +42,10 @@ export interface LightTableOverlayProps {
   pivotLabel?: string;
 }
 
-type DragKind = 'move' | 'scale' | 'rotate';
+type DragKind = 'move' | 'scale' | 'rotate' | 'pivot';
 
 interface PegDrag {
-  kind: DragKind | 'pivot';
+  kind: DragKind;
   pointerId: number;
   celId: string;
   start: OnionPegOffset;
@@ -76,6 +81,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
   canvasWidth,
   canvasHeight,
   dragMode,
+  onExitDragMode,
   selectedRefId,
   canvasToScreen,
   screenToCanvas,
@@ -92,12 +98,13 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const dragRef = useRef<DragState | null>(null);
   const { t } = useI18n();
+  const transformsEnabled = lightTableTransformsEnabled(lightTable);
   const pegDragRef = useRef<PegDrag | null>(null);
   useEffect(() => {
-    const cancel = () => { pegDragRef.current = null; };
+    const cancel = () => { dragRef.current = null; pegDragRef.current = null; };
     window.addEventListener('blur', cancel);
     return () => { cancel(); window.removeEventListener('blur', cancel); };
-  }, [pegTarget?.celId]);
+  }, [pegTarget?.celId, dragMode, selectedRefId, transformsEnabled, lightTable.enabled]);
 
   useEffect(() => {
     let cancelled = false;
@@ -160,7 +167,18 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
       if (!drag || e.pointerId !== drag.pointerId) return;
       const cur = screenToCanvas(e.clientX, e.clientY);
       const base = drag.startTransform;
-      if (drag.kind === 'move') {
+      if (drag.kind === 'pivot') {
+        const m = lightTableTransformToAffine(base, canvasWidth, canvasHeight);
+        const inv = invertAffine(m);
+        if (!inv) return;
+        const local = applyAffinePoint(inv, drag.centerCanvas.x + cur.x - drag.startCanvas.x,
+          drag.centerCanvas.y + cur.y - drag.startCanvas.y);
+        const moved = moveLightTablePivot(base, local.x, local.y, canvasWidth, canvasHeight);
+        const { x, y, pivotX, pivotY } = cleanLightTableTransform(moved);
+        // Stop at the storage limits instead of clamping the pin and compensation independently.
+        if (x !== moved.x || y !== moved.y || pivotX !== moved.pivotX || pivotY !== moved.pivotY) return;
+        onUpdateLightTable((s) => updateLightTableTransform(s, drag.refId, { x, y, pivotX, pivotY }));
+      } else if (drag.kind === 'move') {
         const dx = cur.x - drag.startCanvas.x;
         const dy = cur.y - drag.startCanvas.y;
         onUpdateLightTable((s) =>
@@ -171,7 +189,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
         );
       } else if (drag.kind === 'scale') {
         const dist = Math.hypot(cur.x - drag.centerCanvas.x, cur.y - drag.centerCanvas.y);
-        const factor = Math.max(0.1, dist / Math.max(12, drag.startDist));
+        const factor = dist / Math.max(1e-6, drag.startDist);
         const nextScale = Math.max(0.1, Math.min(5, Math.round(base.scale * factor * 100) / 100));
         onUpdateLightTable((s) => updateLightTableTransform(s, drag.refId, { scale: nextScale }));
       } else if (drag.kind === 'rotate') {
@@ -221,7 +239,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
     const url = assetUrls[ref.id];
     if (!url) return null;
     const tr = getLightTableTransform(lightTable, ref.id);
-    const m = lightTableTransformToAffine(tr, canvasWidth, canvasHeight);
+    const m = lightTableTransformToAffine(tr, canvasWidth, canvasHeight, transformsEnabled);
     // Fit external image initially centered inside canvas bounds
     const fitScale = Math.min(1, canvasWidth / Math.max(1, ref.width), canvasHeight / Math.max(1, ref.height));
     const drawW = ref.width * fitScale;
@@ -346,7 +364,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
 
   // Interactive reference handle box when dragMode is enabled
   let handleNode: React.ReactNode = null;
-  if (showRefs && dragMode && selectedRefId) {
+  if (showRefs && dragMode && selectedRefId && transformsEnabled && !pegTarget) {
     const tr = getLightTableTransform(lightTable, selectedRefId);
     const m = lightTableTransformToAffine(tr, canvasWidth, canvasHeight);
     const ext = visibleExternalRefs.find((r) => r.id === selectedRefId);
@@ -363,9 +381,14 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
       applyAffinePoint(m, left + boxW, top + boxH),
       applyAffinePoint(m, left, top + boxH),
     ];
-    const centerCanvas = applyAffinePoint(m, canvasWidth / 2, canvasHeight / 2);
+    const pivot = lightTablePivot(tr, canvasWidth, canvasHeight);
+    const centerCanvas = { x: pivot.x + tr.x, y: pivot.y + tr.y };
+    const pin = canvasToScreen(centerCanvas.x, centerCanvas.y);
     const screenCorners = canvasCorners.map((p) => canvasToScreen(p.x, p.y));
-    const screenCenter = canvasToScreen(centerCanvas.x, centerCanvas.y);
+    const screenCenter = {
+      x: (screenCorners[0].x + screenCorners[2].x) / 2,
+      y: (screenCorners[0].y + screenCorners[2].y) / 2,
+    };
     const poly = screenCorners.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     const topMid = {
       x: (screenCorners[0].x + screenCorners[1].x) / 2,
@@ -377,6 +400,7 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
     const rotHandle = { x: topMid.x + (dx / len) * 24, y: topMid.y + (dy / len) * 24 };
 
     const begin = (kind: DragKind) => (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
       e.stopPropagation();
       e.preventDefault();
       const startCanvas = screenToCanvas(e.clientX, e.clientY);
@@ -412,6 +436,20 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
           <circle r={12} fill="transparent" />
           <circle r={5.5} fill="#0f172a" stroke="#f59e0b" strokeWidth={2} />
         </g>
+        {screenCorners.map((pt, idx) => {
+          const angle = Math.atan2(pt.y - screenCenter.y, pt.x - screenCenter.x);
+          const x = pt.x + 36 * Math.cos(angle);
+          const y = pt.y + 36 * Math.sin(angle);
+          return (
+            <g key={idx} data-testid={`light-table-rotate-${idx}`} className="pointer-events-auto cursor-grab touch-none"
+              onPointerDown={begin('rotate')}>
+              <line x1={pt.x} y1={pt.y} x2={x} y2={y} stroke="#f59e0b" strokeDasharray="3 3" />
+              <circle cx={x} cy={y} r={17} fill="transparent" />
+              <circle cx={x} cy={y} r={10} fill="#0f172a" stroke="#f59e0b" strokeWidth={2} />
+              <path transform={`translate(${x}, ${y})`} d="M5 0a5 5 0 1 1-2-4L5-2M5-6v4H1" fill="none" stroke="white" strokeWidth={1.6} />
+            </g>
+          );
+        })}
         {screenCorners.map((pt, idx) => (
           <g
             key={`lt-c-${idx}`}
@@ -423,6 +461,13 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
             <rect x={-5} y={-5} width={10} height={10} rx={2} fill="#0f172a" stroke="#f59e0b" strokeWidth={2} />
           </g>
         ))}
+        <g transform={`translate(${pin.x}, ${pin.y})`} data-testid="light-table-drag-pivot"
+          aria-label={t.animation.lightPivotLabel} className="pointer-events-auto cursor-crosshair touch-none"
+          onPointerDown={begin('pivot')}>
+          <circle r={17} fill="transparent" />
+          <circle r={8} fill="#0f172a" stroke="#f59e0b" strokeWidth={2} />
+          <path d="M-12 0H12M0-12V12" stroke="#f9a8d4" strokeWidth={2} />
+        </g>
       </g>
     );
   }
@@ -441,6 +486,14 @@ export const LightTableOverlay: React.FC<LightTableOverlayProps> = ({
         {handleNode}
         {pegNode}
       </svg>
+      {showRefs && dragMode && selectedRefId && !pegTarget && (
+        <button type="button" data-testid="light-table-drag-done"
+          className="pointer-events-auto absolute right-3 top-3 min-h-9 rounded-md bg-amber-800 px-3 text-sm text-white"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); dragRef.current = null; onExitDragMode?.(); }}>
+          {t.animation.lightFinishDrag} · Esc
+        </button>
+      )}
       {pegTarget && (
         <button type="button" data-testid="onion-pegs-done"
           className="pointer-events-auto absolute right-3 top-3 min-h-9 rounded-md bg-sky-800 px-3 text-sm text-white"

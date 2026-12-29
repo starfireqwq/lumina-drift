@@ -9,7 +9,7 @@ import { SocketProvider } from './context/SocketContext';
 import { I18nProvider } from './context/I18nContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
-import { applyTheme, loadSurfaceStyle, loadThemeSettings } from './theme/themes';
+import { applyTheme, applyUiFontPreset, loadUiFontPreset, loadSurfaceStyle, loadThemeSettings } from './theme/themes';
 import { applyMotionMode } from './theme/motion';
 import { applyUiScale } from './theme/uiScale';
 import { preloadInitialLocale } from './locales';
@@ -26,6 +26,7 @@ const savedTheme = loadThemeSettings();
 const savedSurface = loadSurfaceStyle();
 applyTheme(savedTheme.id, savedTheme.custom, savedSurface);
 applyUiScale();
+applyUiFontPreset(loadUiFontPreset());
 applyMotionMode();
 
 // A fixed web portal link (?server=https://...&room=...) points this fixed-origin page at a remote server

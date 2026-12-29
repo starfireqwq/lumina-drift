@@ -27,6 +27,9 @@ export default {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['var(--ui-font-family, system-ui, -apple-system, sans-serif)'],
+      },
       colors: {
         neutral: varScale('n'),
         slate: varScale('n'),

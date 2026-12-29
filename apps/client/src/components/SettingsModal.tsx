@@ -41,7 +41,11 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { setUiScale, UI_SCALE_MAX, UI_SCALE_MIN, useUiScale } from '../theme/uiScale';
+import { NumericDraftInput } from './NumericDraftInput';
+import {
+  setUiScale, UI_SCALE_MAX, UI_SCALE_MIN, useUiScale,
+  setUiFontScale, UI_FONT_SCALE_DEFAULT, UI_FONT_SCALE_MAX, UI_FONT_SCALE_MIN, useUiFontScale,
+} from '../theme/uiScale';
 import { isReducedMotion, setMotionMode, useMotionMode, type MotionMode } from '../theme/motion';
 import { useI18n, Language } from '../context/I18nContext';
 import { ShortcutItem, ShortcutManager, ANIMATION_SHORTCUT_PRESET } from '../engine/ShortcutManager';
@@ -260,6 +264,46 @@ const UiScaleControl: React.FC = () => {
         </label>
         <button type="button" className="atelier-btn shrink-0" disabled={percent === 100} onClick={() => commit(100)}>100%</button>
       </div>
+    </div>
+  );
+};
+
+const UiFontScaleControl: React.FC = () => {
+  const { t: { settings } } = useI18n();
+  const percent = Math.round(useUiFontScale() * 100);
+  const min = Math.round(UI_FONT_SCALE_MIN * 100);
+  const max = Math.round(UI_FONT_SCALE_MAX * 100);
+  const commit = (value: number) => setUiFontScale(value / 100);
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <span className="text-xs font-bold uppercase tracking-wider text-neutral-300">{settings.uiFontScale}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-[120px] flex-1 items-center gap-2">
+          <button type="button" className="atelier-icon-btn h-8 w-8 shrink-0" aria-label={settings.uiFontScaleDown}
+            disabled={percent <= min} onClick={() => commit(percent - 5)}>
+            <Minus className="h-4 w-4" />
+          </button>
+          <input type="range" data-testid="ui-font-scale-slider" min={min} max={max} step={1}
+            value={percent} aria-label={settings.uiFontScale} aria-valuetext={`${percent}%`}
+            className="min-w-0 flex-1" onChange={(e) => commit(e.currentTarget.valueAsNumber)} />
+          <button type="button" className="atelier-icon-btn h-8 w-8 shrink-0" aria-label={settings.uiFontScaleUp}
+            disabled={percent >= max} onClick={() => commit(percent + 5)}>
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
+        <label className="flex items-center gap-0.5 rounded-md border border-neutral-700 bg-neutral-900 px-1.5 text-xs text-neutral-200">
+          <NumericDraftInput integer min={min} max={max} step={1} value={percent} onCommit={commit}
+            aria-label={settings.uiFontScalePercent} className="w-[4ch] bg-transparent py-1 text-right tabular-nums outline-none" />
+          %
+        </label>
+        <button type="button" className="atelier-btn shrink-0" data-testid="ui-font-scale-reset"
+          aria-label={settings.uiFontScaleReset} disabled={percent === 100} onClick={() => setUiFontScale(UI_FONT_SCALE_DEFAULT)}>
+          100%
+        </button>
+      </div>
+      <p className="text-[11px] leading-normal text-neutral-400">{settings.uiFontScaleDesc}</p>
+      <p className="rounded-md bg-neutral-900 px-3 py-2 text-sm leading-normal text-neutral-200">{settings.uiFontPreview}</p>
     </div>
   );
 };
@@ -1532,8 +1576,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'general' && (
             <div className="flex flex-col gap-5">
-              <div data-settings-section="ui-scale">
+              <div data-settings-section="ui-scale" className="flex flex-col gap-5">
                 <UiScaleControl />
+                <UiFontScaleControl />
               </div>
 
               {/* Theme */}

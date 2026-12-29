@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dockActions, workspaceActions, getDockLayout } from '../src/components/workspace/dockStore.ts';
-import { emptyLightTable, setPegOffset, getPegOffset, pegTransformsFor, resetAllPegs, setPegsEnabled, defaultPegOffset } from '../src/engine/lightTable.ts';
+import { applyAffinePoint, IDENTITY_AFFINE } from '@atelier/shared';
+import {
+  cleanLightTable, defaultLightTableTransform, lightTableModifiedTransformCount, lightTableTransformsEnabled,
+  lightTableTransformToAffine, moveLightTablePivot, resetAllLightTableTransforms, setLightTableTransformsEnabled,
+  updateLightTableTransform,
+  emptyLightTable, setPegOffset, getPegOffset, pegTransformsFor, resetAllPegs, setPegsEnabled, defaultPegOffset,
+} from '../src/engine/lightTable.ts';
 import { planAutoBreakInstance, planRecomputeExposure } from '../src/engine/celInstanceOps.ts';
 
 test('workspace widths and visibility survive independent round trips and selective reset', () => {
@@ -27,6 +33,48 @@ test('workspace widths and visibility survive independent round trips and select
   assert.equal(getDockLayout().panels.history.visible, true);
   workspaceActions.toggleAnimationWorkspace();
   assert.equal(getDockLayout().dockSize.right, 371);
+});
+
+test('moving a light table pivot leaves every mapped point fixed, including reflections', () => {
+  for (const flipX of [false, true]) for (const flipY of [false, true]) {
+    const tr = { ...defaultLightTableTransform(), x: 17, y: -8, scale: 1.6, rotation: 35, flipX, flipY };
+    const before = lightTableTransformToAffine(tr, 800, 600);
+    const moved = moveLightTablePivot(tr, 101.25, 502, 800, 600);
+    assert.equal(moved.pivotX, 101.25);
+    assert.equal(moved.pivotY, 502);
+    const after = lightTableTransformToAffine(moved, 800, 600);
+    for (const [x, y] of [[0, 0], [800, 600], [271.5, 98.4], [-40, 380]]) {
+      const a = applyAffinePoint(before, x, y);
+      const b = applyAffinePoint(after, x, y);
+      assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 1e-4);
+    }
+  }
+});
+
+test('light table comparison preserves offsets and pivot through storage and resume', () => {
+  const state = updateLightTableTransform(emptyLightTable(), 'a', { x: 15, y: -7, pivotX: 0, pivotY: 12, rotation: 35 });
+  assert.equal(lightTableTransformsEnabled(cleanLightTable(state)), true);
+  const paused = cleanLightTable(setLightTableTransformsEnabled(state, false));
+  assert.equal(lightTableTransformsEnabled(paused), false);
+  assert.equal(lightTableTransformToAffine(paused.transforms.a, 100, 60, lightTableTransformsEnabled(paused)), IDENTITY_AFFINE);
+  const resumed = setLightTableTransformsEnabled(paused, true);
+  assert.equal(lightTableTransformsEnabled(resumed), true);
+  assert.deepEqual(resumed.transforms, state.transforms);
+});
+
+test('resetting all light table geometry preserves registrations and individual appearance', () => {
+  const base = { ...emptyLightTable(), cels: { current: ['a'] }, tracks: { folder: ['b'] } };
+  const style = { opacity: 0.35, tint: '#abcd12', tintMode: 'tint' as const, visible: false };
+  const first = updateLightTableTransform(base, 'a', { ...style, x: 10, y: -2, scale: 2, rotation: 35, pivotX: 3, pivotY: 9 });
+  const state = updateLightTableTransform(first, 'b', { flipX: true, flipY: true, opacity: 0.7 });
+  assert.equal(lightTableModifiedTransformCount(state), 2);
+  const reset = resetAllLightTableTransforms(setLightTableTransformsEnabled(state, false));
+  assert.equal(lightTableModifiedTransformCount(reset), 0);
+  assert.equal(reset.transformsEnabled, true);
+  assert.deepEqual(reset.cels, base.cels);
+  assert.deepEqual(reset.tracks, base.tracks);
+  assert.deepEqual(reset.transforms.a, { ...defaultLightTableTransform(), ...style });
+  assert.deepEqual(reset.transforms.b, { ...defaultLightTableTransform(), opacity: 0.7 });
 });
 
 test('peg display rotates and scales about center, pauses and resets independently of pixels', () => {

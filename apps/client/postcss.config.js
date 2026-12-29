@@ -16,6 +16,18 @@ const pxToRem = () => ({
 });
 pxToRem.postcss = true;
 
+// Scale text in style rules without changing media conditions or the rem baseline.
+export const scaleUiFontSize = () => ({
+  postcssPlugin: 'atelier-scale-ui-font-size',
+  Declaration(decl) {
+    if (decl.prop !== 'font-size' || decl.value.includes('--ui-font-scale') || !/\drem\b/i.test(decl.value)) return;
+    const rule = decl.parent;
+    if (rule.type !== 'rule' || rule.selectors.every((s) => /^(html|:root)$/i.test(s.trim()))) return;
+    decl.value = `calc((${decl.value}) * var(--ui-font-scale, 1))`;
+  },
+});
+scaleUiFontSize.postcss = true;
+
 // Engines before Chrome 108 drop a whole rule value that uses dvh; the same value in vh goes in front of it for them.
 const dvhFallback = () => ({
   postcssPlugin: 'atelier-dvh-fallback',
@@ -44,5 +56,5 @@ const splitNewerSelectors = () => ({
 splitNewerSelectors.postcss = true;
 
 export default {
-  plugins: [tailwindcss(), autoprefixer(), pxToRem(), dvhFallback(), splitNewerSelectors()],
+  plugins: [tailwindcss(), autoprefixer(), pxToRem(), scaleUiFontSize(), dvhFallback(), splitNewerSelectors()],
 };

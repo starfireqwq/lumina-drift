@@ -7,6 +7,7 @@ import {
   contrastRatio,
   CustomThemeSettings,
   isGlassSurface,
+  setUiFontPreset, UI_FONT_PRESETS, type UiFontPresetId, useUiFontPreset,
   MAX_GLASS_OPACITY,
   MIN_GLASS_OPACITY,
   LuminaGlowMode,
@@ -58,6 +59,15 @@ const SURFACE_LABEL_KEYS: Record<SurfaceStyle, keyof Translations['settings']> =
   'lumina-glow': 'surfaceLuminaGlow',
   'soft-paper': 'surfaceSoftPaper',
 };
+
+const FONT_LABEL_KEYS = {
+  system: 'uiFontSystem',
+  rounded: 'uiFontRounded',
+  handwriting: 'uiFontHandwriting',
+  bold: 'uiFontBold',
+  serif: 'uiFontSerif',
+  mono: 'uiFontMono',
+} as const satisfies Record<UiFontPresetId, keyof Translations['settings']>;
 
 const THEME_ANIM_KEYS: Record<ThemeAnim, keyof Translations['settings']> = {
   ripple: 'themeAnimRipple',
@@ -139,6 +149,7 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
     t, themeId, setThemeId, customTheme, setCustomTheme,
     surfaceStyle, setSurfaceStyle, glassOpacity, setGlassOpacity, luminaGlowSettings, setLuminaGlowSettings,
   } = useI18n();
+  const fontPreset = useUiFontPreset();
   const ids: ThemeId[] = [...THEME_PRESETS.map((p) => p.id), 'custom'];
   const [anim, setAnim] = useState<ThemeAnim>(loadThemeAnim);
   const [bounce, setBounce] = useState<ThemeId | null>(null);
@@ -477,6 +488,33 @@ export const ThemePicker: React.FC<{ compact?: boolean }> = ({ compact }) => {
           </div>
         )}
         {!compact && <p className="text-[11px] text-neutral-400">{t.settings.surfaceStyleDesc}</p>}
+      </div>
+
+      <div className="flex flex-col gap-2" data-testid="theme-font-picker">
+        <span className="text-[11px] font-semibold text-neutral-300">{t.settings.uiFont}</span>
+        <div role="group" aria-label={t.settings.uiFont}
+          className={compact ? 'flex flex-wrap gap-1.5' : 'grid grid-cols-2 gap-2 sm:grid-cols-3'}>
+          {UI_FONT_PRESETS.map((preset) => {
+            const active = fontPreset === preset.id;
+            const label = t.settings[FONT_LABEL_KEYS[preset.id]];
+            const preview = {
+              fontFamily: preset.family, letterSpacing: preset.letterSpacing, fontWeight: preset.weightBump ? 700 : 400,
+            };
+            return (
+              <button type="button" key={preset.id} data-font-preset-option={preset.id} aria-pressed={active}
+                onClick={() => setUiFontPreset(preset.id)}
+                className={`min-w-0 border text-left text-[11px] leading-normal transition-colors ${compact ? 'rounded-full px-2 py-1' : 'flex flex-col justify-between gap-1 rounded-lg p-2'} ${active ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'}`}>
+                {!compact && <span aria-hidden="true" className="break-words text-sm leading-normal text-neutral-100" style={preview}>
+                  {t.settings.uiFontPreview}
+                </span>}
+                <span className="flex w-full items-center justify-between gap-1" style={compact ? preview : undefined}>
+                  {label}
+                  {active && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-indigo-400" />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
