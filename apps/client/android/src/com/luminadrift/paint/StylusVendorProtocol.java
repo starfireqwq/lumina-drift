@@ -1,5 +1,9 @@
 package com.luminadrift.paint;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Pure-Java (JDK-only) protocol normalizer for vendor-specific & generic Android active styluses:
  * - Xiaomi Focus Pen (Binder service + Focus/Primary/Secondary keys + tactile haptic feedback hint)
@@ -16,11 +20,15 @@ final class StylusVendorProtocol {
     static final int KEYCODE_STYLUS_BUTTON_SECONDARY = 309;
     static final int KEYCODE_STYLUS_BUTTON_TERTIARY = 310;
     static final int KEYCODE_STYLUS_BUTTON_TAIL = 311;
+    private static final int KEYCODE_BACK = 4;
+    private static final int KEYCODE_FORWARD = 125;
+    private static final int KEYCODE_BUTTON_3 = 190;
 
     // Xiaomi Focus Pen OEM keycodes & Binder codes
     static final int XIAOMI_KEYCODE_FOCUS_SPOTLIGHT = 312;
     static final int XIAOMI_KEYCODE_PRIMARY_ALT = 247;
     static final int XIAOMI_KEYCODE_SECONDARY_ALT = 248;
+    static final int XIAOMI_KEYCODE_TERTIARY_ALT = 249;
 
     // Vivo Pencil OEM reflection / keycode events
     static final int VIVO_EVENT_DOUBLE_TAP = 1001;
@@ -30,6 +38,16 @@ final class StylusVendorProtocol {
     // MotionEvent button state bitmasks
     static final int BUTTON_STYLUS_PRIMARY = 1 << 5;   // 32
     static final int BUTTON_STYLUS_SECONDARY = 1 << 6; // 64
+    static final int BUTTON_TERTIARY = 1 << 2;
+    static final int BUTTON_BACK = 1 << 3;
+    static final int BUTTON_FORWARD = 1 << 4;
+    private static final int TERTIARY_BUTTON_MASK = BUTTON_TERTIARY | BUTTON_BACK | BUTTON_FORWARD;
+    static final int STYLUS_BUTTON_MASK = BUTTON_STYLUS_PRIMARY | BUTTON_STYLUS_SECONDARY | TERTIARY_BUTTON_MASK;
+
+    // MotionEvent action values kept here for the plain JDK test.
+    private static final int ACTION_CANCEL = 3;
+    private static final int ACTION_BUTTON_PRESS = 11;
+    private static final int ACTION_BUTTON_RELEASE = 12;
 
     static final class StylusActionEvent {
         final String vendor;
@@ -49,6 +67,7 @@ final class StylusVendorProtocol {
 
     private long lastPrimaryTapMs;
     private int lastButtonState;
+    private int explicitButtonState;
     private final long doubleTapWindowMs;
 
     StylusVendorProtocol() {
@@ -70,35 +89,50 @@ final class StylusVendorProtocol {
         return VENDOR_GENERIC;
     }
 
-    /** Translate Android KeyEvent code into a unified StylusActionEvent (or null if not a stylus button). */
-    StylusActionEvent handleKeyCode(String vendor, int keyCode, boolean isDown, long eventTimeMs) {
-        String button = mapKeyCodeToButton(vendor, keyCode);
+    /** A null list leaves the key to other handlers. An empty list consumes a recognized key silently. */
+    List<StylusActionEvent> handleKeyCode(
+        String vendor, int keyCode, boolean stylusSource, boolean isDown, int repeatCount, long eventTimeMs
+    ) {
+        String button = mapKeyCodeToButton(vendor, keyCode, stylusSource);
         if (button == null) return null;
+        if (isDown && repeatCount > 0) return Collections.emptyList();
 
         if ("double_tap".equals(button)) {
-            if (!isDown) return null;
-            return new StylusActionEvent(vendor, "primary", "double_tap", keyCode, true);
+            if (!isDown) return Collections.emptyList();
+            return Collections.singletonList(new StylusActionEvent(vendor, "primary", "double_tap", keyCode, true));
         }
 
-        if (isDown && "primary".equals(button)) {
-            if (lastPrimaryTapMs > 0 && (eventTimeMs - lastPrimaryTapMs) <= doubleTapWindowMs) {
-                lastPrimaryTapMs = 0L;
-                return new StylusActionEvent(vendor, "primary", "double_tap", keyCode, true);
-            }
-            lastPrimaryTapMs = eventTimeMs;
-        }
+        List<StylusActionEvent> events = new ArrayList<>(2);
+        addButtonEvents(events, vendor, button, keyCode, isDown, eventTimeMs);
+        return events;
+    }
 
-        boolean haptic = isDown && (VENDOR_XIAOMI.equals(vendor) || "spotlight".equals(button));
-        return new StylusActionEvent(vendor, button, isDown ? "down" : "up", keyCode, haptic);
+    private boolean recordPrimaryTap(long eventTimeMs) {
+        long interval = eventTimeMs - lastPrimaryTapMs;
+        boolean doubleTap = lastPrimaryTapMs > 0 && interval >= 0 && interval <= doubleTapWindowMs;
+        lastPrimaryTapMs = doubleTap ? 0L : eventTimeMs;
+        return doubleTap;
+    }
+
+    private void addButtonEvents(
+        List<StylusActionEvent> events, String vendor, String button, int keyCode, boolean down, long eventTimeMs
+    ) {
+        boolean doubleTap = down && "primary".equals(button) && recordPrimaryTap(eventTimeMs);
+        boolean haptic = down && !doubleTap && (VENDOR_XIAOMI.equals(vendor) || "spotlight".equals(button));
+        events.add(new StylusActionEvent(vendor, button, down ? "down" : "up", keyCode, haptic));
+        if (doubleTap) {
+            events.add(new StylusActionEvent(vendor, button, "double_tap", keyCode, true));
+        }
     }
 
     /** Translate Xiaomi Focus Pen Binder transaction payload into a unified event. */
     StylusActionEvent handleXiaomiBinderEvent(int binderActionCode, long eventTimeMs) {
         switch (binderActionCode) {
             case 1:
-                return handleKeyCode(VENDOR_XIAOMI, KEYCODE_STYLUS_BUTTON_PRIMARY, true, eventTimeMs);
+                return new StylusActionEvent(VENDOR_XIAOMI, "primary",
+                    recordPrimaryTap(eventTimeMs) ? "double_tap" : "down", KEYCODE_STYLUS_BUTTON_PRIMARY, true);
             case 2:
-                return handleKeyCode(VENDOR_XIAOMI, KEYCODE_STYLUS_BUTTON_SECONDARY, true, eventTimeMs);
+                return new StylusActionEvent(VENDOR_XIAOMI, "secondary", "down", KEYCODE_STYLUS_BUTTON_SECONDARY, true);
             case 3:
                 return new StylusActionEvent(VENDOR_XIAOMI, "spotlight", "down", XIAOMI_KEYCODE_FOCUS_SPOTLIGHT, true);
             case 4:
@@ -119,22 +153,46 @@ final class StylusVendorProtocol {
         return null;
     }
 
-    /** Track transitions in MotionEvent#getButtonState() for generic active stylus barrel buttons. */
-    StylusActionEvent handleButtonState(String vendor, int buttonState, long eventTimeMs) {
-        int changed = buttonState ^ lastButtonState;
-        lastButtonState = buttonState;
+    List<StylusActionEvent> handleButtonState(
+        String vendor, int action, int buttonState, int actionButton, long eventTimeMs
+    ) {
+        // Some pens report the active button only via actionButton, including while hovering.
+        if (action == ACTION_BUTTON_PRESS) {
+            explicitButtonState |= actionButton & STYLUS_BUTTON_MASK;
+        } else if (action == ACTION_BUTTON_RELEASE) {
+            explicitButtonState &= ~actionButton;
+            buttonState &= ~actionButton;
+        } else if (action == ACTION_CANCEL) {
+            explicitButtonState = 0;
+            buttonState = 0;
+        }
+        int currentState = (buttonState | explicitButtonState) & STYLUS_BUTTON_MASK;
+        int changed = currentState ^ lastButtonState;
+        boolean wasTertiaryDown = (lastButtonState & TERTIARY_BUTTON_MASK) != 0;
+        boolean tertiaryDown = (currentState & TERTIARY_BUTTON_MASK) != 0;
+        lastButtonState = currentState;
+        if (changed == 0) return Collections.emptyList();
+
+        List<StylusActionEvent> events = new ArrayList<>(4);
         if ((changed & BUTTON_STYLUS_PRIMARY) != 0) {
-            boolean down = (buttonState & BUTTON_STYLUS_PRIMARY) != 0;
-            return handleKeyCode(vendor, KEYCODE_STYLUS_BUTTON_PRIMARY, down, eventTimeMs);
+            addButtonEvents(events, vendor, "primary", KEYCODE_STYLUS_BUTTON_PRIMARY,
+                (currentState & BUTTON_STYLUS_PRIMARY) != 0, eventTimeMs);
         }
         if ((changed & BUTTON_STYLUS_SECONDARY) != 0) {
-            boolean down = (buttonState & BUTTON_STYLUS_SECONDARY) != 0;
-            return handleKeyCode(vendor, KEYCODE_STYLUS_BUTTON_SECONDARY, down, eventTimeMs);
+            addButtonEvents(events, vendor, "secondary", KEYCODE_STYLUS_BUTTON_SECONDARY,
+                (currentState & BUTTON_STYLUS_SECONDARY) != 0, eventTimeMs);
         }
-        return null;
+        if (wasTertiaryDown != tertiaryDown) {
+            addButtonEvents(events, vendor, "tertiary", KEYCODE_STYLUS_BUTTON_TERTIARY, tertiaryDown, eventTimeMs);
+        }
+        return events;
     }
 
-    private static String mapKeyCodeToButton(String vendor, int keyCode) {
+    boolean hasPressedMotionButtons() {
+        return lastButtonState != 0;
+    }
+
+    private static String mapKeyCodeToButton(String vendor, int keyCode, boolean stylusSource) {
         switch (keyCode) {
             case KEYCODE_STYLUS_BUTTON_PRIMARY:
                 return "primary";
@@ -142,6 +200,10 @@ final class StylusVendorProtocol {
                 return "secondary";
             case KEYCODE_STYLUS_BUTTON_TERTIARY:
                 return "tertiary";
+            case KEYCODE_BACK:
+            case KEYCODE_FORWARD:
+            case KEYCODE_BUTTON_3:
+                return stylusSource ? "tertiary" : null;
             case KEYCODE_STYLUS_BUTTON_TAIL:
                 return "tail";
             case XIAOMI_KEYCODE_FOCUS_SPOTLIGHT:
@@ -150,6 +212,8 @@ final class StylusVendorProtocol {
                 return VENDOR_XIAOMI.equals(vendor) ? "primary" : null;
             case XIAOMI_KEYCODE_SECONDARY_ALT:
                 return VENDOR_XIAOMI.equals(vendor) ? "secondary" : null;
+            case XIAOMI_KEYCODE_TERTIARY_ALT:
+                return VENDOR_XIAOMI.equals(vendor) ? "tertiary" : null;
             case VIVO_KEYCODE_SIDE_CLICK:
                 return VENDOR_VIVO.equals(vendor) ? "secondary" : null;
             case VIVO_KEYCODE_DOUBLE_TAP:

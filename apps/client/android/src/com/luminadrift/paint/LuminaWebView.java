@@ -44,7 +44,7 @@ final class LuminaWebView extends WebView {
     }
 
     interface StylusProListener {
-        void onStylusMotion(MotionEvent event);
+        boolean onStylusMotion(MotionEvent event);
         void onStylusSampleForInk(int actionMasked, float x, float y, long eventTimeMs);
         void onBarrelRotation(float twistDeg, float tiltRad, float orientationRad);
     }
@@ -217,6 +217,10 @@ final class LuminaWebView extends WebView {
 
         // Hovering pen (ACTION_HOVER_*) arms the stylus window before it touches the glass.
         if (anyStylus) filter.noteStylus(event.getEventTime());
+        StylusProListener pro = this.stylusProListener;
+        if (pro != null && (anyStylus || VendorStylusBridge.isStylusSource(source))) {
+            pro.onStylusMotion(event);
+        }
 
         // Forward external dial / scroll wheel axes to the express-key handler when active.
         DialListener listener = this.dialListener;
@@ -326,10 +330,11 @@ final class LuminaWebView extends WebView {
 
         boolean anyParallax = Math.abs(parallaxGlassOffsetMm) >= 0.01f
             && effectiveTools[diagIdx] == StylusInputNormalizer.TOOL_STYLUS;
-        if (effectiveTools[diagIdx] == StylusInputNormalizer.TOOL_STYLUS) {
-            StylusProListener pro = this.stylusProListener;
-            if (pro != null) {
-                pro.onStylusMotion(event);
+        StylusProListener pro = this.stylusProListener;
+        boolean stylusTool = PalmRejectionFilter.isStylusTool(effectiveTools[diagIdx]);
+        if (pro != null && (stylusTool || VendorStylusBridge.isStylusSource(source))) {
+            boolean buttonsHeld = pro.onStylusMotion(event);
+            if (effectiveTools[diagIdx] == StylusInputNormalizer.TOOL_STYLUS) {
                 float sampleX = event.getX(diagIdx);
                 float sampleY = event.getY(diagIdx);
                 float tiltRad = event.getAxisValue(MotionEvent.AXIS_TILT, diagIdx);
@@ -341,7 +346,9 @@ final class LuminaWebView extends WebView {
                     sampleX += off.x;
                     sampleY += off.y;
                 }
-                pro.onStylusSampleForInk(actionMasked, sampleX, sampleY, event.getEventTime());
+                if (!buttonsHeld && (event.getButtonState() & StylusVendorProtocol.STYLUS_BUTTON_MASK) == 0) {
+                    pro.onStylusSampleForInk(actionMasked, sampleX, sampleY, event.getEventTime());
+                }
                 // Barrel rotation: prefer AXIS_GENERIC_1 (32) when reported by active stylus, else orientation
                 float rawTwist = event.getAxisValue(MotionEvent.AXIS_GENERIC_1, diagIdx);
                 if (Math.abs(rawTwist) > 0.0001f) {

@@ -18,6 +18,7 @@ export interface HardwareKeySignal {
   id: string;
   kind: 'key' | 'dial';
   label: string;
+  phase?: 'down' | 'up';
   keyCode?: number;
   scanCode?: number;
   mods?: number;
@@ -186,24 +187,26 @@ export type PenButtonLabels = Record<(typeof PEN_BUTTONS)[number] | 'doubleTap',
 const PEN_DEFAULTS: Record<string, string> = {
   'pen:primary:double': 'tool_eraser',
   'pen:secondary': 'action_undo',
+  'pen:tertiary': '',
   'pen:tail': 'tool_eraser',
 };
 
 /** A press of a button on the pen itself, as the same kind of signal a tablet's side key sends */
 export function signalFromStylusAction(ev: Pick<NativeStylusActionEvent, 'button' | 'phase' | 'keyCode'>, labels: PenButtonLabels): HardwareKeySignal | null {
-  if (ev.phase === 'up' || !PEN_BUTTONS.includes(ev.button)) return null;
+  if (!PEN_BUTTONS.includes(ev.button)) return null;
   const twice = ev.phase === 'double_tap';
   return {
     id: `pen:${ev.button}${twice ? ':double' : ''}`,
     kind: 'key',
     label: twice ? `${labels[ev.button]} · ${labels.doubleTap}` : labels[ev.button],
     keyCode: ev.keyCode,
+    ...(ev.phase === 'double_tap' ? {} : { phase: ev.phase }),
   };
 }
 
 /** Lists a pen button in the settings the first time it is pressed, with its usual action */
 export function rememberPenButton(sig: HardwareKeySignal) {
-  if (!sig.id.startsWith('pen:') || cached.bindings.some((b) => b.id === sig.id)) return;
+  if (sig.phase === 'up' || !sig.id.startsWith('pen:') || cached.bindings.some((b) => b.id === sig.id)) return;
   upsertExpressKeyBinding({ id: sig.id, label: sig.label, kind: sig.kind, actionId: PEN_DEFAULTS[sig.id] ?? '' });
 }
 
@@ -225,4 +228,39 @@ export function signalFromWheelEvent(ev: Pick<WheelEvent, 'deltaX' | 'deltaY'>):
 export function findExpressKeyBinding(settings: ExpressKeySettings, signalId: string): ExpressKeyBinding | undefined {
   if (!settings.enabled || !signalId) return undefined;
   return settings.bindings.find((b) => b.id === signalId && Boolean(b.actionId));
+}
+
+const heldPenActions = new Map<string, string>();
+
+export function setHeldPenAction(signalId: string, actionId?: string) {
+  if (!signalId.startsWith('pen:')) return;
+  if (actionId) heldPenActions.set(signalId, actionId);
+  else heldPenActions.delete(signalId);
+}
+
+export function getHeldPenAction(): string | undefined {
+  let actionId: string | undefined;
+  for (const action of heldPenActions.values()) actionId = action;
+  return actionId;
+}
+
+export function getPenPointerAction(event: Pick<PointerEvent, 'pointerType' | 'button' | 'buttons'>): string | undefined {
+  if (event.pointerType !== 'pen') return undefined;
+  const held = getHeldPenAction();
+  if (held) return held;
+  if (isExpressKeyCaptureActive() || !cached.enabled) return undefined;
+
+  // Auxiliary barrel buttons can share the middle-button bit in Pointer Events.
+  if (event.button === 5 || (event.buttons & 32) !== 0) {
+    const tail = findExpressKeyBinding(cached, 'pen:tail');
+    if (tail) return tail.actionId;
+  }
+  if (event.button === 2 || (event.buttons & 2) !== 0) {
+    const primary = findExpressKeyBinding(cached, 'pen:primary');
+    if (primary) return primary.actionId;
+  }
+  if ((event.buttons & 4) !== 0) {
+    return (findExpressKeyBinding(cached, 'pen:secondary') ?? findExpressKeyBinding(cached, 'pen:tertiary'))?.actionId;
+  }
+  return undefined;
 }

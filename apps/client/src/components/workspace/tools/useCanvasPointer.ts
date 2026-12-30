@@ -15,6 +15,8 @@ import type { BrushProperties } from '../../../engine/BrushRenderer';
 import type { OutlineSettings } from '../../../engine/colorOutline';
 import { eraserStrokeProperties, loadBrushTool } from '../../../engine/brushToolSettings';
 import { hasDrawingContact, isPressureTouchAsStylus, isTabletEraser } from '../../../engine/tabletInput';
+import { getHeldPenAction, getPenPointerAction } from '../../../engine/input/tabletExpressKeys';
+import { getSpringToolKeysEnabled } from '../../../engine/inputPreferences';
 import {
   multiFingerTapCount,
   touchTapAction,
@@ -552,6 +554,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (e.pointerType === 'mouse' && e.button === 2) return;
     if (e.pointerType === 'pen' && e.button !== 0 && e.button !== 5 && !hasDrawingContact(e)) return;
     if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'down');
+    const penAction = getPenPointerAction(e);
+    if (penAction && (!penAction.startsWith('tool_') || penAction === 'tool_resize')) {
+      e.preventDefault();
+      return;
+    }
+    // The pen event can arrive before the shortcut's tool selection has rendered.
+    const penTool = penAction === 'tool_eyedropper' ? 'eyedropper' : penAction === 'tool_eraser' ? 'eraser' : undefined;
+    const pointerTool = penTool ?? currentTool;
     const tail = tailRef.current;
     if (tail && !touch) finishTail(tail.id);
     if (e.button === 0 || e.button === 5) updateBrushCursor(e.clientX, e.clientY);
@@ -650,7 +660,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
     // Middle click, Spacebar or the hand tool = Pan
-    if (e.button === 1 || isSpacePressedRef.current || (currentTool === 'hand' && e.button === 0)) {
+    if ((!penTool && e.button === 1) || isSpacePressedRef.current || (pointerTool === 'hand' && e.button === 0)) {
       isPanningRef.current = true;
       lastPanPosRef.current = { x: e.clientX, y: e.clientY };
       if (containerRef.current) containerRef.current.style.cursor = 'grabbing';
@@ -673,7 +683,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // Ctrl+Shift+click: pick the layer under the pointer instead of using the tool (selection and vector
     // tools keep their own Ctrl / Shift meanings).
     if (onPickLayer && e.pointerType !== 'touch' && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey
-      && LAYER_PICK_TOOLS.has(currentTool)) {
+      && LAYER_PICK_TOOLS.has(pointerTool)) {
       onPickLayer(e.clientX, e.clientY);
       return;
     }
@@ -732,13 +742,13 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
 
-    const eraserTail = isTabletEraser(e.nativeEvent, true);
-    setEraserHover(eraserTail);
-    startCanvasTool(e.nativeEvent, eraserTail);
+    const eraserTail = penTool ? penTool === 'eraser' && currentTool !== 'eraser' : isTabletEraser(e.nativeEvent, true);
+    setEraserHover(eraserTail || penTool === 'eraser');
+    startCanvasTool(e.nativeEvent, eraserTail, penTool);
   };
 
-  const startCanvasTool = (e: PointerEvent, eraserTail = false) => {
-    const currentTool = eraserTail ? 'eraser' : ctx.currentTool;
+  const startCanvasTool = (e: PointerEvent, eraserTail = false, penTool?: 'eraser' | 'eyedropper') => {
+    const currentTool = penTool ?? (eraserTail ? 'eraser' : ctx.currentTool);
     if (ctx.blockCanvasPaintForOverlayRef?.current) return;
     if (e.pointerType === 'touch' && touchSessionRef.current) touchSessionRef.current.toolStarted = true;
     if (ctx.canvasPick?.isOpen()) {
@@ -747,7 +757,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
     // Active v2.5 custom plugin tool intercepts single-pointer canvas strokes
-    if (!eraserTail && pluginTool?.isActive()) {
+    if (!penTool && !eraserTail && pluginTool?.isActive()) {
       const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
       if (at) pluginTool.onDown(e, at);
       return;
@@ -801,6 +811,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     }
     // Check & Auto-select Active Layer (Always allow seamless painting on reconnect)
     const isReadOnlyTool = ['eyedropper', 'lasso', 'magic_wand', 'select_rect', 'select_ellipse', 'select_polygon', 'ruler'].includes(currentTool);
+    const returnFromEyedropper = () => {
+      if (penTool && (ctx.currentTool !== 'eyedropper' ||
+          (getSpringToolKeysEnabled() && getHeldPenAction() === 'tool_eyedropper'))) return;
+      const back = eyedropperReturnTool ? eyedropperReturnTool() : 'brush';
+      if (back && back !== 'eyedropper') setCurrentTool(back);
+    };
     let targetLayer = activeLayer;
     if (!isReadOnlyTool && ctx.rejectAdjustmentPixels(targetLayer)) return;
     if (targetLayer?.layerType === 'group') {
@@ -824,8 +840,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (currentTool === 'eyedropper') {
         const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
         if (at) brush.pickColor(at, targetLayer);
-        const back = eyedropperReturnTool ? eyedropperReturnTool() : 'brush';
-        if (back && back !== 'eyedropper') setCurrentTool(back);
+        returnFromEyedropper();
         return;
       }
       // The magic wand can sample a folder's merged picture (e.g. a lineart folder).
@@ -893,15 +908,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       else warn(liveBlock, 3500);
       return;
     }
-    if (!eraserTail && isLassoErase()) {
+    if (currentTool === 'eraser' && !eraserTail && isLassoErase()) {
       if (local) selection.startLasso(e, local, currentTool);
       return;
     }
     // Eyedropper
     if (currentTool === 'eyedropper') {
       if (local) brush.pickColor(local, targetLayer);
-      const back = eyedropperReturnTool ? eyedropperReturnTool() : 'brush';
-      if (back && back !== 'eyedropper') setCurrentTool(back);
+      returnFromEyedropper();
       return;
     }
 

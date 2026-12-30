@@ -10,7 +10,8 @@ const labels = { primary: 'A', secondary: 'B', tertiary: 'C', tail: 'D', spotlig
 
 test('pen buttons become bindable keys, listed with their usual action on first press', () => {
   resetExpressKeyBindings();
-  assert.equal(signalFromStylusAction({ button: 'primary', phase: 'up', keyCode: 308 }, labels), null);
+  const up = signalFromStylusAction({ button: 'primary', phase: 'up', keyCode: 308 }, labels)!;
+  assert.deepEqual([up.id, up.phase], ['pen:primary', 'up']);
   const twice = signalFromStylusAction({ button: 'primary', phase: 'double_tap', keyCode: 308 }, labels)!;
   assert.deepEqual([twice.id, twice.label], ['pen:primary:double', 'A · twice']);
   rememberPenButton(twice);

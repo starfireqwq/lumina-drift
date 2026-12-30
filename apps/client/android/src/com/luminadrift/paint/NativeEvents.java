@@ -89,6 +89,23 @@ final class NativeEvents {
         boolean external,
         int repeat
     ) {
+        return hardwareKeyScript(id, kind, label, keyCode, scanCode, mods, axis, delta, deviceName, external, repeat, null);
+    }
+
+    static String hardwareKeyScript(
+        String id,
+        String kind,
+        String label,
+        int keyCode,
+        int scanCode,
+        int mods,
+        String axis,
+        double delta,
+        String deviceName,
+        boolean external,
+        int repeat,
+        String phase
+    ) {
         String detail = "{\"id\":" + quote(id)
             + ",\"kind\":" + quote(kind)
             + ",\"label\":" + quote(label)
@@ -100,6 +117,7 @@ final class NativeEvents {
             + ",\"deviceName\":" + quote(deviceName)
             + ",\"external\":" + external
             + ",\"repeat\":" + Math.max(0, repeat)
+            + (phase == null ? "" : ",\"phase\":" + quote(phase))
             + "}";
         return dispatch(HARDWARE_KEY_EVENT, detail);
     }

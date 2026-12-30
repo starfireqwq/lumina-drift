@@ -289,7 +289,7 @@ export const TabletExpressKeysSection: React.FC = () => {
 
     const onHardwareKey = (event: Event) => {
       const detail = (event as CustomEvent<HardwareKeySignal>).detail;
-      if (!detail?.id) return;
+      if (!detail?.id || detail.phase === 'up') return;
       acceptSignal(detail);
     };
 

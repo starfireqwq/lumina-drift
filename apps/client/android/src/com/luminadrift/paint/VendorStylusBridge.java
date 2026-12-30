@@ -4,10 +4,12 @@ import android.content.Context;
 import android.os.Build;
 import android.os.IBinder;
 import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import java.lang.reflect.Method;
+import java.util.List;
 
 /**
  * Ultra-lightweight zero-SDK Android vendor stylus bridge:
@@ -84,25 +86,31 @@ final class VendorStylusBridge {
         }
     }
 
+    static boolean isStylusSource(int source) {
+        return (source & InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS
+            || (source & InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS;
+    }
+
     boolean onKeyEvent(KeyEvent event, View hapticAnchor) {
         if (event == null) return false;
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean up = event.getAction() == KeyEvent.ACTION_UP;
         if (!down && !up) return false;
-        StylusVendorProtocol.StylusActionEvent act = protocol.handleKeyCode(
-            vendor, event.getKeyCode(), down, event.getEventTime()
+        List<StylusVendorProtocol.StylusActionEvent> actions = protocol.handleKeyCode(
+            vendor, event.getKeyCode(), isStylusSource(event.getSource()), down, event.getRepeatCount(), event.getEventTime()
         );
-        if (act == null) return false;
-        dispatchAction(act, hapticAnchor);
+        if (actions == null) return false;
+        for (StylusVendorProtocol.StylusActionEvent action : actions) dispatchAction(action, hapticAnchor);
         return true;
     }
 
-    void onMotionEvent(MotionEvent event, View hapticAnchor) {
-        if (event == null) return;
-        StylusVendorProtocol.StylusActionEvent act = protocol.handleButtonState(
-            vendor, event.getButtonState(), event.getEventTime()
+    boolean onMotionEvent(MotionEvent event, View hapticAnchor) {
+        if (event == null) return false;
+        List<StylusVendorProtocol.StylusActionEvent> actions = protocol.handleButtonState(
+            vendor, event.getActionMasked(), event.getButtonState(), event.getActionButton(), event.getEventTime()
         );
-        if (act != null) dispatchAction(act, hapticAnchor);
+        for (StylusVendorProtocol.StylusActionEvent action : actions) dispatchAction(action, hapticAnchor);
+        return protocol.hasPressedMotionButtons();
     }
 
     private void dispatchAction(StylusVendorProtocol.StylusActionEvent act, View hapticAnchor) {

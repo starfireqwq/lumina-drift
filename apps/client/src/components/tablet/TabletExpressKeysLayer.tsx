@@ -9,13 +9,14 @@ import {
   signalFromStylusAction,
   HARDWARE_KEY_EVENT,
   isExpressKeyCaptureActive,
+  setHeldPenAction,
   signalFromKeyboardEvent,
   syncExpressKeysToAndroid,
   useExpressKeySettings,
   type HardwareKeySignal,
 } from '../../engine/input/tabletExpressKeys';
 import { localizeShortcut } from '../../utils/shortcutLabels';
-import { runShortcutAction } from '../workspace/QuickActions';
+import { isShortcutActionEvent, pressShortcutAction, releaseShortcutAction, runShortcutAction } from '../workspace/QuickActions';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -27,13 +28,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
 /**
  * Runtime listener for external pen display / tablet express keys & dials.
  * Receives native Android `lumina-hardware-key` events and desktop/web keyboard fallback,
- * dispatching mapped actions through `runShortcutAction`.
+ * dispatching mapped actions through the workspace keyboard handlers.
  */
 export const TabletExpressKeysLayer: React.FC = () => {
   const { t } = useI18n();
   const settings = useExpressKeySettings();
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  const heldBindingsRef = useRef(new Map<string, string>());
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -42,6 +42,21 @@ export const TabletExpressKeysLayer: React.FC = () => {
   }, [settings]);
 
   useEffect(() => {
+    const heldBindings = heldBindingsRef.current;
+    const releaseBinding = (signalId: string) => {
+      const actionId = heldBindings.get(signalId);
+      if (!actionId) return;
+      heldBindings.delete(signalId);
+      setHeldPenAction(signalId);
+      for (const heldAction of heldBindings.values()) {
+        if (heldAction === actionId) return;
+      }
+      releaseShortcutAction(actionId);
+    };
+    const releaseAllBindings = () => {
+      for (const signalId of heldBindings.keys()) releaseBinding(signalId);
+    };
+
     const showFeedback = (label: string, actionId: string) => {
       const item = ShortcutManager.getInstance().getShortcuts().find((s) => s.id === actionId);
       const actionLabel = item ? localizeShortcut(item, t).label : actionId;
@@ -51,21 +66,34 @@ export const TabletExpressKeysLayer: React.FC = () => {
     };
 
     const onHardwareKey = (event: Event) => {
-      if (isExpressKeyCaptureActive()) return;
       const detail = (event as CustomEvent<HardwareKeySignal>).detail;
       if (!detail?.id) return;
-      const binding = findExpressKeyBinding(settingsRef.current, detail.id);
+      if (detail.phase === 'up') {
+        releaseBinding(detail.id);
+        return;
+      }
+      if (isExpressKeyCaptureActive() || heldBindings.has(detail.id)) return;
+      const binding = findExpressKeyBinding(getExpressKeySettings(), detail.id);
       if (!binding) return;
-      runShortcutAction(binding.actionId);
+      if (detail.phase === 'down' && detail.kind === 'key') {
+        heldBindings.set(detail.id, binding.actionId);
+        setHeldPenAction(detail.id, binding.actionId);
+        if (!pressShortcutAction(binding.actionId)) {
+          releaseBinding(detail.id);
+          return;
+        }
+      } else {
+        runShortcutAction(binding.actionId);
+      }
       showFeedback(binding.label, binding.actionId);
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isExpressKeyCaptureActive() || !settingsRef.current.enabled) return;
+      if (isShortcutActionEvent(event) || isExpressKeyCaptureActive()) return;
       if (isEditableTarget(event.target)) return;
       const sig = signalFromKeyboardEvent(event);
       if (!sig) return;
-      const binding = findExpressKeyBinding(settingsRef.current, sig.id);
+      const binding = findExpressKeyBinding(getExpressKeySettings(), sig.id);
       if (!binding) return;
       event.preventDefault();
       event.stopPropagation();
@@ -78,18 +106,20 @@ export const TabletExpressKeysLayer: React.FC = () => {
       const sig = signalFromStylusAction(ev, t.expressKeys.penButtons);
       if (!sig) return;
       rememberPenButton(sig);
-      settingsRef.current = getExpressKeySettings();
       window.dispatchEvent(new CustomEvent(HARDWARE_KEY_EVENT, { detail: sig }));
     });
     const forgetBarrel = subscribeNativeStylusBarrel(() => {}); // keeps the angle penTwist() reads
 
     window.addEventListener(HARDWARE_KEY_EVENT, onHardwareKey);
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', releaseAllBindings);
     return () => {
       forgetPen();
       forgetBarrel();
       window.removeEventListener(HARDWARE_KEY_EVENT, onHardwareKey);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', releaseAllBindings);
+      releaseAllBindings();
       if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, [t]);

@@ -17,18 +17,52 @@ const KEY_CHARS: Record<string, string> = {
   BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Slash: '/', Equal: '=', Minus: '-', Backquote: '`', Semicolon: ';', Quote: "'", Backslash: '\\', Space: ' ',
 };
 
-export function runShortcutAction(id: string) {
+function shortcutEventInit(id: string): KeyboardEventInit | undefined {
   const combo = ShortcutManager.getInstance().getComboForAction(id);
   if (!combo) return;
   const parts = combo.split('+');
   const code = parts[parts.length - 1];
   const mods = new Set(parts.slice(0, -1));
   const key = code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : KEY_CHARS[code] ?? code;
-  const init = { bubbles: true, cancelable: true, code, key: mods.has('Shift') && key.length === 1 ? key.toUpperCase() : key, ctrlKey: mods.has('Control'), shiftKey: mods.has('Shift'), altKey: mods.has('Alt'), metaKey: mods.has('Meta') };
-  // From the page body, as a key press would be (the handlers ignore keys typed into fields)
-  (document.activeElement as HTMLElement | null)?.blur?.();
-  document.body.dispatchEvent(new KeyboardEvent('keydown', init));
-  document.body.dispatchEvent(new KeyboardEvent('keyup', init));
+  return { bubbles: true, cancelable: true, code, key: mods.has('Shift') && key.length === 1 ? key.toUpperCase() : key, ctrlKey: mods.has('Control'), shiftKey: mods.has('Shift'), altKey: mods.has('Alt'), metaKey: mods.has('Meta') };
+}
+
+const shortcutEvents = new WeakSet<KeyboardEvent>();
+const pressedShortcuts = new Map<string, KeyboardEventInit>();
+
+export function isShortcutActionEvent(event: KeyboardEvent): boolean {
+  return shortcutEvents.has(event);
+}
+
+function dispatchShortcutEvent(type: 'keydown' | 'keyup', init: KeyboardEventInit) {
+  // Dispatch from the body so shortcuts are handled outside text inputs.
+  if (type === 'keydown') (document.activeElement as HTMLElement | null)?.blur?.();
+  const event = new KeyboardEvent(type, init);
+  shortcutEvents.add(event);
+  document.body.dispatchEvent(event);
+}
+
+export function runShortcutAction(id: string) {
+  const init = shortcutEventInit(id);
+  if (!init) return;
+  dispatchShortcutEvent('keydown', init);
+  dispatchShortcutEvent('keyup', init);
+}
+
+export function pressShortcutAction(id: string): boolean {
+  if (pressedShortcuts.has(id)) return true;
+  const init = shortcutEventInit(id);
+  if (!init) return false;
+  pressedShortcuts.set(id, init);
+  dispatchShortcutEvent('keydown', init);
+  return true;
+}
+
+export function releaseShortcutAction(id: string): void {
+  const init = pressedShortcuts.get(id);
+  if (!init) return;
+  pressedShortcuts.delete(id);
+  dispatchShortcutEvent('keyup', init);
 }
 
 function useActionList(storageKey: string, defaults: string[]) {

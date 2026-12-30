@@ -625,6 +625,14 @@ public final class NativeBridgeSelfTest {
             "hw:k54:s44:m1", "key", "Ctrl+Z", 54, 44, 1, "", 0.0, "Huion Kamvas 16", true, 0
         );
         check(hwScript.contains("lumina-hardware-key") && hwScript.contains("\"id\":\"hw:k54:s44:m1\""), "hardware key script");
+        check(!hwScript.contains("\"phase\""), "hardware phase optional for existing callers");
+        for (String phase : new String[] {"down", "up"}) {
+            String phasedScript = NativeEvents.hardwareKeyScript(
+                "hw:k54:s44:m1", "key", "Ctrl+Z", 54, 44, 1, "", 0.0, "Pen", true, 0, phase
+            );
+            check(phasedScript.contains("\"id\":\"hw:k54:s44:m1\"")
+                && phasedScript.contains("\"phase\":\"" + phase + "\""), "hardware key " + phase);
+        }
 
         // UsbHidDialParser: 3-byte Surface Dial CW/CCW + button, 9-byte keyboard report, release resets dedupe.
         UsbHidDialParser parser = new UsbHidDialParser();
@@ -709,17 +717,66 @@ public final class NativeBridgeSelfTest {
         StylusVendorProtocol.StylusActionEvent vivoDbl = proto.handleVivoReflectionEvent(StylusVendorProtocol.VIVO_EVENT_DOUBLE_TAP);
         check(vivoDbl != null && "vivo".equals(vivoDbl.vendor) && "double_tap".equals(vivoDbl.phase), "vivo double tap");
 
-        // Generic active stylus side button single tap -> quick second tap => double_tap
-        StylusVendorProtocol.StylusActionEvent tap1 = proto.handleButtonState("generic", StylusVendorProtocol.BUTTON_STYLUS_PRIMARY, 2000L);
-        check(tap1 != null && "down".equals(tap1.phase), "generic stylus primary down");
-        StylusVendorProtocol.StylusActionEvent rel1 = proto.handleButtonState("generic", 0, 2040L);
-        check(rel1 != null && "up".equals(rel1.phase), "generic stylus primary up");
-        StylusVendorProtocol.StylusActionEvent tap2 = proto.handleButtonState("generic", StylusVendorProtocol.BUTTON_STYLUS_PRIMARY, 2150L);
-        check(tap2 != null && "double_tap".equals(tap2.phase), "generic stylus primary double tap");
+        int hoverMove = 7; // MotionEvent.ACTION_HOVER_MOVE
+        int buttonPress = 11; // MotionEvent.ACTION_BUTTON_PRESS
+        int buttonRelease = 12; // MotionEvent.ACTION_BUTTON_RELEASE
+        int primary = StylusVendorProtocol.BUTTON_STYLUS_PRIMARY;
+        int secondary = StylusVendorProtocol.BUTTON_STYLUS_SECONDARY;
+        int tertiary = StylusVendorProtocol.BUTTON_TERTIARY;
+        checkStylusEvents(proto.handleButtonState("generic", hoverMove, primary, 0, 2000L), "hover press", "primary:down");
+        checkStylusEvents(proto.handleButtonState("generic", hoverMove, 0, 0, 2040L), "hover release", "primary:up");
+        checkStylusEvents(proto.handleButtonState("generic", buttonPress, 0, primary, 2150L),
+            "explicit second press", "primary:down", "primary:double_tap");
+        checkStylusEvents(proto.handleButtonState("generic", hoverMove, 0, 0, 2600L), "hover omits held button");
+        check(proto.hasPressedMotionButtons(), "explicit button remains held for ink suppression");
+        checkStylusEvents(proto.handleButtonState("generic", buttonRelease, primary, primary, 2750L),
+            "explicit release overrides stale snapshot", "primary:up");
+        check(!proto.hasPressedMotionButtons(), "ink resumes after release");
+
+        checkStylusEvents(proto.handleButtonState("generic", buttonPress, primary | secondary, tertiary, 3150L),
+            "simultaneous hover presses", "primary:down", "secondary:down", "tertiary:down");
+        checkStylusEvents(proto.handleButtonState("generic", buttonRelease, tertiary, tertiary, 3190L),
+            "simultaneous hover releases", "primary:up", "secondary:up", "tertiary:up");
+        for (int mask : new int[] {tertiary, StylusVendorProtocol.BUTTON_BACK, StylusVendorProtocol.BUTTON_FORWARD}) {
+            List<StylusVendorProtocol.StylusActionEvent> events = proto.handleButtonState("generic", hoverMove, mask, 0, 3200L);
+            checkStylusEvents(events, "third button bit " + mask, "tertiary:down");
+            check(events.get(0).keyCode == 310, "canonical third button keyCode");
+            checkStylusEvents(proto.handleButtonState("generic", hoverMove, 0, 0, 3250L),
+                "third button release " + mask, "tertiary:up");
+        }
+        checkStylusEvents(proto.handleButtonState("generic", hoverMove, tertiary, 0, 3300L), "first alias", "tertiary:down");
+        checkStylusEvents(proto.handleButtonState("generic", hoverMove, StylusVendorProtocol.BUTTON_BACK, 0, 3350L),
+            "alias change keeps one logical button held");
+        checkStylusEvents(proto.handleButtonState("generic", 3, tertiary, 0, 3400L), "cancel held button", "tertiary:up");
+
+        for (int keyCode : new int[] {310, 190, 125, 4, StylusVendorProtocol.XIAOMI_KEYCODE_TERTIARY_ALT}) {
+            checkStylusEvents(proto.handleKeyCode("xiaomi", keyCode, true, true, 0, 4000L), "third key " + keyCode, "tertiary:down");
+            checkStylusEvents(proto.handleKeyCode("xiaomi", keyCode, true, false, 0, 4600L), "third key release " + keyCode, "tertiary:up");
+        }
+        for (int keyCode : new int[] {4, 125, 190}) {
+            check(proto.handleKeyCode("xiaomi", keyCode, false, true, 0, 4800L) == null, "non-pen key preserved " + keyCode);
+        }
+        check(proto.handleKeyCode("generic", 555, true, true, 0, 4900L) == null, "unknown stylus key left for express keys");
+        int primaryKey = StylusVendorProtocol.KEYCODE_STYLUS_BUTTON_PRIMARY;
+        checkStylusEvents(proto.handleKeyCode("generic", primaryKey, true, true, 0, 5000L), "primary key press", "primary:down");
+        checkStylusEvents(proto.handleKeyCode("generic", primaryKey, true, false, 0, 5040L), "primary key release", "primary:up");
+        checkStylusEvents(proto.handleKeyCode("generic", primaryKey, true, true, 0, 5150L),
+            "second primary key press", "primary:down", "primary:double_tap");
+        checkStylusEvents(proto.handleKeyCode("generic", primaryKey, true, true, 1, 5600L), "key repeat suppressed");
+        checkStylusEvents(proto.handleKeyCode("generic", primaryKey, true, false, 0, 5800L),
+            "second primary key long-release", "primary:up");
 
         // NativeEvents scripts
         check(NativeEvents.stylusActionScript("xiaomi", "primary", "double_tap", 308).contains("lumina-stylus-action"), "stylus action event");
         check(NativeEvents.stylusBarrelScript(123.5, 0.4, 1.2).contains("lumina-stylus-barrel"), "stylus barrel event");
+    }
+
+    private static void checkStylusEvents(List<StylusVendorProtocol.StylusActionEvent> events, String label, String... expected) {
+        check(events != null && events.size() == expected.length, label + " event count");
+        for (int i = 0; i < expected.length; i++) {
+            StylusVendorProtocol.StylusActionEvent event = events.get(i);
+            check(expected[i].equals(event.button + ":" + event.phase), label + " " + expected[i]);
+        }
     }
 
     // ---------------------------------------------------------------- NativeGamepadBridge

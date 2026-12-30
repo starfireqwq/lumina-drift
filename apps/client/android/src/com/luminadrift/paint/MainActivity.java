@@ -82,6 +82,7 @@ public final class MainActivity extends Activity {
     private volatile String usbDialStatus = "disconnected";
     private BroadcastReceiver usbPermReceiver;
     private final java.util.Set<String> mappedExpressKeys = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private final Map<String, Integer> pressedExpressKeyModifiers = new HashMap<>();
     private final java.util.Map<String, Float> lastDialAxisValues = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override public void onCreate(Bundle state) {
@@ -104,8 +105,10 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> evaluate(script));
         });
         web.setStylusProListener(new LuminaWebView.StylusProListener() {
-            @Override public void onStylusMotion(MotionEvent event) {
-                if (vendorStylus != null) vendorStylus.onMotionEvent(event, web);
+            @Override public boolean onStylusMotion(MotionEvent event) {
+                boolean buttonsHeld = vendorStylus != null && vendorStylus.onMotionEvent(event, web);
+                if (buttonsHeld && inkOverlay != null) inkOverlay.clearPrediction();
+                return buttonsHeld;
             }
             @Override public void onStylusSampleForInk(int actionMasked, float x, float y, long eventTimeMs) {
                 if (inkOverlay != null) inkOverlay.onStylusSample(actionMasked, x, y, eventTimeMs);
@@ -547,6 +550,7 @@ public final class MainActivity extends Activity {
     private static boolean isReservedSystemKey(int keyCode) {
         return keyCode == KeyEvent.KEYCODE_POWER
             || keyCode == KeyEvent.KEYCODE_HOME
+            || keyCode == KeyEvent.KEYCODE_BACK
             || keyCode == KeyEvent.KEYCODE_APP_SWITCH;
     }
 
@@ -1046,37 +1050,46 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event != null && vendorStylus != null && vendorStylus.onKeyEvent(event, web)) {
+        if (event == null) return super.dispatchKeyEvent(event);
+        boolean stylusSource = VendorStylusBridge.isStylusSource(event.getSource());
+        if (vendorStylus != null && vendorStylus.onKeyEvent(event, web)) {
             return true;
         }
-        if (event != null && NativeGamepadBridge.isGamepadSource(event.getSource())) {
-            int action = event.getAction();
-            if ((action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) && event.getRepeatCount() == 0) {
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        boolean up = event.getAction() == KeyEvent.ACTION_UP;
+        if (!stylusSource && NativeGamepadBridge.isGamepadSource(event.getSource())) {
+            if ((down || up) && event.getRepeatCount() == 0) {
                 InputDevice dev = event.getDevice();
                 String devName = dev != null ? dev.getName() : "";
-                if (nativeGamepad.onKeyEvent(event.getDeviceId(), devName, event.getKeyCode(), action == KeyEvent.ACTION_DOWN)) {
+                if (nativeGamepad.onKeyEvent(event.getDeviceId(), devName, event.getKeyCode(), down)) {
                     String script = NativeEvents.gamepadSnapshotScript(nativeGamepad.toSnapshotJson());
                     runOnUiThread(() -> evaluate(script));
                     return true;
                 }
             }
         }
-        if (event != null && (expressKeyCapture || expressKeysEnabled)) {
+        if ((down || up) && (expressKeyCapture || expressKeysEnabled || !pressedExpressKeyModifiers.isEmpty())) {
             int keyCode = event.getKeyCode();
             if (!isReservedSystemKey(keyCode) && !isModifierKey(keyCode)) {
                 int scanCode = event.getScanCode();
-                int mods = modifierMask(event);
+                int deviceId = event.getDeviceId();
+                String pressId = deviceId + ":" + keyCode + ":" + scanCode;
+                // A modifier can be released before the main key. Keep both phases on the same binding.
+                Integer pressedMods = up ? pressedExpressKeyModifiers.remove(pressId) : pressedExpressKeyModifiers.get(pressId);
+                int mods = pressedMods != null ? pressedMods : modifierMask(event);
                 String id = "hw:k" + keyCode + ":s" + scanCode + ":m" + mods;
                 InputDevice dev = event.getDevice();
                 boolean external = dev != null && Build.VERSION.SDK_INT >= 29 && dev.isExternal();
-                boolean captureHit = expressKeyCapture && (event.getDeviceId() > 0 || external);
-                boolean mappedHit = expressKeysEnabled && mappedExpressKeys.contains(id);
+                boolean captureHit = expressKeyCapture && (stylusSource || deviceId > 0 || external);
+                boolean mappedHit = pressedMods != null || (expressKeysEnabled && mappedExpressKeys.contains(id));
                 if (captureHit || mappedHit) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (down && mappedHit && pressedMods == null) pressedExpressKeyModifiers.put(pressId, mods);
+                    if (down || mappedHit) {
                         String devName = dev != null ? dev.getName() : "";
                         String label = formatHardwareKeyLabel(keyCode, scanCode, mods);
                         String script = NativeEvents.hardwareKeyScript(
-                            id, "key", label, keyCode, scanCode, mods, "", 0.0, devName, external, event.getRepeatCount()
+                            id, "key", label, keyCode, scanCode, mods, "", 0.0, devName, external, event.getRepeatCount(),
+                            down ? "down" : "up"
                         );
                         runOnUiThread(() -> evaluate(script));
                     }
