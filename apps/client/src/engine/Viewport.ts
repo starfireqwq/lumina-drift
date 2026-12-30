@@ -95,7 +95,7 @@ export class CanvasViewport {
     return this.displayScale;
   }
 
-  /** CSS zoom value where 1 canvas pixel equals 1 physical monitor pixel (CSP / Photoshop 100%). */
+  /** CSS zoom at one physical display pixel per canvas pixel. */
   public getActualSizeZoom(): number {
     return 1 / this.displayScale;
   }
@@ -242,6 +242,7 @@ export class CanvasViewport {
    * a slow pinch never got past it.
    */
   public pinchAt(clientX: number, clientY: number, factor: number) {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || !Number.isFinite(factor) || factor <= 0) return;
     if (!this.pinch) this.beginPinch();
     const pinch = this.pinch!;
     const minZoom = Math.min(this.minZoom(), this.state.zoom);

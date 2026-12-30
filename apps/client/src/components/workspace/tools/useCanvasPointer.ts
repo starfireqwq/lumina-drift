@@ -1,3 +1,4 @@
+import { bindCanvasTouchGuards, overlayTouchTools } from '../../../engine/canvasTouchGuards';
 import { Matrix } from 'pixi.js';
 import { useI18n } from '../../../context/I18nContext';
 import {
@@ -40,6 +41,7 @@ import type { useTransformTool } from './useTransformTool';
 const TOUCH_ROTATE_ENGAGE = (8 * Math.PI) / 180;
 /** Within this (~5°) of a right angle the twisted view snaps to it */
 const TOUCH_ROTATE_SNAP = (5 * Math.PI) / 180;
+const TOUCH_TAP_SLOP = 12; // CSS pixels from each touch origin
 
 /** The same angle in (−π, π] */
 function wrapAngle(a: number) {
@@ -146,7 +148,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   } = deps;
   const isLassoErase = () => currentTool === 'eraser' && selection.lassoErase;
   const isTransformActive = transform.isTransformActive;
-  const pendingStroke = useRef<{ id: number; moves: PointerEvent[]; up?: PointerEvent } | null>(null);
+  const pendingStroke = useRef<{ id: number; moves: PointerEvent[]; up?: PointerEvent; after?: () => void } | null>(null);
   const paintUnfilledPointerRef = useRef<number | null>(null);
   const marqueePointerRef = useRef<number | null>(null);
   const selectionMovePointerRef = useRef<number | null>(null);
@@ -179,7 +181,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   };
 
   const lastCursorEmitTimeRef = useRef<number>(0);
-  // Mobile touch gestures: Procreate/Procraft multi-touch gestures, deferred one-finger bucket & long press
+  // Multi-finger gestures, deferred one-finger painting and long press.
   const isMultiTouchGestureRef = useRef<boolean>(false);
   const touchSessionRef = useRef<{
     startTime: number;
@@ -189,6 +191,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     maxPointers: number;
     hasMoved: boolean;
     toolStarted: boolean;
+    overlayTool?: (event: PointerEvent) => void;
     pendingBucketTarget: LayerModel | 'celColor' | 'pick' | null;
     rapidTriggered: boolean;
     swipeTriggered: boolean;
@@ -307,7 +310,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   const lastPanPosRef = useRef<Point>({ x: 0, y: 0 });
   const isSpacePressedRef = useRef<boolean>(false);
   const overlayBlockedPointers = useRef(new Set<number>());
+  // Only fingers contribute to a gesture. Pens and mice have their own tool lifetimes.
   const activePointersRef = useRef<Map<number, Point>>(new Map());
+  const toolPointers = useRef(new Set<number>());
+  const isTracked = (id: number) => activePointersRef.current.has(id) || toolPointers.current.has(id);
   const tailRef = useRef<{ id: number; props: BrushProperties; vector?: boolean } | null>(null);
   const touchInitialDistRef = useRef<number | null>(null);
   const touchLastMidRef = useRef<Point | null>(null);
@@ -317,33 +323,76 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     const tail = tailRef.current;
     if (tail?.id !== pointerId) return false;
     tailRef.current = null;
-    activePointersRef.current.delete(pointerId);
+    toolPointers.current.delete(pointerId);
     setEraserHover(false);
     if (tail.vector) vector.finishDrag(true);
     else if (event?.type === 'pointerup') brush.finish(event);
     else brush.interrupt(pointerId);
     return true;
   };
-  const blurRef = useRef(() => {});
-  blurRef.current = () => {
-    if (tailRef.current) finishTail(tailRef.current.id);
+  const clearTouches = () => {
     clearTimeout(radialLongPressTimerRef.current);
     clearRapidTimers();
-    if (eyedropperTouchRef.current) {
-      eyedropperTouchRef.current = null;
-      onTouchEyedropperChange?.(null);
-    }
+    for (const id of activePointersRef.current.keys()) overlayBlockedPointers.current.delete(id);
+    activePointersRef.current.clear();
+    palmPointersRef.current.clear();
+    radialTouchRef.current = null;
+    if (eyedropperTouchRef.current) onTouchEyedropperChange?.(null);
+    eyedropperTouchRef.current = null;
+    pendingTouchDownRef.current = null;
     pendingSingleFingerPanRef.current = null;
+    touchSessionRef.current = null;
+    isMultiTouchGestureRef.current = false;
+    touchInitialDistRef.current = null;
+    touchLastMidRef.current = null;
+    touchTwistRef.current = null;
     quickPinchRef.current = null;
+    threeFingerScrubRef.current.reset();
+    if (!toolPointers.current.size) isPanningRef.current = false;
+  };
+  const blurRef = useRef(() => {});
+  const emptyRef = useRef(() => {});
+  emptyRef.current = () => {
+    if (touchSessionRef.current?.toolStarted) {
+      for (const id of activePointersRef.current.keys()) brush.interrupt(id);
+    }
+    clearTouches();
+  };
+  blurRef.current = () => {
+    if (tailRef.current) finishTail(tailRef.current.id);
+    for (const id of toolPointers.current) brush.interrupt(id);
+    toolPointers.current.clear();
+    palmRejector.endContact();
+    emptyRef.current();
+    overlayBlockedPointers.current.clear();
+    if (!pendingStroke.current?.up) pendingStroke.current = null;
     pluginTool?.onCancel();
-    for (const id of activePointersRef.current.keys()) brush.interrupt(id);
     setEraserHover(false);
     hideBrushCursor();
   };
+  const guards = useRef<{ node: HTMLElement; dispose: () => void } | null>(null);
+  useEffect(() => {
+    const node = containerRef.current;
+    if (guards.current?.node === node) return;
+    guards.current?.dispose();
+    guards.current = node ? { node, dispose: bindCanvasTouchGuards(node, () => emptyRef.current()) } : null;
+  });
   useEffect(() => {
     const onBlur = () => blurRef.current();
+    const onVisibility = () => { if (document.hidden) onBlur(); };
     window.addEventListener('blur', onBlur);
-    return () => window.removeEventListener('blur', onBlur);
+    window.addEventListener('pagehide', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pagehide', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      guards.current?.dispose();
+      guards.current = null;
+      clearRapidTimers();
+      clearTimeout(radialLongPressTimerRef.current);
+      palmRejector.endContact();
+    };
   }, []);
 
   const { t: { tools: labels } } = useI18n();
@@ -458,16 +507,53 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (mode === 'click') void click().catch(fail);
   };
 
+  const cancelFingerTool = () => {
+    const session = touchSessionRef.current;
+    if (!session?.toolStarted) return;
+    session.toolStarted = false;
+    if (pendingStroke.current && activePointersRef.current.has(pendingStroke.current.id)) pendingStroke.current = null;
+    const pipeline = strokePipelineRef.current;
+    const layer = activeLayerRef.current;
+    if (pipeline?.getIsDrawing() || brush.isHolding() || liquify.isActive()) {
+      // A held stroke never reached the layer: reverting would wipe the stroke before it
+      const drawn = brush.cancel();
+      if (layer && (drawn || liquify.isActive())) layerManagerRef.current?.revertToPingPong(layer.id);
+    }
+    pluginTool?.onCancel();
+    RulerManager.getInstance().onStrokeEnd();
+    selectionEngineRef.current?.clearDraft();
+    shapeGraphicRef.current?.clear();
+    requestRender();
+    vector.cancelDrag();
+    shapes.cancel();
+    liquify.cancel();
+  };
+
+  const beginPair = () => {
+    const [[a, first], [b, second]] = activePointersRef.current;
+    const dist = Math.hypot(first.x - second.x, first.y - second.y);
+    touchInitialDistRef.current = dist;
+    viewportRef.current?.beginPinch();
+    touchLastMidRef.current = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
+    touchTwistRef.current = {
+      a, b, last: Math.atan2(second.y - first.y, second.x - first.x),
+      twist: 0, engaged: false, raw: viewportRef.current?.getState().rotation ?? 0,
+    };
+    quickPinchRef.current = new QuickPinchTracker(dist, Date.now());
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (pendingStroke.current) return;
+    const touch = e.pointerType === 'touch';
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    if (!touch && (pendingStroke.current || isMultiTouchGestureRef.current)) return;
     if (filterModalOpenRef.current || radialMenuOpenRef.current || desktopPopupOpenRef.current || clipboardMenuOpenRef?.current) return;
     if ((e.target as HTMLElement | null)?.closest?.('[data-transform-overlay], [data-canvas-resize-overlay], button, select, input, textarea, [role="dialog"], [role="menu"]')) return;
-    if ((isTransformActive || resizeModalOpenRef?.current) && e.button !== 1 && !isSpacePressedRef.current && currentTool !== 'hand') return;
+    if (((isTransformActive && !touch) || resizeModalOpenRef?.current) && e.button !== 1 && !isSpacePressedRef.current && currentTool !== 'hand') return;
     if (e.pointerType === 'mouse' && e.button === 2) return;
     if (e.pointerType === 'pen' && e.button !== 0 && e.button !== 5 && !hasDrawingContact(e)) return;
     if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'down');
     const tail = tailRef.current;
-    if (tail) finishTail(tail.id);
+    if (tail && !touch) finishTail(tail.id);
     if (e.button === 0 || e.button === 5) updateBrushCursor(e.clientX, e.clientY);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -480,35 +566,22 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       } catch {}
     }
 
-    // A primary touch begins a new gesture with no other finger down: anything still listed is a
-    // lift the browser never reported. Left there, it kept the old gesture open forever (taps timed
-    // from long ago, two fingers counted as three), so two- / three-finger undo and redo stopped working.
-    if (e.pointerType === 'touch' && e.isPrimary) {
-      for (const id of [...activePointersRef.current.keys()]) if (id !== e.pointerId) activePointersRef.current.delete(id);
-      touchSessionRef.current = null;
-      isMultiTouchGestureRef.current = false;
-      pendingSingleFingerPanRef.current = null;
-      eyedropperTouchRef.current = null;
-      quickPinchRef.current = null;
-      threeFingerScrubRef.current.reset();
-      clearRapidTimers();
-      palmPointersRef.current.clear();
-    }
-
-    // Smart palm rejection: a large contact after stylus use is a resting palm. It never paints and
-    // never joins a multi-finger gesture (a palm plus a finger must not become a pinch).
-    if (e.pointerType === 'touch' && palmRejector.isPalm(e.nativeEvent, getTouchGestureSettings().palmRejectionMode)) {
-      palmPointersRef.current.add(e.pointerId);
-      return;
-    }
-
-    // Stylus / Samsung S-Pen is a dedicated drawing instrument
-    if (e.pointerType === 'pen') {
-      activePointersRef.current.clear();
-      overlayBlockedPointers.current.clear();
+    // A second contact can also be primary. Only a reused live ID proves a missed release.
+    if (touch) {
+      if (activePointersRef.current.has(e.pointerId)) emptyRef.current();
+      if (palmRejector.isPalm(e.nativeEvent, getTouchGestureSettings().palmRejectionMode)) return;
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     } else {
-      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointersRef.current.size) {
+        cancelFingerTool();
+        if (touchSessionRef.current) touchSessionRef.current.overlayTool = undefined;
+        clearTimeout(radialLongPressTimerRef.current);
+        pendingTouchDownRef.current = null;
+        pendingSingleFingerPanRef.current = null;
+        isPanningRef.current = false;
+        for (const id of activePointersRef.current.keys()) palmPointersRef.current.add(id);
+      }
+      toolPointers.current.add(e.pointerId);
     }
 
     if (e.pointerType === 'touch') {
@@ -532,6 +605,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           activePointersRef.current.size
         );
         touchSessionRef.current.pendingBucketTarget = null;
+        touchSessionRef.current.overlayTool = undefined;
       }
     }
 
@@ -549,35 +623,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         eyedropperTouchRef.current = null;
         onTouchEyedropperChange?.(null);
       }
-      const pipeline = strokePipelineRef.current;
-      const layer = activeLayerRef.current;
-      if (pipeline?.getIsDrawing() || brush.isHolding() || liquify.isActive()) {
-        // A held stroke never reached the layer: reverting would wipe the stroke before it
-        const drawn = brush.cancel();
-        if (layer && (drawn || liquify.isActive())) layerManagerRef.current?.revertToPingPong(layer.id);
-      }
-      if (touchSessionRef.current?.toolStarted) {
-        pluginTool?.onCancel();
-        RulerManager.getInstance().onStrokeEnd();
-        selectionEngineRef.current?.clearDraft();
-        shapeGraphicRef.current?.clear();
-        requestRender();
-        vector.cancelDrag();
-        shapes.cancel();
-        liquify.cancel();
-      }
+      cancelFingerTool();
 
       if (activePointersRef.current.size === 2) {
-        const pts = Array.from(activePointersRef.current.values());
-        const initDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        touchInitialDistRef.current = initDist;
-        viewportRef.current?.beginPinch();
-        touchLastMidRef.current = {
-          x: (pts[0].x + pts[1].x) / 2,
-          y: (pts[0].y + pts[1].y) / 2,
-        };
-        touchTwistRef.current = null; // restarts on the first move of this pair
-        quickPinchRef.current = new QuickPinchTracker(initDist, Date.now());
+        beginPair();
         armRapidUndoRedo(2);
       } else if (activePointersRef.current.size === 3) {
         quickPinchRef.current = null;
@@ -589,9 +638,17 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       return;
     }
 
-    if (isMultiTouchGestureRef.current && e.pointerType === 'touch') return;
+    if (touch && (isMultiTouchGestureRef.current || toolPointers.current.size || pendingStroke.current || isTransformActive)) {
+      palmPointersRef.current.add(e.pointerId);
+      return;
+    }
 
     overlayBlockedPointers.current.delete(e.pointerId);
+    const overlayTool = touch && overlayTouchTools.get(e.nativeEvent);
+    if (overlayTool && touchSessionRef.current) {
+      touchSessionRef.current.overlayTool = overlayTool;
+      return;
+    }
     // Middle click, Spacebar or the hand tool = Pan
     if (e.button === 1 || isSpacePressedRef.current || (currentTool === 'hand' && e.button === 0)) {
       isPanningRef.current = true;
@@ -952,18 +1009,38 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           if (point) brush.trackTiles(move, point, eraserProps?.size);
           brush.move(move);
         }
-        if (queued.up) brush.finish(queued.up);
+        if (queued.up) {
+          brush.finish(queued.up);
+          queued.after?.();
+        }
+      }, error => {
+        if (pendingStroke.current === queued) pendingStroke.current = null;
+        console.error('Could not prepare animation stroke', error);
       });
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // A hover sample after contact is also a release when the platform omitted pointerup.
+    if (e.pointerType === 'pen' && !hasDrawingContact(e) && toolPointers.current.has(e.pointerId)) {
+      if (pendingStroke.current?.id === e.pointerId) pendingStroke.current.up = e.nativeEvent;
+      else if (!finishTail(e.pointerId)) brush.interrupt(e.pointerId);
+      toolPointers.current.delete(e.pointerId);
+      overlayBlockedPointers.current.delete(e.pointerId);
+      isPanningRef.current = false;
+      palmRejector.noteStylus(e.nativeEvent, 'up');
+      return;
+    }
     if (pendingStroke.current?.id === e.pointerId) {
       if (!pendingStroke.current.up) pendingStroke.current.moves.push(e.nativeEvent);
       return;
     }
     // Pen hover and contact both arm smart palm rejection
-    if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'move');
+    if (e.pointerType === 'pen') {
+      palmRejector.noteStylus(e.nativeEvent, 'move');
+      if (activePointersRef.current.size && !toolPointers.current.has(e.pointerId)) return;
+    }
+    if (e.pointerType === 'touch' && (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY))) return;
     const tail = tailRef.current;
     if (tail?.id === e.pointerId) {
       if (!hasDrawingContact(e) || filterModalOpenRef.current || radialMenuOpenRef.current || desktopPopupOpenRef.current) {
@@ -985,9 +1062,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (e.pointerType === 'touch' && !activePointersRef.current.has(e.pointerId)) return;
     if (!tail) setEraserHover(e.pointerType === 'pen' && isTabletEraser(e.nativeEvent));
     updateBrushCursor(e.clientX, e.clientY);
-    if (activePointersRef.current.has(e.pointerId)) activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
     if (e.pointerType === 'touch') {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       // Live touch long-press eyedropper dragging
       if (eyedropperTouchRef.current?.pointerId === e.pointerId) {
         sampleTouchEyedropper(e.clientX, e.clientY);
@@ -999,8 +1075,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         // first one's, so comparing with that made every two-finger tap look like a drag)
         const start = touchSessionRef.current.starts.get(e.pointerId) ?? touchSessionRef.current.startPos;
         const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
-        // Several fingers landing together wobble more than one
-        if (dist > (activePointersRef.current.size >= 2 ? 18 : 10)) {
+        // Keep the same slop while the second finger lands and after the first one lifts.
+        if (dist > TOUCH_TAP_SLOP) {
           touchSessionRef.current.hasMoved = true;
           touchSessionRef.current.pendingBucketTarget = null;
           clearRapidTimers();
@@ -1047,6 +1123,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
         }
 
         if (activePointersRef.current.size === 2 && viewportRef.current) {
+          // Do not both transform the view and fire a tap for the same small wobble.
+          if (!touchSessionRef.current?.hasMoved) return;
           const pts = Array.from(activePointersRef.current.values());
           const currentDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
           const currentMid = {
@@ -1054,6 +1132,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
             y: (pts[0].y + pts[1].y) / 2,
           };
 
+          if (currentDist <= 10 || !touchInitialDistRef.current || touchInitialDistRef.current <= 10) {
+            beginPair();
+            return;
+          }
           quickPinchRef.current?.record(currentDist, Date.now());
 
           const viewport = viewportRef.current;
@@ -1085,7 +1167,8 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
                   if (touchSessionRef.current) touchSessionRef.current.hasMoved = true; // not a two-finger tap
                   clearRapidTimers();
                 }
-              } else {
+              }
+              if (twist.engaged) {
                 twist.raw += d;
                 const anchor = touchLastMidRef.current ?? currentMid;
                 const current = viewport.getState().rotation;
@@ -1106,6 +1189,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
 
       // A finger kept from painting by palm rejection never drives a tool (lasso points, strokes…)
       if (palmPointersRef.current.has(e.pointerId)) return;
+      if (touchSessionRef.current?.overlayTool) {
+        if (touchSessionRef.current.hasMoved) touchSessionRef.current.overlayTool(e.nativeEvent);
+        return;
+      }
 
       // Stylus-only single-finger pan mode: promote to pan once moved past slop
       const pendingPan = pendingSingleFingerPanRef.current;
@@ -1153,7 +1240,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // Broadcast cursor with 35ms throttle to eliminate websocket flooding
     if (viewportRef.current) {
       const local = viewportRef.current.screenToCanvas(e.clientX, e.clientY);
-      if (activePointersRef.current.has(e.pointerId) && transform.moveGroupDrag(e.pointerId, local)) return;
+      if (isTracked(e.pointerId) && transform.moveGroupDrag(e.pointerId, local)) return;
       const now = performance.now();
       if (now - lastCursorEmitTimeRef.current > 35) {
         lastCursorEmitTimeRef.current = now;
@@ -1223,12 +1310,20 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'up');
     palmPointersRef.current.delete(e.pointerId);
     if (pendingStroke.current?.id === e.pointerId) {
-      if (e.type === 'pointercancel') pendingStroke.current = null;
+      if (e.type !== 'pointerup') pendingStroke.current = null;
       else pendingStroke.current.up = e.nativeEvent;
       if (tailRef.current?.id === e.pointerId) tailRef.current = null;
     } else if (finishTail(e.pointerId, e.nativeEvent)) return;
-    if (!activePointersRef.current.has(e.pointerId)) return;
-    const cancelled = e.type === 'pointercancel';
+    if (!isTracked(e.pointerId)) return;
+    const cancelled = e.type !== 'pointerup';
+    if (e.pointerType === 'touch' && isMultiTouchGestureRef.current && touchSessionRef.current) {
+      const start = touchSessionRef.current.starts.get(e.pointerId);
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > TOUCH_TAP_SLOP) touchSessionRef.current.hasMoved = true;
+    }
+    if (cancelled && e.pointerType === 'touch' && isMultiTouchGestureRef.current) {
+      clearTouches();
+      return;
+    }
     const object = objectGesture.current;
     if (object?.id === e.pointerId) {
       if (cancelled) object.cancel();
@@ -1240,9 +1335,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {}
 
-    clearTimeout(radialLongPressTimerRef.current);
-    clearRapidTimers();
-    if (e.pointerType === "touch") hideBrushCursor();
+    if (e.pointerType === 'touch') {
+      clearTimeout(radialLongPressTimerRef.current);
+      clearRapidTimers();
+      hideBrushCursor();
+    }
 
     // Finish touch long-press eyedropper
     const activeEyedropper = eyedropperTouchRef.current;
@@ -1269,7 +1366,10 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     transform.endGroupDrag(e.pointerId);
     const overlayBlocked = overlayBlockedPointers.current.delete(e.pointerId);
     const prevCount = activePointersRef.current.size;
-    activePointersRef.current.delete(e.pointerId);
+    if (e.pointerType === 'touch') {
+      activePointersRef.current.delete(e.pointerId);
+      if (activePointersRef.current.size === 2) beginPair();
+    } else toolPointers.current.delete(e.pointerId);
     if (radialTouchRef.current === e.pointerId) {
       radialTouchRef.current = null;
       touchSessionRef.current = null;
@@ -1312,7 +1412,9 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
             : null;
           const action = touchTapAction(fingers, getTouchGestureSettings());
           if (action === 'undo') {
-            undo();
+            // Preparation precedes the normal history queue. Let it submit the lifted stroke first.
+            if (pendingStroke.current?.up) pendingStroke.current.after = () => undoRef.current();
+            else undo();
             try { navigator.vibrate?.(35); } catch {}
             warn('↩️ 雙指輕點：已撤銷 (Undo)', 1500);
           } else if (action === 'redo') {
@@ -1328,12 +1430,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
             onTouchTapAction?.(action);
             try { navigator.vibrate?.(30); } catch {}
           }
-          isMultiTouchGestureRef.current = false;
-          touchSessionRef.current = null;
-          touchInitialDistRef.current = null;
-          touchLastMidRef.current = null;
-          touchTwistRef.current = null;
-          quickPinchRef.current = null;
+          clearTouches();
         }
         return;
       }
@@ -1341,6 +1438,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       if (touchSessionRef.current && activePointersRef.current.size === 0) {
         const session = touchSessionRef.current;
         const duration = Date.now() - session.startTime;
+        if (!cancelled) session.overlayTool?.(e.nativeEvent);
         if (!cancelled && !session.hasMoved && duration < 400 && session.pendingBucketTarget) {
           if (session.pendingBucketTarget === 'pick') ctx.canvasPick?.pickAt(session.startPos.x, session.startPos.y);
           else if (session.pendingBucketTarget === 'celColor') ctx.celColor?.fillAt(session.startPos.x, session.startPos.y);
@@ -1351,7 +1449,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       }
     }
 
-    if (activePointersRef.current.size < 2) {
+    if (e.pointerType === 'touch' && activePointersRef.current.size < 2) {
       touchInitialDistRef.current = null;
       touchLastMidRef.current = null;
       touchTwistRef.current = null;
@@ -1442,46 +1540,41 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
   };
 
   const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isTracked(e.pointerId) || e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    if (e.pointerType === 'pen') palmRejector.noteStylus(e.nativeEvent, 'up');
     if (objectGesture.current?.id === e.pointerId && !objectGesture.current.released) cancelObject();
     if (pendingStroke.current?.id === e.pointerId && !pendingStroke.current.up) pendingStroke.current = null;
     if (finishTail(e.pointerId)) return;
     transform.endGroupDrag(e.pointerId);
     if (paintUnfilledPointerRef.current === e.pointerId) cancelPaintUnfilled();
     if (marqueePointerRef.current === e.pointerId) cancelMarquee();
-    if (activePointersRef.current.has(e.pointerId)) brush.interrupt(e.pointerId);
+    if (e.pointerType === 'touch') emptyRef.current();
+    else {
+      toolPointers.current.delete(e.pointerId);
+      overlayBlockedPointers.current.delete(e.pointerId);
+      isPanningRef.current = false;
+      brush.interrupt(e.pointerId);
+    }
   };
 
   /** Canvas switch / engine rebuild: forget every pointer, gesture and pan in progress */
   const reset = () => {
     cancelObject();
     pendingStroke.current = null;
-    if (radialLongPressTimerRef.current) clearTimeout(radialLongPressTimerRef.current);
-    clearRapidTimers();
     pluginTool?.onCancel();
     cancelPaintUnfilled();
     cancelMarquee();
     selection.cancelPolygonLasso();
-    activePointersRef.current.clear();
+    clearTouches();
+    toolPointers.current.clear();
+    palmRejector.endContact();
     overlayBlockedPointers.current.clear();
     tailRef.current = null;
     setEraserHover(false);
-    radialTouchRef.current = null;
-    if (eyedropperTouchRef.current) {
-      eyedropperTouchRef.current = null;
-      onTouchEyedropperChange?.(null);
-    }
-    pendingTouchDownRef.current = null;
-    pendingSingleFingerPanRef.current = null;
-    touchSessionRef.current = null;
-    isMultiTouchGestureRef.current = false;
-    touchInitialDistRef.current = null;
-    touchLastMidRef.current = null;
-    touchTwistRef.current = null;
-    quickPinchRef.current = null;
     isSpacePressedRef.current = false;
     isPanningRef.current = false;
   };
 
-  const hasActivePointer = () => activePointersRef.current.size > 0;
+  const hasActivePointer = () => activePointersRef.current.size > 0 || toolPointers.current.size > 0;
   return { objectFeedback, handlePointerDown, handlePointerMove, handlePointerUp, handleLostPointerCapture, isSpacePressedRef, reset, hasActivePointer };
 }

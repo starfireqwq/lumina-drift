@@ -222,9 +222,13 @@ class OfflineSessionStoreImpl {
   private records = new Map<string, OfflineCanvasRecord>();
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private initPromise: Promise<void> | null = null;
+  private metadataLoaded = false;
+  // Synchronous input can beat the initial IndexedDB read. Only these records are provisional.
+  private earlyVectors = new WeakMap<OfflineCanvasRecord, Array<(record: OfflineCanvasRecord) => void>>();
   private saveTimers = new Map<string, number>();
   private saveDueAt = new Map<string, number>();
   private editListeners = new Set<(canvasId: string) => void>();
+  private queuedEditWrites = new Map<string, Promise<void>>();
   private writesInProgress = new Map<string, Promise<void>>();
   private modeListeners = new Set<(mode: 'offline' | 'collaborative') => void>();
   private filePaths = new Map<string, string>();
@@ -437,26 +441,36 @@ class OfflineSessionStoreImpl {
                   this.filePaths.delete(cid);
                   continue;
                 }
-                if (!this.records.has(cid)) {
+                const early = this.records.get(cid);
+                if (!early || this.earlyVectors.has(early)) {
                   const tilesByLayer = item.tilesByLayer || {};
                   const inlineLayers = Object.values(tilesByLayer);
                   for (const tiles of inlineLayers) {
                     for (const [key, tile] of Object.entries(tiles)) tiles[key] = detachOfflineTile(tile);
                   }
-                  this.records.set(cid, {
-                    ...item,
-                    tilesByLayer,
-                    vectorsByLayer: item.vectorsByLayer || {},
-                  });
+                  const restored = { ...item, tilesByLayer, vectorsByLayer: item.vectorsByLayer || {} };
+                  if (early) {
+                    for (const [id, tiles] of Object.entries(early.tilesByLayer)) {
+                      Object.assign(tilesByLayer[id] ??= {}, tiles);
+                    }
+                    for (const apply of this.earlyVectors.get(early) ?? []) apply(restored);
+                    for (const row of this.pendingOpsByCanvas.get(cid) ?? []) {
+                      row.seq = ++restored.seq;
+                      row.id = `${cid}\0${String(row.seq).padStart(10, '0')}`;
+                    }
+                    restored.canvas.latestSeq = restored.seq;
+                    restored.updatedAt = Math.max(early.updatedAt, restored.updatedAt);
+                    restored.strokeCount = (restored.strokeCount ?? 0) + (early.strokeCount ?? 0);
+                    restored.drawTimeMs = (restored.drawTimeMs ?? 0) + (early.drawTimeMs ?? 0);
+                    this.loadedTilesFromDb.delete(cid);
+                  }
+                  this.records.set(cid, restored);
                   if (item.filePath) this.filePaths.set(cid, item.filePath);
                   if (inlineLayers.length && item.storageV !== 2) {
                     this.loadedTilesFromDb.add(cid);
                     this.dirtyFullRewrite.add(cid);
                     this.schedulePersist(cid);
                   }
-                } else {
-                  // A synchronous local edit can create a record before its persisted metadata arrives.
-                  this.loadedTilesFromDb.delete(cid);
                 }
               }
               if (poisonedIds.length > 0) {
@@ -472,6 +486,7 @@ class OfflineSessionStoreImpl {
           }
         });
         if (initialized) {
+          this.metadataLoaded = true;
           void Promise.resolve().then(() => globalThis.navigator?.storage?.persist?.()).catch(() => {});
           void this.checkStorageQuota();
         }
@@ -619,8 +634,37 @@ class OfflineSessionStoreImpl {
     if (!isLocalOfflineCanvasId(canvasId)) return;
     this.bulkImporting.delete(canvasId);
     if (this.pendingBulkPersist.delete(canvasId)) {
-      this.schedulePersist(canvasId, persistDelayMs);
+      const record = this.records.get(canvasId);
+      if (record && this.hasAnimation(record)) this.queueEdit(record);
+      else this.schedulePersist(canvasId, persistDelayMs);
     }
+  }
+
+  private hasAnimation(rec: OfflineCanvasRecord) {
+    return rec.layers.some(layer => layer.meta?.animation || layer.meta?.cel);
+  }
+
+  // A suspended mobile page may never run its debounce timer. Include nested drawings,
+  // untimed children and layer moves, even when the edited layer carries no cel metadata.
+  private async persistEdit(rec: OfflineCanvasRecord, wasAnimation = false, delayMs = 250): Promise<void> {
+    const id = rec.canvas.id;
+    if (typeof indexedDB === 'undefined' || this.bulkImporting.has(id) ||
+        !(wasAnimation || this.earlyVectors.has(rec) || this.hasAnimation(rec))) {
+      this.schedulePersist(id, delayMs);
+      return;
+    }
+    // A burst of ordered patches needs at most one write waiting behind the active transaction.
+    let write = this.queuedEditWrites.get(id);
+    if (!write) {
+      write = this.persistRecordNow(id);
+      this.queuedEditWrites.set(id, write);
+    }
+    await write;
+    if (this.quotaRetryCanvases.has(id)) throw new Error('Animation could not be saved: storage full.');
+  }
+
+  private queueEdit(rec: OfflineCanvasRecord, wasAnimation = false) {
+    void this.persistEdit(rec, wasAnimation).catch(error => console.error('Offline autosave failed', error));
   }
 
   private schedulePersist(canvasId: string, delayMs = 250) {
@@ -650,13 +694,16 @@ class OfflineSessionStoreImpl {
   }
 
   public async flushPendingWrites(): Promise<void> {
-    if (this.pendingThumbWork.size > 0) {
-      await Promise.allSettled([...this.pendingThumbWork]);
-    }
+    // Start the data transaction before awaiting optional thumbnail rendering.
+    const thumbnails = [...this.pendingThumbWork];
     const queued = new Set([...this.saveTimers.keys(), ...this.pendingBulkPersist, ...this.dirtyFullRewrite, ...this.quotaRetryCanvases]);
     this.pendingBulkPersist.clear();
-    for (const id of queued) this.persistRecordNow(id);
+    for (const id of queued) if (!this.queuedEditWrites.has(id)) this.persistRecordNow(id);
     await Promise.all(this.writesInProgress.values());
+    if (thumbnails.length) {
+      await Promise.allSettled(thumbnails);
+      await Promise.all([...this.saveTimers.keys()].map(id => this.persistRecordNow(id)));
+    }
   }
 
   public persistRecordNow(canvasId: string): Promise<void> {
@@ -665,6 +712,7 @@ class OfflineSessionStoreImpl {
     this.saveDueAt.delete(canvasId);
     const prior = this.writesInProgress.get(canvasId);
     const write = (prior ?? Promise.resolve()).catch(() => {}).then(async () => {
+      if (this.queuedEditWrites.get(canvasId) === write) this.queuedEditWrites.delete(canvasId);
       try {
         await this.writeRecord(canvasId);
       } catch (error) {
@@ -714,6 +762,11 @@ class OfflineSessionStoreImpl {
   }
 
   private async writeRecord(canvasId: string, includeHistory = true): Promise<void> {
+    const pending = this.records.get(canvasId);
+    if (pending && this.earlyVectors.has(pending)) {
+      await this.ensureInitialized();
+      if (!this.metadataLoaded) throw new Error('Offline layer metadata is unavailable.');
+    }
     const db = await this.getDB();
     const rec = this.records.get(canvasId);
     if (!rec) return;
@@ -1122,7 +1175,7 @@ class OfflineSessionStoreImpl {
   /**
    * Single-pass in-memory bulk restore for `.lumina` / external project imports on offline canvases.
    * Replaces hundreds of sequential createLayer / writeLayerTiles / updateLayer / tidyLayerModels calls
-   * with one synchronous batch and schedules a single deferred IndexedDB persistence write.
+   * with one synchronous batch and a single IndexedDB write.
    */
   public async bulkRestoreProject(params: {
     canvas: { colorDepth?: CanvasModel['colorDepth']; colorSpace?: CanvasModel['colorSpace']; canvasMode?: CanvasModel['canvasMode']; exportFrame?: InfiniteExportFrame | null; title: string; width: number; height: number; dpi?: number; bgColor?: string; paperVisible?: boolean; unit?: CanvasModel['unit'] };
@@ -1172,6 +1225,13 @@ class OfflineSessionStoreImpl {
       idMap.set(l.id, newId);
       const layerType = l.layerType || 'raster';
       const sanitized = sanitizeLayerMetaForType(layerType, l.meta ?? null);
+      // A malformed optional style must not erase valid timing or turn a track into a plain group.
+      const timing = !sanitized.ok && (l.meta?.animation || l.meta?.cel)
+        ? sanitizeLayerMetaForType(layerType, {
+            ...(l.meta.animation ? { animation: l.meta.animation } : {}),
+            ...(l.meta.cel ? { cel: l.meta.cel } : {}),
+          })
+        : undefined;
       createdLayers.push({
         id: newId,
         canvasId,
@@ -1193,7 +1253,7 @@ class OfflineSessionStoreImpl {
         screentoneLpi: l.screentoneLpi ?? 45,
         screentoneAngle: l.screentoneAngle ?? 45,
         screentoneDotScale: l.screentoneDotScale ?? 1,
-        meta: sanitized.ok ? (sanitized.meta ?? null) : null,
+        meta: sanitized.ok ? (sanitized.meta ?? null) : timing?.ok ? timing.meta : null,
         createdAt: now,
         updatedAt: now,
       });
@@ -1265,7 +1325,7 @@ class OfflineSessionStoreImpl {
     this.records.set(canvasId, record);
     this.loadedTilesFromDb.add(canvasId);
     this.dirtyFullRewrite.add(canvasId);
-    this.schedulePersist(canvasId, 4500);
+    await this.persistEdit(record, false, 4500);
     return { canvas: { ...canvas }, layers: tidiedLayers.map((l) => ({ ...l })), idMap };
   }
 
@@ -1315,6 +1375,7 @@ class OfflineSessionStoreImpl {
     if (!isLocalOfflineCanvasId(canvasId)) return remoteLayers;
     const rec = this.records.get(canvasId);
     if (!rec) return remoteLayers;
+    const wasAnimation = this.hasAnimation(rec);
     const mapped: LayerModel[] = remoteLayers.map((l) => ({
       ...l,
       canvasId,
@@ -1332,7 +1393,7 @@ class OfflineSessionStoreImpl {
     }
     rec.layers = mapped;
     rec.updatedAt = Date.now();
-    this.schedulePersist(canvasId);
+    this.queueEdit(rec, wasAnimation);
     return mapped.map((l) => ({ ...l }));
   }
 
@@ -1388,6 +1449,10 @@ class OfflineSessionStoreImpl {
         updatedAt: now,
       };
       this.records.set(canvasId, rec);
+      if (!this.metadataLoaded && typeof indexedDB !== 'undefined') {
+        this.earlyVectors.set(rec, []);
+        void this.ensureInitialized();
+      }
       this.loadedTilesFromDb.add(canvasId);
     }
     return rec;
@@ -1622,7 +1687,7 @@ class OfflineSessionStoreImpl {
     rec.layers.push(newLayer);
     rec.layers = tidyLayerModels(rec.layers).layers;
     rec.updatedAt = now;
-    this.schedulePersist(canvasId);
+    await this.persistEdit(rec);
     const saved = rec.layers.find((l) => l.id === newLayer.id) ?? newLayer;
     return { ...saved };
   }
@@ -1636,6 +1701,7 @@ class OfflineSessionStoreImpl {
     const sanitized = converted ? sanitizeLayerMetaForType(converted.layerType, converted.meta)
       : dto.meta === undefined ? undefined : sanitizeLayerMetaForType(target.layerType, dto.meta);
     if (sanitized && !sanitized.ok) throw new Error(sanitized.error);
+    const wasAnimation = Boolean(target.meta?.cel || target.meta?.animation);
     const prevIsVisible = target.isVisible;
     const prevOpacity = target.opacity;
     const prevBlendMode = target.blendMode;
@@ -1676,7 +1742,7 @@ class OfflineSessionStoreImpl {
       }, now);
     }
     rec.updatedAt = now;
-    this.schedulePersist(canvasId);
+    await this.persistEdit(rec, wasAnimation);
     const saved = rec.layers.find((l) => l.id === layerId) ?? target;
     return { ...saved };
   }
@@ -1691,6 +1757,7 @@ class OfflineSessionStoreImpl {
     const target = rec.layers.find((l) => l.id === layerId);
     if (!target) return { deletedIds: [], liftedIds: [] };
 
+    const wasAnimation = this.hasAnimation(rec);
     const deletedIds: string[] = [layerId];
     const liftedIds: string[] = [];
 
@@ -1741,7 +1808,7 @@ class OfflineSessionStoreImpl {
       }
     }
     rec.updatedAt = Date.now();
-    this.schedulePersist(canvasId);
+    await this.persistEdit(rec, wasAnimation);
     return { deletedIds, liftedIds };
   }
 
@@ -1760,7 +1827,7 @@ class OfflineSessionStoreImpl {
     }
     rec.layers = tidyLayerModels(rec.layers).layers;
     rec.updatedAt = Date.now();
-    this.schedulePersist(canvasId);
+    await this.persistEdit(rec);
     return rec.layers.map((l) => ({ ...l }));
   }
 
@@ -1772,7 +1839,7 @@ class OfflineSessionStoreImpl {
     rec.seq += 1;
     rec.canvas.latestSeq = rec.seq;
     rec.updatedAt = Date.now();
-    this.schedulePersist(canvasId);
+    await this.persistEdit(rec);
     return rec.seq;
   }
 
@@ -1789,7 +1856,7 @@ class OfflineSessionStoreImpl {
     rec.seq += 1;
     rec.canvas.latestSeq = rec.seq;
     rec.updatedAt = Date.now();
-    this.schedulePersist(canvasId);
+    await this.persistEdit(rec);
   }
 
   public recordLocalStroke(canvasId: string, countStroke: boolean = true): { strokeCount: number; drawTimeMs: number } {
@@ -1934,6 +2001,27 @@ class OfflineSessionStoreImpl {
     return merged;
   }
 
+  private applyVectorEdit(rec: OfflineCanvasRecord, layerId: string, payload: any) {
+    if (Array.isArray(payload.vectorReplaced)) {
+      rec.vectorsByLayer[layerId] = [...payload.vectorReplaced];
+    } else {
+      let list = rec.vectorsByLayer[layerId] || (rec.vectorsByLayer[layerId] = []);
+      const removed = payload.vectorRemovedIds ?? payload.vectorRemoved;
+      if (Array.isArray(removed) && removed.length > 0) {
+        const rm = new Set(removed as string[]);
+        list = list.filter((s) => !rm.has(s.id));
+        rec.vectorsByLayer[layerId] = list;
+      }
+      if (Array.isArray(payload.vectorAdded) && payload.vectorAdded.length > 0) {
+        for (const s of payload.vectorAdded as VectorStroke[]) {
+          const idx = list.findIndex((x) => x.id === s.id);
+          if (idx >= 0) list[idx] = s;
+          else list.push(s);
+        }
+      }
+    }
+  }
+
   public commitLocalOp(canvasId: string, layerId: string, opType: string, payload: any): number {
     if (!isLocalOfflineCanvasId(canvasId)) return 0;
     const rec = this.ensureRecord(canvasId);
@@ -1947,23 +2035,10 @@ class OfflineSessionStoreImpl {
       if (Array.isArray(payload.tiles)) {
         storedPayload = { ...payload, tiles: this.storeLayerTiles(rec, layerId, payload.tiles) };
       }
-      if (Array.isArray(payload.vectorReplaced)) {
-        rec.vectorsByLayer[layerId] = [...payload.vectorReplaced];
-      } else {
-        let list = rec.vectorsByLayer[layerId] || (rec.vectorsByLayer[layerId] = []);
-        const removed = payload.vectorRemovedIds ?? payload.vectorRemoved;
-        if (Array.isArray(removed) && removed.length > 0) {
-          const rm = new Set(removed as string[]);
-          list = list.filter((s) => !rm.has(s.id));
-          rec.vectorsByLayer[layerId] = list;
-        }
-        if (Array.isArray(payload.vectorAdded) && payload.vectorAdded.length > 0) {
-          for (const s of payload.vectorAdded as VectorStroke[]) {
-            const idx = list.findIndex((x) => x.id === s.id);
-            if (idx >= 0) list[idx] = s;
-            else list.push(s);
-          }
-        }
+      if (payload.vectorStroke && !payload.vectorAdded) payload = { ...payload, vectorAdded: [payload.vectorStroke] };
+      if (payload.vectorReplaced || payload.vectorAdded || payload.vectorRemovedIds || payload.vectorRemoved) {
+        this.applyVectorEdit(rec, layerId, payload);
+        this.earlyVectors.get(rec)?.push(record => this.applyVectorEdit(record, layerId, payload));
       }
     }
     const now = Date.now();
@@ -1974,7 +2049,7 @@ class OfflineSessionStoreImpl {
       storedPayload = { ...storedPayload, layerType: 'mask' };
     }
     this.recordOfflineOp(canvasId, rec.seq, layerId, opType || 'STROKE', storedPayload, now);
-    this.schedulePersist(canvasId);
+    this.queueEdit(rec);
     return rec.seq;
   }
 
@@ -2010,7 +2085,7 @@ class OfflineSessionStoreImpl {
       },
       now
     );
-    this.schedulePersist(canvasId);
+    this.queueEdit(rec);
     return rec.seq;
   }
 

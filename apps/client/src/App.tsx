@@ -12,7 +12,7 @@ import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from '
 import { BlendMode, CanvasMemberModel, CanvasModel, type CanvasMode, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
 import { videoOf } from './engine/video/videoLayer';
 import { ApiService } from './services/api';
-import { ownTilePatchConfirmation } from './engine/p2p/p2pStarProtocol';
+import { ownTilePatchConfirmation, vectorPatch } from './engine/p2p/p2pStarProtocol';
 import { OfflineSessionStore } from './services/offlineStore';
 import { cloudSyncEngine } from './services/cloudSync/cloudSyncEngine';
 import { sessionJournal } from './services/sessionJournal';
@@ -1255,6 +1255,15 @@ const AppContent: React.FC = () => {
     p2pStarSession.registerBridge({
       getCurrentCanvas: () => canvasesRef.current.find((c) => c.id === canvasIdRef.current) || null,
       getCurrentLayers: () => layersRef.current,
+      exportLayerVectors: async (layerId, targetCanvasId) => {
+        const cid = targetCanvasId ?? canvasIdRef.current;
+        if (cid && OfflineSessionStore.isOfflineCanvas(cid)) {
+          const { bundle } = await OfflineSessionStore.getSnapshot(cid);
+          return bundle.layers.find(l => l.layerId === layerId)?.vectorStrokes ?? [];
+        }
+        const access = projectAccessRef.current;
+        return access?.ready && access.canvasId === cid ? access.readVectorStrokes?.(layerId) ?? [] : [];
+      },
       exportLayerTiles: async (layerId: string, targetCanvasId?: string) => {
         const cid = targetCanvasId ?? canvasIdRef.current;
         // The stored copy has every ordered edit; the screen may still be behind on the last ones
@@ -1273,7 +1282,10 @@ const AppContent: React.FC = () => {
         const { bundle } = await OfflineSessionStore.getSnapshot(canvasId);
         const { canvas } = await OfflineSessionStore.getCanvas(canvasId);
         const { layers: stored } = await ApiService.listLayersWithHint(canvasId);
-        return { canvas, layers: stored, tilesByLayer: new Map(bundle.layers.map((l) => [l.layerId, l.tiles])) };
+        return { canvas, layers: stored,
+          tilesByLayer: new Map(bundle.layers.map(l => [l.layerId, l.tiles])),
+          vectorsByLayer: new Map(bundle.layers.map(l => [l.layerId, l.vectorStrokes ?? []])),
+        };
       },
       prepareGuestCanvas: async (hostCanvas, hostLayers, replacesCanvasId) => {
         OfflineSessionStore.setSessionMode('offline');
@@ -1312,16 +1324,16 @@ const AppContent: React.FC = () => {
         }
       },
       applyRemoteTilePatch: (packet, localCid) => {
+        const vectors = vectorPatch(packet.layerId, packet);
         let storedSeq: number | undefined;
         if (OfflineSessionStore.isOfflineCanvas(localCid)) {
-          storedSeq = OfflineSessionStore.commitLocalTilePatch(
-            localCid,
-            packet.layerId,
-            packet.tiles,
-            packet.actionDesc,
-            packet.isUndo,
-            packet.layerType
-          );
+          storedSeq = vectors.vectorAdded || vectors.vectorRemovedIds
+            ? OfflineSessionStore.commitLocalOp(localCid, packet.layerId, 'TILE_PATCH', {
+                ...vectors, tiles: packet.tiles, isUndo: packet.isUndo, actionDesc: packet.actionDesc,
+              })
+            : OfflineSessionStore.commitLocalTilePatch(
+                localCid, packet.layerId, packet.tiles, packet.actionDesc, packet.isUndo, packet.layerType
+              );
         }
         if (canvasIdRef.current === localCid) {
           enqueueP2PRemoteOp({
@@ -1335,6 +1347,7 @@ const AppContent: React.FC = () => {
             opType: 'TILE_PATCH',
             payload: {
               tiles: packet.tiles,
+              ...vectors,
               clientOpId: packet.clientOpId,
               baseSeq: packet.baseSeq,
               ...(p2pStarSession.getTileOrder() ? { roomOrdered: true } : {}),
@@ -1347,9 +1360,10 @@ const AppContent: React.FC = () => {
           });
         }
       },
-      applyInitialSyncTiles: (localCid, layerId, tiles) => {
+      applyInitialSyncTiles: (localCid, layerId, tiles, vectorAdded) => {
         if (OfflineSessionStore.isOfflineCanvas(localCid)) {
-          OfflineSessionStore.commitLocalTilePatch(localCid, layerId, tiles, 'P2P Initial Sync', false);
+          if (vectorAdded?.length) OfflineSessionStore.commitLocalOp(localCid, layerId, 'TILE_PATCH', { tiles, vectorAdded });
+          else OfflineSessionStore.commitLocalTilePatch(localCid, layerId, tiles, 'P2P Initial Sync', false);
         }
         if (canvasIdRef.current === localCid) {
           enqueueP2PRemoteOp({
@@ -1360,7 +1374,7 @@ const AppContent: React.FC = () => {
             displayName: 'P2P Host',
             layerId,
             opType: 'TILE_PATCH',
-            payload: { tiles },
+            payload: { tiles, vectorAdded },
             timestamp: Date.now(),
           });
         }

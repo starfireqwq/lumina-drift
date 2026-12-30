@@ -307,7 +307,11 @@ export const CameraFrameOverlay: React.FC<CameraFrameOverlayProps> = ({
         {editable && layout.showMoveHandle && (
           <polygon data-testid="camera-frame-drag-body" points={polygonStr}
             fill="rgba(56, 189, 248, 0.06)" className="pointer-events-auto cursor-move touch-none"
-            onPointerDown={startDrag('move')} />
+            onPointerDown={e => {
+              // The frame interior is still drawing space for fingers. Handles and the
+              // explicit gesture pad remain available for editing the camera.
+              if (e.pointerType !== 'touch' || gesturePad) startDrag('move')(e);
+            }} />
         )}
         {/* Camera center motion path */}
         {screenPath.length >= 2 && (

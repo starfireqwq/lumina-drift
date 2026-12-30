@@ -23,12 +23,26 @@ import type {
   RoomTimerState,
   TileBase,
   TileData,
+  VectorStroke,
   Room3DAnswer,
   Room3DMessage,
 } from '@atelier/shared';
 import { convertLayerType, tidyLayerModels } from '@atelier/shared';
 import { reorderedLayout } from '../layerEditHistory';
 import type { P2PLayerAclAction, P2PLayerDenyReason } from './p2pLayerAcl';
+
+/** Preserve editable strokes alongside the rendered tiles, including edits with no dirty pixels. */
+export function vectorPatch(layerId: string, source: {
+  vectorAdded?: VectorStroke[]; vectorRemovedIds?: string[]; vectorStroke?: VectorStroke;
+} | null) {
+  const added = Array.isArray(source?.vectorAdded) ? source.vectorAdded : source?.vectorStroke ? [source.vectorStroke] : [];
+  const strokes = added.filter(s => s?.layerId === layerId && typeof s.id === 'string' && Array.isArray(s.anchors));
+  const removed = Array.isArray(source?.vectorRemovedIds) ? source.vectorRemovedIds.filter(id => typeof id === 'string') : [];
+  return {
+    ...(strokes.length ? { vectorAdded: strokes } : {}),
+    ...(removed.length ? { vectorRemovedIds: removed } : {}),
+  };
+}
 
 export const P2P_STAR_PROTOCOL_VERSION = 1;
 export const MAX_P2P_STAR_MEMBERS = 6; // 房主 1 人 + 最多 5 名成員
@@ -245,6 +259,7 @@ export type P2PStarPacket =
     }
   | {
       type: 'SYNC_LAYER_TILES';
+      vectorAdded?: VectorStroke[];
       layerId: string;
       tiles: TileData[];
       batchIndex: number;
@@ -259,6 +274,8 @@ export type P2PStarPacket =
     }
   | {
       type: 'OP_TILE_PATCH';
+      vectorAdded?: VectorStroke[];
+      vectorRemovedIds?: string[];
       seq: number; // 成員送往房主時為 0，房主定序廣播時為權威 hostSeq (> 0)
       canvasId: string;
       layerId: string;

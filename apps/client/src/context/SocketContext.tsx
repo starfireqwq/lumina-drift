@@ -78,7 +78,7 @@ import { currentTranslations } from '../locales';
 import { VoiceChatManager, VoiceChatState } from '../engine/VoiceChatManager';
 import { packTileBases } from '../engine/commitWorkers';
 import { P2PTileManager, P2PStats } from '../engine/P2PTileManager';
-import { ownTilePatchConfirmation } from '../engine/p2p/p2pStarProtocol';
+import { ownTilePatchConfirmation, vectorPatch } from '../engine/p2p/p2pStarProtocol';
 import { P2PStarSession, type OwnTilePatch, type P2PRoomSnapshot, type P2PSharedRoomState } from '../engine/p2p/P2PStarSession';
 import { getUserColor } from '../utils/userColors';
 import { sharedRoomFromLocation } from '../utils/serverLinks';
@@ -1525,11 +1525,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? (payload as any).clientOpId
           : `cop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const p = payload && typeof payload === 'object' ? payload as Record<string, any> : null;
-      const own = isP2PCanvas(canvasId) && Array.isArray(p?.tiles)
+      const vectors = vectorPatch(layerId, p);
+      const own = isP2PCanvas(canvasId) && p && (Array.isArray(p.tiles) || vectors.vectorAdded || vectors.vectorRemovedIds)
         ? p2pStarSessionRef.current.orderTilePatch({
             canvasId,
             layerId,
-            tiles: p.tiles,
+            tiles: p?.tiles ?? [],
+            ...vectors,
             before,
             isUndo: p.isUndo === true,
             actionDesc: opType,

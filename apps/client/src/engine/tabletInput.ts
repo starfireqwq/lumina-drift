@@ -9,6 +9,8 @@ type DesktopTablet = {
 };
 type InputEvent = Pick<PointerEvent, 'clientX' | 'clientY' | 'timeStamp' | 'pointerType' | 'pointerId' | 'pressure' | 'button' | 'buttons'>;
 export type TabletPoint = InputEvent & Pick<PointerEvent, 'tiltX' | 'tiltY' | 'twist'> & {
+  width?: number;
+  height?: number;
   nativePressure?: number;
   gapBefore?: boolean;
 };
@@ -199,9 +201,14 @@ export function hasAnalogPressure(event: Pick<PointerEvent, 'pressure'>): boolea
   return Number.isFinite(event.pressure) && event.pressure > 0.0005 && event.pressure < 0.9995 && Math.abs(event.pressure - 0.5) > 0.0005;
 }
 
+const isBroadTouch = (event: { width?: number; height?: number }) =>
+  Math.max(event.width ?? 0, event.height ?? 0) > 16;
+
 export function isPressureTouchAsStylus(event: Pick<PointerEvent, 'pointerType' | 'pressure'> & { width?: number; height?: number }): boolean {
   if (!getPressureTouchAsStylus()) return false;
   if (event.pointerType === 'touch') {
+    // Broad finger pads can report analog force too. Keep them in the touch recognizer.
+    if (isBroadTouch(event)) return false;
     return hasAnalogPressure(event) || (typeof event.width === 'number' && event.width <= 1 && typeof event.height === 'number' && event.height <= 1);
   }
   return event.pointerType === 'mouse' && hasAnalogPressure(event);
@@ -241,7 +248,7 @@ export class TabletStroke {
     this.pointerIsPen = event.pointerType === 'pen';
     this.pointerIsTouch = event.pointerType === 'touch';
     this.pointerIsMouse = event.pointerType === 'mouse';
-    const convertTouch = getPressureTouchAsStylus();
+    const convertTouch = getPressureTouchAsStylus() && (!this.pointerIsTouch || !isBroadTouch(event));
     this.pressureTouchPromoted = Boolean(
       convertTouch && (this.pointerIsTouch || (this.pointerIsMouse && hasAnalogPressure(event)))
     );

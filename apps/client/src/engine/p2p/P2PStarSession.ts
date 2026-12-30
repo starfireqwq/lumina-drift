@@ -38,6 +38,7 @@ import {
   type RoomTimerAction,
   type RoomTimerState,
   type TileData,
+  type VectorStroke,
   ConcurrentTileMerger,
   tileToRgba,
   unpackTileBase,
@@ -76,6 +77,7 @@ import {
 } from './p2pChunker';
 import {
   HostAuthoritySequencer,
+  vectorPatch,
   MAX_P2P_STAR_MEMBERS,
   P2P_STAR_PROTOCOL_VERSION,
   type P2PCreateLayerRequest,
@@ -161,6 +163,7 @@ export interface StoredP2PCanvas {
   canvas: CanvasModel;
   layers: LayerModel[];
   tilesByLayer: Map<string, TileData[]>;
+  vectorsByLayer?: Map<string, VectorStroke[]>;
 }
 
 export type P2PTilePatch = Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }>;
@@ -178,6 +181,7 @@ export interface P2PCanvasBridge {
   getCurrentCanvas: () => CanvasModel | null;
   getCurrentLayers: () => LayerModel[];
   /** 匯出指定圖層所有非空瓦片（房主初始同步用） */
+  exportLayerVectors?: (layerId: string, canvasId?: string) => Promise<VectorStroke[]>;
   exportLayerTiles: (layerId: string, canvasId?: string) => Promise<TileData[]>;
   /** 成員端收到 WELCOME_MANIFEST 時建立／切換到對應的本機 P2P 畫布並回傳本地 canvasId */
   prepareGuestCanvas: (canvas: CanvasModel, layers: LayerModel[], replacesCanvasId?: string) => Promise<string>;
@@ -192,7 +196,7 @@ export interface P2PCanvasBridge {
   /** 套用遠端瓦片修補（含寫入 OfflineSessionStore 與推進渲染管線） */
   applyRemoteTilePatch: (packet: Extract<P2PStarPacket, { type: 'OP_TILE_PATCH' }>, localCanvasId: string) => void;
   /** 套用初始同步瓦片（寫入 OfflineSessionStore 與推進渲染管線） */
-  applyInitialSyncTiles: (localCanvasId: string, layerId: string, tiles: TileData[]) => void;
+  applyInitialSyncTiles: (localCanvasId: string, layerId: string, tiles: TileData[], vectors?: VectorStroke[]) => void;
   /** One of our own edits got its place in the room's order (or was refused): `tiles` replace what we have */
   confirmTilePatch: (localCanvasId: string, layerId: string, clientOpId: string, seq: number, tiles?: TileData[]) => void;
   /** 收到遠端游標 */
@@ -994,6 +998,8 @@ export class P2PStarSession {
     canvasId: string;
     layerId: string;
     tiles: TileData[];
+    vectorAdded?: VectorStroke[];
+    vectorRemovedIds?: string[];
     /** The same tiles before the edit */
     before?: TileData[];
     isUndo?: boolean;
@@ -1004,7 +1010,8 @@ export class P2PStarSession {
     samplePoints?: Array<{ x: number; y: number; pressure?: number }>;
     size?: number;
   }): OwnTilePatch | null {
-    if (!this.snapshot.active || this.snapshot.myPermission === 'viewer' || params.tiles.length === 0) return null;
+    if (!this.snapshot.active || this.snapshot.myPermission === 'viewer' ||
+        (!params.tiles.length && !params.vectorAdded?.length && !params.vectorRemovedIds?.length)) return null;
     const { before, ...edit } = params;
     const packet: P2PTilePatch = {
       ...edit,
@@ -1713,6 +1720,7 @@ export class P2PStarSession {
             canvasId: this.hostCanvasId ?? packet.canvasId,
             layerId: packet.layerId,
             tiles: packet.tiles,
+            ...vectorPatch(packet.layerId, packet),
             senderPeerId: link.peerId,
             senderUserId: senderId,
             senderName: packet.senderName || link.displayName,
@@ -2056,8 +2064,9 @@ export class P2PStarSession {
           return;
         }
         case 'SYNC_LAYER_TILES': {
-          if (this.localCanvasId && this.bridge && packet.tiles.length > 0) {
-            this.bridge.applyInitialSyncTiles(this.localCanvasId, packet.layerId, packet.tiles);
+          const vectors = vectorPatch(packet.layerId, packet).vectorAdded;
+          if (this.localCanvasId && this.bridge && (packet.tiles.length || vectors?.length)) {
+            this.bridge.applyInitialSyncTiles(this.localCanvasId, packet.layerId, packet.tiles, vectors);
           }
           this.guestSyncReceivedTiles = Math.max(this.guestSyncReceivedTiles + packet.tiles.length, packet.sentTilesSoFar);
           const total = Math.max(1, packet.totalTileCount || this.guestSyncTotalTiles);
@@ -2217,6 +2226,7 @@ export class P2PStarSession {
       const layers = this.authority.getLayers();
 
       const tilesByLayer = new Map<string, TileData[]>();
+      const vectorsByLayer = new Map<string, VectorStroke[]>();
       const layerTileCounts: Record<string, number> = {};
       let totalTileCount = 0;
 
@@ -2225,6 +2235,11 @@ export class P2PStarSession {
         const tiles = stored ? stored.tilesByLayer.get(layer.id) ?? []
           : await this.bridge.exportLayerTiles(layer.id, this.localCanvasId ?? undefined).catch(() => []);
         tilesByLayer.set(layer.id, tiles);
+        if (layer.layerType === 'vector') {
+          const strokes = stored ? stored.vectorsByLayer?.get(layer.id)
+            : await this.bridge.exportLayerVectors?.(layer.id, this.localCanvasId ?? undefined);
+          if (strokes?.length) vectorsByLayer.set(layer.id, strokes);
+        }
         layerTileCounts[layer.id] = tiles.length;
         totalTileCount += tiles.length;
       }
@@ -2252,8 +2267,8 @@ export class P2PStarSession {
       // 2. 分批串流各圖層瓦片（每批交給 64 KB 分片器 + LZ4 + 背壓發送）
       let sentSoFar = 0;
       for (const [layerId, tiles] of tilesByLayer) {
-        if (tiles.length === 0) continue;
-        const batchTotal = Math.ceil(tiles.length / INITIAL_SYNC_BATCH_TILES);
+        const strokes = vectorsByLayer.get(layerId) ?? [];
+        const batchTotal = Math.max(Math.ceil(tiles.length / INITIAL_SYNC_BATCH_TILES), Math.ceil(strokes.length / 48));
         for (let b = 0; b < batchTotal; b++) {
           if (link.dc?.readyState !== 'open') return;
           const batch = tiles.slice(b * INITIAL_SYNC_BATCH_TILES, (b + 1) * INITIAL_SYNC_BATCH_TILES);
@@ -2262,6 +2277,7 @@ export class P2PStarSession {
             type: 'SYNC_LAYER_TILES',
             layerId,
             tiles: batch,
+            ...(b * 48 < strokes.length ? { vectorAdded: strokes.slice(b * 48, (b + 1) * 48) } : {}),
             batchIndex: b,
             batchTotal,
             sentTilesSoFar: sentSoFar,
@@ -2271,11 +2287,17 @@ export class P2PStarSession {
       }
 
       // 3. 補送同步期間產生的增量操作，確保不遺漏任何即時筆畫
-      const queued = link.queuedDuringSync.splice(0);
-      for (const op of queued) {
-        if (link.dc?.readyState !== 'open') return;
-        await this.sendPacketToLink(link, op);
-      }
+      // A layer or stroke may arrive during any awaited send, even the final room-state packets.
+      const drain = async () => {
+        while (link.queuedDuringSync.length) {
+          const queued = link.queuedDuringSync.splice(0);
+          for (const op of queued) {
+            if (link.dc?.readyState !== 'open') return;
+            await this.sendPacketToLink(link, op);
+          }
+        }
+      };
+      await drain();
 
       // 4. 宣告初始同步完成，解鎖客端 CanvasBusyLock
       await this.sendPacketToLink(link, {
@@ -2303,6 +2325,7 @@ export class P2PStarSession {
       if (this.roomShared.grid) await this.sendPacketToLink(link, { type: 'ROOM_GRID_STATE', grid: this.roomShared.grid });
       if (this.roomShared.board) await this.sendPacketToLink(link, { type: 'ROOM_REF_BOARD_STATE', board: this.roomShared.board });
       if (this.roomShared.scene3d) await this.sendPacketToLink(link, { type: 'ROOM_SCENE3D_STATE', scene: this.roomShared.scene3d });
+      while (link.queuedDuringSync.length && link.dc?.readyState === 'open') await drain();
     } finally {
       link.syncing = false;
       link.queuedDuringSync = [];

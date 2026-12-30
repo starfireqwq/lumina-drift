@@ -102,7 +102,7 @@ export function normalizeTouchGestureSettings(raw: Partial<TouchGestureSettings>
 /** Stylus hover / contact keeps single-finger painting disabled for this long. */
 export const PALM_STYLUS_WINDOW_MS = 650;
 /** Touch contacts wider or taller than this (CSS px) are a resting palm or the side of the hand. */
-export const PALM_LARGE_CONTACT_PX = 38;
+export const PALM_LARGE_CONTACT_PX = 72;
 
 export type PalmDecision = 'allow' | 'stylus-recent' | 'large-contact' | 'stylus-only';
 
@@ -133,6 +133,8 @@ export class SmartPalmRejector {
     else if (phase === 'up') this.stylusContact = false;
     else if (phase === 'move' && sample.buttons !== undefined) this.stylusContact = (sample.buttons & 1) !== 0;
   }
+
+  endContact(): void { this.stylusContact = false; }
 
   get hasSeenStylus(): boolean {
     return this.stylusUsed;
@@ -168,9 +170,9 @@ export class SmartPalmRejector {
     return 'allow';
   }
 
-  /** Large contacts are palms only in smart mode once a stylus has been used on this device. */
+  /** Only very large contacts are excluded from the gesture count. Recent pen activity alone never excludes a finger. */
   isPalm(sample: PalmPointerSample, mode: PalmRejectionMode): boolean {
-    const palm = sample.pointerType === 'touch' && mode === 'smart' && this.stylusUsed && SmartPalmRejector.isLargeContact(sample);
+    const palm = sample.pointerType === 'touch' && mode !== 'off' && (mode === 'stylus-only' || this.stylusUsed) && SmartPalmRejector.isLargeContact(sample);
     if (palm) this.rejected.largeContact++;
     return palm;
   }

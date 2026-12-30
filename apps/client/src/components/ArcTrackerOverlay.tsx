@@ -1,4 +1,5 @@
 import React, { useMemo, useRef } from 'react';
+import { overlayTouchTools } from '../engine/canvasTouchGuards';
 import { analyzeArcSpacing, sampleArcCurve, type ArcTrack, type ArcTrackPoint } from '../engine/flippingAndArcs';
 
 export interface ArcTrackerOverlayProps {
@@ -22,8 +23,8 @@ export function ArcTrackerOverlay({ width, height, currentFrame, tracks, marking
   })), [tracks]);
   const active = curves.find(c => !activeTrackId || c.track.id === activeTrackId);
   const editable = Boolean(marking && active && onPointChange);
-  function move(e: React.PointerEvent<SVGSVGElement>) {
-    const target = drag.current, matrix = e.currentTarget.getScreenCTM();
+  function move(e: PointerEvent, svg: SVGSVGElement, target = drag.current) {
+    const matrix = svg.getScreenCTM();
     if (!editable || !target || target.pointer !== e.pointerId || !matrix) return;
     const { x, y } = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
     onPointChange?.(target.id, { frame: target.frame, x: Math.max(0, Math.min(width-1, x)),
@@ -34,16 +35,27 @@ export function ArcTrackerOverlay({ width, height, currentFrame, tracks, marking
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
         pointerEvents: editable ? 'auto' : 'none', touchAction: 'none', cursor: editable ? 'crosshair' : undefined }}
       onPointerDown={e => {
-        if (!editable || !active || e.button !== 0 || drag.current) return;
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
+        if (!editable || !active || e.button !== 0) return;
         const dot = (e.target as Element).closest('circle');
-        drag.current = { pointer: e.pointerId, id: dot?.getAttribute('data-track') ?? active.track.id,
+        const target = { pointer: e.pointerId, id: dot?.getAttribute('data-track') ?? active.track.id,
           frame: dot ? Number(dot.getAttribute('data-frame')) : currentFrame };
-        if (!dot) move(e);
+        if (e.pointerType === 'touch') {
+          const svg = e.currentTarget;
+          overlayTouchTools.set(e.nativeEvent, event => move(event, svg, target));
+          return;
+        }
+        e.stopPropagation();
+        if (drag.current) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = target;
+        if (!dot) move(e.nativeEvent, e.currentTarget);
       }}
-      onPointerMove={e => { e.stopPropagation(); move(e); }}
-      onPointerUp={e => { e.stopPropagation(); if (drag.current?.pointer === e.pointerId) drag.current = null; }}
+      onPointerMove={e => {
+        if (drag.current?.pointer !== e.pointerId) return;
+        e.stopPropagation();
+        move(e.nativeEvent, e.currentTarget);
+      }}
+      onPointerUp={e => { if (drag.current?.pointer === e.pointerId) { e.stopPropagation(); drag.current = null; } }}
       onLostPointerCapture={e => { if (drag.current?.pointer === e.pointerId) drag.current = null; }}>
       {curves.map(({ track, path, warnings }) => (
         <g key={track.id}>
