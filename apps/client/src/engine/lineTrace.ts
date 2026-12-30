@@ -16,9 +16,17 @@ export interface TracedLines {
   /** Points with the same number (> 0) are one place where lines meet */
   joint: Int32Array;
   step: number;
+  corner?: Uint8Array;
 }
 
-export interface TraceOptions { threshold?: number; step?: number }
+export interface TraceOptions {
+  threshold?: number;
+  step?: number;
+  /** Zero or null keeps sampling independent of the rest of the drawing. */
+  maxPoints?: number | null;
+  preserveCorners?: boolean;
+  extractRaw?: boolean;
+}
 
 /** Points of one drawing: more take long and match no better */
 const MAX_POINTS = 5000;
@@ -97,7 +105,11 @@ export function traceLines(px: Uint8Array | Uint8ClampedArray, width: number, he
   const depth = depthOf(mask, w, ink);
   const bones = thin(mask, w, ink);
 
-  const near = (p: number) => D8.map(([dx, dy]) => p + dy * w + dx).filter((q) => mask[q]);
+  const raw = options.extractRaw || options.preserveCorners;
+  // A diagonal shortcut across an orthogonal bend creates a spurious branch.
+  const near = (p: number) => D8.filter(([dx, dy]) =>
+    !raw || !dx || !dy || (!mask[p + dx] && !mask[p + dy * w])
+  ).map(([dx, dy]) => p + dy * w + dx).filter((q) => mask[q]);
   const nodeOf = new Int32Array(mask.length);
   const nodes: Array<{ x: number; y: number; r: number }> = [{ x: 0, y: 0, r: 0 }];
   for (const start of bones) {
@@ -107,7 +119,7 @@ export function traceLines(px: Uint8Array | Uint8ClampedArray, width: number, he
     for (let i = 0; i < group.length; i++) for (const q of near(group[i])) if (!nodeOf[q] && near(q).length !== 2) { nodeOf[q] = id; group.push(q); }
     nodes.push({
       x: group.reduce((s, p) => s + (p % w) - 1, 0) / group.length, y: group.reduce((s, p) => s + Math.floor(p / w) - 1, 0) / group.length,
-      r: Math.max(...group.map((p) => depth[p])),
+      r: group.reduce((r, p) => Math.max(r, depth[p]), 0),
     });
   }
   const at = (p: number): [number, number] => [(p % w) - 1, Math.floor(p / w) - 1];
@@ -158,7 +170,7 @@ export function traceLines(px: Uint8Array | Uint8ClampedArray, width: number, he
       const [p, q] = pair;
       if (p.a === n) { p.pts.reverse(); [p.a, p.b] = [p.b, p.a]; }
       if (q.b === n) { q.pts.reverse(); [q.a, q.b] = [q.b, q.a]; }
-      p.pts.push(...q.pts.slice(1));
+      for (let i = 1; i < q.pts.length; i++) p.pts.push(q.pts[i]);
       p.b = q.b;
       chains.splice(chains.indexOf(q), 1);
       degree[n] = 0;
@@ -167,10 +179,19 @@ export function traceLines(px: Uint8Array | Uint8ClampedArray, width: number, he
   }
 
   // Smooth away the pixel steps, then points at even distances. A drawing of very many lines gets fewer points
-  const step = Math.max(options.step ?? 5, chains.reduce((s, c) => s + lengthOf(c), 0) / MAX_POINTS);
+  const budget = options.maxPoints === undefined ? MAX_POINTS : options.maxPoints;
+  const step = raw ? 1 : Math.max(0.25, options.step ?? 5, budget && budget > 0
+    ? chains.reduce((s, c) => s + lengthOf(c), 0) / budget : 0);
   const X: number[] = [], Y: number[] = [], J: number[] = [];
   const curves: TracedLines['curves'] = [];
   for (const c of chains) {
+    if (raw) {
+      const from = X.length;
+      for (const [x, y] of c.pts) { X.push(x); Y.push(y); J.push(0); }
+      if (!c.closed) { J[from] = c.a; J[X.length - 1] = c.b; }
+      curves.push({ from, to: X.length, closed: c.closed });
+      continue;
+    }
     let pts = c.pts;
     for (let pass = 0; pass < 4 && pts.length > 2; pass++) {
       const n = pts.length;
@@ -332,11 +353,26 @@ export const scaleLines = (lines: TracedLines, k: number): TracedLines =>
   (k === 1 ? lines : { ...lines, x: lines.x.map((v) => v * k), y: lines.y.map((v) => v * k), r: lines.r.map((v) => v * k), step: lines.step * k });
 
 /** Draws the lines again: premultiplied RGBA with soft edges */
-export function drawLines(source: TracedLines, width: number, height: number): Uint8Array {
+export function drawLines(source: TracedLines, width: number, height: number, mode: 'smooth' | 'crisp' | 'hard' = 'smooth'): Uint8Array {
   const lines = closer(source, 5);
   const out = new Uint8Array(width * height * 4);
   const dab = (i: number, j: number) => {
     const ax = lines.x[i], ay = lines.y[i], bx = lines.x[j] - ax, by = lines.y[j] - ay, ra = lines.r[i], rb = lines.r[j];
+    // Visit each major-axis pixel exactly once; do not threshold two half-covered rows.
+    if (mode === 'hard' && Math.max(ra, rb) <= 0.75) {
+      const horizontal = Math.abs(bx) >= Math.abs(by);
+      const start = horizontal ? ax : ay, run = horizontal ? bx : by;
+      const first = Math.max(0, Math.round(Math.min(start, start + run)));
+      const last = Math.min((horizontal ? width : height) - 1, Math.round(Math.max(start, start + run)));
+      for (let k = first; k <= last; k++) {
+        const t = run ? Math.max(0, Math.min(1, (k - start) / run)) : 0;
+        const x = horizontal ? k : Math.round(ax + t * bx), y = horizontal ? Math.round(ay + t * by) : k;
+        if (x < 0 || y < 0 || x >= width || y >= height || lines.opacity[i] + t * (lines.opacity[j] - lines.opacity[i]) <= 0) continue;
+        const p = (y * width + x) * 4, c = lines.color[t < 0.5 ? i : j];
+        out[p] = c >> 16; out[p + 1] = c >> 8; out[p + 2] = c; out[p + 3] = 255;
+      }
+      return;
+    }
     const len = bx * bx + by * by, reach = Math.max(ra, rb) + 1;
     const x0 = Math.max(0, Math.floor(Math.min(ax, ax + bx) - reach)), x1 = Math.min(width - 1, Math.ceil(Math.max(ax, ax + bx) + reach));
     const y0 = Math.max(0, Math.floor(Math.min(ay, ay + by) - reach)), y1 = Math.min(height - 1, Math.ceil(Math.max(ay, ay + by) + reach));
@@ -345,7 +381,9 @@ export function drawLines(source: TracedLines, width: number, height: number): U
         const f = len > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by) / len)) : 0;
         const cover = ra + (rb - ra) * f + 0.5 - Math.hypot(x - ax - bx * f, y - ay - by * f);
         if (cover <= 0) continue;
-        const a = Math.round(Math.min(1, cover) * (lines.opacity[i] + (lines.opacity[j] - lines.opacity[i]) * f) * 255);
+        const alpha = lines.opacity[i] + (lines.opacity[j] - lines.opacity[i]) * f;
+        const coverage = mode === 'crisp' ? Math.max(0, (cover - 0.5) * 3 + 0.5) : cover;
+        const a = mode === 'hard' ? (cover >= 0.5 && alpha > 0 ? 255 : 0) : Math.round(Math.min(1, coverage) * alpha * 255);
         const p = (y * width + x) * 4;
         if (a <= out[p + 3]) continue;
         const c = lines.color[f < 0.5 ? i : j];

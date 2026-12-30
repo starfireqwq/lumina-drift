@@ -1,7 +1,8 @@
 import { detectSelfIntersectionAndFoldZones, mergeTweenGaps } from './inbetweenV2';
-import { computeStrokeBounds, sampleBezierSegment, type VectorAnchor, type VectorStroke } from '@atelier/shared';
+import type { VectorStroke } from '@atelier/shared';
+import { extractPreservedCenterlines, fitCornerPreservingStrokes, packCenterlines, rgbOf } from './cleanLineCore';
 import { matchLines, tweenLines, type LineAreas, type TweenGap, type TweenMatch, type TweenPin, type TweenMotionGuide } from './inbetween';
-import { drawLines, scaleLines, traceLines, type TracedLines } from './lineTrace';
+import { drawLines, scaleLines, type TracedLines } from './lineTrace';
 import { segmentLines, strengthOf } from './regionColor';
 
 /** A line drawing: the strokes of a vector layer, or pixels (premultiplied RGBA) */
@@ -37,111 +38,12 @@ function smaller(px: Uint8Array, width: number, height: number, k: number): { px
   return { px: out, w, h };
 }
 
-const rgbOf = (hex: string) => {
-  const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})/i.exec(hex);
-  if (!m) return 0;
-  return parseInt(m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1], 16);
-};
-
-/** Vector strokes as lines: one stroke, one line. Ends that touch are one place */
-export function strokeLines(strokes: readonly VectorStroke[], maxPoints = 5000): TracedLines {
-  const ways = strokes.filter((s) => s.anchors.length).map((s) => {
-    const pts: Array<[number, number, number]> = [[s.anchors[0].x, s.anchors[0].y, s.anchors[0].width / 2]];
-    const ring = s.closed && s.anchors.length > 2 ? [...s.anchors, s.anchors[0]] : s.anchors;
-    for (let i = 0; i + 1 < ring.length; i++) {
-      const a = ring[i], b = ring[i + 1];
-      const bits = Math.max(16, Math.min(400, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 4)));
-      const way = sampleBezierSegment(a, { x: a.cp2x ?? a.x, y: a.cp2y ?? a.y }, { x: b.cp1x ?? b.x, y: b.cp1y ?? b.y }, b, bits);
-      for (let k = 1; k < way.length; k++) pts.push([way[k].x, way[k].y, (a.width + ((b.width - a.width) * k) / bits) / 2]);
-    }
-    const along = [0];
-    for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-    return { s, pts, along, total: along[along.length - 1], ring: ring !== s.anchors };
-  });
-  const step = Math.max(5, ways.reduce((n, w) => n + w.total, 0) / maxPoints);
-  const X: number[] = [], Y: number[] = [], R: number[] = [], O: number[] = [], C: number[] = [], curves: TracedLines['curves'] = [];
-  const ends: Array<{ i: number; r: number }> = [];
-  for (const { s, pts, along, total, ring } of ways) {
-    const from = X.length, parts = Math.max(ring ? 3 : 1, Math.round(total / step));
-    for (let k = 0, i = 1; k < (ring ? parts : parts + 1); k++) {
-      const d = (total * k) / parts;
-      while (i < pts.length - 1 && along[i] < d) i++;
-      const p = pts[Math.max(0, Math.min(pts.length, i) - 1)], q = pts[Math.min(pts.length - 1, i)], span = along[Math.min(pts.length - 1, i)] - along[i - 1];
-      const f = span > 0 ? (d - along[i - 1]) / span : 0;
-      X.push(p[0] + (q[0] - p[0]) * f); Y.push(p[1] + (q[1] - p[1]) * f); R.push(Math.max(0.4, p[2] + (q[2] - p[2]) * f)); O.push(s.opacity); C.push(rgbOf(s.color));
-    }
-    curves.push({ from, to: X.length, closed: ring });
-    if (!ring) ends.push({ i: from, r: R[from] }, { i: X.length - 1, r: R[X.length - 1] });
-  }
-  const joint = new Int32Array(X.length);
-  let count = 0;
-  ends.forEach((e, k) => {
-    for (let h = 0; h < k; h++) {
-      const o = ends[h];
-      if (Math.hypot(X[e.i] - X[o.i], Y[e.i] - Y[o.i]) > Math.max(2, e.r + o.r)) continue;
-      joint[e.i] = joint[o.i] ||= ++count;
-      break;
-    }
-  });
-  return { x: Float32Array.from(X), y: Float32Array.from(Y), r: Float32Array.from(R), opacity: Float32Array.from(O), color: Uint32Array.from(C), curves, joint, step };
+export function strokeLines(strokes: readonly VectorStroke[], maxPoints: number | null = null): TracedLines {
+  return packCenterlines(extractPreservedCenterlines(strokes, { maxPoints }), 5, true);
 }
 
-/** Lines as vector strokes: as few anchors as keep the curve within half a pixel of the line */
 export function linesToStrokes(lines: TracedLines): NewStroke[] {
-  return lines.curves.map(({ from, to, closed }) => {
-    const n = to - from, last = closed ? n : n - 1;
-    const id = (k: number) => from + (closed ? (k + n) % n : Math.max(0, Math.min(n - 1, k)));
-    /** The way the line goes at a point, from the points around it; at a corner before and after it apart */
-    const way = (k: number, side: -1 | 1): [number, number] => {
-      const p = id(k - 1), c = id(k), q = id(k + 1);
-      const ax = lines.x[c] - lines.x[p], ay = lines.y[c] - lines.y[p], bx = lines.x[q] - lines.x[c], by = lines.y[q] - lines.y[c];
-      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
-      const corner = la > 0 && lb > 0 && ax * bx + ay * by < 0.8 * la * lb;
-      const x = (corner && side > 0) || !la ? bx : (corner || !lb ? ax : ax / la + bx / lb), y = (corner && side > 0) || !la ? by : (corner || !lb ? ay : ay / la + by / lb);
-      const l = Math.hypot(x, y) || 1;
-      return [x / l, y / l];
-    };
-    const along = [0];
-    for (let k = 1; k <= last; k++) along.push(along[k - 1] + Math.hypot(lines.x[id(k)] - lines.x[id(k - 1)], lines.y[id(k)] - lines.y[id(k - 1)]));
-    const curve = (a: number, b: number) => {
-      const third = (along[b] - along[a]) / 3, [ux, uy] = way(a, 1), [vx, vy] = way(b, -1), p = id(a), q = id(b);
-      return { a: { x: lines.x[p], y: lines.y[p] }, c: { x: lines.x[p] + ux * third, y: lines.y[p] + uy * third }, d: { x: lines.x[q] - vx * third, y: lines.y[q] - vy * third }, b: { x: lines.x[q], y: lines.y[q] } };
-    };
-    const kept = new Set([0, last]);
-    const todo: Array<[number, number]> = [];
-    if (closed && n > 3) { const h = n >> 1; kept.add(h); todo.push([0, h], [h, n]); } else todo.push([0, last]);
-    while (todo.length) {
-      const [a, b] = todo.pop()!;
-      if (b - a < 2) continue;
-      const { a: s, c, d, b: e } = curve(a, b), pts = sampleBezierSegment(s, c, d, e, Math.min(64, (b - a) * 2));
-      let far = 0.5, at = -1;
-      for (let k = a + 1; k < b; k++) {
-        const x = lines.x[id(k)], y = lines.y[id(k)], f = (along[k] - along[a]) / (along[b] - along[a] || 1);
-        let near = Infinity;
-        for (let i = 0; i + 1 < pts.length; i++) {
-          const dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y, u = Math.max(0, Math.min(1, ((x - pts[i].x) * dx + (y - pts[i].y) * dy) / (dx * dx + dy * dy || 1)));
-          near = Math.min(near, Math.hypot(pts[i].x + dx * u - x, pts[i].y + dy * u - y));
-        }
-        const off = Math.max(near, Math.abs(lines.r[id(k)] - lines.r[id(a)] - (lines.r[id(b)] - lines.r[id(a)]) * f));
-        if (off > far) { far = off; at = k; }
-      }
-      if (at > 0) { kept.add(at); todo.push([a, at], [at, b]); }
-    }
-    const order = [...kept].sort((a, b) => a - b), count = closed ? order.length - 1 : order.length;
-    const width = Math.max(...order.map((k) => lines.r[id(k)] * 2), 0.8);
-    const anchors = Array.from({ length: count }, (_, i): VectorAnchor => {
-      const k = order[i], own = lines.r[id(k)] * 2, before = i > 0 ? curve(order[i - 1], k) : closed ? curve(order[count - 1], last) : null, after = i + 1 < order.length ? curve(k, order[i + 1]) : null;
-      return {
-        x: lines.x[id(k)], y: lines.y[id(k)], width: own, pressure: Math.min(1, own / width),
-        ...(before ? { cp1x: before.d.x, cp1y: before.d.y } : null), ...(after ? { cp2x: after.c.x, cp2y: after.c.y } : null),
-      };
-    });
-    const mid = from + (n >> 1);
-    return {
-      color: `#${lines.color[mid].toString(16).padStart(6, '0')}`, opacity: Math.round(lines.opacity[mid] * 100) / 100, baseWidth: width, anchors,
-      bounds: computeStrokeBounds(anchors, width), ...(closed ? { closed } : null),
-    };
-  });
+  return fitCornerPreservingStrokes(lines);
 }
 
 /** The two keys of one stretch of in-betweens. Lives in a worker while the window is open */
@@ -162,7 +64,7 @@ export class TweenSession {
       const { px, w, h } = smaller(source.pixels, width, height, k);
       const strength = strengthOf(px, w, h), painted = !strokes && strength.painted;
       if (painted) problem ??= { side, why: 'notLines' };
-      const lines = strokes ? scaleLines(strokeLines(source.strokes!), 1 / k) : traceLines(painted ? new Uint8Array(w * h * 4) : px, w, h, { threshold: strength.from });
+      const lines = strokes ? scaleLines(strokeLines(source.strokes!), 1 / k) : packCenterlines(extractPreservedCenterlines(painted ? new Uint8Array(w * h * 4) : px, w, h, { threshold: strength.from }));
       const wide = Float32Array.from(lines.r).sort()[lines.r.length >> 1] ?? 0;
       if (painted) { /* said already */ } else if (!lines.x.length) problem ??= { side, why: 'empty' };
       // A painted picture has no lines to follow

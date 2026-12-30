@@ -71,7 +71,7 @@ const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 
 export const withBounds = (stroke: VectorStroke): VectorStroke => ({
   ...stroke,
-  bounds: computeStrokeBounds(stroke.anchors, stroke.baseWidth),
+  bounds: computeStrokeBounds(stroke.anchors, stroke.baseWidth, stroke),
 });
 
 const cp1Of = (a: VectorAnchor): Pt => ({ x: a.cp1x ?? a.x, y: a.cp1y ?? a.y });

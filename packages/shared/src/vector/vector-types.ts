@@ -65,6 +65,9 @@ export interface VectorStroke {
   anchors: VectorAnchor[];
   bounds: VectorBoundingBox;
   closed?: boolean;
+  lineJoin?: 'round' | 'miter' | 'bevel';
+  lineCap?: 'round' | 'butt' | 'square';
+  miterLimit?: number;
   createdAt: number;
   /** Optional deterministic brush binding (order 20). */
   brush?: VectorStrokeBrushMeta;

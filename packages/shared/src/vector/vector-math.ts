@@ -10,7 +10,8 @@ import { Point2D } from '../ruler/ruler-math';
 /**
  * Computes Axis-Aligned Bounding Box for vector anchors
  */
-export function computeStrokeBounds(anchors: VectorAnchor[], padding: number = 10): VectorBoundingBox {
+export function computeStrokeBounds(anchors: VectorAnchor[], padding: number = 10,
+  style?: Pick<VectorStroke, 'lineJoin' | 'lineCap' | 'miterLimit'>): VectorBoundingBox {
   if (anchors.length === 0) {
     return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   }
@@ -20,8 +21,10 @@ export function computeStrokeBounds(anchors: VectorAnchor[], padding: number = 1
   let maxX = -Infinity;
   let maxY = -Infinity;
 
+  const reach = Math.max(style?.lineCap === 'square' ? Math.SQRT2 : 1,
+    style?.lineJoin === 'miter' ? style.miterLimit && style.miterLimit > 0 ? style.miterLimit : 4 : 1);
   for (const a of anchors) {
-    const r = (a.width || padding) / 2 + 2;
+    const r = Math.max(0.25, a.width || padding) * reach / 2 + 2;
     minX = Math.min(minX, a.x - r, (a.cp1x ?? a.x) - r, (a.cp2x ?? a.x) - r);
     minY = Math.min(minY, a.y - r, (a.cp1y ?? a.y) - r, (a.cp2y ?? a.y) - r);
     maxX = Math.max(maxX, a.x + r, (a.cp1x ?? a.x) + r, (a.cp2x ?? a.x) + r);
@@ -109,7 +112,7 @@ export function fitPointsToBezier(
         x: p.x,
         y: p.y,
         pressure: pres,
-        width: Math.max(1, baseWidth * pres),
+        width: Math.max(0.25, baseWidth * pres),
       },
     ];
   }
@@ -166,7 +169,7 @@ export function fitPointsToBezier(
     const cp2y = i < n - 1 ? curr.y + (ty / tLen) * outLen : undefined;
 
     const p = curr.pressure;
-    const width = Math.max(1, baseWidth * p);
+    const width = Math.max(0.25, baseWidth * p);
 
     anchors.push({
       x: curr.x,
@@ -212,8 +215,18 @@ export function sampleBezierSegment(
 /**
  * Samples an entire VectorStroke into a continuous polyline
  */
+function sameEnds(anchors: readonly VectorAnchor[]) {
+  const a = anchors[0], b = anchors[anchors.length - 1];
+  return anchors.length > 2 && a.x === b.x && a.y === b.y;
+}
+
+function completePath(stroke: VectorStroke) {
+  const a = stroke.anchors;
+  return stroke.closed && a.length > 1 && !sameEnds(a) ? [...a, a[0]] : a;
+}
+
 export function sampleVectorStroke(stroke: VectorStroke, stepsPerSegment: number = 12): Point2D[] {
-  const { anchors } = stroke;
+  const anchors = completePath(stroke);
   if (anchors.length === 0) return [];
   if (anchors.length === 1) return [{ x: anchors[0].x, y: anchors[0].y }];
 
@@ -373,7 +386,7 @@ export function hitTestVectorStroke(
   eraserRadius: number
 ): boolean {
   const { minDistance } = distancePointToStroke(eraserX, eraserY, stroke);
-  const threshold = eraserRadius + stroke.baseWidth / 2;
+  const threshold = eraserRadius + Math.max(0.5, stroke.baseWidth / 2);
   return minDistance <= threshold;
 }
 
@@ -397,7 +410,8 @@ export function eraseStrokePartial(
   eraserY: number,
   eraserRadius: number
 ): VectorStroke[] {
-  const { anchors, baseWidth } = stroke;
+  const { baseWidth } = stroke;
+  const anchors = completePath(stroke);
   const radius = eraserRadius + baseWidth / 2;
   if (anchors.length === 0 || radius < 0) return [stroke];
   const radiusSq = radius ** 2;
@@ -492,7 +506,7 @@ const INTERSECT_STEPS = 24;
 
 /** A stroke as a polyline whose points carry their curve parameter u = segment index + t. */
 function sampleStrokeParams(stroke: VectorStroke, steps: number): Array<Point2D & { u: number }> {
-  const { anchors } = stroke;
+  const anchors = completePath(stroke);
   const out: Array<Point2D & { u: number }> = [];
   for (let i = 0; i < anchors.length - 1; i++) {
     const a = anchors[i];
@@ -568,7 +582,7 @@ export function eraseStrokeToIntersection(
   eraserRadius: number
 ): VectorStroke[] {
   if (!hitTestVectorStroke(targetStroke, eraserX, eraserY, eraserRadius)) return [targetStroke];
-  const { anchors } = targetStroke;
+  const anchors = completePath(targetStroke);
   const last = anchors.length - 1;
   if (last < 1) return [];
 
@@ -665,7 +679,7 @@ export function pinchVectorStroke(
   return {
     ...stroke,
     anchors: updatedAnchors,
-    bounds: computeStrokeBounds(updatedAnchors, stroke.baseWidth),
+    bounds: computeStrokeBounds(updatedAnchors, stroke.baseWidth, stroke),
   };
 }
 
@@ -688,8 +702,8 @@ export function adjustVectorStrokeWidth(
 
     anyModified = true;
     const falloff = 1 - dist / brushRadius;
-    const newWidth = Math.max(0.75, Math.min(128, anchor.width + deltaWidth * falloff));
-    const newPressure = Math.max(0.1, Math.min(1.0, newWidth / Math.max(1, stroke.baseWidth)));
+    const newWidth = Math.max(0.25, Math.min(128, anchor.width + deltaWidth * falloff));
+    const newPressure = Math.min(1, newWidth / Math.max(0.25, stroke.baseWidth));
 
     return {
       ...anchor,
@@ -703,7 +717,7 @@ export function adjustVectorStrokeWidth(
   return {
     ...stroke,
     anchors: updatedAnchors,
-    bounds: computeStrokeBounds(updatedAnchors, stroke.baseWidth),
+    bounds: computeStrokeBounds(updatedAnchors, stroke.baseWidth, stroke),
   };
 }
 
@@ -738,12 +752,18 @@ export function moveVectorAnchor(
     target.cp2y = newPos.y;
   }
 
+  if (stroke.closed && sameEnds(anchors) && (anchorIndex === 0 || anchorIndex === anchors.length - 1)) {
+    const other = anchors.length - 1 - anchorIndex;
+    anchors[other] = handle === 'anchor'
+      ? shiftAnchor(anchors[other], target.x - anchors[anchorIndex].x, target.y - anchors[anchorIndex].y)
+      : { ...anchors[other], [handle + 'x']: newPos.x, [handle + 'y']: newPos.y };
+  }
   anchors[anchorIndex] = target;
 
   return {
     ...stroke,
     anchors,
-    bounds: computeStrokeBounds(anchors, stroke.baseWidth),
+    bounds: computeStrokeBounds(anchors, stroke.baseWidth, stroke),
   };
 }
 
@@ -760,7 +780,7 @@ function fillStrokeShape(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderin
     if (last >= 0 && Math.hypot(x - xs[last], y - ys[last]) < 0.05) return;
     xs.push(x);
     ys.push(y);
-    radii.push(Math.max(1, width) / 2);
+    radii.push(Math.max(0.25, width) / 2);
   };
   add(anchors[0].x, anchors[0].y, anchors[0].width);
   for (let i = 0; i < anchors.length - 1; i++) {
@@ -795,8 +815,33 @@ function fillStrokeShape(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderin
     left = [];
     right = [];
   };
-  disc(0);
   const last = xs.length - 1;
+  const closed = sameEnds(anchors);
+  // Offset edges meet at the intersection of the two tangent lines. Fill once
+  // so translucent variable-width joins do not accumulate extra opacity.
+  const join = (k: number, nx: number, ny: number, mx: number, my: number) => {
+    if (ctx.lineJoin === 'round') return disc(k);
+    const sign = nx * my - ny * mx > 0 ? -1 : 1;
+    const r = radii[k] * sign, d = 1 + nx * mx + ny * my;
+    const tip = ctx.lineJoin === 'miter' && d > 0 && 2 <= d * ctx.miterLimit ** 2;
+    const x = xs[k], y = ys[k];
+    ctx.moveTo(x, y);
+    // Keep the winding of all patches consistent with the body of the stroke.
+    if (sign > 0) { [nx, mx] = [mx, nx]; [ny, my] = [my, ny]; }
+    ctx.lineTo(x + nx * r, y + ny * r);
+    if (tip) ctx.lineTo(x + (nx + mx) * r / d, y + (ny + my) * r / d);
+    ctx.lineTo(x + mx * r, y + my * r);
+    ctx.closePath();
+  };
+  if (last > 0 && !closed) for (const k of [0, last]) {
+    if (ctx.lineCap === 'round') disc(k);
+    if (ctx.lineCap === 'square') {
+      const j = k ? k - 1 : 1, dx = xs[k] - xs[j], dy = ys[k] - ys[j];
+      const t = radii[k] / Math.hypot(dx, dy);
+      xs[k] += dx * t; ys[k] += dy * t;
+    }
+  }
+  if (!last) disc(0);
   let nx = 0;
   let ny = 0;
   let span = 0;
@@ -814,7 +859,7 @@ function fillStrokeShape(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderin
         // The inner edge would fold back over itself here: end this piece and round the spot
         edge(k, nx, ny);
         close();
-        disc(k);
+        join(k, nx, ny, mx, my);
         edge(k, mx, my);
       }
     } else edge(0, mx, my);
@@ -825,7 +870,10 @@ function fillStrokeShape(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderin
   if (last > 0) {
     edge(last, nx, ny);
     close();
-    disc(last);
+    if (closed) {
+      const d = Math.hypot(xs[1] - xs[0], ys[1] - ys[0]);
+      join(0, nx, ny, -(ys[1] - ys[0]) / d, (xs[1] - xs[0]) / d);
+    }
   }
   ctx.fill();
 }
@@ -839,15 +887,17 @@ export function renderVectorStrokeToCanvas(
   stroke: VectorStroke,
   area?: { x: number; y: number; w: number; h: number }
 ) {
-  const { anchors, color, opacity } = stroke;
+  const { color, opacity } = stroke;
+  const anchors = completePath(stroke);
   if (anchors.length === 0) return;
 
   ctx.save();
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.globalAlpha = opacity;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+  ctx.lineCap = stroke.lineCap ?? 'round';
+  ctx.lineJoin = stroke.lineJoin ?? 'round';
+  ctx.miterLimit = stroke.miterLimit && stroke.miterLimit > 0 ? stroke.miterLimit : 4;
 
   if (stroke.closed && (stroke.fillColor || (stroke.holes && stroke.holes.length > 0))) {
     ctx.save();
@@ -868,13 +918,28 @@ export function renderVectorStrokeToCanvas(
   if (anchors.length === 1) {
     const a = anchors[0];
     ctx.beginPath();
-    ctx.arc(a.x, a.y, a.width / 2, 0, Math.PI * 2);
+    ctx.arc(a.x, a.y, Math.max(0.25, a.width) / 2, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
   }
 
-  if (opacity < 1) {
+  // Keep adjacent cubics in a single subpath so the join also covers the seam.
+  if (anchors.every(a => a.width === anchors[0].width)) {
+    ctx.lineWidth = Math.max(0.25, anchors[0].width);
+    ctx.beginPath();
+    ctx.moveTo(anchors[0].x, anchors[0].y);
+    for (let i = 1; i < anchors.length; i++) {
+      const a = anchors[i - 1], b = anchors[i];
+      ctx.bezierCurveTo(a.cp2x ?? a.x, a.cp2y ?? a.y, b.cp1x ?? b.x, b.cp1y ?? b.y, b.x, b.y);
+    }
+    if (sameEnds(anchors)) ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (opacity < 1 || ctx.lineJoin !== 'round' || ctx.lineCap !== 'round') {
     fillStrokeShape(ctx, anchors);
     ctx.restore();
     return;
@@ -882,7 +947,7 @@ export function renderVectorStrokeToCanvas(
 
   const misses = (minX: number, minY: number, maxX: number, maxY: number, width: number) => {
     if (!area) return false;
-    const r = Math.max(1, width) / 2 + 2; // and the anti-aliased edge
+    const r = Math.max(0.25, width) / 2 + 2; // and the anti-aliased edge
     return maxX + r < area.x || minX - r > area.x + area.w || maxY + r < area.y || minY - r > area.y + area.h;
   };
 
@@ -901,7 +966,7 @@ export function renderVectorStrokeToCanvas(
 
     const widthDelta = a1.width - a0.width;
     if (Math.abs(widthDelta) < 0.75) {
-      ctx.lineWidth = Math.max(1, (a0.width + a1.width) / 2);
+      ctx.lineWidth = Math.max(0.25, (a0.width + a1.width) / 2);
       ctx.beginPath();
       ctx.moveTo(a0.x, a0.y);
       ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, a1.x, a1.y);
@@ -926,7 +991,7 @@ export function renderVectorStrokeToCanvas(
     for (let k = 0; k < steps; k++) {
       const p = pieces[k], q = pieces[k + 1];
       if (misses(Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y), Math.max(a0.width, a1.width))) continue;
-      ctx.lineWidth = Math.max(1, a0.width + widthDelta * ((k + 0.5) / steps));
+      ctx.lineWidth = Math.max(0.25, a0.width + widthDelta * ((k + 0.5) / steps));
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(q.x, q.y);
@@ -1446,7 +1511,7 @@ export function evaluateVectorTaperFactor(t: number, preset: VectorTaperPreset):
  * presets repeatedly never degrades or compounds previous tapers.
  */
 export function applyVectorTaperPreset(stroke: VectorStroke, preset: VectorTaperPreset): VectorStroke {
-  const { anchors } = stroke;
+  const anchors = completePath(stroke);
   if (anchors.length === 0) return stroke;
   const baseW = Math.max(VECTOR_ANCHOR_WIDTH_MIN, Number.isFinite(stroke.baseWidth) ? stroke.baseWidth : 2);
   if (anchors.length === 1) {
@@ -1454,14 +1519,15 @@ export function applyVectorTaperPreset(stroke: VectorStroke, preset: VectorTaper
     const nextAnchors = [{ ...anchors[0], width }];
     return { ...stroke, taperPreset: preset, anchors: nextAnchors, bounds: computeStrokeBounds(nextAnchors, baseW) };
   }
+  const path = anchors === stroke.anchors ? stroke : { ...stroke, anchors };
   const cum: number[] = [0];
   let total = 0;
   for (let i = 0; i < anchors.length - 1; i++) {
-    total += Math.max(1e-4, vectorSegmentLength(stroke, i));
+    total += Math.max(1e-4, vectorSegmentLength(path, i));
     cum.push(total);
   }
   const nextAnchors = anchors.map((a, i) => {
-    const t = total > 1e-4 ? cum[i] / total : i / (anchors.length - 1);
+    const t = stroke.closed && i === anchors.length - 1 ? 0 : total > 1e-4 ? cum[i] / total : i / (anchors.length - 1);
     const factor = evaluateVectorTaperFactor(t, preset);
     const width = Math.max(VECTOR_ANCHOR_WIDTH_MIN, Math.min(VECTOR_ANCHOR_WIDTH_MAX, baseW * factor));
     return { ...a, width: Math.round(width * 100) / 100, pressure: Math.max(0.05, Math.min(1, factor)) };
@@ -1470,7 +1536,7 @@ export function applyVectorTaperPreset(stroke: VectorStroke, preset: VectorTaper
     ...stroke,
     taperPreset: preset,
     anchors: nextAnchors,
-    bounds: computeStrokeBounds(nextAnchors, Math.max(baseW, ...nextAnchors.map((a) => a.width))),
+    bounds: computeStrokeBounds(nextAnchors, baseW, stroke),
   };
 }
 
@@ -1481,12 +1547,13 @@ export function setVectorAnchorWidth(
   width: number,
   falloffAnchors = 0,
 ): VectorStroke {
-  const { anchors } = stroke;
+  const anchors = completePath(stroke);
   if (anchorIndex < 0 || anchorIndex >= anchors.length || !Number.isFinite(width)) return stroke;
   const clamped = Math.round(Math.max(VECTOR_ANCHOR_WIDTH_MIN, Math.min(VECTOR_ANCHOR_WIDTH_MAX, width)) * 100) / 100;
   const baseW = Math.max(VECTOR_ANCHOR_WIDTH_MIN, stroke.baseWidth || clamped);
   const nextAnchors = anchors.map((a, i) => {
-    const dist = Math.abs(i - anchorIndex);
+    const direct = Math.abs(i - anchorIndex);
+    const dist = stroke.closed && sameEnds(anchors) ? Math.min(direct, anchors.length - 1 - direct) : direct;
     if (dist === 0) {
       return { ...a, width: clamped, pressure: Math.max(0.05, Math.min(1, clamped / baseW)) };
     }
@@ -1500,7 +1567,7 @@ export function setVectorAnchorWidth(
   return {
     ...stroke,
     anchors: nextAnchors,
-    bounds: computeStrokeBounds(nextAnchors, Math.max(baseW, ...nextAnchors.map((a) => a.width))),
+    bounds: computeStrokeBounds(nextAnchors, baseW, stroke),
   };
 }
 
@@ -1595,7 +1662,8 @@ export function traceAnchorLoopOnCanvas(
 ): void {
   if (anchors.length === 0) return;
   ctx.moveTo(anchors[0].x, anchors[0].y);
-  for (let i = 0; i < anchors.length; i++) {
+  const count = anchors.length - Number(sameEnds(anchors));
+  for (let i = 0; i < count; i++) {
     const a0 = anchors[i];
     const a1 = anchors[(i + 1) % anchors.length];
     const cp1x = a0.cp2x ?? a0.x;
