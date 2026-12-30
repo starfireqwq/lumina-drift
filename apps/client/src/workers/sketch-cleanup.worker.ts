@@ -1,3 +1,4 @@
+import '../utils/enginePolyfills';
 import { SketchCleanupPipeline, type CleanupSource, type SketchCleanupParams } from '../engine/sketchCleanup';
 
 export interface CleanupJob {
