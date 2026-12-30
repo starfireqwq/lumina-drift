@@ -7,6 +7,7 @@ import { dispatchStartPages } from './services/pageView';
 import { replaceLayer } from './utils/replaceLayer';
 import { confirm3DExport, export3DKind } from './utils/export3DNotice';
 import { removeCanvasFromStack } from './services/projectStacksStore';
+import type { GalleryCanvasChange } from './services/galleryContextMenu';
 import { toggleGrayscaleView, useGrayscaleView } from './engine/color/grayscaleView';
 import { getColorWheelLayout, saveColorWheelLayout, useColorWheelLayout } from './engine/color/colorWheelLayout';
 import { BlendMode, CanvasMemberModel, CanvasModel, type CanvasMode, CanvasUnit, CreateCanvasDto, LayerMeta, LayerModel, LayerType, RoomCollabActorRole, clampDpi, getCanvasRoleCapabilities, resolveCurrentShot, shotFoldersOf, shotOfLayer, soloFoldersOf, tidyLayerModels, type AdjustmentKind } from '@atelier/shared';
@@ -479,6 +480,20 @@ const AppContent: React.FC = () => {
       return next;
     });
   }, []);
+  const handleOfflineGalleryChange = (change: GalleryCanvasChange) => {
+    if ('added' in change) {
+      if (OfflineSessionStore.isOfflineMode()) {
+        const canvas = change.added;
+        setCanvases((prev) => prev.some(({ id }) => id === canvas.id) ? prev : [...prev, canvas]);
+      }
+      return;
+    }
+    const id = change.removed;
+    openedProjectPathByCanvasIdRef.current.delete(id);
+    uncloseOfflineCanvas(id);
+    setCanvasThumbs(({ [id]: _removed, ...rest }) => rest);
+    setCanvases((prev) => prev.filter((canvas) => canvas.id !== id));
+  };
   const [tabsExpanded, setTabsExpanded] = useState<boolean>(() => localStorage.getItem('atelier_tabs_expanded') === 'true');
   const [tabsPlacement, setTabsPlacement] = useState<CanvasTabsPlacement>(() =>
     localStorage.getItem('atelier_tabs_placement') === 'top' ? 'top' : 'bottom');
@@ -3264,6 +3279,7 @@ const AppContent: React.FC = () => {
           <ConnectionGateway
             initialPublicLobby={returnToLobby}
             thumbnails={canvasThumbs}
+            onOfflineCanvasChange={handleOfflineGalleryChange}
             focusOnOpen={returningToGateway.current}
             onResolve={handleGatewayResolve}
             initialServerUrl={ApiService.getServerUrl()}

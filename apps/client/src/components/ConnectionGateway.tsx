@@ -9,6 +9,7 @@ import { RoomSettingsFields, roomSettings } from './RoomAccessModal';
 import type { CanvasModel, RoomVisibility, RoomDefaultGuestRole } from '@atelier/shared';
 import { ApiService } from '../services/api';
 import { GalleryStacksSection } from './GalleryStacksSection';
+import { applyGalleryCanvasChange, type GalleryCanvasChange } from '../services/galleryContextMenu';
 import { CloudSyncPanel } from './cloudSync/CloudSyncPanel';
 import { OfflineSessionStore } from '../services/offlineStore';
 import { CanvasSizeNote, WebAppHomeCards } from './WebAppNotes';
@@ -73,6 +74,7 @@ export interface InitialCanvasOptions {
 interface ConnectionGatewayProps {
   initialPublicLobby?: boolean;
   thumbnails?: Record<string, string>;
+  onOfflineCanvasChange: (change: GalleryCanvasChange) => void;
   onResolve: (targetServerUrl: string, nickname?: string, canvasOptions?: InitialCanvasOptions) => void;
   initialServerUrl?: string;
   onOpenLuminaProject?: () => void;
@@ -86,7 +88,7 @@ type Where = 'here' | 'lan' | 'internet';
  * The first page: pick a room to join or create a new one. Where the server is (this one, the
  * LAN, the internet) is an advanced setting most people never touch.
  */
-export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve, initialPublicLobby = false, initialServerUrl = '', onOpenLuminaProject, onOpenAuth, focusOnOpen, thumbnails }) => {
+export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve, initialPublicLobby = false, initialServerUrl = '', onOpenLuminaProject, onOpenAuth, focusOnOpen, thumbnails, onOfflineCanvasChange }) => {
   const { t, language } = useI18n();
   const { user, isGuest, setGuestDisplayName } = useAuth();
   const desktop = typeof window !== 'undefined' ? (window as any).atelierDesktop : null;
@@ -181,6 +183,23 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
     if (!thumbnail) makeThumbnail(canvasId);
     setGalleryRevision((revision) => revision + 1);
   }, [makeThumbnail]);
+  const handleGalleryCanvasChange = (change: GalleryCanvasChange) => {
+    setRecentCanvases((prev) => applyGalleryCanvasChange(prev, change));
+    if ('added' in change) {
+      const { id } = change.added;
+      const thumbnail = OfflineSessionStore.keptThumbnail(id);
+      if (thumbnail) setOfflineThumbnails((prev) => ({ ...prev, [id]: thumbnail }));
+    } else {
+      const id = change.removed;
+      askedThumbnails.current.delete(id);
+      setOfflineThumbnails(({ [id]: _removed, ...rest }) => rest);
+      setFailedPreviews(({ [id]: _removed, ...rest }) => rest);
+      const visit = loadRecentVisits().find((entry) => entry.mode === 'offline' && entry.canvasId === id);
+      if (visit) setVisits(forgetRecentVisit(visit));
+    }
+    setGalleryRevision((revision) => revision + 1);
+    onOfflineCanvasChange(change);
+  };
   const selectGalleryTab = (tab: typeof galleryTab) => {
     if (tab === 'cloud') setCloudGalleryOpened(true);
     setGalleryTab(tab);
@@ -1048,6 +1067,7 @@ export const ConnectionGateway: React.FC<ConnectionGatewayProps> = ({ onResolve,
                 thumbnails={{ ...(thumbnails ?? {}), ...offlineThumbnails }}
                 onNeedThumbnail={makeThumbnail}
                 onOpenCanvas={startSoloOffline}
+                onCanvasChange={handleGalleryCanvasChange}
                 onApplyPresetSize={(w, h) => {
                   setPreset('custom');
                   setCustomWidth(String(w));
