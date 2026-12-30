@@ -41,7 +41,7 @@ import {
 } from '@atelier/shared';
 import { TimelineScrollRow } from './workspace/TimelineScrollRow';
 import {
-  AlignVerticalSpaceAround, ArrowRightToLine, BoxSelect, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
+  AlignVerticalSpaceAround, ArrowRightToLine, BoxSelect, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderMinus, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
   ExternalLink, PanelBottom,
   MoveHorizontal, Activity, BookOpen, Eraser, FilePlus2, GitFork, Layers, Move, RefreshCw, Split, Wand2, Wind,
@@ -224,6 +224,8 @@ interface AnimationTimelineBarProps {
   /** Shoot on Ns: the cels (every cel of the track when null) each stay `hold` frames */
   onSetEntriesHold?: (folderId: string, entryIds: string[] | null, hold: number) => void;
   onCreateFolder: () => void;
+  onDeleteTrack: (folderId: string) => void;
+  deleteTrackReason: string | null;
   /** A new track with the same timing and nothing drawn (one empty cel per cel) */
   onDuplicateTrackBlank?: (folderId: string) => void;
   /** Lip-sync: from each frame on, the track shows that cel (a mouth drawing of the same track) */
@@ -385,7 +387,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   workflow, onDropLayersToTimeline, engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
   arcTrackerOpen = false, arcMarking = false, onToggleArc, onToggleMark, onClearArc, onFlip, onCleanScan, onSketchCleanup, onSquiggleFill,
   autoBreakInstance = false, onToggleAutoBreak, onToggleAutoBreakInstance = onToggleAutoBreak, onRecomputeExposure,
-  onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
+  onCreateFolder, onDeleteTrack, deleteTrackReason, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple, currentShotId, onSelectShot,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
@@ -952,6 +954,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
 
   // A selection whose cels are gone (deleted, moved by someone) shrinks with them
   useEffect(() => {
+    setSelectedClips((picked) => picked && !trackById.has(picked.folderId) ? null : picked);
     if (!selection) return;
     const kept = new Map(pickGroups(selection).map((g) => {
       const live = new Set(trackById.get(g.folderId)?.entries.map((e) => e.id));
@@ -2469,6 +2472,15 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" data-testid="timeline-create-folder-btn" onClick={onCreateFolder} disabled={!can.createFolder} aria-label={t.animation.createFolder} title={t.animation.createFolder} className={`${iconBtn} ${tracks.length === 0 ? 'border border-indigo-500/50 bg-indigo-500/20 text-indigo-200' : ''}`}>
                   <FolderPlus className="h-3.5 w-3.5" />
                 </button>
+                {active && (
+                  <span title={deleteTrackReason ?? undefined} tabIndex={deleteTrackReason ? 0 : undefined} aria-label={deleteTrackReason ?? undefined}>
+                    <button type="button" data-testid="timeline-delete-track-btn" onClick={() => onDeleteTrack(active.folderId)}
+                      disabled={Boolean(deleteTrackReason)} aria-label={t.animation.deleteTrack} title={deleteTrackReason ?? t.animation.deleteTrack}
+                      className={`${iconBtn} hover:!text-rose-400`}>
+                      <FolderMinus className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                )}
                 <button type="button" data-testid="timeline-add-cel-btn" onClick={onAddFrame} disabled={!can.addCel} aria-label={t.animation.addCel} title={t.animation.addCel} className={iconBtn}><FilePlus2 className="h-3.5 w-3.5" /></button>
                 <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || !activeFolderId} aria-label={t.animation.cel} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
                 <button type="button" onClick={onAddBlank} disabled={!can.addCel} aria-label={t.animation.blankFrame} title={t.animation.blankFrame} className={iconBtn}>
@@ -3823,6 +3835,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => { onCreateFolder(); setPhoneDrawerOpen(false); }} disabled={!can.createFolder} className={chip(false)}>
                   <Folder className="h-3.5 w-3.5" />{t.animation.newTrack}
                 </button>
+                {active && (
+                  <button type="button" data-testid="timeline-phone-delete-track" onClick={() => { setPhoneDrawerOpen(false); onDeleteTrack(active.folderId); }}
+                    disabled={Boolean(deleteTrackReason)} title={deleteTrackReason ?? undefined}
+                    className={`${chip(false)} !text-rose-300 border-rose-500/40`}>
+                    <FolderMinus className="h-3.5 w-3.5" />{t.animation.deleteTrack}
+                  </button>
+                )}
                 {onDuplicateTrackBlank && (
                   <button type="button" onClick={() => { if (activeFolderId) onDuplicateTrackBlank(activeFolderId); setPhoneDrawerOpen(false); }}
                     disabled={!can.createFolder || !activeFolderId} title={t.animation.duplicateTrackBlankTitle} className={chip(false)}>
@@ -3830,6 +3849,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   </button>
                 )}
               </div>
+              {active && deleteTrackReason && <p className="pt-1 text-[11px] text-neutral-400">{deleteTrackReason}</p>}
               {current && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {holdStepper(t.animation.celHoldFrames, current.hold, (n) => onSetHold(Math.max(1, Math.min(MAX_HOLD, n))), canEditEntry)}

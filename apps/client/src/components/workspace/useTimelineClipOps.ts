@@ -497,7 +497,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     try {
       const folderMeta: LayerMeta = {
         animation: {
-          fps: plan.fps,
+          fps: deps.fps,
           length: plan.totalFrames,
           holdLast: true,
           ...(opts.replaceMarkers ? { labels: plan.labels } : {}),
@@ -571,7 +571,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
         await Promise.allSettled(stampedJobs);
       }
       setIsAnimationTimelineOpen(true);
-      animEngineRef.current?.setFps(plan.fps);
+      animEngineRef.current?.setFps(deps.fps);
       animEngineRef.current?.goTo(0);
     } finally {
       busy.release();
@@ -595,7 +595,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     },
   ): Promise<boolean> => {
     if (!canvas || !onCreateLayer || canvasBusyLock.isLocked()) return false;
-    const fps = Math.max(1, Math.round(opts.fps));
+    const fps = deps.fps;
     const plan = planVideoFrameSamples({
       start: opts.start,
       end: opts.end,
@@ -786,7 +786,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
   const setAnimationLabels = (labels: TimelineLabel[]) => {
     if (!animFolder || !deps.canManageLayer(animFolder)) return;
     const cleaned = normalizeTimelineLabels(labels);
-    const animation: NonNullable<LayerMeta['animation']> = { fps: 12, ...animFolder.meta?.animation };
+    const animation: NonNullable<LayerMeta['animation']> = { ...animFolder.meta?.animation, fps: deps.fps };
     if (cleaned.length > 0) animation.labels = cleaned;
     else delete animation.labels;
     onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation } });

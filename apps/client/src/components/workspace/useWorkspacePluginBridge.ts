@@ -12,6 +12,7 @@ import { SketchCleanupPipeline } from '../../engine/sketchCleanup';
 import { planCleanupBatch, runCleanupBatch, type CleanupRecord } from '../../engine/sketchCleanupBatch';
 import type { TileEngine } from '../../engine/TileEngine';
 import type { VectorEngine } from '../../engine/VectorEngine';
+import { timelineFps } from '../../engine/video/videoLayer';
 import type { PluginManifestModern } from '../../plugins/pluginApi';
 import {
   PluginCanvasTransaction,
@@ -69,7 +70,7 @@ interface WorkspacePluginBridgeDeps extends Pick<ComponentProps<typeof CanvasWor
   userRef: RefObject<UserPayload | null>;
   user: UserPayload | null;
   animEngineRef: RefObject<AnimationEngine | null>;
-  animFolder: LayerModel | null;
+  currentShotIdRef: RefObject<string | null>;
   animTimelineLength: number;
   brushPropsRef: RefObject<BrushProperties | null>;
   brushProps: BrushProperties;
@@ -91,7 +92,7 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
   const {
     canvas, layerManagerRef, tileEngineRef, transformLayerIdRef, importingRef, currentTool,
     handleBrushPropsChange, isGuest, isCanvasViewer, onCreateLayer, waitForLayerItem, stampImportedImage,
-    layersRef, resolveCurrentCanvasRole, userRef, user, animEngineRef, animFolder, animTimelineLength,
+    layersRef, resolveCurrentCanvasRole, userRef, user, animEngineRef, currentShotIdRef, animTimelineLength,
     brushPropsRef, brushProps, activeLayerRef, onSelectLayer, onUpdateLayerProps, onReorderLayer,
     onDeleteLayer, recreateLayer, requestRenderRef, commitTilePatch, scopedUndoRef, updateUndoRedoState,
     selectionEngineRef, selection, selectPluginTool, clearPluginTool, isEngineReady, isCanvasPresented,
@@ -171,7 +172,8 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
       : null;
 
     const timelineBridge: PluginTimelineBridge = {
-      getFps: () => animEngineRef.current?.getFps() ?? animFolder?.meta?.animation?.fps ?? 12,
+      getScopeId: () => currentShotIdRef.current,
+      getFps: () => timelineFps(getOverlayLayers(), currentShotIdRef.current),
       getLength: () => animEngineRef.current?.getLength() ?? animTimelineLength,
       getCurrentFrame: () => animEngineRef.current?.getTime() ?? workspaceRuntimeStore.getAnimFrame(),
       getIsPlaying: () => animEngineRef.current?.getIsPlaying() ?? workspaceRuntimeStore.getAnimPlaying(),
@@ -683,7 +685,7 @@ export function useWorkspacePluginBridge(deps: WorkspacePluginBridgeDeps) {
         const hostExtras: McpCanvasHostExtras = {
           ...createMcpWorkspaceExtrasRef.current(manager, isStale),
           createAnimationFolder: async ({ name, celCount = 1 }: { name?: string; celCount?: number }) => {
-            const fps = animEngineRef.current?.getFps() ?? animFolder?.meta?.animation?.fps ?? 12;
+            const fps = timelineFps(layersRef.current, currentShotIdRef.current);
             const folder = await onCreateLayer?.(name || 'Animation Folder', 'normal', 'group', null, null, {
               meta: { animation: { fps, holdLast: true } },
               select: false,

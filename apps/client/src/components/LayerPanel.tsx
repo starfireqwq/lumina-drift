@@ -2270,7 +2270,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 layer.layerType === 'text' ? t.layers.textLayer : null,
                 isAdjustment ? t.layers.adjustment.title : null,
               ] : []),
-              layer.meta?.animation ? `${t.animation.timeline} ${layer.meta.animation.fps}fps` : null,
+              layer.meta?.animation ? t.animation.timeline : null,
               layer.meta?.camera ? `${t.animation.camera} ${layer.meta.camera.width}×${layer.meta.camera.height}` : null,
               layer.meta?.audio ? t.animation.audioTrack : null,
             ].filter(Boolean);

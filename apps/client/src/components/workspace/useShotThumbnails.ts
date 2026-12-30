@@ -31,7 +31,7 @@ export interface ShotThumbLayer { id: string; opacity: number; blend: GlobalComp
  */
 export function shotThumbLayers(layers: readonly LayerModel[], shotId: string, width = 0, height = 0): ShotThumbLayer[] {
   const sub = layersInShot(layers, shotId);
-  const shown = animationDisplay(sub, { time: 0, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(sub) }, width, height);
+  const shown = animationDisplay(sub, { time: 0, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(sub, shotId) }, width, height);
   return thumbStack(childrenByParent(shown), null);
 }
 

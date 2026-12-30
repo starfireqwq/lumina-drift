@@ -1,4 +1,5 @@
 import type { LayerModel, LayerMeta, TileData, VectorStroke } from '@atelier/shared';
+import { timelineFps } from './video/videoLayer';
 import { celEntriesOf, celLayerOf } from './AnimationEngine';
 import type { CleanStroke, SketchCleanupParams } from './sketchCleanup';
 
@@ -6,6 +7,7 @@ type Cel = NonNullable<LayerMeta['cel']>;
 type Slot = { layer:LayerModel; cel:Cel; drawing?:string };
 export interface CleanupBatchPlan {
   folder:LayerModel;
+  fps?:number;
   slots:Slot[];
   originals:{layer:LayerModel; reset:boolean}[];
   references:number;
@@ -50,7 +52,7 @@ export function planCleanupBatch(layers:readonly LayerModel[],folder:LayerModel,
       slots.push({layer,cel,drawing:needed.has(layer.id)?layer.id:undefined});
     }
   }
-  return {folder,slots:slots.concat(library),originals,references};
+  return {folder,fps:timelineFps(layers,folder.id),slots:slots.concat(library),originals,references};
 }
 
 export type PackedCleanup = {strokes:CleanStroke[]} | {tiles:TileData[]};
@@ -105,7 +107,7 @@ export async function runCleanupBatch(plan:CleanupBatchPlan,suffix:string,port:B
     };
     try {
       const parentId=await make({name:folder.name+' ('+suffix+')',layerType:'group',above:folder.id,
-        parentId:folder.parentId,meta:{animation:structuredClone(folder.meta!.animation)}});
+        parentId:folder.parentId,meta:{animation:{...structuredClone(folder.meta!.animation),fps:plan.fps ?? folder.meta!.animation!.fps}}});
       const ids=new Map<string,string>(), placed=new Map<Slot,string>();
       // Create drawings before references, including forward references. In
       // the second pass insert each placeholder immediately after its predecessor.

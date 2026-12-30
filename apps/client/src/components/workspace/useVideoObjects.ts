@@ -50,7 +50,7 @@ interface Deps {
   stageRef: RefObject<VideoStage | null>;
   readVideo: (layer: LayerModel, params: LiveFileParams, ask?: boolean) => Promise<Blob | null>;
   activeLayerId: () => string | null;
-  fps: () => number;
+  fps: (layerId?: string | null) => number;
   /** Whether a track says how fast the timeline is */
   hasTracks: () => boolean;
   /** The length the timeline was set to (0 = as long as what is on it) */
@@ -200,14 +200,17 @@ export function useVideoObjects(deps: Deps) {
   };
 
   /** The timeline runs at another speed: linked sounds end with their videos again */
-  const fpsChanged = (fps: number, onVideos: boolean) => {
+  const fpsChanged = async (scope: readonly LayerModel[], fps: number, onVideos: boolean) => {
     const d = ref.current;
-    for (const layer of d.layersRef.current ?? []) {
+    const scopeIds = new Set(scope.map((layer) => layer.id));
+    for (const layer of scope) {
       const found = videoOf(layer);
       if (!found || !d.canManageLayer(layer)) continue;
       const sound = soundFor(layer);
-      if (onVideos) void setVideo(layer, found, { ...found.video, timeline: fps });
-      if (sound && d.canManageLayer(sound)) void d.updateLayer(sound.id, { meta: { ...sound.meta, audio: soundLike(soundOf(sound)!, found.video, fps) } });
+      if (onVideos && found.video.timeline !== fps) await setVideo(layer, found, { ...found.video, timeline: fps });
+      if (sound && scopeIds.has(sound.id) && d.canManageLayer(sound)) {
+        await d.updateLayer(sound.id, { meta: { ...sound.meta, audio: soundLike(soundOf(sound)!, found.video, fps) } });
+      }
     }
   };
 
@@ -424,7 +427,7 @@ export function useVideoObjects(deps: Deps) {
     const grid = { width: d.width, height: d.height, tileSize: d.tileSize() };
     if (!found || canvasBusyLock.isLocked()) return false;
     const { params, video } = found;
-    const fps = d.fps(), count = liveVideoLength(video, fps);
+    const fps = d.fps(layer.id), count = liveVideoLength(video, fps);
     const bounds = placedBounds(params, grid);
     if (!bounds) return false;
     const blob = await d.readVideo(layer, params, true);

@@ -126,7 +126,7 @@ const idOf = (value: unknown) => {
 /** Everything the picture depends on, as text */
 function pictureKey(source: StoryboardPictureSource, layers: LayerModel[], plan: StoryboardPicturePlan): string {
   const shown = animationDisplay(hideOtherShots(layers, plan.shot),
-    { time: plan.time, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(layers) }, source.width, source.height);
+    { time: plan.time, activeFolderId: null, onion: null, only: null, light: null, fps: timelineFps(layers, plan.shot) }, source.width, source.height);
   const parts = [`${plan.shot ?? ''}@${plan.time}`, source.bgColor, `${source.width}x${source.height}`];
   for (const l of shown) {
     if (!l.isVisible) continue;

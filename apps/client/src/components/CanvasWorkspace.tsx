@@ -38,7 +38,7 @@ import { applyLayerLayout, useCanvasSnapshots } from './workspace/useCanvasSnaps
 import { canvasSnapshotStore } from '../engine/canvasSnapshots';
 import { isDrivenLiveLayer, useLiveLayers } from './workspace/useLiveLayers';
 import { useVideoObjects } from './workspace/useVideoObjects';
-import { timelineFps, videoOf, videosEnd } from '../engine/video/videoLayer';
+import { isTimelineAnimationFolder, timelineFps, timelineScopeLayers, videoOf, videosEnd } from '../engine/video/videoLayer';
 import { transformBoxAffine } from '../utils/transformProjection';
 import { loadCanvasGrid } from '../engine/canvasGrid';
 import { loadCanvasRuler } from '../engine/canvasRuler';
@@ -206,6 +206,7 @@ import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWork
 import { planCelConversion } from '../engine/celBatchOps';
 import { ConvertToAnimModal, BatchRenameOrderModal } from './timeline/CelWorkflowModals';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
+import { animationTrackAfterDeletion, animationTrackDeleteBlock, confirmAnimationTrackDeletion } from './workspace/animationTrackDelete';
 import { useClipLinkedVideos, type PendingClipVideos } from './workspace/useClipLinkedVideos';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
 import { useCelScope } from './workspace/useCelScope';
@@ -1461,7 +1462,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const activeCanvasTitle = canvas?.title || '';
     if (!activeCanvasId) return;
     let active = true;
-    const defaultFps = animEngineRef.current?.getFps() ?? 24;
+    const defaultFps = timelineFps(layersRef.current, currentShotIdRef.current);
     void StoryboardStore.load(activeCanvasId, defaultFps).then((loaded) => {
       if (!active) return;
       if (loaded) {
@@ -1633,7 +1634,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const displayLayersFor = (ls: LayerModel[], opts: { personal?: boolean; time?: number; only?: Set<string> | null; shot?: string | null; subframeAccumulating?: boolean; disableMotionBlur?: boolean } = {}) => {
     const vis = localVisibilityRef.current;
     let local = opts.personal === false ? ls : ls.map((l) => (l.id in vis ? { ...l, isVisible: vis[l.id] } : l));
-    local = hideOtherShots(local, opts.shot ?? currentShotIdRef.current);
+    const shotId = opts.shot ?? currentShotIdRef.current;
+    local = hideOtherShots(local, shotId);
     const engine = animEngineRef.current;
     const exporting = opts.time !== undefined;
     const preview = !exporting ? liveKeyframePreviewRef.current : null;
@@ -1658,7 +1660,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         pegs: aids ? pegTransformsFor(lightTableRef.current, canvas?.width ?? 0, canvas?.height ?? 0) : null,
         // Drawing on a keyframed layer: shown where it is drawn (never in playback or in files)
         original: !exporting && !engine?.getIsPlaying() ? originalEditRef.current : null,
-        fps: timelineFps(ls, animFolderIdRef.current),
+        fps: timelineFps(ls, shotId),
         shared3DLens: scene3dStore.sharedLens((_lid, sc) => sc.linkRuler),
         exporting,
         subframeAccumulating: Boolean(opts.subframeAccumulating),
@@ -2348,7 +2350,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const animEntriesRef = useRef(animEntries);
   animEntriesRef.current = animEntries;
   // Timeline length: set on the edited folder (or another track), else up to the end of the longest track
-  const animFps = timelineFps(layers, animFolder?.id);
+  const animFps = useMemo(() => timelineFps(layers, currentShotId), [layers, currentShotId]);
   const animAutoLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(1, videosEnd(shotLayers, animFps), ...animTracks.map((t) => trackLength(t.entries))));
   const animSetLength = Number(animFolder?.meta?.animation?.length ?? animFolders.find((f) => f.meta?.animation?.length)?.meta?.animation?.length) || 0;
   const animTimelineLength = animSetLength > 0 ? Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(animSetLength))) : animAutoLength;
@@ -6770,9 +6772,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     mentions: (quoted) => [scopedUndoRef.current, ...undoByCanvasRef.current.values()].some((undo) => undo.scenesMention(quoted)),
   });
-  const deleteLayerInHistory = async (layerId: string, merge?: RemovedLayer): Promise<boolean> => {
+  const deleteLayerInHistory = async (layerId: string, merge?: RemovedLayer, stillAllowed?: () => boolean): Promise<boolean> => {
     const target = layersRef.current.find((l) => l.id === layerId);
-    if (!target || !onDeleteLayer) return false;
+    if (!target || !onDeleteLayer || (stillAllowed && !stillAllowed())) return false;
     // A direct room has its own ids and no accounts to sign in to
     const isOwner = madeByMe(target);
     /** Layers inside a deleted group that were not this painter's to delete stay, moved up out of it */
@@ -6782,7 +6784,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     };
     const isLocalCanvas = isOffline && !isP2PRoomActive;
     if ((isGuest && !isP2PRoomActive) || (!isLocalCanvas && !isOwner && !isAdmin) || !layerManagerRef.current || !tileEngineRef.current) {
-      if (merge) return false;
+      if (merge || stillAllowed) return false;
       const result = await onDeleteLayer(layerId);
       tellLifted(result);
       return result !== false;
@@ -6791,7 +6793,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const flat = layersRef.current.filter((l) => l.layerType !== 'mask' && (!merge || l.parentId === target.parentId))
       .sort((a, b) => a.sortOrder - b.sortOrder);
     const removed = merge ?? await snapshotLayerTree(target);
-    if (!layersRef.current.some((l) => l.id === layerId)) return false;
+    if (!layersRef.current.some((l) => l.id === layerId) || (stillAllowed && !stillAllowed())) return false;
     const result = await onDeleteLayer(layerId);
     if (result === false) return false;
     tellLifted(result);
@@ -6819,8 +6821,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     updateUndoRedoState();
     return !merge || !(result && typeof result === 'object' && result.lifted.length);
   };
-  const deleteLayerWithUndo = async (layerId: string): Promise<boolean> =>
-    (await queueHistoryAction(() => deleteLayerInHistory(layerId))) ?? false;
+  const deleteLayerWithUndo = async (layerId: string, stillAllowed?: () => boolean): Promise<boolean> =>
+    (await queueHistoryAction(() => deleteLayerInHistory(layerId, undefined, stillAllowed))) ?? false;
   const deleteLayerFromUser = (layerId: string) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void trackAutoActionEdit(deleteLayerWithUndo(layerId)).then((deleted) => {
@@ -8836,7 +8838,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const canAddCel = (folder: LayerModel | null) => Boolean(folder && (!isGuest || isP2PRoomActive) && !isCanvasViewer && folderAccess.canAdd(folder));
   const createAnimationFolder = asOneStep(async () => {
     if (!onCreateLayer || canvasBusyLock.isLocked()) return;
-    const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
+    const fps = timelineFps(layersRef.current, currentShotIdRef.current);
     const folder = await onCreateLayer(`動畫 ${animFolders.length + 1}`, 'normal', 'group', null, null, { meta: { animation: { fps, holdLast: true } }, select: false });
     if (!folder) return;
     await onCreateLayer('1', 'normal', 'raster', folder.id, folder.id);
@@ -8847,7 +8849,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const folder = layersRef.current.find((l) => l.id === folderId);
     if (!folder || folder.layerType !== 'group' || folder.meta?.animation || !canManageLayer(folder)
       || canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
-    const fps = animationEngine?.getFps() ?? 12;
+    const fps = timelineFps(layersRef.current, folder.id);
     await onUpdateLayerProps(folder.id, { meta: { ...folder.meta, animation: { fps, holdLast: true } } });
     if (!layersRef.current.some((l) => l.parentId === folder.id && l.layerType !== 'mask')) {
       await onCreateLayer?.('1', 'normal', 'raster', folder.id, folder.id);
@@ -8871,7 +8873,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (created) recordLayerCreation(created, [], { groupId, desc });
       return created || null;
     };
-    const animation = { fps: source.meta?.animation?.fps ?? animationEngine?.getFps() ?? 12, ...(source.meta?.animation?.length ? { length: source.meta.animation.length } : {}), ...(source.meta?.animation?.holdLast ? { holdLast: true } : {}) };
+    const animation = { fps: timelineFps(layersRef.current, source.id), ...(source.meta?.animation?.length ? { length: source.meta.animation.length } : {}), ...(source.meta?.animation?.holdLast ? { holdLast: true } : {}) };
     const folder = await make(t.animation.blankTrackName.replace('{name}', source.name), 'normal', 'group', source.id, source.parentId ?? null, { meta: { animation }, select: false });
     if (!folder) return;
     const copies = new Map<string, string>();
@@ -9130,7 +9132,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // A track from before this was there gets it with the first use
     if (on && !folder.meta?.animation?.holdLast) {
       if (!canManageLayer(folder)) return;
-      onUpdateLayerProps?.(folder.id, { meta: { ...folder.meta, animation: { fps: 12, ...folder.meta?.animation, holdLast: true } } });
+      onUpdateLayerProps?.(folder.id, { meta: { ...folder.meta, animation: { ...folder.meta?.animation, fps: timelineFps(layersRef.current, folder.id), holdLast: true } } });
       if (layer.meta?.cel?.end === undefined) return;
     }
     // Ended: after its own hold, never past the end the timeline shows
@@ -9260,7 +9262,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   const toggleAnimationShared = () => {
     if (!animFolder || !canManageLayer(animFolder)) return;
-    const animation = { fps: 12, ...animFolder.meta?.animation };
+    const animation = { ...animFolder.meta?.animation, fps: animFps };
     onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animation, shared: !animation.shared } } });
   };
   /** For files: the canvas shows these layers once every video is at its exact picture */
@@ -9268,13 +9270,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     await liveLayersRef.current?.stageRef.current?.prepare(shown);
     layerManagerRef.current?.syncLayers(shown);
   };
-  const setAnimationFps = (fps: number) => {
-    if (animFolder) {
-      if (!canManageLayer(animFolder)) return;
-      onUpdateLayerProps?.(animFolder.id, { meta: { ...animFolder.meta, animation: { ...animFolder.meta?.animation, fps } } });
+  const setAnimationFps = asOneStep(async (fps: number) => {
+    if (!onUpdateLayerProps || !Number.isInteger(fps) || fps < 1 || fps > 60) return;
+    const scope = timelineScopeLayers(layersRef.current, currentShotIdRef.current);
+    const folders = scope.filter(isTimelineAnimationFolder);
+    if (!folders.every(canManageLayer)) return;
+    for (const folder of folders) {
+      if (folder.meta?.animation?.fps === fps) continue;
+      await onUpdateLayerProps(folder.id, { meta: { ...folder.meta, animation: { ...folder.meta?.animation, fps } } });
     }
-    videoObjectsRef.current?.fpsChanged(fps, !animFolder);
-  };
+    await videoObjectsRef.current?.fpsChanged(scope, fps, !folders.length);
+  });
   /** Rename cels (1, 2, 3...) in timeline appearance order; skips other painters' cels with a notice */
   const renameAnimationCelsInOrder = (folderId: string) => {
     const entries = celEntriesOf(layersRef.current, folderId);
@@ -9300,7 +9306,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const setAnimationLength = (frames: number | null) => {
     if (!animFolder || !canManageLayer(animFolder)) return;
     const withLength = (f: LayerModel, length: number | null) => {
-      const animation: NonNullable<LayerMeta['animation']> = { fps: 12, ...f.meta?.animation };
+      const animation: NonNullable<LayerMeta['animation']> = { ...f.meta?.animation, fps: timelineFps(layersRef.current, f.id) };
       if (length) animation.length = Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(length)));
       else delete animation.length;
       onUpdateLayerProps?.(f.id, { meta: { ...f.meta, animation } });
@@ -9495,6 +9501,62 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // A reused cel selects the drawing it shows; past the end of the track, the folder itself
     onSelectLayer?.(celLayerOf(entry) ?? folderId);
   };
+
+  const trackDeleteBlock = (folder: LayerModel) => animationTrackDeleteBlock(folder, layersRef.current, {
+    readOnly: isCanvasViewer || (isP2PRoomActive ? p2pRoom.myPermission === 'viewer' : isGuest),
+    canDelete: (layer) => Boolean(onDeleteLayer && madeByMe(layer)),
+    roomActor: p2pLayerAcl,
+  });
+  const trackDeleteBlockRef = useRef(trackDeleteBlock);
+  trackDeleteBlockRef.current = trackDeleteBlock;
+  const trackDeletePending = useRef(false);
+  const [deletedActiveTrack, setDeletedActiveTrack] = useState<{ canvasId: string; shotId: string | null; folderId: string } | null>(null);
+  const deleteAnimationTrack = async (folderId: string) => {
+    if (!canvas || trackDeletePending.current) return;
+    const canvasId = canvas.id;
+    const shotId = currentShotId;
+    const sameView = () => containerRef.current && canvasMetaRef.current?.id === canvasId &&
+      currentShotIdRef.current === shotId && userRef.current?.id === user?.id;
+    const getDeletableFolder = () => {
+      if (!sameView() || canvasBusyLock.isLocked() || autoActionBusyRef.current) return;
+      const live = layersRef.current;
+      const folder = (shotId ? layersInShot(live, shotId) : live).find((layer) => layer.id === folderId);
+      if (folder && !trackDeleteBlockRef.current(folder)) return folder;
+    };
+    trackDeletePending.current = true;
+    try {
+      const deleted = await confirmAnimationTrackDeletion(folderId, getDeletableFolder, async (id, stillAllowed) => {
+        const wasActive = animFolderIdRef.current === id;
+        const applied = await deleteLayerWithUndo(id, stillAllowed);
+        if (applied && wasActive && sameView()) setDeletedActiveTrack({ canvasId, shotId, folderId: id });
+        return applied;
+      }, t.animation);
+      return deleted;
+    } catch {
+      if (sameView()) warn(t.layers.cannotDelete);
+    } finally {
+      trackDeletePending.current = false;
+    }
+  };
+  useEffect(() => {
+    if (!deletedActiveTrack) return;
+    if (deletedActiveTrack.canvasId !== canvas?.id || deletedActiveTrack.shotId !== currentShotId) {
+      setDeletedActiveTrack(null);
+      return;
+    }
+    if (layers.some(({ id }) => id === deletedActiveTrack.folderId)) return;
+    setDeletedActiveTrack(null);
+    const next = animationTrackAfterDeletion(animFolders, activeAnimFolderId);
+    if (next && next !== activeAnimFolderId) selectAnimationCell(next, animEngineRef.current?.getTime() ?? 0);
+  }, [deletedActiveTrack, canvas?.id, currentShotId, layers, animFolders, activeAnimFolderId, selectAnimationCell]);
+  const deleteTrackBlock = isAnimationTimelineOpen && animFolder ? trackDeleteBlock(animFolder) : null;
+  const deleteTrackReason = deleteTrackBlock ? {
+    readOnly: t.animation.deleteTrackReadOnly,
+    locked: t.animation.deleteTrackLocked,
+    denied: t.animation.deleteTrackDenied,
+    lastLayer: t.animation.deleteTrackLastLayer,
+  }[deleteTrackBlock] : null;
+
   /** GIF / video / sequence frames: one segment per distinct picture (held cels become one longer frame, keyframed moves get every step) */
   const planAnimationExport = (req: AnimationExportPlanRequest): AnimationExportPlan | null => {
     if (req.film || req.shotId) return planShotsExport(req);
@@ -9611,7 +9673,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (const shot of order) {
       const length = Math.max(1, shotFrames.get(shot.id) ?? 0);
       const sub = hideOtherShots(layersInShot(all, shot.id), shot.id);
-      for (const seg of exportSegments(sub, 0, length - 1, null, canvas.width, canvas.height, animFps)) {
+      for (const seg of exportSegments(sub, 0, length - 1, null, canvas.width, canvas.height, timelineFps(all, shot.id))) {
         segments.push({ time: offset + seg.time, hold: seg.hold });
       }
       parts.push({ id: shot.id, offset, length });
@@ -10351,15 +10413,48 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }, (selected) => selected === pinId ? null : selected);
   };
 
+  const createBakedTrack = async (name: string, holdLast: boolean, source?: LayerModel) => {
+    const folder = await createLayerWithUndo(name, 'normal', 'group', source?.id ?? null, source?.parentId ?? null, {
+      meta: { animation: { fps: animFps, holdLast } }, select: false, asPlaced: Boolean(source),
+    });
+    if (!folder) return null;
+    await waitForLayerModels([folder.id]);
+    return layersRef.current.some((layer) => layer.id === folder.id) ? folder : null;
+  };
+
+  const writeBakedCel = async (folderId: string, aboveId: string, name: string, hold: number, picture: HTMLCanvasElement, desc: string) => {
+    try {
+      const lm = layerManagerRef.current;
+      const te = tileEngineRef.current;
+      if (!lm || !te || !onCreateLayer) return null;
+      const cel = await onCreateLayer(name, 'normal', 'raster', aboveId, folderId, { meta: { cel: { hold } }, select: false });
+      if (!cel || !(await waitForLayerItem(cel.id)) || layerManagerRef.current !== lm) return null;
+
+      const coords = te.getDirtyTilesForBounds(0, 0, picture.width, picture.height);
+      let stamped = false;
+      const { beforeTiles, afterTiles } = await diffTilesAsync(lm, cel.id, coords, () => {
+        stamped = lm.stampCanvasOnLayer(cel.id, picture, 0, 0);
+      });
+      if (!stamped || layerManagerRef.current !== lm || lm.isContextLost()) return null;
+      recordLayerCreation(cel, afterTiles, { desc });
+      commitTilePatch(cel.id, afterTiles, false, desc, false, beforeTiles);
+      return cel;
+    } finally {
+      picture.width = 0;
+      picture.height = 0;
+    }
+  };
+
   const handleBakeDeformToCels = async (layerId: string, startFrame: number, endFrame: number) => {
-    if (!canvas || !onCreateLayer || !layerManagerRef.current) return;
+    if (!canvas || !onCreateLayer || !layerManagerRef.current || canvasBusyLock.isLocked()) return;
     const target = layersRef.current.find((l) => l.id === layerId);
     const meta = target?.meta?.deformAnim;
     if (!target || !meta?.enabled || !canManageLayer(target)) return;
-    const rgba = await readLayerFullRgba(layerId);
-    if (!rgba) return;
+    const busy = canvasBusyLock.acquire({ reason: 'export-critical', messageKey: 'celEdit', timeoutMs: 600_000 });
     setDeformBakeProgress({ current: 0, total: Math.max(1, endFrame - startFrame + 1) });
     try {
+      const rgba = await readLayerFullRgba(layerId);
+      if (!rgba) return;
       const frames = await bakeDeformFrames({
         sourceRgba: rgba,
         width: canvas.width,
@@ -10369,45 +10464,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         endFrame,
         onProgress: (current, total) => setDeformBakeProgress({ current, total }),
       });
-      const groupId = `bake_deform_${Date.now()}`;
-      const fps = animEngineRef.current?.getFps() ?? 24;
-      scopedUndoRef.current.beginGroup(groupId);
-      try {
-        const folder = await createLayerWithUndo(
-          `${target.name} ${t.deformAnim.bakedFolderSuffix}`,
-          'normal',
-          'group',
-          target.parentId ?? null,
-          null,
-          { meta: { animation: { fps, holdLast: false } }, select: false }
-        );
+      const desc = t.deformAnim.bakeToCels;
+      await asOneStep(async () => {
+        const folder = await createBakedTrack(`${target.name} ${t.deformAnim.bakedFolderSuffix}`, false, target);
         if (!folder) return;
-        for (const f of frames) {
-          if (f.reusedFromFrame !== undefined) continue;
-          const cel = await createLayerWithUndo(
-            `${f.frame + 1}`,
-            'normal',
-            'raster',
-            folder.id,
-            null,
-            { meta: { cel: { hold: 1 } }, select: false }
-          );
-          if (cel) {
-            const c = rgbaToCanvas(f.rgba, f.width, f.height);
-            layerManagerRef.current.stampCanvasOnLayer(cel.id, c, 0, 0);
-            c.width = 0;
-            c.height = 0;
-          }
+        let prevId = folder.id;
+        for (let i = 0; i < frames.length;) {
+          const f = frames[i];
+          let next = i + 1;
+          while (frames[next]?.reusedFromFrame === f.frame) next++;
+          const cel = await writeBakedCel(folder.id, prevId, String(f.frame + 1), next - i, rgbaToCanvas(f.rgba, f.width, f.height), desc);
+          if (!cel) return;
+          prevId = cel.id;
+          i = next;
         }
-        commitLayerMetaUndo(layerId, { deformAnim: { ...meta, enabled: false } }, t.deformAnim.bakeToCels, groupId);
-        recordLayerProps(layerId, { isVisible: false });
-        sendLayerProps?.(layerId, { isVisible: false });
+        await commitLayerMetaUndo(layerId, { deformAnim: { ...meta, enabled: false } }, desc);
+        await onUpdateLayerProps?.(layerId, { isVisible: false });
         setIsAnimationTimelineOpen(true);
-      } finally {
-        scopedUndoRef.current.endGroup();
-      }
+      })();
     } finally {
       setDeformBakeProgress(null);
+      busy.release();
     }
   };
 
@@ -10499,12 +10576,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const handleBakeRigToCels = async (rigGroupId: string, startFrame: number, endFrame: number) => {
-    if (!canvas || !onCreateLayer || !layerManagerRef.current) return;
+    if (!canvas || !onCreateLayer || !layerManagerRef.current || canvasBusyLock.isLocked()) return;
     const grp = layersRef.current.find((l) => l.id === rigGroupId);
     const rig = grp?.meta?.rig;
     if (!grp || !rig?.enabled || !canManageLayer(grp)) return;
     const lm = layerManagerRef.current;
     const onlyIds = new Set<string>([rigGroupId]);
+    const busy = canvasBusyLock.acquire({ reason: 'export-critical', messageKey: 'celEdit', timeoutMs: 600_000 });
     setRigBakeProgress({ current: 0, total: Math.max(1, endFrame - startFrame + 1) });
     try {
       const frames = await bakeRigFrames({
@@ -10516,42 +10594,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         },
         onProgress: (current, total) => setRigBakeProgress({ current, total }),
       });
-      const fps = animEngineRef.current?.getFps() ?? 24;
-      const groupId = `bake_rig_${Date.now()}`;
-      scopedUndoRef.current.beginGroup(groupId);
-      try {
-        const folder = await createLayerWithUndo(
-          `${grp.name} ${t.skeletonRig.bakedFolderSuffix}`,
-          'normal',
-          'group',
-          grp.parentId ?? null,
-          null,
-          { meta: { animation: { fps, holdLast: false } }, select: false }
-        );
+      const desc = t.skeletonRig.bakeToCels;
+      await asOneStep(async () => {
+        const folder = await createBakedTrack(`${grp.name} ${t.skeletonRig.bakedFolderSuffix}`, false, grp);
         if (!folder) return;
+        let prevId = folder.id;
         for (const f of frames) {
-          const cel = await createLayerWithUndo(
-            `${f.frame + 1}`,
-            'normal',
-            'raster',
-            folder.id,
-            null,
-            { meta: { cel: { hold: 1 } }, select: false }
-          );
-          if (cel) lm.stampCanvasOnLayer(cel.id, f.canvas, 0, 0);
-          f.canvas.width = 0;
-          f.canvas.height = 0;
+          const cel = await writeBakedCel(folder.id, prevId, String(f.frame + 1), 1, f.canvas, desc);
+          if (!cel) return;
+          prevId = cel.id;
         }
-        recordLayerProps(rigGroupId, { isVisible: false });
-        sendLayerProps?.(rigGroupId, { isVisible: false });
+        await onUpdateLayerProps?.(rigGroupId, { isVisible: false });
         setIsAnimationTimelineOpen(true);
-      } finally {
-        scopedUndoRef.current.endGroup();
-      }
+      })();
     } finally {
       lm.syncLayers(displayLayersFor(layersRef.current));
       requestRenderRef.current();
       setRigBakeProgress(null);
+      busy.release();
     }
   };
 
@@ -11342,8 +11402,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     stageRef: liveLayers.stageRef,
     readVideo: liveLayers.readVideo,
     activeLayerId: () => activeLayerRef.current?.id ?? null,
-    fps: () => timelineFps(layersRef.current, animFolderIdRef.current),
-    hasTracks: () => layersRef.current.some((l) => isAnimationFolder(l) || videoOf(l)),
+    fps: (layerId = currentShotIdRef.current) => timelineFps(layersRef.current, layerId),
+    hasTracks: () => timelineScopeLayers(layersRef.current, currentShotIdRef.current).some((l) => isTimelineAnimationFolder(l) || videoOf(l)),
     setLength: () => animSetLength,
     onSetLength: setAnimationLength,
     time: () => animEngineRef.current?.getTime() ?? 0,
@@ -11365,6 +11425,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     stamp: (layer, source, x, y) => stampImportedImage(layer, source, x, y),
   });
   videoObjectsRef.current = videoObjects;
+  const fpsScope = timelineScopeLayers(layers, currentShotId);
+  const fpsFolders = fpsScope.filter(isTimelineAnimationFolder);
+  const canEditAnimationFps = Boolean(onUpdateLayerProps) && (fpsFolders.length
+    ? fpsFolders.every(canManageLayer)
+    : fpsScope.some((layer) => Boolean(videoOf(layer)) && canManageLayer(layer)));
   const timelineVideos = shotLayers.filter(videoOf).sort((a, b) => b.sortOrder - a.sortOrder).map((layer) => ({
     layer,
     canEdit: !isGuest && !isCanvasViewer && canManageLayer(layer),
@@ -11669,7 +11734,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     userRef,
     user,
     animEngineRef,
-    animFolder,
+    currentShotIdRef,
     animTimelineLength,
     brushPropsRef,
     brushProps,
@@ -13135,10 +13200,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const startF = Math.max(0, Math.round(sorted[0].frame));
     const endF = Math.max(startF, Math.min(startF + 240, Math.round(sorted[sorted.length - 1].frame)));
     const total = endF - startF + 1;
-    const fps = animationEngine?.getFps() ?? 12;
     const busy = canvasBusyLock.acquire({ reason: 'image-import', messageKey: 'imageImport', progress: 2, detail: `0/${total}`, timeoutMs: 120_000 });
     try {
-      const folder = await onCreateLayer(`${t.reference3d.layerName} 3D`, 'normal', 'group', null, null, { meta: { animation: { fps, holdLast: true } }, select: false });
+      const name = `${t.reference3d.layerName} 3D`;
+      const folder = await createBakedTrack(name, true);
       if (!folder) return false;
       let prevId = folder.id;
       for (let f = startF; f <= endF; f++) {
@@ -13154,11 +13219,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           outHeight: canvas.height,
           style: evalScene.overlay.style,
         });
-        const created = await onCreateLayer(String(f - startF + 1), 'normal', 'raster', prevId, folder.id, { select: false });
-        if (!created) break;
+        const created = await writeBakedCel(folder.id, prevId, String(f - startF + 1), 1, picture, name);
+        if (!created) return false;
         prevId = created.id;
-        await waitForLayerItem(created.id);
-        await stampImportedImage(created, picture, 0, 0);
       }
       setIsAnimationTimelineOpen(true);
       return true;
@@ -15582,7 +15645,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 can={{
                   createFolder: canCreateAnimFolder,
                   editFolder: Boolean(animFolder && canManageLayer(animFolder)),
-                  editFps: animFolder ? canManageLayer(animFolder) : timelineVideos.some((v) => v.canEdit),
+                  editFps: canEditAnimationFps,
                   addCel: canAddCel(animFolder) || (!animFolder && canCreateAnimFolder),
                   editableEntryIds: new Set(animTracks.flatMap((t) => t.entries).filter((e) => { const l = animLayersById.get(e.id); return Boolean(l && canManageLayer(l)); }).map((e) => e.id)),
                   addableFolderIds: new Set(animFolders.filter((f) => canAddCel(f)).map((f) => f.id)),
@@ -15628,6 +15691,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onImportVideoFrames={importVideoFrames}
                 onBake3DKeyframes={bake3DKeyframesToTrack}
                 onCreateFolder={() => void createAnimationFolder()}
+                onDeleteTrack={(folderId) => void deleteAnimationTrack(folderId)}
+                deleteTrackReason={deleteTrackReason}
                 onDuplicateTrackBlank={(folderId) => void duplicateTrackAsBlank(folderId)}
                 onAddFrame={() => void addAnimationFrame()}
                 onDuplicateFrame={() => void duplicateAnimationFrame()}
@@ -15968,7 +16033,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   )}
                   {playbackWindowOpen && animationEngine && (
                     <Suspense fallback={null}>
-                      <PlaybackPanelWindow engine={animationEngine} canEditFps={Boolean(animFolder && canManageLayer(animFolder))}
+                      <PlaybackPanelWindow engine={animationEngine} canEditFps={canEditAnimationFps}
                         onFpsChange={setAnimationFps} onClose={() => setPlaybackWindowOpen(false)}
                         onPlayFilm={shotFolders.length ? playFilm : undefined} />
                     </Suspense>

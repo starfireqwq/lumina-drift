@@ -44,6 +44,7 @@ import {
   upsertTimelineLabel,
   upsertTransformKeyframe,
 } from '../engine/AnimationEngine';
+import { isTimelineAnimationFolder, timelineFps, timelineScopeLayers } from '../engine/video/videoLayer';
 import {
   PLUGIN_LIMITS,
   type PluginLayerInfo,
@@ -165,6 +166,7 @@ export interface PluginBrushState {
 export type PluginBrushPatch = Partial<Omit<PluginBrushState, 'isEraser'>>;
 
 export interface PluginTimelineBridge {
+  getScopeId?(): string | null;
   getFps(): number;
   getLength(): number;
   getCurrentFrame(): number;
@@ -513,22 +515,24 @@ export class PluginCanvasTransaction {
   }
 
   private getAnimationFolders(): LayerModel[] {
-    return this.getSortedLayers().filter(
-      (l) => (l.layerType === 'group' || l.layerType === 'folder') && Boolean(l.meta?.animation),
-    );
+    return this.getSortedLayers().filter(isTimelineAnimationFolder);
+  }
+
+  private timelineScopeAnchor(): string | null {
+    const timeline = this.adapter.timeline;
+    return timeline?.getScopeId ? timeline.getScopeId() : this.adapter.getActiveLayerId();
   }
 
   private resolveTargetAnimationFolder(folderId: unknown): LayerModel {
-    const folders = this.getAnimationFolders();
+    const layers = this.getSortedLayers();
     if (typeof folderId === 'string' && folderId.trim()) {
-      const found = folders.find((f) => f.id === folderId.trim());
+      const found = layers.find((f) => f.id === folderId.trim() && isTimelineAnimationFolder(f));
       if (!found) throw new Error(`Animation folder not found: ${folderId}`);
       return found;
     }
-    if (folders.length === 0) {
-      throw new Error('No animation folder found on this canvas.');
-    }
-    return folders[0];
+    const found = timelineScopeLayers(layers, this.timelineScopeAnchor()).find(isTimelineAnimationFolder);
+    if (!found) throw new Error('No animation folder found in this timeline.');
+    return found;
   }
 
   private timelineLength(): number {
@@ -1211,9 +1215,8 @@ export class PluginCanvasTransaction {
         case 'timeline.getState': {
           const tl = this.adapter.timeline;
           const tracks = this.buildTimelineTracks();
-          const primaryFolder = this.getAnimationFolders()[0];
           const state: PluginTimelineState = {
-            fps: tl ? tl.getFps() : (primaryFolder?.meta?.animation?.fps ?? 12),
+            fps: tl ? tl.getFps() : timelineFps(this.adapter.getLayers(), this.timelineScopeAnchor()),
             length: this.timelineLength(),
             currentFrame: tl ? tl.getCurrentFrame() : 0,
             isPlaying: tl ? tl.getIsPlaying() : false,
@@ -1247,13 +1250,15 @@ export class PluginCanvasTransaction {
             throw new Error('FPS must be an integer between 1 and 60.');
           }
           const folder = this.resolveTargetAnimationFolder(obj.folderId);
-          const perm = canPluginManageLayerAction(folder, 'modify_props', this.adapter.acl);
-          if (!perm.allowed) throw new Error(perm.reason || 'Not allowed to modify this animation folder.');
-          const nextAnimation: NonNullable<LayerMeta['animation']> = {
-            ...(folder.meta?.animation ?? {}),
-            fps,
-          };
-          await this.updateLayerMetaTransactional(folder, { ...(folder.meta ?? {}), animation: nextAnimation });
+          const folders = timelineScopeLayers(this.adapter.getLayers(), folder.id).filter(isTimelineAnimationFolder);
+          for (const track of folders) {
+            const perm = canPluginManageLayerAction(track, 'modify_props', this.adapter.acl);
+            if (!perm.allowed) throw new Error(perm.reason || 'Not allowed to modify this animation folder.');
+          }
+          for (const track of folders) {
+            if (track.meta?.animation?.fps === fps) continue;
+            await this.updateLayerMetaTransactional(track, { ...track.meta, animation: { ...track.meta?.animation, fps } });
+          }
           return { result: { folderId: folder.id, fps } };
         }
 

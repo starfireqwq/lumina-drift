@@ -1,5 +1,6 @@
 import {
-  liveVideoLength, liveVideoTime, normalizeLiveLayerMeta, type LiveFileParams, type LiveLayerMeta, type LiveVideoParams,
+  isSoloFolder, liveVideoLength, liveVideoTime, normalizeLiveLayerMeta,
+  type LayerMeta, type LayerModel, type LiveFileParams, type LiveLayerMeta, type LiveVideoParams,
 } from '@atelier/shared';
 
 export interface VideoOfLayer {
@@ -25,13 +26,47 @@ export function videoOf(layer: Carrier | null | undefined): VideoOfLayer | null 
   return found;
 }
 
-/** Frames per second of the timeline: the edited track's, any track's, else what the video was added with */
-export function timelineFps(layers: ReadonlyArray<Carrier & { id: string; meta?: unknown }>, folderId?: string | null): number {
-  const folders = layers.filter((l) => l.layerType === 'group' && Boolean((l.meta as { animation?: unknown } | null | undefined)?.animation));
-  const fpsOf = (l: Carrier | undefined) => Number((l?.meta as { animation?: { fps?: number } } | null | undefined)?.animation?.fps) || 0;
-  const set = fpsOf(folders.find((f) => f.id === folderId)) || fpsOf(folders[0]);
-  if (set || folders.length) return set || 12;
+type TimelineLayer = Pick<LayerModel, 'id' | 'parentId' | 'sortOrder' | 'isVisible'> & Carrier & { layerType: string };
+
+/** A shot or page owns its descendants. The root timeline owns everything outside those folders. */
+export function timelineScopeLayers<T extends TimelineLayer>(layers: readonly T[], anchorId?: string | null): readonly T[] {
+  const scopes = new Map<string, string | null>();
   for (const layer of layers) {
+    if (isSoloFolder(layer as TimelineLayer & { meta?: LayerMeta | null })) scopes.set(layer.id, layer.id);
+  }
+  if (!scopes.size) return layers;
+
+  const byId = new Map(layers.map((layer) => [layer.id, layer]));
+  const scopeOf = (id: string): string | null => {
+    const path = new Set<string>();
+    let current = byId.get(id);
+    while (current && !scopes.has(current.id) && !path.has(current.id)) {
+      path.add(current.id);
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    const scope = current ? scopes.get(current.id) ?? null : null;
+    for (const ancestor of path) scopes.set(ancestor, scope);
+    return scope;
+  };
+  const scope = anchorId ? scopeOf(anchorId) : null;
+  return layers.filter((layer) => scopeOf(layer.id) === scope);
+}
+
+const animationOf = (layer: Carrier) => (layer.meta as LayerMeta | null | undefined)?.animation;
+export const isTimelineAnimationFolder = (layer: Carrier) =>
+  (layer.layerType === 'group' || layer.layerType === 'folder') && Boolean(animationOf(layer));
+
+/** Use the bottommost track with a valid FPS for old timelines with conflicting rates. */
+export function timelineFps(layers: readonly TimelineLayer[], anchorId?: string | null): number {
+  const scope = timelineScopeLayers(layers, anchorId);
+  const folders = scope.filter(isTimelineAnimationFolder);
+  folders.sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
+  for (const folder of folders) {
+    const fps = Number(animationOf(folder)?.fps);
+    if (Number.isFinite(fps) && fps >= 1 && fps <= 60) return Math.round(fps);
+  }
+  if (folders.length) return 12;
+  for (const layer of scope) {
     const fps = videoOf(layer)?.video.timeline;
     if (fps) return fps;
   }
