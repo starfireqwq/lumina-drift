@@ -3001,7 +3001,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   onClick={close(() => window.dispatchEvent(new CustomEvent('lumina:open-freq-sep', { detail: { layerId: layer.id } })))} />
               </>
             )}
-            {(layer.layerType === 'raster' || layer.layerType === 'vector') && (
+            {(layer.layerType === 'raster' || layer.layerType === 'vector' || layer.meta?.animation ||
+              (layer.layerType==='group' && layer.parentId && byId.get(layer.parentId)?.meta?.animation)) && (
               <MenuItem testId="layer-menu-sketch-cleanup" label={t.sketchCleanup.title + '…'}
                 onClick={close(() => window.dispatchEvent(new CustomEvent('lumina:sketch-cleanup', { detail: { layerId: layer.id } })))} />
             )}

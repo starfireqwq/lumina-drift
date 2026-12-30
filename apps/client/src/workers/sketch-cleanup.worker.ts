@@ -6,6 +6,7 @@ export interface CleanupJob {
   params: SketchCleanupParams;
   foreground: string;
   final: boolean;
+  batch?: 'reset'|'continue';
 }
 
 let source: CleanupSource | undefined;
@@ -14,10 +15,16 @@ self.onmessage = ({data}: MessageEvent<CleanupJob>) => {
   try {
     if (data.source) {
       source = data.source;
-      pipeline = new SketchCleanupPipeline();
+      pipeline = new SketchCleanupPipeline(data.batch==='continue' ? pipeline.contours : []);
     }
     if (!source) throw new Error('Missing source');
     const output = pipeline.run(source,data.params,data.foreground);
+    if(data.batch) {
+      const rgba=output.outputFormat==='vector'?new Uint8Array():output.rgba;
+      self.postMessage({id:data.id,result:{rgba,strokes:output.strokes,outputFormat:output.outputFormat}},{transfer:[rgba.buffer]});
+      source=undefined;
+      return;
+    }
     // Keep cached buffers owned by the worker while parameters are being edited.
     const rgba = output.rgba.slice();
     // Editable vectors get a persistent layer mask. Apply feathering there only once.

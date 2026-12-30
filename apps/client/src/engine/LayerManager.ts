@@ -6330,6 +6330,15 @@ export class LayerManager {
       return;
     }
     const item = this.filterOverlayLayerId ? this.layersMap.get(this.filterOverlayLayerId) : undefined;
+    if(!item && this.filterOverlayLayerId && this.isGroup(this.filterOverlayLayerId)) {
+      for(const l of this.hierarchy.descendants(this.filterOverlayLayerId)) {
+        const display=this.layersMap.get(l.id)?.display;
+        if(display?.renderable && l.layerType!=='mask') {
+          display.renderable=false;
+          this.filterUnderlay.add(display);
+        }
+      }
+    }
     if (!item) return;
     for (const child of item.display.children) {
       if (!child.renderable || (child !== item.sprite && child.label !== TILE_LABEL &&
@@ -6992,6 +7001,48 @@ export class LayerManager {
 
   public readGroupRegionsAsync(groupId: string, rects: readonly Rect[]): Promise<Uint8Array[]> {
     return this.readStackRegions(rects, false, groupId);
+  }
+
+  /** Sample an off-frame group cel without advancing the playhead. Restore the
+   * displayed exposure before each asynchronous readback yields to the UI. */
+  public async readCleanupCel(groupId:string, models:readonly LayerModel[], rect:Rect, stale:()=>boolean,
+    width=rect.w,height=rect.h) {
+    const original=new Map(models.map(l=>[l.id,l]));
+    const output=new Uint8Array(width*height*4);
+    for(const part of this.compositeChunks(rect)) {
+      const shown=this.lastSyncedLayers;
+      if(!shown || stale()) throw new Error('Cel unavailable');
+      const ancestors=new Set([groupId]);
+      for(const a of this.hierarchy.ancestors(original.get(groupId)!)) ancestors.add(a.id);
+      const inside=new Set([...this.hierarchy.descendants(groupId)].map(l=>l.id));
+      const sampled=shown.map(l=>ancestors.has(l.id)?{...(original.get(l.id) ?? l),isVisible:true}:
+        inside.has(l.id)?original.get(l.id) ?? l:l);
+      let read:Promise<Uint8Array[]>;
+      try {
+        this.syncLayers(sampled);
+        read=this.readGroupRegionsAsync(groupId,[part]);
+      } finally { this.syncLayers(shown); }
+      const [pixels]=await read;
+      if(pixels.length!==part.w*part.h*4 || stale()) throw new Error('Cel changed');
+      if(width===rect.w && height===rect.h) {
+        for(let row=0;row<part.h;row++) output.set(pixels.subarray(row*part.w*4,(row+1)*part.w*4),
+          ((part.y-rect.y+row)*rect.w+part.x-rect.x)*4);
+      } else {
+        // Keep fine ink in the bounded preview while streaming full-resolution chunks.
+        const src=new Uint32Array(pixels.buffer,pixels.byteOffset,part.w*part.h);
+        const dst=new Uint32Array(output.buffer);
+        for(let y=0;y<part.h;y++) {
+          const row=Math.floor((part.y-rect.y+y)*height/rect.h)*width;
+          for(let x=0;x<part.w;x++) {
+            const i=y*part.w+x, j=row+Math.floor((part.x-rect.x+x)*width/rect.w);
+            const ink=pixels[i*4+3]*4-pixels[i*4]-2*pixels[i*4+1]-pixels[i*4+2];
+            const best=output[j*4+3]*4-output[j*4]-2*output[j*4+1]-output[j*4+2];
+            if(ink>best || (ink===best && pixels[i*4+3]>output[j*4+3])) dst[j]=src[i];
+          }
+        }
+      }
+    }
+    return output;
   }
 
   public readCompositeRegionsAsync(rects: readonly Rect[], includeBackground = false): Promise<Uint8Array[]> {

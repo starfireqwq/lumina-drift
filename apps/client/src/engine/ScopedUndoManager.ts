@@ -522,6 +522,17 @@ export class ScopedUndoManager {
     this.changed();
   }
 
+  /** Remove only creation records belonging to a failed layer transaction. */
+  public discardCreations(ids:ReadonlySet<string>):void {
+    const count=this.undoStack.length;
+    this.undoStack=this.undoStack.filter(op=>{
+      if(!op.layerCreated || !ids.has(op.layerId)) return true;
+      this.releaseOp(op);
+      return false;
+    });
+    if(count!==this.undoStack.length) this.changed();
+  }
+
   public discardRedoGroup(groupId: string): void {
     const kept: ScopedUndoOp[] = [];
     for (const op of this.redoStack) {

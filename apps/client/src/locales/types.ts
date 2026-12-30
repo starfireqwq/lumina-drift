@@ -2561,6 +2561,19 @@ export interface Translations {
     actions: string;
   };
   sketchCleanup: {
+    current: string;
+    folder: string;
+    selected: string;
+    counts: string;
+    stabilize: string;
+    guide: string;
+    protect: string;
+    exclude: string;
+    radius: string;
+    undoMark: string;
+    clearMarks: string;
+    consolidate: string;
+    mergeRadius: string;
     title: string;
     suffix: string;
     retrace: string;

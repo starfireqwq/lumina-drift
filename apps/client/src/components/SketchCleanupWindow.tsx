@@ -6,10 +6,17 @@ import { buildCleanupDiffOverlay, defaultCleanupParams, type CleanupResult, type
   type SketchCleanupParams } from '../engine/sketchCleanup';
 import type { CleanupJob } from '../workers/sketch-cleanup.worker';
 import { ToolWindow } from './workspace/ToolWindow';
+import type { CleanupBatchControls } from '../engine/sketchCleanupBatch';
+import { brushMask, scaleMarks, type CleanupMark } from '../engine/sketchCleanupGuides';
+import { overlayTouchTools } from '../engine/canvasTouchGuards';
 
 const initial = {x:-24,y:80,w:356,h:636};
 type Params = SketchCleanupParams;
 interface Props {
+  batch?:CleanupBatchControls;
+  startFolder:boolean;
+  surface:HTMLElement|null;
+  toCanvas:(x:number,y:number)=>{x:number;y:number}|undefined;
   name: string;
   foreground: string;
   hasSelection: boolean;
@@ -49,6 +56,12 @@ export function SketchCleanupWindow(props: Props) {
   const {t} = useI18n(), l = t.sketchCleanup;
   const defaults = (): Params => ({...defaultCleanupParams,scope:props.hasSelection?'selection':'layer'});
   const [p,set] = useState(defaults);
+  const [scope,setScope]=useState<'current'|'folder'|'selected'>(props.startFolder?'folder':'current');
+  const plan=props.batch?.[scope], batch=scope!=='current' && plan;
+  const cancel=useRef<AbortController|null>(null);
+  const [done,setDone]=useState(0), [saving,setSaving]=useState(false);
+  const [brush,setBrush]=useState<CleanupMark['kind']|null>(null), [radius,setRadius]=useState(10);
+  const [draft,setDraft]=useState<CleanupMark>();
   const [hold,setHold] = useState(false), [ghost,setGhost] = useState(false);
   const [diff,setDiff] = useState(false), [gaps,setGaps] = useState(false);
   const [busy,setBusy] = useState(true), [applying,setApplying] = useState(false);
@@ -62,7 +75,59 @@ export function SketchCleanupWindow(props: Props) {
   const sending = useRef(false), pending = useRef<CleanupJob | null>(null);
   const locked = useRef(false), committing = useRef(false);
   const retrace = p.mode === 'retrace';
-  const change = (patch: Partial<Params>) => set(prev => ({...prev,...patch}));
+  const change = (patch: Partial<Params>) => {
+    if(patch.mode==='preserve' && brush==='guide') setBrush(null);
+    set(prev => ({...prev,...patch}));
+  };
+  const params=plan?{...p,scope:'layer' as const}:p;
+  const blocked=busy || applying || problem==='failed' || (plan?!plan.originals.length:!!problem);
+  useEffect(()=>{
+    const el=props.surface;
+    if(!brush || !el || applying) return;
+    let active:number|undefined, mark:CleanupMark|undefined;
+    const touches=new Set<number>();
+    const discard=()=>{active=undefined; mark=undefined; setDraft(undefined);};
+    const move=(e:PointerEvent)=>{
+      if(e.pointerId!==active || !mark) return;
+      const point=callbacks.current.toCanvas(e.clientX,e.clientY);
+      const last=mark.points[mark.points.length-1];
+      if(point && (!last || Math.hypot(point.x-last.x,point.y-last.y)>=.5)) {
+        mark.points.push({x:point.x,y:point.y});
+        setDraft({...mark});
+      }
+      if(e.type==='pointerup') {
+        const finished=mark;
+        if(finished.points.length) set(prev=>({...prev,marks:[...prev.marks,finished]}));
+        discard();
+      }
+    };
+    const down=(e:PointerEvent)=>{
+      if((e.target as HTMLElement)?.closest?.('button,input,select,[role=dialog],[role=menu]')) return;
+      const touch=e.pointerType==='touch';
+      if(touch) touches.add(e.pointerId);
+      if(touches.size>1) { discard(); return; }
+      if(e.button!==0 || active!==undefined || !brush) return;
+      if(touch) overlayTouchTools.set(e,move);
+      else {
+        e.stopPropagation();
+        try { el.setPointerCapture(e.pointerId); } catch { return; }
+      }
+      active=e.pointerId; mark={kind:brush,radius,points:[]}; move(e);
+    };
+    const pointer=(e:PointerEvent)=>{
+      if(e.type!=='pointermove') touches.delete(e.pointerId);
+      if(active!==e.pointerId) return;
+      if(e.type==='pointercancel' || e.type==='lostpointercapture') { discard(); return; }
+      if(e.pointerType!=='touch') { e.stopPropagation(); move(e); }
+    };
+    const events=['pointermove','pointerup','pointercancel','lostpointercapture'] as const;
+    el.addEventListener('pointerdown',down,true);
+    for(const event of events) el.addEventListener(event,pointer,true);
+    return ()=>{
+      discard(); el.removeEventListener('pointerdown',down,true);
+      for(const event of events) el.removeEventListener(event,pointer,true);
+    };
+  },[brush,radius,props.surface,applying]);
   const fail = () => {
     setProblem('failed'); setBusy(false); setApplying(false); locked.current=false; committing.current=false;
     callbacks.current.clear();
@@ -103,6 +168,7 @@ export function SketchCleanupWindow(props: Props) {
     };
     props.read(false,p).then(value => { if (live) setSource(value); },() => { if (live) fail(); });
     return () => {
+      if(!committing.current) cancel.current?.abort();
       live=false; sequence.current++; task.terminate(); callbacks.current.clear();
       filterSplit.set(saved);
     };
@@ -115,27 +181,55 @@ export function SketchCleanupWindow(props: Props) {
     const id = ++sequence.current;
     setBusy(true); setProblem(null);
     const timer = setTimeout(() => {
-      send({id,params:p,foreground,final:false,source:loaded.current ? undefined : source});
+      send({id,params,foreground,final:false,source:loaded.current ? undefined : source});
       loaded.current = true;
     },28);
     return () => clearTimeout(timer);
-  },[source,p,foreground]);
+  },[source,p,foreground,scope]);
 
   useEffect(() => {
     if (!source || !output || locked.current || problem === 'failed') return;
     try {
-      const scoped = p.scope === 'selection' ? source : {...source,mask:null};
-      callbacks.current.preview(source,hold ? source.rgba! : displayPixels(scoped,output,ghost,diff,gaps && retrace));
+      const scoped = params.scope === 'selection' ? source : {...source,mask:null};
+      let pixels=hold ? source.rgba! : displayPixels(scoped,output,ghost,diff,gaps && retrace);
+      if(!hold && brush) {
+        const mask=brushMask(scaleMarks(draft?[...p.marks,draft]:p.marks,source.scale ?? 1),source.width,source.height);
+        if(mask) {
+          pixels=pixels.slice();
+          const palette=[[0,0,0],[50,174,255],[255,85,62],[36,211,134]];
+          for(let k=0;k<mask.length;k++) if(mask[k]) {
+            for(let c=0;c<4;c++) pixels[k*4+c]=Math.round(.68*pixels[k*4+c]+.32*(palette[mask[k]][c] ?? 255));
+          }
+        }
+      }
+      callbacks.current.preview(source,pixels);
     } catch { fail(); }
-  },[source,output,hold,ghost,diff,gaps,retrace,p.scope,problem]);
+  },[source,output,hold,ghost,diff,gaps,retrace,params.scope,problem,brush,draft,p.marks,applying]);
 
   const submit = async () => {
-    if (!source || busy || locked.current || problem) return;
+    if (!source || locked.current || blocked) return;
     locked.current = true;
     finalParams.current = p;
     setApplying(true);
     const id = ++sequence.current;
     try {
+      if(plan && props.batch) {
+        const controller=new AbortController();
+        cancel.current=controller;
+        setDone(0);
+        try {
+          await props.batch.run(plan,params,foreground,controller.signal,setDone,()=>{
+            committing.current=true; setSaving(true);
+          });
+          if(id===sequence.current) props.onClose();
+        } catch {
+          if(id===sequence.current) {
+            locked.current=false; committing.current=false; setApplying(false); setSaving(false);
+            if(!controller.signal.aborted) fail();
+          }
+        } finally { cancel.current=null; }
+        return;
+      }
       const full = source.scale === 1 ? undefined : await props.read(true,p);
       if (id === sequence.current) send({id,params:p,foreground,final:true,source:full});
     } catch { if (id === sequence.current) fail(); }
@@ -147,7 +241,7 @@ export function SketchCleanupWindow(props: Props) {
     <div className="flex gap-1">{values.map(v => <button key={v} type="button"
       className={button(p[key]===v)+' flex-1'} data-testid={`sketch-cleanup-${key}-${v}`}
       aria-pressed={p[key]===v} onClick={() => change({[key]:v})}>{l[v]}</button>)}</div>;
-  const slider = (key:'lineWidth'|'widthDelta'|'smoothStrength'|'denoiseLevel'|'gapCloseRadius'|'cornerSensitivity'|'faintLineBoost',
+  const slider = (key:'lineWidth'|'widthDelta'|'smoothStrength'|'denoiseLevel'|'gapCloseRadius'|'cornerSensitivity'|'faintLineBoost'|'mergeRadius',
     max=100,min=0,step=1) => <label className="block">
     <span className="flex justify-between gap-2">{l[key]}<span className="tabular-nums text-indigo-200">{p[key]}{max===100?'%':' px'}</span></span>
     <input type="range" data-testid={`sketch-cleanup-${key}`} className="block h-6 w-full accent-indigo-400"
@@ -162,19 +256,60 @@ export function SketchCleanupWindow(props: Props) {
     onClose={() => { if (!committing.current) props.onClose(); }}
     footer={<>
       <div role="status" className={'w-full text-xs '+(problem?'text-amber-300':'text-neutral-400')}>
-        {applying?l.applying:problem?l[problem]:busy?l.busy:props.name}
+        {applying?l.applying:problem && (problem!=='empty' || !plan)?l[problem]:busy?l.busy:props.name}
+        {applying && plan && <div className="flex items-center gap-2">
+          <progress className="min-w-0 flex-1" value={done} max={plan.originals.length} />
+          {done} / {plan.originals.length}
+        </div>}
       </div>
       <button type="button" className={button()} disabled={applying} onClick={() => {
-        set(defaults()); setGhost(false); setGaps(false); setDiff(false); filterSplit.set({enabled:false});
+        set(defaults()); setBrush(null); setRadius(10); setGhost(false); setGaps(false); setDiff(false); filterSplit.set({enabled:false});
       }}>{l.reset}</button>
-      <button type="button" className={button()} onClick={() => { if (!committing.current) props.onClose(); }}>{t.common.cancel}</button>
-      <button type="button" data-testid="sketch-cleanup-apply-btn" disabled={busy || applying || !!problem}
+      <button type="button" className={button()} data-testid={applying && plan?'sketch-cleanup-batch-cancel':undefined}
+        disabled={saving} onClick={() => {
+          if(committing.current) return;
+          if(cancel.current) cancel.current.abort(); else props.onClose();
+        }}>{t.common.cancel}</button>
+      <button type="button" data-testid="sketch-cleanup-apply-btn" disabled={blocked}
         className="atelier-btn atelier-btn--primary min-h-8 flex-1 disabled:opacity-40" onClick={submit}>{l.apply}</button>
     </>}>
     <fieldset disabled={applying} className="min-w-0 space-y-3 text-neutral-200">
+      {props.batch && <div className="space-y-1">
+        <div className="flex flex-wrap gap-1">
+          {(['current','folder','selected'] as const).map(key=>key==='selected' && !props.batch?.selected?null:
+            <button type="button" key={key} className={button(scope===key)+' flex-auto'} aria-pressed={scope===key}
+              data-testid={`sketch-cleanup-scope-${key}`} onClick={()=>setScope(key)}>{l[key]}</button>)}
+        </div>
+        {batch && <>
+          <div className="text-xs text-neutral-400">{l.counts.replaceAll('{n}',String(batch.originals.length)).replace('{r}',String(batch.references))}</div>
+          {retrace && toggle('stabilize',l.stabilize,p.temporalStabilize,v=>change({temporalStabilize:v}))}
+        </>}
+      </div>}
       {choices('mode',['retrace','preserve'])}
       {retrace ? choices('outputFormat',['vector','raster']) : <div className="text-neutral-400">{l.rasterOnly}</div>}
-      {props.hasSelection && choices('scope',['selection','layer'])}
+      {props.hasSelection && !plan && choices('scope',['selection','layer'])}
+      <div className="space-y-1">
+        <div className="flex gap-1">
+          {(['guide','protect','exclude'] as const).map(kind=>
+            <button type="button" key={kind} className={button(brush===kind)+' flex-1'} aria-pressed={brush===kind}
+              data-testid={`sketch-cleanup-brush-${kind}`} onClick={()=>{
+                setBrush(brush===kind?null:kind);
+                if(kind==='guide') change({mode:'retrace'});
+              }}>{l[kind]}</button>)}
+        </div>
+        {brush && <label className="flex items-center gap-2">{l.radius}
+          <input type="range" min={2} max={96} value={radius} className="min-w-0 flex-1" data-testid="sketch-cleanup-brush-radius"
+            onChange={e=>setRadius(Number(e.target.value))}/>{radius} px</label>}
+        {(brush || !!p.marks.length) && <div className="flex gap-1">
+          <button type="button" data-testid="sketch-cleanup-brush-undo" className={button()} disabled={!p.marks.length}
+            onClick={()=>change({marks:p.marks.slice(0,-1)})}>{l.undoMark}</button>
+          <button type="button" data-testid="sketch-cleanup-brush-clear" className={button()} disabled={!p.marks.length}
+            onClick={()=>change({marks:[]})}>{l.clearMarks}</button>
+        </div>}
+        {retrace && toggle('consolidate',l.consolidate,p.multiStrokeCleanup==='conservative',
+          v=>change({multiStrokeCleanup:v?'conservative':'off'}))}
+        {retrace && p.multiStrokeCleanup==='conservative' && slider('mergeRadius',4,.5,.5)}
+      </div>
       <div className="space-y-1 border-t border-neutral-700 pt-3">
         {retrace ? <>{slider('lineWidth',12,0.5,0.5)}
           {toggle('follow',l.followOriginalWidth,p.followOriginalWidth,v => change({followOriginalWidth:v}))}</> : slider('widthDelta',12,-12,0.5)}

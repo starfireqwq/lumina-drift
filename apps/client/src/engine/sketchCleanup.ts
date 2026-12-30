@@ -5,6 +5,8 @@ import { closeDirectionalGaps, detectCornersMultiScale, extractPreservedCenterli
   type Centerline, type GapMarker } from './cleanLineCore';
 import { inkOf, isPage } from './regionColor';
 import { detectConstrainedDevice, queryMaxTextureSize } from './gpuProfile';
+import { brushMask, consolidateSketchStrokes, excludeLines, protectedLine, scaleMarks,
+  temporalStabilize, type CleanupMark } from './sketchCleanupGuides';
 
 export interface SketchCleanupParams {
   scope: 'layer' | 'selection';
@@ -24,6 +26,10 @@ export interface SketchCleanupParams {
   removeWhiteBg: boolean;
   faintLineBoost: number;
   threshold: number;
+  multiStrokeCleanup: 'off' | 'conservative';
+  mergeRadius: number;
+  temporalStabilize: boolean;
+  marks: CleanupMark[];
 }
 
 export const defaultCleanupParams: SketchCleanupParams = {
@@ -31,6 +37,7 @@ export const defaultCleanupParams: SketchCleanupParams = {
   widthDelta: 0, edgeMode: 'smooth', smoothStrength: 55, cornerSensitivity: 65, denoiseLevel: 25,
   gapCloseRadius: 4, colorMode: 'black', customColor: '#000000', auxColorMode: 'keep',
   removeWhiteBg: true, faintLineBoost: 20, threshold: 64,
+  multiStrokeCleanup: 'off', mergeRadius: 2, temporalStabilize: true, marks: [],
 };
 
 export type CleanStroke = ReturnType<typeof fitCornerPreservingStrokes>[number];
@@ -54,7 +61,7 @@ export function computeCleanupPreviewScale(w: number, h: number, constrained = d
     Math.sqrt(budget / (160 * Math.max(1, w * h))));
 }
 
-export function denoiseSpecks(px: Uint8Array, w: number, h: number, level: number) {
+export function denoiseSpecks(px: Uint8Array, w: number, h: number, level: number, areas?:Uint8Array) {
   if (!level) return;
   const limit = Math.ceil(level / 12.5);
   const seen = new Uint8Array(w*h), queue = new Int32Array(w*h);
@@ -74,7 +81,7 @@ export function denoiseSpecks(px: Uint8Array, w: number, h: number, level: numbe
         }
     }
     // Even at maximum strength spare elongated marks such as short lashes.
-    if (size <= limit && Math.max(maxX-minX,maxY-minY) <= 2)
+    if (size <= limit && Math.max(maxX-minX,maxY-minY) <= 2 && !queue.subarray(0,size).some(i=>areas?.[i]===3))
       for (let i = 0; i < size; i++) px.fill(0,queue[i]*4,queue[i]*4+4);
   }
 }
@@ -82,9 +89,11 @@ export function denoiseSpecks(px: Uint8Array, w: number, h: number, level: numbe
 function prepare(src: CleanupSource, p: SketchCleanupParams) {
   const { width: w, height: h } = src;
   if (src.strokes && p.mode === 'retrace') {
+    const marks=scaleMarks(p.marks,src.scale ?? 1);
     const strokes = p.auxColorMode === 'keep' ? src.strokes : src.strokes.filter(s => {
       const c = rgbOf(s.color);
-      return !auxiliaryChannel(c >> 16, c >> 8 & 255, c & 255);
+      return !auxiliaryChannel(c >> 16, c >> 8 & 255, c & 255) ||
+        (marks.length>0 && extractPreservedCenterlines([s]).some(l=>protectedLine(l,marks)));
     });
     return { strokes, pixels: undefined, auxiliary: undefined };
   }
@@ -98,19 +107,21 @@ function prepare(src: CleanupSource, p: SketchCleanupParams) {
   const { mainLines: pixels, redLines, greenLines, blueLines } = cleanScannedLineArt(straight,w,h,
     { separateColorLines: true, thinLineBoost: p.faintLineBoost/25 });
   const auxiliary = p.auxColorMode === 'separate' ? new Uint8Array(input.length) : undefined;
+  const areas=brushMask(scaleMarks(p.marks.filter(m=>m.kind!=='guide'),src.scale ?? 1),w,h);
   for (let i = 0; i < input.length; i += 4) {
     const aux = redLines[i+3] ? redLines : greenLines[i+3] ? greenLines : blueLines[i+3] ? blueLines : null;
-    if (aux && p.auxColorMode !== 'keep') {
+    if (aux && p.auxColorMode !== 'keep' && areas?.[i/4]!==3) {
       if (auxiliary) auxiliary.set(aux.subarray(i,i+4),i);
       continue;
     }
     const opacity = input[i+3]/255;
-    const a = paper ? (aux ?? pixels)[i+3] : Math.round(255 * Math.min(1,opacity + p.faintLineBoost/100*opacity*(1-opacity)));
+    const a = paper ? (aux ?? pixels)[i+3] : areas?.[i/4]===3 ? input[i+3] :
+      Math.round(255 * Math.min(1,opacity + p.faintLineBoost/100*opacity*(1-opacity)));
     pixels[i+3] = a;
     for (let k = i; k < i+3; k++) pixels[k] = paper && aux ? aux[k] : Math.round(straight[k]*a/255);
   }
-  denoiseSpecks(pixels,w,h,p.denoiseLevel);
-  return { pixels, auxiliary, strokes: undefined, keepPaper: paper && !p.removeWhiteBg };
+  denoiseSpecks(pixels,w,h,p.denoiseLevel,areas);
+  return { pixels, auxiliary, strokes: undefined, keepPaper: paper && !p.removeWhiteBg, areas };
 }
 
 export function buildGapLeakMarkers(lines: readonly Centerline[], gaps: readonly GapMarker[]) {
@@ -152,6 +163,9 @@ export class SketchCleanupPipeline {
   private markers: GapMarker[] = [];
   private output!: CleanupResult;
 
+  constructor(private previous:Centerline[] = []) {}
+  get contours() { return this.lines; }
+
   run(src: CleanupSource, params: Partial<SketchCleanupParams> = {}, foreground = '#000000', signal?: AbortSignal) {
     const p = { ...defaultCleanupParams, scope: src.mask ? 'selection' as const : 'layer' as const, ...params };
     const { width: w, height: h, scale = 1 } = src;
@@ -170,7 +184,8 @@ export class SketchCleanupPipeline {
       this.stats.ms[i] += performance.now()-start;
     };
     // Keep the entire surrounding drawing until the final composite. Changing width never changes the trace ROI.
-    stage(0,[src.sourceFingerprint,w,h,scale,p.scope,!!src.strokes && p.mode,p.removeWhiteBg,p.faintLineBoost,p.denoiseLevel,p.auxColorMode],() => {
+    const marks=scaleMarks(p.marks,scale);
+    stage(0,[src.sourceFingerprint,w,h,scale,p.scope,!!src.strokes && p.mode,p.removeWhiteBg,p.faintLineBoost,p.denoiseLevel,p.auxColorMode,marks.filter(m=>m.kind!=='guide')],() => {
       this.prepared = prepare(src,p);
     });
     stage(1,[p.mode,p.cornerSensitivity,p.threshold],() => {
@@ -187,9 +202,13 @@ export class SketchCleanupPipeline {
         this.traced = extractPreservedCenterlines(pixels!,w,h,options);
       }
     });
-    stage(2,[p.gapCloseRadius,p.smoothStrength],() => {
-      const closed = closeDirectionalGaps(this.traced,{gapCloseRadius:p.gapCloseRadius*scale});
-      this.lines = closed.lines.map(line => smoothPreservingCorners(line,p.smoothStrength/100));
+    stage(2,[p.gapCloseRadius,p.smoothStrength,p.multiStrokeCleanup,p.mergeRadius,marks,p.temporalStabilize],() => {
+      const keep = new Set(this.traced.filter(l=>protectedLine(l,marks)));
+      const closed = closeDirectionalGaps(this.traced.filter(l=>!keep.has(l)),{gapCloseRadius:p.gapCloseRadius*scale});
+      const smooth = closed.lines.map(line => smoothPreservingCorners(line,p.smoothStrength/100));
+      const grouped = consolidateSketchStrokes(smooth,p.multiStrokeCleanup,p.mergeRadius*scale,marks,scale);
+      const aligned = p.temporalStabilize ? temporalStabilize(this.previous,grouped,marks) : grouped;
+      this.lines = excludeLines([...aligned,...keep],marks);
       this.markers = buildGapLeakMarkers(this.lines,closed.openGapMarkers)
         .filter(({x,y}) => !mask || mask[Math.round(y)*w+Math.round(x)]);
     });
@@ -202,8 +221,17 @@ export class SketchCleanupPipeline {
       } else {
         const lines = withLineWidth(this.lines,Math.min(12,Math.max(0.5,p.lineWidth))*scale,p.followOriginalWidth);
         strokes = fitCornerPreservingStrokes(lines);
-        if (color !== null) for (const s of strokes) s.color = '#' + color.toString(16).padStart(6,'0');
+        for(let i=0;i<strokes.length;i++) {
+          if(protectedLine(this.lines[i],marks)) strokes[i]=fitCornerPreservingStrokes([this.lines[i]])[0];
+          else if(color!==null) strokes[i].color='#'+color.toString(16).padStart(6,'0');
+        }
         rgba = rasterizeCleanStrokes(strokes,w,h,p.edgeMode);
+      }
+      const { areas, pixels }=this.prepared;
+      if (areas && pixels) for(let k=0;k<areas.length;k++) {
+        const i=4*k;
+        if(areas[k]===2) rgba.fill(0,i,i+4);
+        if(areas[k]===3 && (p.mode==='preserve' || p.outputFormat==='raster')) rgba.set(pixels.subarray(i,i+4),i);
       }
       const auxiliary = this.prepared.auxiliary?.slice();
       const outputFormat = p.mode === 'preserve' ? 'raster' : p.outputFormat;
