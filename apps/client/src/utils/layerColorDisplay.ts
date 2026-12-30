@@ -30,7 +30,7 @@ function readOverrides<T>(value: unknown, normalize: (entry: unknown) => T | nul
   return Object.fromEntries(entries);
 }
 
-export function readLayerColorPreferences(isOffline: boolean, json: string | null = null): LayerColorPreferences {
+export function readLayerColorPreferences(isOffline: boolean, json: string | null = null, fallbackVisible = true): LayerColorPreferences {
   let saved: Record<string, unknown> = {};
   try { saved = asRecord(json ? JSON.parse(json) : null); } catch { /* Ignore invalid stored JSON. */ }
   const mode = saved.paletteColorMode;
@@ -38,9 +38,23 @@ export function readLayerColorPreferences(isOffline: boolean, json: string | nul
     paletteColorMode: mode === 'shared' || mode === 'personal' || mode === 'owner' ? mode : isOffline ? 'shared' : 'personal',
     localPaletteColors: readOverrides(saved.localPaletteColors, normalizeHexColor),
     localLayerColors: readOverrides(saved.localLayerColors, normalizeLayerColorMeta),
-    paperVisible: typeof saved.paperVisible === 'boolean' ? saved.paperVisible : true,
+    paperVisible: typeof saved.paperVisible === 'boolean' ? saved.paperVisible : fallbackVisible,
     localPaperColor: normalizeHexColor(saved.localPaperColor),
   };
+}
+
+export function projectPaperVisible(canvas: { id: string; paperVisible?: boolean }): boolean {
+  try {
+    return readLayerColorPreferences(true, localStorage.getItem(`atelier_layer_colors_${canvas.id}`), canvas.paperVisible).paperVisible;
+  } catch { return canvas.paperVisible ?? true; }
+}
+
+export function savePaperVisibility(canvasId: string, paperVisible: boolean) {
+  try {
+    const key = `atelier_layer_colors_${canvasId}`;
+    const saved = readLayerColorPreferences(true, localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({ ...saved, paperVisible }));
+  } catch { /* Offline canvases also keep the flag in IndexedDB. */ }
 }
 
 export function updateColorOverrides<T>(

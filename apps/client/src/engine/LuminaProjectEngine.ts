@@ -25,6 +25,7 @@ import { loadCanvasGrid, normalizeCanvasGrid, saveCanvasGrid, type CanvasGridCon
 import { loadCanvasRuler, normalizeCanvasRuler, saveCanvasRuler, type CanvasRuler } from './canvasRuler';
 import { layerCompsMeta, saveLayerComps } from './layerCompsStore';
 import { savedSelections, type SavedSelectionFile } from './savedSelections';
+import { projectPaperVisible, savePaperVisibility } from '../utils/layerColorDisplay';
 import { canvasPinRefStore, type CanvasPinRefItem } from './canvasPinRefs';
 import { getProjectHistoryInFile, getProjectHistoryResolution } from '../services/projectHistorySettings';
 import { compressTiles } from './commitWorkers';
@@ -120,6 +121,7 @@ export interface LuminaProjectMeta {
     width: number;
     height: number;
     bgColor: string;
+    paperVisible?: boolean;
     dpi: number;
   };
   layerCount: number;
@@ -489,6 +491,7 @@ export function migrateLuminaProject(raw: any): LuminaProjectMeta {
       width: Math.max(CANVAS_MIN_DIMENSION, Math.min(CANVAS_MAX_DIMENSION, Math.round(Number(c.width) || 2048))),
       height: Math.max(CANVAS_MIN_DIMENSION, Math.min(CANVAS_MAX_DIMENSION, Math.round(Number(c.height) || 2048))),
       bgColor: typeof c.bgColor === 'string' ? c.bgColor : '#FFFFFF',
+      paperVisible: typeof c.paperVisible === 'boolean' ? c.paperVisible : true,
       dpi: Number(c.dpi) || 300,
     },
     layerCount: typeof raw.layerCount === 'number' ? raw.layerCount : 0,
@@ -738,6 +741,7 @@ export class LuminaProjectEngine {
         width: canvas.width,
         height: canvas.height,
         bgColor: canvas.bgColor || '#FFFFFF',
+        paperVisible: projectPaperVisible(canvas),
         dpi: canvas.dpi || 300,
       },
       layerCount: orderedLayers.length,
@@ -1134,12 +1138,13 @@ export class LuminaProjectEngine {
         await turn();
       }
       const { canvas, idMap } = await OfflineSessionStore.bulkRestoreProject({
-        canvas: { ...canvasFields(src), title: src.title, width: src.width, height: src.height, dpi: src.dpi, bgColor: src.bgColor },
+        canvas: { ...canvasFields(src), title: src.title, width: src.width, height: src.height, dpi: src.dpi, bgColor: src.bgColor, paperVisible: src.paperVisible },
         layers,
         tilesByOldLayerId,
         vectorsByOldLayerId: vectorStrokes,
       });
       onProgress?.(total, total);
+      if (typeof src.paperVisible === 'boolean') savePaperVisibility(canvas.id, src.paperVisible);
       if (unpacked.storyboard) {
         await StoryboardStore.save(canvas.id, unpacked.storyboard).catch(() => undefined);
       }
@@ -1177,6 +1182,10 @@ export class LuminaProjectEngine {
     if (isOfflineTarget) OfflineSessionStore.beginBulkImport(canvas.id);
 
     try {
+      if (isOfflineTarget && typeof src.paperVisible === 'boolean') {
+        savePaperVisibility(canvas.id, src.paperVisible);
+        await OfflineSessionStore.updateCanvas(canvas.id, { paperVisible: src.paperVisible });
+      }
       const byId = new Map(layers.map((l) => [l.id, l]));
       const depth = (l: LayerModel) => {
         let d = 0;
@@ -1549,6 +1558,7 @@ export class LuminaProjectEngine {
           width: canvas.width,
           height: canvas.height,
           bgColor: canvas.bgColor || '#FFFFFF',
+          paperVisible: projectPaperVisible(canvas),
           dpi: canvas.dpi || 300,
         },
         layerCount: orderedLayers.length,

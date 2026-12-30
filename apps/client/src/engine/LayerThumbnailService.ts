@@ -69,6 +69,7 @@ export type AsyncTileReader = (
 export interface LayerThumbnailHost {
   getCanvasSize(): { width: number; height: number };
   getLayersMap(): ReadonlyMap<string, ThumbnailLayerItem>;
+  getActiveLayerId?(): string | null;
   getRenderer(): Renderer;
   getReader(): AsyncTileReader | null;
   decodeTile(tile: ThumbnailCpuTile, scratch?: Uint8Array): Uint8Array | null;
@@ -94,7 +95,7 @@ export interface LayerThumbnailHost {
  * rasterization, and WebGL downsampling extracted from `LayerManager`.
  */
 export class LayerThumbnailService {
-  private readonly thumbQueue = new Map<string, ThumbSize & { local: boolean }>();
+  private readonly thumbQueue = new Map<string, ThumbSize & { local: boolean; inPanel: boolean }>();
   private thumbTimer: ReturnType<typeof setTimeout> | null = null;
   private thumbTimerLocal = false;
   private thumbIdle: number | null = null;
@@ -104,6 +105,7 @@ export class LayerThumbnailService {
   private thumbRT: RenderTexture | null = null;
   /** One layer's stored tiles are read at a time: thumbnails never fill the workers strokes need */
   private samplingCold = false;
+  private drainingLargeStack = false;
 
   /** Layers shown larger somewhere (tall timeline rows): every request for them is answered at that size */
   private readonly wantedSide = new Map<string, number>();
@@ -116,7 +118,7 @@ export class LayerThumbnailService {
     return this.getLayerThumbnail(layerId, side);
   }
 
-  public getLayerThumbnail(layerId: string, maxSide = 64, fromRemote = false): string | null {
+  public getLayerThumbnail(layerId: string, maxSide = 64, fromRemote = false, inPanel = false): string | null {
     if (this.host.isContextLost()) return null;
     const item = this.host.getLayersMap().get(layerId);
     // Adjustment layers have no pixels: the layer panel shows their kind's icon
@@ -136,7 +138,7 @@ export class LayerThumbnailService {
     const prev = this.thumbQueue.get(layerId);
     // Always render thumbnails asynchronously on the queue so WebSocket/op handlers and active drawing never block
     const local = Boolean(prev?.local || !fromRemote);
-    this.thumbQueue.set(layerId, { ...size, local });
+    this.thumbQueue.set(layerId, { ...size, local, inPanel: inPanel || Boolean(prev?.inPanel) });
     this.scheduleThumbDrain(local);
     return thumb?.url || null;
   }
@@ -189,7 +191,7 @@ export class LayerThumbnailService {
   }
 
   private scheduleThumbDrain(local: boolean, delay = local ? LOCAL_THUMB_INTERVAL_MS : 0) {
-    if (this.thumbsPaused || this.host.isDestroyed() || this.host.isContextLost()) return;
+    if (this.drainingLargeStack || this.thumbsPaused || this.host.isDestroyed() || this.host.isContextLost()) return;
     if (this.thumbTimer !== null || this.thumbIdle !== null) {
       if (this.thumbTimerLocal || !local) return;
       this.cancelThumbDrain();
@@ -215,6 +217,11 @@ export class LayerThumbnailService {
     if (this.thumbsPaused) return;
     const now = performance.now();
     const layersMap = this.host.getLayersMap();
+    const largeStack = layersMap.size > 48;
+    if (largeStack && (this.host.isActivelyDrawing(0) || now - this.host.getActivityTimestamps().lastInteractionAt < 120)) {
+      this.scheduleThumbDrain(this.hasLocalThumbsQueued(), 120);
+      return;
+    }
     const deferCold = Boolean(this.host.isHydrating?.() && this.host.hasHydrateBudget?.());
     const isColdOnly = (id: string) => {
       const it = layersMap.get(id);
@@ -223,7 +230,9 @@ export class LayerThumbnailService {
     // Pick a local/active item first so user feedback stays snappy while remote thumbs yield.
     // While progressive hydration is actively moving cold tiles onto the GPU atlas, prefer layers
     // already on the GPU so thumbnails don't CPU-decompress hundreds of cold tiles on the main thread.
-    let picked: [string, ThumbSize & { local: boolean }] | undefined;
+    let picked: [string, ThumbSize & { local: boolean; inPanel: boolean }] | undefined;
+    let best = -1;
+    const active = this.host.getActiveLayerId?.();
     let deferredCold = false;
     const hasCold = (id: string) => {
       const it = layersMap.get(id);
@@ -235,11 +244,9 @@ export class LayerThumbnailService {
         deferredCold = true;
         continue;
       }
-      if (entry[1].local) {
-        picked = entry;
-        break;
-      }
-      if (!picked) picked = entry;
+      const score = !entry[1].local ? 0 : entry[0] === active ? 3 : entry[1].inPanel ? 2 : 1;
+      if (score > best) { picked = entry; best = score; }
+      if (score === 3) break;
     }
     if (!picked && deferredCold) {
       this.scheduleThumbDrain(this.hasLocalThumbsQueued(), 120);
@@ -267,7 +274,16 @@ export class LayerThumbnailService {
       const item = this.host.getLayersMap().get(id);
       if (item && (item.thumb?.version !== item.version || item.thumb.width !== size.width || item.thumb.height !== size.height)) {
         if (!size.local) this.lastRemoteThumbExtractAt = now;
-        void this.generateThumbnail(id, item, { width: size.width, height: size.height, version: item.version });
+        this.drainingLargeStack = largeStack;
+        const job = this.generateThumbnail(id, item, { width: size.width, height: size.height, version: item.version });
+        if (largeStack) {
+          // Let the encoder finish and yield a frame before starting another readback.
+          void job.finally(() => {
+            this.drainingLargeStack = false;
+            if (this.thumbQueue.size) this.scheduleThumbDrain(this.hasLocalThumbsQueued(), 32);
+          });
+          return;
+        }
       }
     }
     if (this.thumbQueue.size) this.scheduleThumbDrain(this.hasLocalThumbsQueued());

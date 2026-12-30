@@ -446,7 +446,7 @@ import {
   type StoryboardDocument,
 } from '@atelier/shared';
 import { StoryboardStore } from '../services/storyboardStore';
-import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
+import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, savePaperVisibility, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
   AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, folderCelsOf, celEntriesOf, celHeldByHand, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, shownEntries, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
@@ -1281,7 +1281,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const loadColorPreferences = () => {
     let saved: string | null = null;
     try { if (colorPreferencesKey) saved = localStorage.getItem(colorPreferencesKey); } catch { /* Storage unavailable. */ }
-    return { key: colorPreferencesKey, values: readLayerColorPreferences(isOffline, saved) };
+    const fallback = isOffline ? (canvas as { paperVisible?: boolean } | null)?.paperVisible : undefined;
+    return { key: colorPreferencesKey, values: readLayerColorPreferences(isOffline, saved, fallback) };
   };
   const [colorPreferences, setColorPreferences] = useState(loadColorPreferences);
   if (colorPreferences.key !== colorPreferencesKey) setColorPreferences(loadColorPreferences());
@@ -1653,7 +1654,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     );
   };
   const displayLayersRef = useRef(layers);
-  displayLayersRef.current = displayLayersFor(layers);
+  // Ordinary paintings have no time-dependent display state. Keep animation, video,
+  // camera and live transform previews on the frame-by-frame path.
+  const staticDisplay = useMemo(() => {
+    if (layers.some(l => isAnimationFolder(l) || videoOf(l) || l.meta?.camera || l.meta?.keyframes?.length ||
+      l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.deformAnim?.enabled ||
+      l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled)) return null;
+    const visible = Object.keys(localVisibility).length
+      ? layers.map(l => l.id in localVisibility ? { ...l, isVisible: localVisibility[l.id] } : l) : layers;
+    return hideOtherShots(visible, currentShotId);
+  }, [layers, localVisibility, currentShotId]);
+  displayLayersRef.current = staticDisplay && !liveKeyframePreviewRef.current ? staticDisplay : displayLayersFor(layers);
 
   // External thumbnail store: updating a layer thumbnail only re-renders its <img> cell, never CanvasWorkspace
   const thumbnailsRef = useRef<Record<string, string>>({});
@@ -1748,8 +1759,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (thumb) publishThumbnail(id, thumb);
   }, [publishThumbnail]);
   const requestLayerPanelThumbnail = useCallback((id: string) => {
-    if (!isReplayingRef.current) refreshLayerThumbnail(id, false);
-  }, [refreshLayerThumbnail]);
+    if (isReplayingRef.current) return;
+    const thumb = layerManagerRef.current?.getLayerThumbnail(id, 64, false, true);
+    if (thumb) publishThumbnail(id, thumb);
+  }, [publishThumbnail]);
 
   type LocalTileCommit = {
     clientOpId: string;
@@ -3176,7 +3189,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     } else {
       scheduleCanvasThumbnail();
     }
-    for (const layer of visibleLayers) if (layer.id !== activeLayerId) refreshLayerThumbnail(layer.id, false);
+    // The virtual list requests intersecting rows. Avoid queueing the entire file on open.
+    if (layersRef.current.length <= 48 || layersRef.current.some(isAnimationFolder)) {
+      for (const layer of visibleLayers) if (layer.id !== activeLayerId) refreshLayerThumbnail(layer.id, false);
+    }
     if (activeLayerId) setVectorStrokesList(vectorEngineRef.current?.getStrokes(activeLayerId) ?? []);
   };
 
@@ -4420,7 +4436,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         lastReplayedCanvasIdRef.current = canvas.id;
         void loadCheckpointAndReplay(canvas.id, layerManagerRef.current);
       } else if (!isReplayingRef.current) {
-        for (const l of layers) refreshLayerThumbnail(l.id, false);
+        const deferUnseen = layers.length > 48 && !layers.some(isAnimationFolder);
+        for (const l of layers) {
+          if (deferUnseen && l.id !== activeLayerRef.current?.id && thumbnailsRef.current[l.id] === undefined) continue;
+          const thumb = layerManagerRef.current.getLayerThumbnail(l.id);
+          if (thumb) publishThumbnail(l.id, thumb);
+        }
+        scheduleCanvasThumbnail();
       }
     }
   }, [isEngineReady, layers, canvas?.id]);
@@ -13345,9 +13367,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             />
           )}
           paperTextureActiveLabel={isPaperTextureVisible(paperTexture) ? t.paperTexture.activeBadge : null}
-          onTogglePaperVisible={() => setColorPreferences((prev) => ({
-            ...prev, values: { ...prev.values, paperVisible: !prev.values.paperVisible },
-          }))}
+          onTogglePaperVisible={() => {
+            const visible = !paperVisible;
+            setColorPreferences(prev => ({ ...prev, values: { ...prev.values, paperVisible: visible } }));
+            if (isOffline) {
+              savePaperVisibility(canvas.id, visible);
+              onCanvasDirty?.(canvas.id);
+              void OfflineSessionStore.updateCanvas(canvas.id, { paperVisible: visible }).catch(error =>
+                console.warn('[canvas] Could not save paper visibility', error));
+            }
+          }}
           localPaperColor={localPaperColor}
           onChangePaperColor={changePaperColor}
           paletteColorMode={isOffline ? 'shared' : paletteColorMode}

@@ -1,4 +1,4 @@
-import { type Container, type Matrix, RenderTexture, type Renderer, Sprite } from 'pixi.js';
+import { type Container, Matrix, RenderTexture, type Renderer, Sprite } from 'pixi.js';
 import type { LayerModel } from '@atelier/shared';
 import {
   ColdTileSwapManager,
@@ -11,6 +11,47 @@ import {
 
 export type RenderPipelineMode = 'local' | 'multiplayer';
 export const MULTIPLAYER_REMOTE_COOLDOWN_MS = 2_500;
+// Two RGBA8 targets, at most 16 MiB each. Navigation reuses the lower target.
+const MAX_MOBILE_PIXELS = 2048 * 2048;
+const MANY_VISIBLE_LAYERS = 24;
+
+// Only flat stacks with no live dependencies qualify. The active layer stays live during
+// strokes, but its pixels are part of the signature during full-canvas navigation.
+function plainRaster(item: SandwichLayerRef, host: SandwichSyncHost) {
+  const d = item.display;
+  return item.shown && d.visible && d.parent === host.layersContainer && !item.adjust &&
+    item.model.layerType === 'raster' && !item.model.clipToBelow && item.model.blendMode === 'normal' &&
+    !item.maskFilters?.size && !d.filters?.length && !d.x && !d.y && !d.rotation &&
+    !d.skew.x && !d.skew.y && d.scale.x === 1 && d.scale.y === 1 && !d.pivot.x && !d.pivot.y;
+}
+
+function captureRaster(item: SandwichLayerRef) {
+  return { item, version: item.version, revision: item.stackRevision, alpha: item.display.alpha,
+    z: item.display.zIndex, texture: item.rt ? item.sprite.texture : null, tiles: item.gpu?.size ?? 0,
+    cpu: item.cpu?.size ?? 0, cold: item.coldTiles.size, children: item.display.children.length };
+}
+
+// Grouping two fractional-alpha draws at one pixel changes RGBA8 rounding. Test
+// overlap conservatively by tile, independently on each side of the active layer.
+function alphaGuard(host: SandwichSyncHost) {
+  const fractional = new Set<string>();
+  return (item: SandwichLayerRef) => {
+    if (item.display.alpha !== 1 || item.display.filters?.length || item.rt) return false;
+    const cold = item.gpu ? item.coldTiles : item.cpu ?? item.coldTiles;
+    if (cold.size && !host.hasCompletePreview?.(item.model.id)) return false;
+    for (const key of cold.keys()) {
+      if (fractional.has(key)) return false;
+      fractional.add(key);
+    }
+    if (item.gpu) for (const [key, tile] of item.gpu) {
+      if (tile.sprite && (!(tile.sprite instanceof Sprite) || tile.sprite.alpha !== 1)) return false;
+      if (!tile.mixedAlpha) continue;
+      if (fractional.has(key)) return false;
+      fractional.add(key);
+    }
+    return true;
+  };
+}
 
 export interface StackCacheState {
   activeId: string | null;
@@ -33,7 +74,7 @@ export interface SandwichLayerRef {
   display: Container;
   sprite: Sprite;
   rt: RenderTexture | null;
-  gpu: Map<string, { remoteActiveUntilMs?: number }> | null;
+  gpu: Map<string, { remoteActiveUntilMs?: number; sprite?: Sprite; mixedAlpha?: boolean }> | null;
   cpu: Map<string, SwappableColdTile> | null;
   coldTiles: Map<string, SwappableColdTile>;
   shown: boolean;
@@ -48,18 +89,18 @@ export interface SandwichLayerRef {
 export function findCacheableSandwichRuns<T extends SandwichLayerRef>(
   below: readonly T[],
   above: readonly T[],
-  canBake: (item: T) => boolean,
+  canBake: (item: T, side: 'below' | 'above') => boolean,
   options?: { activeClipToBelow?: boolean; allowAbove?: boolean },
 ): { belowRun: T[]; aboveRun: T[] } {
   let end = 0;
   if (!below[0]?.model.clipToBelow) {
-    while (end < below.length && canBake(below[end])) end++;
+    while (end < below.length && canBake(below[end], 'below')) end++;
     // Keep the entire base and clip chain live if any child stays live.
     while (end > 0 && (end === below.length ? options?.activeClipToBelow : below[end].model.clipToBelow)) end--;
   }
   let start = above.length;
   if (options?.allowAbove !== false) {
-    while (start > 0 && canBake(above[start - 1])) start--;
+    while (start > 0 && canBake(above[start - 1], 'above')) start--;
     while (start < above.length && above[start].model.clipToBelow) start++;
   }
   return {
@@ -84,6 +125,12 @@ export interface SandwichSyncHost {
   readonly hasFilterOverlay: boolean;
   readonly hasIsolatedGroups: boolean;
   readonly isConstrainedDevice: boolean;
+  readonly canvasWidth?: number;
+  readonly canvasHeight?: number;
+  readonly drawing?: boolean;
+  readonly infinite?: boolean;
+  readonly wideColor?: boolean;
+  hasCompletePreview?(id: string): boolean;
   readonly maxTextureSize: number;
   readonly magFilter: string;
   readonly lastBgColor: string;
@@ -149,6 +196,11 @@ export class SandwichCacheController {
   private remoteActiveLayerIds = new Map<string, number>();
 
   private navigationDraftEnabled = false;
+  private visibleLayerCount = 0;
+  private navigationComposite = false;
+  private readonly emptyDisplays = new Set<Container>();
+  private flatStack: ReturnType<typeof captureRaster>[] | null = null;
+  private flatSampling = '';
   private navigationDraftActive = false;
   private navigationDraftIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private navigationDraftActivations = 0;
@@ -190,6 +242,9 @@ export class SandwichCacheController {
   }
 
   public deactivate(): void {
+    this.flatStack = null;
+    for (const display of this.emptyDisplays) display.renderable = true;
+    this.emptyDisplays.clear();
     for (const display of this.stackHidden) display.renderable = true;
     this.stackHidden.length = 0;
     if (this.belowCacheSprite) this.belowCacheSprite.visible = false;
@@ -291,8 +346,12 @@ export class SandwichCacheController {
     return this.remoteActiveLayerIds.has(layerId);
   }
 
+  public setVisibleLayerCount(count: number) {
+    this.visibleLayerCount = count;
+  }
+
   public isLargeCanvasForNavigationDraft(canvasWidth: number, canvasHeight: number): boolean {
-    return canvasWidth * canvasHeight >= 16_000_000;
+    return canvasWidth * canvasHeight >= 16_000_000 || this.visibleLayerCount >= MANY_VISIBLE_LAYERS;
   }
 
   public setNavigationDraftEnabled(
@@ -313,7 +372,7 @@ export class SandwichCacheController {
   }
 
   public isNavigationDraftActiveRaw(): boolean {
-    return this.navigationDraftActive;
+    return this.navigationDraftActive || this.navigationComposite;
   }
 
   public isNavigationDraftActive(
@@ -345,7 +404,9 @@ export class SandwichCacheController {
       this.navigationDraftEnabled &&
       this.isLargeCanvasForNavigationDraft(canvasWidth, canvasHeight) &&
       !isActivelyDrawing;
-    if (this.navigationDraftActive === next) return;
+    const wasComposite = this.navigationComposite;
+    this.navigationComposite = false;
+    if (this.navigationDraftActive === next && !wasComposite) return;
     this.navigationDraftActive = next;
     if (next) {
       this.navigationDraftActivations++;
@@ -361,17 +422,18 @@ export class SandwichCacheController {
     isActivelyDrawing: () => boolean,
     onSnapBack: () => void,
   ): void {
-    if (
-      !this.navigationDraftEnabled ||
-      !this.isLargeCanvasForNavigationDraft(canvasWidth, canvasHeight) ||
-      isActivelyDrawing()
-    ) {
-      if (this.navigationDraftActive) {
+    // A full-resolution composite does not require opting into reduced-detail mips.
+    const composite = this.renderPipelineMode === 'local' && this.visibleLayerCount >= MANY_VISIBLE_LAYERS &&
+      canvasWidth * canvasHeight <= MAX_MOBILE_PIXELS;
+    if ((!this.navigationDraftEnabled && !composite) ||
+      !this.isLargeCanvasForNavigationDraft(canvasWidth, canvasHeight) || isActivelyDrawing()) {
+      if (this.isNavigationDraftActiveRaw()) {
         this.setNavigationDraftActive(false, canvasWidth, canvasHeight, isActivelyDrawing(), onSnapBack);
       }
       return;
     }
-    if (!this.navigationDraftActive) {
+    this.navigationComposite = composite;
+    if (this.navigationDraftEnabled && !this.navigationDraftActive) {
       this.navigationDraftActive = true;
       this.navigationDraftActivations++;
     }
@@ -383,6 +445,7 @@ export class SandwichCacheController {
   }
 
   public clearNavigationDraftTimer(): void {
+    this.navigationComposite = false;
     if (this.navigationDraftIdleTimer !== null) clearTimeout(this.navigationDraftIdleTimer);
     this.navigationDraftIdleTimer = null;
     this.navigationDraftActive = false;
@@ -449,6 +512,23 @@ export class SandwichCacheController {
     );
   }
 
+  private unchangedFlatStack(host: SandwichSyncHost, navigation: boolean, sampling: string): boolean {
+    const snapshot = this.flatStack;
+    if (!snapshot || snapshot.length !== host.layersMap.size || sampling !== this.flatSampling ||
+        this.stackCache.activeId !== host.activeId) return false;
+    let index = 0;
+    for (const item of host.layersMap.values()) {
+      const prev = snapshot[index++];
+      if (prev.item !== item || !plainRaster(item, host) || prev.z !== item.display.zIndex) return false;
+      if (!navigation && item.model.id === host.activeId) continue;
+      if (prev.version !== item.version || prev.revision !== item.stackRevision || prev.alpha !== item.display.alpha ||
+          (item.rt && !item.ppClean) || prev.texture !== (item.rt ? item.sprite.texture : null) ||
+          prev.tiles !== (item.gpu?.size ?? 0) || prev.cpu !== (item.cpu?.size ?? 0) ||
+          prev.cold !== item.coldTiles.size || prev.children !== item.display.children.length) return false;
+    }
+    return true;
+  }
+
   public sync(host: SandwichSyncHost, useMips: boolean, fastMip: boolean): void {
     const active = host.activeId ? host.layersMap.get(host.activeId) : undefined;
     const multiplayerBypass =
@@ -473,48 +553,95 @@ export class SandwichCacheController {
       return this.deactivate();
     }
 
-    const layers = [...host.layersMap.values()].filter(
-      (item) =>
-        item.shown && item.display.visible && !item.adjust && item.display.parent === host.layersContainer,
-    );
+    const { width: screenW, height: screenH } = host.renderer.screen;
+    const resolution = host.renderer.resolution;
+    const viewportW = Math.max(1, Math.round(screenW * resolution));
+    const viewportH = Math.max(1, Math.round(screenH * resolution));
+    const cw = host.canvasWidth ?? 0, ch = host.canvasHeight ?? 0;
+    const bounded = this.renderPipelineMode === 'local' && !host.infinite && !host.wideColor &&
+      cw > 0 && ch > 0 && cw * ch <= MAX_MOBILE_PIXELS;
+    const world = host.rootContainer.getGlobalTransform();
+    const { a, b, c, d, tx, ty } = world;
+    if (!screenW || !screenH || !Number.isFinite(a * d - b * c) || a * d === b * c) return this.deactivate();
+    const viewportKey = `${a},${b},${c},${d},${tx},${ty}:${screenW},${screenH},${resolution}`;
+    const canvasKey = `canvas:${cw},${ch}`;
+    const moving = this.navigationComposite && bounded && host.isConstrainedDevice && !host.drawing &&
+      cw <= host.maxTextureSize && ch <= host.maxTextureSize;
+    const cache = this.stackCache;
+    const sampleKey = `${moving ? canvasKey : viewportKey}:${useMips}:${host.magFilter}:${host.stackFilterRevision}`;
+    if (bounded && host.isConstrainedDevice && this.flatStack &&
+        (!useMips || fastMip || (this.stackBelowSharp && this.stackAboveSharp)) &&
+        this.unchangedFlatStack(host, moving, sampleKey)) {
+      cache.hits++;
+      cache.lastUsedMs = performance.now();
+      return;
+    }
+    this.flatStack = null;
+    const visible: SandwichLayerRef[] = [];
+    for (const item of host.layersMap.values()) {
+      if (item.shown && item.display.visible && !item.adjust && item.display.parent === host.layersContainer) visible.push(item);
+    }
+    this.visibleLayerCount = visible.length;
     const minLayerCount = this.renderPipelineMode === 'local' ? 4 : 5;
-    if (layers.length < minLayerCount) return this.deactivate();
-    layers.sort((a, b) => a.display.zIndex - b.display.zIndex);
+    if (visible.length < minLayerCount) return this.deactivate();
+    visible.sort((a, b) => a.display.zIndex - b.display.zIndex);
+    const empty: Container[] = [];
+    const layers = visible.filter((item, i) => {
+      if (item !== active && item.model.layerType === 'raster' && !item.model.clipToBelow &&
+          !visible[i + 1]?.model.clipToBelow && !item.rt && !item.gpu?.size && !item.cpu?.size &&
+          !item.coldTiles.size && !item.maskFilters?.size && !item.display.filters?.length &&
+          !item.display.children.length && !item.model.meta?.text && !item.model.meta?.scene3d && !item.model.meta?.live) {
+        empty.push(item.display);
+        return false;
+      }
+      return true;
+    });
+    if (this.emptyDisplays.size !== empty.length || empty.some(d => !this.emptyDisplays.has(d))) this.deactivate();
+    const cullEmpty = () => {
+      for (const d of empty) if (d.renderable) {
+        d.renderable = false;
+        this.emptyDisplays.add(d);
+      }
+    };
     const index = layers.indexOf(active);
     if (index < 0) return this.deactivate();
-    const below = layers.slice(0, index);
-    const above = layers.slice(index + 1);
     const canBake = (item: SandwichLayerRef) =>
-      (!item.rt || item.ppClean) && item.model.blendMode === 'normal' && !item.maskFilters?.size;
-    const { belowRun, aboveRun } = findCacheableSandwichRuns(below, above, canBake, {
+      (!item.rt || item.ppClean) && item.model.blendMode === 'normal' && !item.model.clipToBelow &&
+      !item.maskFilters?.size && item.model.layerType !== 'mask';
+    const guard = host.isConstrainedDevice && bounded && visible.length >= 16;
+    const navigation = moving && layers.length >= MANY_VISIBLE_LAYERS &&
+      layers.every(item => canBake(item) && plainRaster(item, host)) && layers.every(alphaGuard(host));
+    const below = navigation ? layers : layers.slice(0, index);
+    const above = navigation ? [] : layers.slice(index + 1);
+    const safe = guard && !navigation ? { below: alphaGuard(host), above: alphaGuard(host) } : null;
+    const eligible = (item: SandwichLayerRef, side: 'below' | 'above') => canBake(item) && (!safe || safe[side](item));
+    const { belowRun, aboveRun } = findCacheableSandwichRuns(below, above, eligible, {
       activeClipToBelow: active.model.clipToBelow,
-      allowAbove: !host.isConstrainedDevice,
+      allowAbove: !host.isConstrainedDevice || (bounded && layers.length >= 16 && viewportW * viewportH <= MAX_MOBILE_PIXELS),
     });
     const hasBelow = belowRun.length > 0;
     const hasAbove = aboveRun.length > 0;
-    if (!hasBelow && !hasAbove) return this.deactivate();
-
-    const { width: screenW, height: screenH } = host.renderer.screen;
-    const resolution = host.renderer.resolution;
-    const world = host.rootContainer.getGlobalTransform();
-    const { a, b, c, d, tx, ty } = world;
-    if (!screenW || !screenH || !Number.isFinite(a * d - b * c) || a * d === b * c) {
-      return this.deactivate();
+    if (!hasBelow && !hasAbove) {
+      if (this.stackHidden.length) this.deactivate();
+      return cullEmpty();
     }
-    const viewKey = `${a},${b},${c},${d},${tx},${ty}:${screenW},${screenH},${resolution}`;
-    const cache = this.stackCache;
+
+    const viewKey = navigation ? canvasKey : viewportKey;
     if (viewKey === this.stackFailedViewKey) return this.deactivate();
     if (viewKey !== cache.viewKey) {
       cache.viewKey = viewKey;
       this.deactivate();
-      host.onStageChange();
-      return;
+      if (!navigation) {
+        host.onStageChange();
+        return;
+      }
     }
 
-    const width = Math.max(1, Math.round(screenW * resolution));
-    const height = Math.max(1, Math.round(screenH * resolution));
-    if (width > host.maxTextureSize || height > host.maxTextureSize) {
-      return this.deactivate();
+    const width = navigation ? cw : viewportW;
+    const height = navigation ? ch : viewportH;
+    if (!Number.isFinite(width * height) || width > host.maxTextureSize || height > host.maxTextureSize ||
+        (host.isConstrainedDevice && width * height > MAX_MOBILE_PIXELS)) {
+      return this.release(host.isContextLost());
     }
     if (width !== cache.width || height !== cache.height) this.release(host.isContextLost());
     cache.width = width;
@@ -541,10 +668,10 @@ export class SandwichCacheController {
       hasAbove !== !!this.aboveCacheSprite?.visible
     ) {
       this.deactivate();
-      const transform = world.clone().scale(cache.scaleX, cache.scaleY);
+      const transform = navigation ? new Matrix() : world.clone().scale(cache.scaleX, cache.scaleY);
       try {
         if (rebuildBelow) {
-          this.bakeSegment(host, belowRun, true, transform);
+          this.bakeSegment(host, belowRun, true, transform, navigation);
           this.stackBelowSharp = !fastMip;
         }
         if (rebuildAbove) {
@@ -579,6 +706,12 @@ export class SandwichCacheController {
       cache.belowSig = belowSig;
       cache.aboveSig = aboveSig;
     }
+    cullEmpty();
+    if (bounded && host.isConstrainedDevice && moving === navigation && layers.length >= 16 &&
+        layers.length === host.layersMap.size && layers.every(item => plainRaster(item, host))) {
+      this.flatStack = Array.from(host.layersMap.values(), captureRaster);
+      this.flatSampling = sampleKey;
+    }
     if (!rebuildBelow && !rebuildAbove) cache.hits++;
     cache.lastUsedMs = performance.now();
   }
@@ -588,6 +721,7 @@ export class SandwichCacheController {
     items: readonly SandwichLayerRef[],
     below: boolean,
     transform: Matrix,
+    fullCanvas = false,
   ): void {
     let rt = below ? this.belowCacheRT : this.aboveCacheRT;
     let sprite = below ? this.belowCacheSprite : this.aboveCacheSprite;
@@ -611,7 +745,17 @@ export class SandwichCacheController {
     const members = new Set(items.map((item) => item.display));
     const excluded = host.layersContainer.children.filter((display) => !members.has(display) && display.renderable);
     for (const display of excluded) display.renderable = false;
+    const culled: Sprite[] = [];
     try {
+      // A navigation texture outlives the viewport it was built in. Include offscreen
+      // warm tiles without touching the paper, checker, cold storage or masks.
+      if (fullCanvas) for (const item of items) {
+        if (!item.gpu) continue;
+        for (const { sprite } of item.gpu.values()) if (sprite && !sprite.visible) {
+          culled.push(sprite);
+          sprite.visible = true;
+        }
+      }
       // Render layersContainer directly instead of rootContainer so we never force a nested
       // RenderGroup on rootContainer and always keep paper background/checker independent.
       host.renderer.render({
@@ -622,8 +766,10 @@ export class SandwichCacheController {
         transform,
       });
       sprite.setFromMatrix(transform.clone().invert());
+      rt.source.scaleMode = fullCanvas && host.magFilter === 'nearest' ? 'nearest' : 'linear';
       this.stackCache.rebuilds++;
     } finally {
+      for (const tile of culled) tile.visible = false;
       for (const display of excluded) display.renderable = true;
     }
   }

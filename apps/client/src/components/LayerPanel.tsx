@@ -630,7 +630,7 @@ const LayerThumbImg: React.FC<{
   getThumbnailsSnapshot?: () => Record<string, string>;
   onRequestThumbnail?: (layerId: string) => void;
   className: string;
-}> = ({ layerId, aspectRatio, thumbnails, subscribeThumbnails, getThumbnailsSnapshot, onRequestThumbnail, className }) => {
+}> = React.memo(({ layerId, aspectRatio, thumbnails, subscribeThumbnails, getThumbnailsSnapshot, onRequestThumbnail, className }) => {
   const frameRef = useRef<HTMLSpanElement>(null);
   const url = useSyncExternalStore(
     subscribeThumbnails ?? noopSubscribe,
@@ -664,7 +664,7 @@ const LayerThumbImg: React.FC<{
       {url && <img src={url} alt="" draggable={false} style={{ WebkitTouchCallout: 'none' }} className={className + ' pointer-events-none select-none'} />}
     </span>
   );
-};
+});
 
 /** The last 圖層搜尋 shortcut press a LayerPanel acted on (see searchToggleSignal) */
 let handledLayerSearchSignal = 0;
@@ -2206,8 +2206,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           visibleDescendingIdsRef.current = visibleDescendingIds;
           const ROW_H = 36;
           const virtualize = visibleDescending.length > 48;
-          const startIdx = virtualize ? Math.max(0, Math.floor(listScroll.top / ROW_H) - 8) : 0;
-          const endIdx = virtualize ? Math.min(visibleDescending.length, Math.ceil((listScroll.top + listScroll.height) / ROW_H) + 8) : visibleDescending.length;
+          const overscan = visibleDescending.length >= 96 ? 4 : 8;
+          const startIdx = virtualize ? Math.max(0, Math.floor(listScroll.top / ROW_H) - overscan) : 0;
+          const endIdx = virtualize ? Math.min(visibleDescending.length, Math.ceil((listScroll.top + listScroll.height) / ROW_H) + overscan) : visibleDescending.length;
           const sliced = virtualize ? visibleDescending.slice(startIdx, endIdx) : visibleDescending;
           return (
             <>

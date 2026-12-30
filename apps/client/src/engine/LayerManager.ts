@@ -249,7 +249,7 @@ const EVICTION_SAMPLE_BATCH = 192;
 const NAVIGATOR_SAMPLE_BATCH = 96;
 
 /** A warm tile: its pixels in an atlas slot, shown by a sprite at its canvas position */
-interface GpuTile { item: LayerItem; col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number }
+interface GpuTile { item: LayerItem; col: number; row: number; slot: Slot; sprite: Sprite; w: number; h: number; lastSeenMs?: number; remoteActiveUntilMs?: number; mixedAlpha: boolean }
 /** Memory for the small copies of layers that are not on the GPU while a foil view is open */
 const FOIL_VIEW_BYTES = { constrained: 256 * 1048576, usual: 1536 * 1048576 };
 const HIDDEN_MASK_PARK_AFTER_MS = 2000;
@@ -459,6 +459,7 @@ export class LayerManager {
   private paperCheckerGraphic: TilingSprite | null = null;
   private localLayerColors: Record<string, LayerColorMeta | null> = {};
   private layersMap = new Map<string, LayerItem>();
+  private backupLayers?: Set<LayerItem>;
   private emptyContainer = new Container();
   private atlas: TileAtlas;
   public readonly maxTextureSize: number;
@@ -752,6 +753,7 @@ export class LayerManager {
     this.thumbnailService = new LayerThumbnailService({
       getCanvasSize: () => ({ width: this.canvasWidth, height: this.canvasHeight }),
       getLayersMap: () => this.layersMap,
+      getActiveLayerId: () => this.activeId,
       getRenderer: () => this.renderer,
       getReader: () => this.reader,
       decodeTile: (tile, scratch) => {
@@ -1023,6 +1025,7 @@ export class LayerManager {
 
     const now = performance.now();
     // Create or update layers (bottom to top)
+    let visibleCount = 0;
     for (const model of drawable) {
       let item = this.layersMap.get(model.id);
 
@@ -1077,6 +1080,7 @@ export class LayerManager {
       item.onionFilter = onionTint === undefined ? null : this.getOnionFilter(onionTint, onionMode === 'shade');
 
       item.shown = effectiveVisible && model.layerType !== 'mask';
+      if (item.shown && model.layerType !== 'adjustment') visibleCount++;
       if (item.shown) item.lastShown = now;
       item.display.visible = effectiveVisible;
       if (item.layerEffectsFilter) {
@@ -1521,7 +1525,7 @@ export class LayerManager {
       entry.container.sortChildren();
     }
     this.layersContainer.sortChildren();
-
+    this.sandwichCache.setVisibleLayerCount(visibleCount);
   }
 
   /** The last filter of a filtered layer: composites the filtered pixels with the layer's blend mode */
@@ -1831,7 +1835,7 @@ export class LayerManager {
         return;
       }
     }
-    this.syncStackCache(useMips, fastMip);
+    this.syncStackCache(useMips, fastMip, drawing);
   }
 
   private flushTileGutters(drawing: boolean) {
@@ -1953,7 +1957,7 @@ export class LayerManager {
     this.sandwichCache.markRemoteActivity(layerId, this.layersMap.get(layerId), tiles, keyOf);
   }
 
-  /** Phase 2.5: True when canvas is 4000x4000+ (16MP+) where opt-in rapid navigation draft applies. */
+  /** The optional navigation draft applies to large canvases and deep visible stacks. */
   public isLargeCanvasForNavigationDraft(): boolean {
     return this.sandwichCache.isLargeCanvasForNavigationDraft(this.canvasWidth, this.canvasHeight);
   }
@@ -2018,7 +2022,7 @@ export class LayerManager {
     );
   }
 
-  private syncStackCache(useMips: boolean, fastMip: boolean) {
+  private syncStackCache(useMips: boolean, fastMip: boolean, drawing: boolean) {
     this.sandwichCache.sync(
       {
         renderer: this.renderer,
@@ -2036,6 +2040,12 @@ export class LayerManager {
         hasFilterOverlay: Boolean(this.filterOverlaySprite) || this.transformPreview !== null,
         hasIsolatedGroups: this.isolatedGroups.size > 0,
         isConstrainedDevice: this.deviceProfile.isConstrained,
+        canvasWidth: this.canvasWidth,
+        canvasHeight: this.canvasHeight,
+        infinite: this.infinite,
+        wideColor: this.effectiveColorDepth === 16,
+        drawing: drawing || performance.now() - this.lastLocalDrawAt < 140,
+        hasCompletePreview: id => Boolean(this.completeSparsePreview(this.layersMap.get(id)!)),
         maxTextureSize: this.maxTextureSize,
         magFilter: this.magFilter,
         lastBgColor: this.lastBgColor,
@@ -2812,6 +2822,7 @@ export class LayerManager {
           holder.addChild(patch.sprite);
           try {
             this.atlas.draw(tile.slot, holder, col * TS, row * TS);
+            tile.mixedAlpha = true;
             if (patch.ink) this.drawStrokeInk(patch.ink, holder, col, row);
           } finally { holder.destroy(); }
         }
@@ -2989,7 +3000,7 @@ export class LayerManager {
     sprite.label = TILE_LABEL;
     sprite.cullable = true;
     sprite.visible = this.cullSuspended > 0 || !this.viewBounds || this.isTileInView(col, row);
-    return { item, col, row, slot: s, sprite, w, h, lastSeenMs: performance.now() };
+    return { item, col, row, slot: s, sprite, w, h, mixedAlpha: true, lastSeenMs: performance.now() };
   }
 
   private markGutterNeighbors(item: LayerItem, col: number, row: number, tile?: GpuTile) {
@@ -3007,6 +3018,13 @@ export class LayerManager {
   }
 
   private writeTilePixels(tile: GpuTile, pixels: Uint8Array | null, x: number, y: number, w: number, h: number) {
+    // Classify CPU uploads once. Treat GPU edits as unknown to avoid readbacks.
+    if (this.deviceProfile?.isConstrained && this.effectiveColorDepth === 8) {
+      if (!x && !y && w === tile.w && h === tile.h) tile.mixedAlpha = false;
+      if (pixels && !tile.mixedAlpha) for (let i = 3; i < w * h * 4; i += 4) {
+        if (pixels[i] !== 0 && pixels[i] !== 255) { tile.mixedAlpha = true; break; }
+      }
+    }
     this.atlas.writePixels(tile.slot, pixels, x, y, w, h, tile.w, tile.h);
     this.markGutterNeighbors(tile.item, tile.col, tile.row, tile);
   }
@@ -3062,6 +3080,7 @@ export class LayerManager {
     if (item === this.preview) return;
     const bak = item.bak ?? (item.bak = new Map());
     if (bak.has(key)) return;
+    (this.backupLayers ??= new Set()).add(item);
     const bakClean = item.bakClean ?? (item.bakClean = new Map());
     if (!tile) {
       bak.set(key, null);
@@ -3083,6 +3102,7 @@ export class LayerManager {
   }
 
   private dropBackups(item: LayerItem) {
+    this.backupLayers?.delete(item);
     this.clearDiskEdits(item);
     const bak = item.bak;
     item.bak = null;
@@ -3104,6 +3124,7 @@ export class LayerManager {
 
   /** Back to the before-state: the backed-up slots become the tiles again, tiles new since then go */
   private restoreBackups(item: LayerItem) {
+    this.backupLayers?.delete(item);
     const bak = item.bak;
     const bakClean = item.bakClean;
     item.bak = null;
@@ -3302,6 +3323,7 @@ export class LayerManager {
         t.lastSeenMs = performance.now();
         item.cleanCache.delete(key);
         this.atlas.draw(t.slot, container, tx, ty);
+        t.mixedAlpha = true;
         this.markGutterNeighbors(item, col, row, t);
         if (ink) this.drawStrokeInk(ink, container, col, row);
         if (!this.allowFullCanvasTextures && item !== this.preview && !this.hasTileBudget()) {
@@ -6064,6 +6086,7 @@ export class LayerManager {
       const placed = this.sparsePreviews.get(item);
       if (placed?.dirty) {
         placed.sprite.texture.source.update();
+        item.stackRevision++;
         placed.dirty = false;
       }
     }
@@ -7088,8 +7111,9 @@ export class LayerManager {
   /** True while the local user has an active stroke or drew within the last 650ms */
   public isActivelyDrawing(recentMs = 650): boolean {
     if (this.lastLocalDrawAt > 0 && performance.now() - this.lastLocalDrawAt < recentMs) return true;
-    for (const l of this.layersMap.values()) {
-      if ((l.bak?.size ?? 0) > 0) return true;
+    if (!this.backupLayers) return false;
+    for (const l of this.backupLayers) {
+      if (l.bak?.size && this.layersMap.get(l.model.id) === l) return true;
     }
     return false;
   }
@@ -7098,8 +7122,8 @@ export class LayerManager {
    * A small preview of one layer as a data URL. Cached until the layer's pixels change; a cold
    * layer (tiles only on the CPU) is decoded when the page is idle and reported via onThumbnail.
    */
-  public getLayerThumbnail(layerId: string, maxSide = 64, fromRemote = false): string | null {
-    return this.thumbnailService.getLayerThumbnail(layerId, maxSide, fromRemote);
+  public getLayerThumbnail(layerId: string, maxSide = 64, fromRemote = false, inPanel = false): string | null {
+    return this.thumbnailService.getLayerThumbnail(layerId, maxSide, fromRemote, inPanel);
   }
 
   /** Shown at about this many pixels from now on (64: the usual small one) */
@@ -8595,6 +8619,7 @@ export class LayerManager {
   }
 
   private stopBackgroundWork() {
+    this.backupLayers?.clear();
     this.hydrateEpoch++;
     this.clearHydrateSchedule();
     this.hydrateUpload = null;

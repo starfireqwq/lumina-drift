@@ -50,7 +50,7 @@ export function computeIdbTileBatchLimits(options: {
 
 export { detachOfflineTile, detachTileBytes, shiftVectorStroke };
 
-type OfflineCanvas = CanvasModel & { exportFrame?: InfiniteExportFrame | null };
+type OfflineCanvas = CanvasModel & { exportFrame?: InfiniteExportFrame | null; paperVisible?: boolean };
 function canvasDimension(value?: number) {
   return Math.max(CANVAS_MIN_DIMENSION, Math.min(CANVAS_MAX_DIMENSION, Math.round(value || 2048)));
 }
@@ -127,6 +127,8 @@ function slimOfflineOpPayload(payload: any): any {
   if (!payload || typeof payload !== 'object') return payload;
   const slim: Record<string, any> = {};
   if (typeof payload.color === 'string') slim.color = payload.color;
+  if (typeof payload.bgColor === 'string') slim.bgColor = payload.bgColor;
+  if (typeof payload.prevBgColor === 'string') slim.prevBgColor = payload.prevBgColor;
   if (Number.isFinite(payload.size)) slim.size = payload.size;
   if (Number.isFinite(payload.opacity)) slim.opacity = payload.opacity;
   if (typeof payload.isEraser === 'boolean') slim.isEraser = payload.isEraser;
@@ -1123,7 +1125,7 @@ class OfflineSessionStoreImpl {
    * with one synchronous batch and schedules a single deferred IndexedDB persistence write.
    */
   public async bulkRestoreProject(params: {
-    canvas: { colorDepth?: CanvasModel['colorDepth']; colorSpace?: CanvasModel['colorSpace']; canvasMode?: CanvasModel['canvasMode']; exportFrame?: InfiniteExportFrame | null; title: string; width: number; height: number; dpi?: number; bgColor?: string; unit?: CanvasModel['unit'] };
+    canvas: { colorDepth?: CanvasModel['colorDepth']; colorSpace?: CanvasModel['colorSpace']; canvasMode?: CanvasModel['canvasMode']; exportFrame?: InfiniteExportFrame | null; title: string; width: number; height: number; dpi?: number; bgColor?: string; paperVisible?: boolean; unit?: CanvasModel['unit'] };
     layers: LayerModel[];
     tilesByOldLayerId: Map<string, TileData[]>;
     vectorsByOldLayerId?: Record<string, VectorStroke[]>;
@@ -1144,6 +1146,7 @@ class OfflineSessionStoreImpl {
       dpi: clampDpi(params.canvas.dpi ?? 300),
       unit: params.canvas.unit || 'px',
       bgColor: params.canvas.bgColor || '#FFFFFF',
+      paperVisible: params.canvas.paperVisible,
       accessMode: 'invite',
       inviteCode: null,
       roomPassHash: null,
@@ -1409,10 +1412,11 @@ class OfflineSessionStoreImpl {
     };
   }
 
-  public async updateCanvas(canvasId: string, dto: UpdateCanvasDto & Pick<OfflineCanvas, 'exportFrame'>): Promise<CanvasModel> {
+  public async updateCanvas(canvasId: string, dto: UpdateCanvasDto & Pick<OfflineCanvas, 'exportFrame' | 'paperVisible'>): Promise<CanvasModel> {
     await this.ensureInitialized();
     const rec = this.ensureRecord(canvasId);
     const prevBgColor = rec.canvas.bgColor;
+    if (dto.paperVisible !== undefined) rec.canvas.paperVisible = dto.paperVisible;
     if (dto.title !== undefined) rec.canvas.title = dto.title;
     if (dto.bgColor !== undefined) rec.canvas.bgColor = dto.bgColor;
     if (dto.exportFrame !== undefined) rec.canvas.exportFrame = dto.exportFrame;
@@ -1427,7 +1431,13 @@ class OfflineSessionStoreImpl {
     }
     rec.canvas.updatedAt = now;
     rec.updatedAt = now;
-    this.schedulePersist(canvasId);
+    // A paused WebView may never execute the debounce timer or finish a pagehide flush.
+    if ((dto.bgColor !== undefined || dto.paperVisible !== undefined) && !this.bulkImporting.has(canvasId)) {
+      await this.persistRecordNow(canvasId);
+      if (this.quotaRetryCanvases.has(canvasId)) throw new Error('Paper settings could not be saved: storage full.');
+    } else {
+      this.schedulePersist(canvasId);
+    }
     return { ...rec.canvas };
   }
 
