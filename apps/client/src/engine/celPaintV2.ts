@@ -1,4 +1,4 @@
-﻿// The queue doubles as scratch space for the subsequent component flood.
+// The queue doubles as scratch space for the subsequent component flood.
 export function extendRidges(wall: Uint8Array, ink: Uint8Array, patch: Int32Array | undefined,
   w: number, h: number, low: number, queue: Int32Array) {
   let tail = 0;
@@ -73,6 +73,7 @@ export function bridgeLineGaps(wall: Uint8Array, w: number, h: number, gap: numb
     }
     for (const q of path) bridge[q] = 1;
   };
+  const tips: {x:number;y:number;dx:number;dy:number}[]=[];
   // A cap is narrow across the stroke, supported behind and clear ahead.
   // Project only along its tangent, never across a parallel channel.
   for (let p = 0; p < wall.length; p++) {
@@ -101,6 +102,7 @@ export function bridgeLineGaps(wall: Uint8Array, w: number, h: number, gap: numb
         break;
       }
       if (hit) continue;
+      if(tips.length<2048)tips.push({x,y,dx,dy});
       // A slight offset is allowed only for a facing tip, never a side wall.
       const norm = Math.hypot(dx, dy);
       search: for (let d = 2; (d - 1) * norm <= limit; d++) {
@@ -117,19 +119,56 @@ export function bridgeLineGaps(wall: Uint8Array, w: number, h: number, gap: numb
       }
     }
   }
+  // A broken corner has no opposing tip on either ray. Intersect both
+  // forward tangents and reject intersections behind a tip or across ink.
+  const done=new Set<number>();
+  for(let i=0;i<tips.length;i++){
+    if(done.has(i))continue;
+    const a=tips[i];
+    if(bridge[(a.y+a.dy)*w+a.x+a.dx])continue;
+    let best=limit+1.001,pair=-1,u=0,v=0;
+    for(let j=i+1;j<tips.length;j++){
+      const b=tips[j],x=b.x-a.x,y=b.y-a.y;
+      if(y>limit+1)break;
+      const det=a.dx*b.dy-a.dy*b.dx;
+      if(!det||done.has(j)||Math.abs(x)>limit+1||bridge[(b.y+b.dy)*w+b.x+b.dx])continue;
+      const s=(x*b.dy-y*b.dx)/det,t=(x*a.dy-y*a.dx)/det;
+      const cost=s*Math.hypot(a.dx,a.dy)+t*Math.hypot(b.dx,b.dy);
+      if(s<1||t<1||cost>=best||!Number.isInteger(s)||!Number.isInteger(t))continue;
+      const X=a.x+s*a.dx,Y=a.y+s*a.dy;
+      if(X<0||Y<0||X>=w||Y>=h||at(X,Y)||connected(a.y*w+a.x,b.y*w+b.x,limit*2))continue;
+      let clear=true;
+      for(let d=1;d<s;d++)if(at(a.x+d*a.dx,a.y+d*a.dy))clear=false;
+      for(let d=1;d<t;d++)if(at(b.x+d*b.dx,b.y+d*b.dy))clear=false;
+      if(clear){best=cost;pair=j;u=X;v=Y;}
+    }
+    if(pair>=0){
+      done.add(pair);
+      for(const p of [a,tips[pair]])for(let x=p.x,y=p.y;x!==u||y!==v;){
+        x+=p.dx;y+=p.dy;bridge[y*w+x]=1;
+      }
+    }
+  }
   return bridge;
 }
 
 // All interiors, including discarded specks (label zero), compete at equal speed.
 // Mark visits separately so a zero-label front can stop the opposite colour.
 export function growIntoLineCenter(wide: Int32Array, wall: Uint8Array, dist: Uint16Array,
-  w: number, h: number, queue: Int32Array) {
+  w: number, h: number, queue: Int32Array, interior?: Uint8Array) {
   const steps = Math.max(3, Math.min(10, Math.round(Math.max(w, h) / 256)));
   let head = 0, tail = 0;
   for (let p = 0; p < wall.length; p++) {
     if (wall[p]) continue;
     const x = p % w;
     if ((x && wall[p - 1]) || (x + 1 < w && wall[p + 1]) || wall[p - w] || wall[p + w]) queue[tail++] = p;
+  }
+  // Resolve equidistant ink pixels from the painted side first.
+  if(interior){
+    let write=0;
+    for(let k=0;k<tail;k++)if(interior[wide[queue[k]]]){
+      const p=queue[k];queue[k]=queue[write];queue[write++]=p;
+    }
   }
   const visit = (q: number, id: number) => {
     if (!wall[q] || dist[q]) return;

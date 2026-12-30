@@ -51,7 +51,7 @@ export interface SegmentOptions {
 }
 
 export const MAX_REGIONS = 1200;
-const SMALL_SIDE = 320;
+const SMALL_SIDE = 640;
 /** Weight of "none of them" next to the candidates */
 const NEW = 0.03;
 
@@ -209,7 +209,7 @@ function faintLines(ink: Uint8Array, wall: Uint8Array, width: number, height: nu
 }
 
 /** Areas smaller than this are left unlabelled */
-export const speckArea = (width: number, height: number) => Math.max(8, Math.round((width * height) / 90000));
+export const speckArea = (width: number, height: number) => Math.min(10, Math.max(6, Math.round((width * height) / 180000)));
 
 /**
  * Cuts the drawing into closed areas. `labels` covers the area and half of the line around it, so paint
@@ -311,10 +311,28 @@ export function segmentLines(
     r.mxy = r.mxy / r.area - r.cx * r.cy;
     for (const [id, count] of marked[r.id - 1]) if (count > r.area * 0.6) r.mark = patches!.colors[id - 1];
   }
-  growIntoLineCenter(wide, wall, dist, width, height, queue);
+  growIntoLineCenter(wide, wall, dist, width, height, queue, Uint8Array.from([0,...regions.map(r=>Number(!r.edge))]));
 
+  // At a broken outline the two lips sometimes enclose a sub-pixel pocket.
+  // Fill only on the ink or immediately beside a virtual seal, never flood from it.
   const labels = new Uint16Array(n);
   for (let p = 0; p < n; p++) labels[p] = wide[p];
+  if(gap>0) for(let y=2;y<height-2;y++)for(let x=2;x<width-2;x++){
+    const p=y*width+x;
+    if(wide[p] && !regions[wide[p]-1].edge)continue;
+    if(!wall[p]&&!ink[p]&&!wall[p-width]&&!wall[p+width]&&!wall[p+1]&&!wall[p-1])continue;
+    const seal=(q:number)=>wall[q]&&!ink[q];
+    if(!seal(p)&&!seal(p-1)&&!seal(p+1)&&!seal(p-width)&&!seal(p+width))continue;
+    let best=0,score=0,votes=0;
+    for(let v=-2;v<=2;v++)for(let u=-2;u<=2;u++){
+      const q=p+v*width+u,id=wide[q];
+      if(!id||regions[id-1].edge)continue;
+      const d=u*u+v*v;
+      if(d<=5)votes++;
+      if(d<=5&&1/d>score){score=1/d;best=id;}
+    }
+    if(best && votes>=3 && (wall[p]||ink[p]||score>=.5))labels[p]=best;
+  }
   const shared = new Map<number, number>(), softly = new Map<number, number>(), tone = [0, 0, 0];
   const touch = (a: number, b: number, p: number, q: number) => {
     if (a === b || !a || !b) return;
@@ -380,13 +398,52 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     return { ratio: d / Math.max(1e-6, r.mxx + r.myy), angle: 0.5 * Math.atan2(2 * r.mxy, r.mxx - r.myy) };
   };
   const sSpread = S.map(spread), tSpread = T.map(spread), sShape = S.map(elong), tShape = T.map(elong);
+  // Match large interior landmarks first. Only accept a camera transform
+  // supported by several independent regions, including small details.
+  const anchors=(rs:LineRegion[])=>rs.filter(r=>!exterior(r)).sort((a,b)=>b.area-a.area).slice(0,16);
+  const src=anchors(S),dst=anchors(T);
+  let cos=1,sin=0,tx=0,ty=0,best=0;
+  const propose=(c:number,s:number,x:number,y:number)=>{
+    const scale2=c*c+s*s;
+    if(scale2<.36||scale2>2.56||c<0)return;
+    const used=new Set<number>();
+    let score=0,hits=0;
+    for(const a of src){
+      const X=c*a.cx-s*a.cy+x,Y=s*a.cx+c*a.cy+y;
+      let error=1,match=-1;
+      for(const b of dst){
+        if(used.has(b.id))continue;
+        const d=Math.hypot(X-b.cx,Y-b.cy)/(5+.42*spread(b))+Math.abs(Math.log(b.area/(a.area*scale2)));
+        if(d<error){error=d;match=b.id;}
+      }
+      if(match>=0){hits++;used.add(match);score+=1-error;}
+    }
+    if(hits>=3 && score>best){best=score;cos=c;sin=s;tx=x;ty=y;}
+  };
+  propose(1,0,0,0);
+  for(const a of src.slice(0,5))for(const b of dst.slice(0,6)){
+    if(Math.abs(Math.log(b.area/a.area))>1.1)continue;
+    for(const u of src.slice(0,7))for(const v of dst.slice(0,8)){
+      const x=u.cx-a.cx,y=u.cy-a.cy,X=v.cx-b.cx,Y=v.cy-b.cy,D=x*x+y*y;
+      if(D<100||Math.abs(Math.log((v.area/b.area)/(u.area/a.area)))>.45)continue;
+      const c=(x*X+y*Y)/D,s=(x*Y-y*X)/D;
+      propose(c,s,b.cx-c*a.cx+s*a.cy,b.cy-s*a.cx-c*a.cy);
+    }
+  }
+  const aligned=best>=2.25 && (Math.hypot(tx,ty)>10||Math.abs(sin)>.08||Math.abs(1-cos)>.08);
+  if(!aligned){cos=1;sin=tx=ty=0;}
+  const zoom=Math.hypot(cos,sin),angle=Math.atan2(sin,cos);
+  for(const [j,r] of S.entries())if(!exterior(r)){
+    dx[j]=(cos-1)*r.cx-sin*r.cy+tx;dy[j]=sin*r.cx+(cos-1)*r.cy+ty;
+  }
+  const baseX=dx.slice(),baseY=dy.slice();
   // What does not depend on the movement
   const still = T.map((t, i) => S.map((s, j) => {
     if (unsafeTransfer(s, t)) return Infinity;
-    const area = Math.abs(Math.log(t.area / s.area));
-    const wide = Math.abs(Math.log(tSpread[i] / sSpread[j]));
+    const area = Math.abs(Math.log(t.area / (s.area*zoom*zoom)));
+    const wide = Math.abs(Math.log(tSpread[i] / (sSpread[j]*zoom)));
     const long = Math.abs(tShape[i].ratio - sShape[j].ratio);
-    const turn = Math.abs(Math.sin(tShape[i].angle - sShape[j].angle)) * Math.min(tShape[i].ratio, sShape[j].ratio);
+    const turn = Math.abs(Math.sin(tShape[i].angle - sShape[j].angle-angle)) * Math.min(tShape[i].ratio, sShape[j].ratio);
     // Areas cut by the picture's edge or by another part change size freely
     const loose = t.edge || s.edge ? 0.4 : 1;
     // Between two drawings an area hardly grows or shrinks to a third: more likely another one
@@ -415,7 +472,9 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     for (let j = 0; j < S.length; j++) {
       const mx = Math.round(dx[j] * scale), my = Math.round(dy[j] * scale);
       for (const p of sCells[j]) {
-        const x = (p % W) + mx, y = Math.floor(p / W) + my;
+        const u=p%W,v=Math.floor(p/W),rx=u-S[j].cx*scale,ry=v-S[j].cy*scale;
+        const warp=aligned&&!exterior(S[j]);
+        const x=u+mx+(warp?Math.round((cos-1)*rx-sin*ry):0),y=v+my+(warp?Math.round(sin*rx+(cos-1)*ry):0);
         if (x < 0 || y < 0 || x >= W || y >= H) continue;
         const id = to.small[y * W + x];
         if (id) overlap[id - 1][j]++;
@@ -440,7 +499,12 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
           let support = 0;
           for (const [a, w] of tNear[i]) {
             let hit = 0;
-            for (const [b] of sNear[j]) if (P[a][b] > hit) hit = P[a][b];
+            for (const [b,share] of sNear[j]) if (P[a][b] > hit) {
+              if(!aligned||exterior(S[b])){hit=P[a][b];continue;}
+              const x=S[b].cx-s.cx,y=S[b].cy-s.cy;
+              const error=Math.hypot(T[a].cx-t.cx-cos*x+sin*y,T[a].cy-t.cy-sin*x-cos*y);
+              hit=Math.max(hit,P[a][b]*Math.exp(-error/(10+spread(s))-.35*Math.abs(w-share)));
+            }
             support += w * hit;
           }
           cost += 1.3 * (1 - support);
@@ -455,7 +519,7 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
               for (const [b, wb] of sNear[j]) if (P[a][b] >= 0.65) best = Math.max(best, Math.min(wa, wb) * P[a][b]);
               fingerprint += best;
             }
-            const turn = Math.abs(Math.sin(tShape[i].angle - sShape[j].angle));
+            const turn = Math.abs(Math.sin(tShape[i].angle - sShape[j].angle-angle));
             const error = (Math.hypot(cx, cy) + boxError * 0.35) / Math.max(5, tSpread[i] * 0.3);
             cost = still[i][j] + error + turn + 1.6 * (1 - fingerprint);
           }
@@ -496,6 +560,16 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     for (let j = 0; j < S.length; j++) {
       let w = sure[j] * 1.5 + 1e-3, x = ownX[j] * sure[j] * 1.5, y = ownY[j] * sure[j] * 1.5;
       for (const [k, share] of sNear[j]) { const v = share * sure[k]; w += v; x += v * ownX[k]; y += v * ownY[k]; }
+      if(aligned&&!exterior(S[j])){
+        // Average residual flow in the transformed coordinate system.
+        let rx=0,ry=0,mass=1;
+        for(const [k,weight] of [[j,2],...sNear[j]]){
+          if(exterior(S[k])||sure[k]<.4)continue;
+          const v=weight*sure[k];
+          rx+=v*(ownX[k]-baseX[k]);ry+=v*(ownY[k]-baseY[k]);mass+=v;
+        }
+        dx[j]=baseX[j]+rx/mass;dy[j]=baseY[j]+ry/mass;continue;
+      }
       if (thin[j]) {
         let total = 0, mx = 0, my = 0;
         const anchor = (k: number) => !thin[k] && !exterior(S[k]) && sure[k] >= 0.45;
@@ -524,7 +598,9 @@ function matchMoved(from: RegionMap, to: RegionMap, known: ReadonlyArray<readonl
     if (s.area < small || sCells[j].length < 8 || P.some((row) => row[j] > 0.2)) return;
     const mx = Math.round(dx[j] * scale), my = Math.round(dy[j] * scale), over = new Map<number, number>();
     for (const p of sCells[j]) {
-      const x = (p % W) + mx, y = Math.floor(p / W) + my;
+      const u=p%W,v=Math.floor(p/W),rx=u-S[j].cx*scale,ry=v-S[j].cy*scale;
+        const warp=aligned&&!exterior(S[j]);
+        const x=u+mx+(warp?Math.round((cos-1)*rx-sin*ry):0),y=v+my+(warp?Math.round(sin*rx+(cos-1)*ry):0);
       const id = x < 0 || y < 0 || x >= W || y >= H ? 0 : to.small[y * W + x];
       if (id) over.set(id - 1, (over.get(id - 1) ?? 0) + 1);
     }
@@ -598,6 +674,31 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
       const list = [...doubt[i]].map(([color, d]) => [color, 1 - d] as const).sort((x, y) => y[1] - x[1]);
       if (list.length) out[i] = { color: list[0][0], sure: list[0][1] - (list[1]?.[1] ?? 0) };
     });
+  }
+  // A moving strand may cut a previously continuous patch in two. A colour
+  // can survive that split if both the overlap and a matched neighbour agree.
+  // With several references keep their temporal vote instead of overriding it.
+  const prior=refs[0];
+  if(prior && refs.length===1 && prior.map.smallW===to.smallW && prior.map.smallH===to.smallH){
+    const votes=out.map(()=>new Map<string|number,number>()),total=new Uint32Array(out.length);
+    for(let p=0;p<to.small.length;p++){
+      const i=to.small[p]-1,j=prior.map.small[p]-1;
+      if(i<0 || out[i].sure>=SURE_ENOUGH || braked.has(i))continue;
+      total[i]++;
+      if(j<0 || exterior(prior.map.regions[j]))continue;
+      const c=prior.colors[j];
+      if(!c)continue;
+      votes[i].set(c,(votes[i].get(c)??0)+1);
+    }
+    const locked=out.map(g=>g.sure>=.8?g.color:null);
+    for(const [i,r] of to.regions.entries()){
+      if(total[i]<12||exterior(r)||open.has(i)||braked.has(i))continue;
+      for(const [color,n] of votes[i]){
+        if(n<.84*total[i]||out[i].color && out[i].color!==color)continue;
+        const shared=r.near.reduce((sum,[id,len])=>sum+(locked[id-1]===color?len:0),0);
+        if(shared>=Math.sqrt(r.area)*.25)out[i]={color,sure:.7};
+      }
+    }
   }
   // The rest of the picture says nothing about those: small ones, never asked about, get no far-fetched colour
   const tiny = smallArea(to.width, to.height);
