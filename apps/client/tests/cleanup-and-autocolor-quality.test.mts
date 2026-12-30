@@ -12,7 +12,7 @@ import {
   over, ratio, samplesOf, scoreColor, type CleanupFixture, type Image,
 } from './cleanup-and-autocolor-quality-helpers.mts';
 
-const output = resolve(process.env.LD107_QUALITY_OUTPUT_DIR || join(tmpdir(), 'ld107-quality', 'before'));
+const output = resolve(process.env.LD107_QUALITY_OUTPUT_DIR || join(tmpdir(), 'ld107-quality', 'current'));
 const sketchPng = process.env.LD107_QUALITY_SKETCH_PNG;
 const referencePng = process.env.LD107_QUALITY_REFERENCE_PNG;
 const targetPng = process.env.LD107_QUALITY_TARGET_LINE_PNG;

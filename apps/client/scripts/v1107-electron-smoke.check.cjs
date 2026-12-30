@@ -254,7 +254,10 @@ async function main(scenario){
       for(const label of ['Export .lumina','Export PNG','Duplicate','Delete','Select'])assert.ok((await menu.innerText()).includes(label));
       await menu.getByText('Duplicate',{exact:true}).click();
       await waitFor('third card',async()=>(await readLocalCanvases(page)).length===3);
-      await card.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:7,clientX:200,clientY:240,button:0,isPrimary:true});
+      await waitFor('rendered third card',async()=>await page.getByTestId('gallery-stacks-section').locator('button.atelier-gallery-item').count()===3);
+      await card.click({trial:true});
+      const box=await card.boundingBox();
+      await card.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:7,clientX:box.x+box.width/2,clientY:box.y+box.height/2,button:0,isPrimary:true});
       await menu.waitFor();
       await app.evaluate(()=>globalThis.armV1107Export('.lumina'));
       await menu.getByText('Export .lumina',{exact:true}).click();
