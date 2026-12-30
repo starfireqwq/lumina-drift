@@ -226,3 +226,13 @@ test('midframe retains locked tips and an ink-tight translated loop for both sou
     sealed(mid.find(s=>s.closed)!,213,85);
   }
 });
+
+test('smooth hair bends share a tangent at every fitted subdivision', () => {
+  const strand = line(...Array.from({length:161}, (_,x)=>[x, 35+23*Math.sin(x/16)]));
+  const [{anchors}] = fitCornerPreservingStrokes([strand], .7);
+  assert.ok(anchors.length > 2);
+  for (const p of anchors.slice(1,-1)) {
+    const ax=p.x-p.cp1x!, ay=p.y-p.cp1y!, bx=p.cp2x!-p.x, by=p.cp2y!-p.y;
+    assert.ok((ax*bx+ay*by) / (Math.hypot(ax,ay)*Math.hypot(bx,by)) > .99999);
+  }
+});

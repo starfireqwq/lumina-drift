@@ -47,7 +47,9 @@ export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerl
       const x=q.x-p.x,y=q.y-p.y,L=Math.hypot(x,y),span=along[b]-along[a]||1;
       let straight=L>0 && span<L*1.15;
       for(let k=a+1;straight && k<b;k++) straight=Math.abs((lines.x[id(k)]-p.x)*y-(lines.y[id(k)]-p.y)*x)<=tolerance*L;
-      if(straight)return {a:p,b:q,c:{x:p.x+x/3,y:p.y+y/3},d:{x:q.x-x/3,y:q.y-y/3}};
+      // At a smooth subdivision both segments must share the tangent.
+      // Flatten only a full contour or a span bounded by hard corners.
+      if(straight && (!strength || ((a===0 && !closed || sharp(a)) && (b===last && !closed || sharp(b)))))return {a:p,b:q,c:{x:p.x+x/3,y:p.y+y/3},d:{x:q.x-x/3,y:q.y-y/3}};
       const [ux,uy]=way(a,1),[vx,vy]=way(b,-1);
       let left=span/3,right=left;
       const ts=Array.from({length:b-a+1},(_,j)=>(along[a+j]-along[a])/span);
