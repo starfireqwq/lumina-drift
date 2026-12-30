@@ -37,7 +37,7 @@ const CelStackThumb: React.FC<Omit<React.ComponentProps<typeof AnimThumbImg>, 'l
   </span>
 );
 
-export interface CelMenuSpot { entryId: string; folderId: string; frame: number; clipIndex: number; x: number; y: number }
+export interface CelMenuSpot { entryId: string | null; folderId: string; frame: number; clipIndex: number; x: number; y: number }
 
 /** What a row asks the timeline to do; the same object for as long as the timeline is there */
 export interface TrackRowActions {
@@ -73,7 +73,52 @@ export interface RowDrag {
   landing: ReadonlyArray<{ id: string; start: number; hold: number }>;
 }
 
+export type LayerDrop = (ids: string[], folderId: string | null, frame: number, copy: boolean) => void;
+const layerMime = 'application/x-atelier-layers';
+
+export function useLayerDrop(folderId: string | null, cell: number, labelWidth: number, onDropLayersToTimeline?: LayerDrop) {
+  const { t } = useI18n();
+  const [spot, show] = React.useState<{ frame: number; copy: boolean } | null>(null);
+  const target = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropLayersToTimeline || !e.dataTransfer.types.includes(layerMime)) return null;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget;
+    const frame = Math.max(0, Math.floor((e.clientX - el.getBoundingClientRect().left + el.scrollLeft - labelWidth) / cell));
+    e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+    return { frame, copy: e.altKey };
+  };
+  const handlers: React.HTMLAttributes<HTMLDivElement> = {
+    onDragOverCapture(e) {
+      if (folderId === null && (e.target as Element).closest('[data-cel-lane]')) show(null);
+    },
+    onDragOver(e) { show(target(e)); },
+    onDragLeave(e) {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) show(null);
+    },
+    onDrop(e) {
+      const at = target(e);
+      show(null);
+      if (!at) return;
+      let ids: unknown;
+      try { ids = JSON.parse(e.dataTransfer.getData(layerMime)); } catch { return; }
+      if (Array.isArray(ids) && ids.length && ids.every(id => typeof id === 'string')) {
+        onDropLayersToTimeline?.(ids, folderId, at.frame, at.copy);
+      }
+    },
+  };
+  const indicator = spot && <div data-testid="timeline-layer-drop-indicator"
+    className="pointer-events-none absolute inset-y-0 z-40 border-l-2 border-sky-300 bg-sky-400/30"
+    style={{ left: labelWidth + spot.frame * cell, width: cell }}>
+    <span className="absolute bottom-0 whitespace-nowrap rounded bg-sky-950 px-1 text-xs text-sky-100">
+      #{spot.frame + 1} · {spot.copy ? 'Alt · ' + t.common.copy : t.celWorkflow.move}
+    </span>
+  </div>;
+  return { handlers, indicator };
+}
+
 export interface CelTrackRowProps {
+  onDropLayersToTimeline?: LayerDrop;
   track: AnimationTrack;
   height: number;
   folded: boolean;
@@ -111,10 +156,11 @@ export interface CelTrackRowProps {
 
 /** One animation folder on the timeline: its name, its clips and its cels */
 export const CelTrackRow: React.FC<CelTrackRowProps> = React.memo(({
-  track, height, folded, isActive, owner, cell, width, labelWidth, isPhone, visStart, visEnd, drag, lifted, picked, selectedClips,
+  onDropLayersToTimeline, track, height, folded, isActive, owner, cell, width, labelWidth, isPhone, visStart, visEnd, drag, lifted, picked, selectedClips,
   currentEntryId, onionMarks, onionColors, lightNow, editable, canTrim, celPaletteColors, thumbnails, subscribeThumbnails, getThumbnailsSnapshot, celStack, thumbSide, onWantThumbnail, actions,
 }) => {
   const { t } = useI18n();
+  const layerDrop = useLayerDrop(track.folderId, cell, 0, onDropLayersToTimeline);
   const folderPaletteColor = track.paletteColor || null;
   const color = folderPaletteColor || getUserColor(track.ownerId).hex;
   const clips = trackClipsOf(track.entries);
@@ -170,7 +216,14 @@ export const CelTrackRow: React.FC<CelTrackRowProps> = React.memo(({
             className="absolute inset-x-0 -bottom-0.5 z-10 h-1.5 cursor-ns-resize hover:bg-amber-400/60" />
         )}
       </div>
-      <div className="relative" data-cel-lane style={{ width }} onClick={(e) => actions.clickLane(e, track.folderId)}>
+      <div className="relative" data-cel-lane data-folder-id={track.folderId} style={{ width }} {...layerDrop.handlers}
+        onContextMenu={e => {
+          e.preventDefault();
+          e.stopPropagation();
+          const frame = Math.max(0, actions.frameAt(e.clientX) ?? 0);
+          actions.openCelMenu({ entryId: null, folderId: track.folderId, frame, clipIndex: -1, x: e.clientX, y: e.clientY });
+        }} onClick={(e) => actions.clickLane(e, track.folderId)}>
+        {layerDrop.indicator}
         {/* Clips: a header bar that moves the whole clip, with a handle at each end */}
         {!folded && (<>
           {clips.map((clip) => {

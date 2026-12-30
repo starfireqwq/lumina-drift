@@ -176,6 +176,8 @@ export interface LayerMeta {
    * `hold`, so anything that changes the hold (a cel put after it, an older version) takes it back.
    */
   cel?: {
+    /** true 時保留在動畫資料夾內，不排入時間軸，仍可供 ref 參照或重新指定。舊檔未設定視為 false。 */
+    unassigned?: boolean;
     hold?: number;
     ref?: string;
     mark?: CelMark;

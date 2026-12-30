@@ -232,7 +232,7 @@ type AnimLayer = {
   meta?: {
     paletteColor?: string | null;
     animation?: { fps?: number; shared?: boolean; length?: number; labels?: TimelineLabel[] } | unknown;
-    cel?: { hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; end?: number; spacing?: CelSpacing };
+    cel?: { unassigned?: boolean; hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; end?: number; spacing?: CelSpacing };
     keyframes?: TransformKeyframe[];
     deformAnim?: DeformAnimMeta | null;
     rig?: SkeletonRigMeta | null;
@@ -546,11 +546,12 @@ const holdsLast = (layers: ReadonlyArray<AnimLayer>, folderId: string) =>
   Boolean((layers.find((l) => l.id === folderId)?.meta?.animation as LayerMeta['animation'])?.holdLast);
 
 /** A track's entries, bottom layer first */
-export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] {
+export function celEntriesOf(layers: readonly AnimLayer[], folderId: string): CelEntry[] {
   const children = layers.filter((l) => l.parentId === folderId && l.layerType !== 'mask').sort((a, b) => a.sortOrder - b.sortOrder);
   const byId = new Map(children.map((c) => [c.id, c]));
-  const holdLast = children.length > 0 && holdsLast(layers, folderId);
-  return children.map((l, index) => {
+  const assigned = children.filter((l) => !l.meta?.cel?.unassigned);
+  const holdLast = assigned.length > 0 && holdsLast(layers, folderId);
+  return assigned.map((l, index) => {
     const cel = l.meta?.cel;
     const hold = Math.max(1, Math.min(MAX_HOLD, Math.round(Number(cel?.hold) || 1)));
     const rawGap = Math.round(Number(cel?.gapBefore) || 0);
@@ -570,7 +571,7 @@ export function celEntriesOf(layers: AnimLayer[], folderId: string): CelEntry[] 
       id: l.id,
       label: l.name ?? '',
       hold,
-      ...(holdLast && index === children.length - 1 && cel?.end !== hold ? { open: true } : null),
+      ...(holdLast && index === assigned.length - 1 && cel?.end !== hold ? { open: true } : null),
       ...(gapBefore > 0 ? { gapBefore } : null),
       ...(clipBreak ? { clipBreak: true } : null),
       ref,
@@ -616,6 +617,38 @@ export function spacingOfEntry(entries: ReadonlyArray<CelEntry>, id: string | nu
 
 /** The layer an entry puts on screen: itself, the cel it reuses, or nothing */
 export const celLayerOf = (e: CelEntry | undefined): string | null => (!e ? null : e.ref === undefined ? e.id : e.ref || null);
+
+export interface FolderCelInfo {
+  id: string;
+  label: string;
+  isGroup: boolean;
+  unassigned: boolean;
+  assignedFrames: number[];
+  ownerId: string | null;
+  mark?: CelMark;
+}
+
+export function folderCelsOf(layers: readonly AnimLayer[], folderId: string): FolderCelInfo[] {
+  const frames = new Map<string, number[]>();
+  let cursor = 0;
+  for (const entry of celEntriesOf(layers, folderId)) {
+    cursor += entry.gapBefore ?? 0;
+    const id = celLayerOf(entry);
+    if (id) {
+      const starts = frames.get(id) ?? [];
+      starts.push(cursor);
+      frames.set(id, starts);
+    }
+    cursor += entry.hold;
+  }
+  return layers.filter((l) => l.parentId === folderId && l.layerType !== 'mask' && l.meta?.cel?.ref === undefined)
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((l) => ({
+      id: l.id, label: l.name ?? '', isGroup: l.layerType === 'group',
+      unassigned: Boolean(l.meta?.cel?.unassigned), assignedFrames: frames.get(l.id) ?? [],
+      ownerId: l.ownerId ?? null, ...(l.meta?.cel?.mark ? { mark: l.meta.cel.mark } : {}),
+    }));
+}
 
 /** Frames a track takes by the holds kept in the file. What a last cel shown to the end (`open`) adds is not counted, so it never makes a timeline longer */
 export const trackLength = (entries: ReadonlyArray<Pick<CelEntry, 'hold' | 'gapBefore'>>) =>
@@ -1522,17 +1555,23 @@ export function animationDisplay<T extends AnimLayer>(
   >();
   const hidden = new Set<string>();
   const lightIds = view?.light?.ids;
+  const unassigned: string[] = [];
   const lightItems = view?.light?.items;
   for (const folder of folders) {
     const entries = celEntriesOf(layers, folder.id);
-    for (const e of entries) hidden.add(e.id);
+    for (const child of children.get(folder.id) ?? []) {
+      if (child.layerType === 'mask') continue;
+      hidden.add(child.id);
+      if (child.meta?.cel?.unassigned) unassigned.push(child.id);
+    }
     const idx = entryIndexAt(entries, time);
     const shown = celLayerOf(entries[idx]);
     if (shown) celState.set(shown, {});
     // Light table cels the painter picked come before onion skin (an explicit choice)
     if (lightIds?.size) {
-      for (const e of entries) {
-        const id = celLayerOf(e);
+      for (const child of children.get(folder.id) ?? []) {
+        if (child.layerType === 'mask' || child.meta?.cel?.ref !== undefined) continue;
+        const id = child.id;
         if (id && lightIds.has(id) && !celState.has(id)) {
           const item = lightItems?.get(id);
           const effectiveLightOpacity = Math.max(
@@ -1577,6 +1616,21 @@ export function animationDisplay<T extends AnimLayer>(
     };
     walk(-1, onion.prevFramesCount, onion.prevColor, onion.prevFades);
     walk(1, onion.nextFramesCount, onion.nextColor, onion.nextFades);
+  }
+
+  // Flat consumers also need descendants hidden, even under a nested active track.
+  const pending = unassigned.filter((id) => {
+    const state = celState.get(id);
+    return !state || (view?.exporting && (state.light !== undefined || state.fade !== undefined));
+  });
+  const visited = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    hidden.add(id);
+    celState.delete(id);
+    for (const child of children.get(id) ?? []) pending.push(child.id);
   }
 
   // A tinted or light-transformed cel folder cascades its tint and light transform to everything inside it

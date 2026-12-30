@@ -200,6 +200,7 @@ import { useLayerClipboard } from './workspace/useLayerClipboard';
 import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
 import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
 import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
+import { ConvertToAnimModal, BatchRenameOrderModal } from './timeline/CelWorkflowModals';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { useClipLinkedVideos, type PendingClipVideos } from './workspace/useClipLinkedVideos';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
@@ -448,7 +449,7 @@ import { StoryboardStore } from '../services/storyboardStore';
 import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
-  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, celEntriesOf, celHeldByHand, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, shownEntries, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
+  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, folderCelsOf, celEntriesOf, celHeldByHand, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, shownEntries, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
   normalizeTimelineLabels, placeEntries, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
@@ -8783,8 +8784,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     while (used.has(String(n))) n++;
     return String(n);
   };
-  const canCreateAnimFolder = !isGuest && !isCanvasViewer && Boolean(onCreateLayer);
-  const canAddCel = (folder: LayerModel | null) => Boolean(folder && !isGuest && !isCanvasViewer && folderAccess.canAdd(folder));
+  const canCreateAnimFolder = (!isGuest || isP2PRoomActive) && !isCanvasViewer && Boolean(onCreateLayer);
+  const canAddCel = (folder: LayerModel | null) => Boolean(folder && (!isGuest || isP2PRoomActive) && !isCanvasViewer && folderAccess.canAdd(folder));
   const createAnimationFolder = asOneStep(async () => {
     if (!onCreateLayer || canvasBusyLock.isLocked()) return;
     const fps = animationEngine?.getFps() ?? 12; // a new track plays at the same speed as the others
@@ -9019,35 +9020,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }).catch((error) => console.warn('[animation] Could not add a cel:', error)).finally(() => { queue.waiting--; });
     return queue.last;
   };
-  const duplicateAnimationFrame = asOneStep(async () => {
-    const src = currentAnimEntry().entry;
-    const srcLayer = src && layersRef.current.find((l) => l.id === src.id);
-    const srcItem = srcLayer && layerManagerRef.current?.getLayerItem(srcLayer.id);
-    const te = tileEngineRef.current;
-    const lm = layerManagerRef.current;
-    if (!onCreateLayer || !animFolder || !canAddCel(animFolder)) return;
-    if (!src || src.ref !== undefined || src.isGroup || !srcLayer || !srcItem || !te || !lm) return warn('只能複製一般的格（重複格用「重複使用」；影格資料夾請複製裡面的圖層）。');
-    const copyCoords = lm.occupiedTiles(srcLayer.id) ?? te.getAllTileCoords();
-    const tiles = copyCoords.length ? await tilesAsync(lm, srcLayer.id, copyCoords) : [];
-    const hold = animRipple ? src.hold : roomWithoutRipple();
-    const meta = buildNewCelMeta(animFolder, srcLayer, hold && hold > 1 ? { hold } : null);
-    const created = await onCreateLayer(nextCelName(), srcLayer.blendMode, 'raster', src.id, animFolder.id, { meta });
-    const item = created && (await waitForLayerItem(created.id));
-    if (!created || !item) return;
-    mirrorPersonalCelColor([created.id], animFolder, srcLayer);
-    if (tiles.length) lm.applyTiles(created.id, tiles);
-    recordLayerCreation(created, tiles);
-    commitTilePatch(created.id, tiles, false, '動畫：複製影格');
-  });
+  const duplicateAnimationFrame = async () => {
+    const { entry, index } = currentAnimEntry();
+    if (!entry || !animFolder) return;
+    const time = animationEngine?.getTime() ?? 0;
+    const split = !animRipple && celInsertAt(animEntries, time);
+    const frame = split ? split.start : Math.max(time, entryStart(animEntries, index) + entry.hold);
+    await celWorkflow.duplicateSpecificCelToFrame(animFolder.id, entry.id, frame, true);
+  };
   /** Shows a cel again without copying it (an empty group pointing at it: editing the cel changes every repeat) */
   const reuseAnimationCel = async (celId: string) => {
-    const target = layersRef.current.find((l) => l.id === celId);
-    if (!onCreateLayer || !animFolder || !target || !canAddCel(animFolder)) return;
-    const after = currentAnimEntry().entry?.id ?? animEntries[animEntries.length - 1]?.id ?? animFolder.id;
-    const hold = animRipple ? null : roomWithoutRipple();
-    const meta = buildNewCelMeta(animFolder, target, { ref: celId, ...(hold && hold > 1 ? { hold } : {}) });
-    const created = await createLayerWithUndo(`↻ ${target.name}`, 'normal', 'group', after, animFolder.id, { meta });
-    if (created) mirrorPersonalCelColor([created.id], animFolder, target);
+    if (animFolder) await celWorkflow.specifyCelAtFrame(animFolder.id, celId, animationEngine?.getTime() ?? 0);
   };
   /**
    * A blank frame: an empty group with ref '' (no textures), so this track shows nothing there, in
@@ -9109,11 +9092,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     for (let i = 0; i < 80 && !ids.every((id) => layersRef.current.some((l) => l.id === id)); i++) await new Promise((r) => setTimeout(r, 50));
   };
   const {
+    celWorkflow, convertLayersToAnimation, applyBatchRenameAndOrder,
     commitAnimationPlacement, placeAnimationEntries, shiftPickedCels, holdPickedCels, deletePickedCels, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,
     updateAnimationCelMeta, setAnimationLabels, repeatAnimationEntries, setAnimationEntriesHold, placeMouthShapes, importVideoFrames,
   } = useTimelineClipOps({
+    shotLayers, shotId: currentShotId, fps: animFps, canCreateAnimFolder, waitForLayerState,
+    get snapshotCopiedLayers() { return snapshotCopiedLayers; },
+    get pasteCopiedLayers() { return pasteCopiedLayers; },
+    get reorderShownLayers() { return reorderShownLayers; },
     canvas, layersRef, layerManagerRef, tileEngineRef, animEngineRef, animFolder, animTimelineLength, t, warn,
     canAddCel, entryLayer, celHeldByHand: heldByHand, setEntryHoldByHand,
     buildNewCelMeta, mirrorPersonalCelColor, createLayerWithUndo, deleteLayerWithUndo,
@@ -9891,6 +9879,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const canManageLayer = (l: LayerModel) => (isP2PRoomActive
     ? p2pRoom.role === 'host' || !ownedByOther(aclSubject(layersRef.current, l), p2pStarSession.getLocalUserId())
     : isOffline || (!isGuest && !isCanvasViewer && l.ownerId === user?.id));
+  const [layerWorkflow, setLayerWorkflow] = useState<{ kind: 'convert' | 'rename'; ids: string[]; folderId?: string } | null>(null);
+  const openBatchRename = (ids: string[]) => {
+    const folder = ids.length === 1 ? entryLayer(ids[0]) : undefined;
+    if (folder && isAnimationFolder(folder)) {
+      setLayerWorkflow({ kind: 'rename', folderId: folder.id, ids: folderCelsOf(shotLayers, folder.id).map(c => c.id) });
+    } else setLayerWorkflow({ kind: 'rename', ids });
+  };
   const canManageLayerRef = useRef(canManageLayer);
   canManageLayerRef.current = canManageLayer;
   // Merging never takes in someone else's layer: in a P2P room the layer must also be claimed by this artist
@@ -11067,7 +11062,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     handleTouchCut, handleTouchCopy, handleTouchCopyAll, handleTouchDuplicate, handleTouchPaste,
   } = useLayerClipboard({
     canvas, layersRef, activeLayerRef, layerManagerRef, tileEngineRef, scopedUndoRef, userRef, user,
-    autoActionBusyRef, selectionEngineRef, selection, t, isGuest, isCanvasViewer, warn,
+    autoActionBusyRef, selectionEngineRef, selection, t, isGuest: isGuest && !isP2PRoomActive, isCanvasViewer, warn,
     onCreateLayer, onUpdateLayerProps, onReorderLayer, onSelectLayer, snapshotLayerContent,
     recordLayerCreation, applyLayerProps, waitForLayerItem, applyVectorPayload, commitOp,
     commitTilePatch, updateUndoRedoState, trackAutoActionEdit, rejectAdjustmentPixels, pasteClipboard,
@@ -13244,6 +13239,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onCreateVector={() => createLayerFromDock('vector')}
           onCreateGroup={() => createLayerFromDock('group')}
           onCreateAnimationFolder={() => void createAnimationFolder()}
+          onDropLayersToTimeline={celWorkflow.dropLayersToTimeline}
+          onConvertLayers={canCreateAnimFolder ? ids => setLayerWorkflow({ kind: 'convert', ids }) : undefined}
+          onBatchRename={isCanvasViewer || (isGuest && !isP2PRoomActive) ? undefined : openBatchRename}
           onConvertToAnimationFolder={(id) => void convertGroupToAnimationFolder(id)}
           onCreate3DLayer={() => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void create3DLayer(); }}
           onToggle3DLayerExport={(layer) => { if (!canvasBusyLock.isLocked()) void toggle3DLayerExport(layer); }}
@@ -15251,6 +15249,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           </div>
 
           {!canvasFullscreen && pages.bar}
+          {layerWorkflow?.kind === 'convert' && <ConvertToAnimModal layers={shotLayers} ids={layerWorkflow.ids}
+            onClose={() => setLayerWorkflow(null)} onConfirm={opts => void convertLayersToAnimation(layerWorkflow.ids, opts)} />}
+          {layerWorkflow?.kind === 'rename' && <BatchRenameOrderModal layers={shotLayers} ids={layerWorkflow.ids} folderId={layerWorkflow.folderId}
+            canEdit={id => { const l = entryLayer(id); return Boolean(l && canManageLayer(l)); }}
+            onClose={() => setLayerWorkflow(null)} onConfirm={opts => void applyBatchRenameAndOrder(layerWorkflow.ids, opts)} />}
           {pages.dialog}
           {/* Timeline sits in the layout (not over the canvas or the canvas switcher) */}
           {!canvasFullscreen && !simpleModeActive && animationEngine && (
@@ -15362,7 +15365,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onRepeatEntries={repeatAnimationEntries}
                 onOpenSpacing={(folderId, ids, currentId) => void celSpacing.open(folderId, ids, currentId)}
                 onOpenCelColor={celColor.open}
-                onRenameInOrder={renameAnimationCelsInOrder}
+                workflow={celWorkflow}
+                onDropLayersToTimeline={celWorkflow.dropLayersToTimeline}
+                onRenameInOrder={id => openBatchRename([id])}
                 onJumpKeyframe={jumpAdjacentKeyframe}
                 onToggleShared={toggleAnimationShared}
                 onFpsChange={setAnimationFps}

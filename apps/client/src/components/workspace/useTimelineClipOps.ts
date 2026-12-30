@@ -1,10 +1,13 @@
 import { useCallback, useRef, type ComponentProps, type RefObject } from 'react';
 import { planApplyStoryboardToTimeline, type CelMark, type LayerMeta, type LayerModel, type StoryboardDocument, type TileData, type TimelineLabel } from '@atelier/shared';
 import {
-  BLANK_CEL_NAME, celEntriesOf, celLayerOf, entryStart, holdsWithout, MAX_HOLD, normalizeTimelineLabels, placeEntries,
+  BLANK_CEL_NAME, folderCelsOf, isAnimationFolder, celInsertAt, celEntriesOf, celLayerOf, entryStart, holdsWithout, MAX_HOLD, normalizeTimelineLabels, placeEntries,
   planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip,
   planTrimTrackClip, shownEntries, type AnimationEngine,
 } from '../../engine/AnimationEngine';
+import { planBatchRenameAndOrder, planConvertLayersToAnimation, planInsertRemoveFrames, type BatchRenameOptions } from '../../engine/celBatchOps';
+import type { Assignment, Conversion, Placement } from '../timeline/CelWorkflowModals';
+import type { useLayerClipboard } from './useLayerClipboard';
 import { cropImageDataUrl, type StoryboardCropRect } from '../../engine/storyboardCapture';
 import { closeVideoElement, openVideoElement } from '../../engine/video/videoClip';
 import type { LayerManager, PixiLayerItem } from '../../engine/LayerManager';
@@ -34,6 +37,13 @@ export interface VideoPlacement {
 interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace>,
   'canvas' | 'onCreateLayer' | 'onReorderLayer' | 'onSelectLayer' | 'onUpdateLayerProps'
 > {
+  shotLayers: LayerModel[];
+  shotId: string | null;
+  fps: number;
+  canCreateAnimFolder: boolean;
+  snapshotCopiedLayers: ReturnType<typeof useLayerClipboard>['snapshotCopiedLayers'];
+  pasteCopiedLayers: ReturnType<typeof useLayerClipboard>['pasteCopiedLayers'];
+  reorderShownLayers: NonNullable<TimelineClipOpsDeps['onReorderLayer']>;
   layersRef: RefObject<LayerModel[]>;
   layerManagerRef: RefObject<LayerManager | null>;
   tileEngineRef: RefObject<TileEngine | null>;
@@ -55,6 +65,7 @@ interface TimelineClipOpsDeps extends Pick<ComponentProps<typeof CanvasWorkspace
   recordLayerCreation: (created: LayerModel, afterTiles?: TileData[], opts?: { groupId?: string; desc?: string }) => void;
   asOneStep: ReturnType<typeof useLayerEditHistory>['asOneStep'];
   waitForLayerItem: (layerId: string) => Promise<PixiLayerItem | null>;
+  waitForLayerState: (ready: () => boolean) => Promise<boolean>;
   waitForLayerModels: (ids: string[]) => Promise<void>;
   readonly stampImportedImage: (layer: LayerModel, source: HTMLCanvasElement, x: number, y: number) => ReturnType<typeof diffTilesAsync>;
   commitTilePatch: (layerId: string, tiles: TileData[], isUndo: boolean, actionDesc: string) => void;
@@ -78,7 +89,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
   const holdOfLayer = (l: LayerModel) => Math.max(1, Math.min(MAX_HOLD, Math.round(Number(l.meta?.cel?.hold) || 1)));
 
   /**
-   * Sends a Krita-style placement (placeEntries) of a track: the order of its cels and the holds
+   * Sends a placement (placeEntries) of a track: the order of its cels and the holds
    * that put them on their frames. `joining` cels come from another track and join the folder
    * first; `alsoHolds` are hold changes elsewhere (the track they left). Returns false, changing
    * nothing, when another painter's cel would have to change.
@@ -87,7 +98,8 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     folderId: string,
     placed: Array<{ id: string; hold: number; gapBefore?: number }>,
     joining: LayerModel[] = [],
-    alsoHolds: Array<{ id: string; hold: number; gapBefore?: number }> = []
+    alsoHolds: Array<{ id: string; hold: number; gapBefore?: number }> = [],
+    pending?: Promise<void>[]
   ): boolean => {
     const ls = layersRef.current;
     const before = celEntriesOf(ls, folderId);
@@ -96,7 +108,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       return !l || holdOfLayer(l) !== p.hold || (p.gapBefore !== undefined && p.gapBefore !== (Number(l.meta?.cel?.gapBefore) || 0));
     });
     if (changes.some((p) => !entryLayer(p.id) || !deps.canManageLayer(entryLayer(p.id)!))) {
-      warn('這樣放會改到其他畫師的格的停留格數，請換個位置。', 3000);
+      warn(t.celWorkflow.denied, 3000);
       return false;
     }
     const heldMeta = (l: LayerModel, to: { hold: number; gapBefore?: number }): LayerMeta => {
@@ -114,7 +126,17 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       ...(changed.has(l.id) ? { meta: heldMeta(l, changed.get(l.id)!) } : {}),
     })));
     const order = placed.map((p) => p.id);
-    if (joining.length || order.join() !== before.map((e) => e.id).join()) {
+    const changedOrder = order.join() !== before.map(e => e.id).join();
+    if (pending && changedOrder) {
+      // Exchange sibling slots only. Nested groups and their masks must travel together.
+      const { ascendingIds } = planBatchRenameAndOrder(ls, order, {
+        orderBasis: 'keep', renameMode: 'keep', applyOrderToStack: true, canEdit: editable,
+      });
+      const anchor = order.find(id => editable(id));
+      if (anchor && ascendingIds) {
+        pending.push(Promise.resolve(deps.reorderShownLayers(anchor, (ascendingIds.indexOf(anchor) + 1) * 10, ascendingIds)));
+      }
+    } else if (joining.length || changedOrder) {
       const ascending = [...ls].sort((a, b) => a.sortOrder - b.sortOrder).map((l) => l.id);
       const placing = new Set(order);
       const rest = ascending.filter((id) => !placing.has(id));
@@ -127,7 +149,8 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     for (const c of changes) {
       if (joiningIds.has(c.id)) continue;
       const l = entryLayer(c.id)!;
-      onUpdateLayerProps?.(l.id, { meta: heldMeta(l, c) });
+      const update = onUpdateLayerProps?.(l.id, { meta: heldMeta(l, c) });
+      if (update) pending?.push(update);
     }
     return true;
   };
@@ -830,7 +853,297 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     return createdIds.length > 0;
   });
 
+  const denied = () => warn(t.celWorkflow.denied);
+  const editable = (id: string) => {
+    const l = entryLayer(id);
+    return Boolean(l && deps.canManageLayer(l));
+  };
+  const editableTree = (id: string) => {
+    const root = entryLayer(id);
+    if (!root || !deps.canManageLayer(root)) return false;
+    if (root.layerType !== 'group') return true;
+    const children = new Map<string, LayerModel[]>();
+    for (const l of layersRef.current) {
+      if (!l.parentId) continue;
+      const group = children.get(l.parentId) ?? [];
+      group.push(l);
+      children.set(l.parentId, group);
+    }
+    const queue = new Set([id]);
+    for (const parent of queue) for (const child of children.get(parent) ?? []) {
+      if (isAnimationFolder(child) || (child.layerType !== 'mask' && !deps.canManageLayer(child))) return false;
+      queue.add(child.id);
+    }
+    return true;
+  };
+  const writableFolder = (id: string) => {
+    const f = entryLayer(id);
+    return f && isAnimationFolder(f) && canAddCel(f) && !canvasBusyLock.isLocked() ? f : null;
+  };
+  const directChild = (folderId: string, id: string) => {
+    const l = entryLayer(id);
+    return l && l.parentId === folderId && l.layerType !== 'mask' ? l : null;
+  };
+  const nextName = (folderId: string) => {
+    const bodies = folderCelsOf(layersRef.current, folderId);
+    const names = new Set(bodies.map(c => c.label));
+    let i = bodies.length + 1;
+    while (names.has(String(i))) i++;
+    return String(i);
+  };
+  type Timing = { id: string; hold: number; gapBefore?: number };
+  type Cel = NonNullable<LayerMeta['cel']>;
+  const deepCopy = async (source: LayerModel, folderId: string, above: string, name: string, cel: Cel) => {
+    const clip = await deps.snapshotCopiedLayers([source.id]);
+    const root = clip?.items[0];
+    if (!clip || !root) return null;
+    root.model = { ...root.model, name, meta: { ...root.model.meta, cel } };
+    // The duplicate anchor records the entire tree, including masks and strokes, in history.
+    try {
+      return await deps.pasteCopiedLayers(clip, source, { above, parentId: folderId, keepNames: true });
+    } catch {
+      return null;
+    }
+  };
+  const writePlacement = async (folderId: string, placed: Timing[]) => {
+    if (!placed.length) return;
+    // A reparent or an unassignment may arrive after its request resolves.
+    const ready = await deps.waitForLayerState(() => {
+      const current = new Set(celEntriesOf(layersRef.current, folderId).map(e => e.id));
+      return current.size === placed.length && placed.every(p => current.has(p.id));
+    });
+    if (!ready) return warn(t.alerts.operationFailed);
+    const pending: Promise<void>[] = [];
+    if (commitAnimationPlacement(folderId, placed, [], [], pending)) await Promise.all(pending);
+  };
+
+  // Plan before creating any layers. Reserve the full inserted interval, including holds.
+  const insertPlan = (folderId: string, frame: number, holds: number[], ripple = deps.ripple) => {
+    const entries = celEntriesOf(layersRef.current, folderId);
+    const starts = new Map<string, number>();
+    const indexes = new Map<string, number>();
+    let end = frame;
+    const added = holds.map((hold, i) => {
+      const id = '@insert-' + i;
+      indexes.set(id, i);
+      starts.set(id, end);
+      end += hold;
+      return { id, hold };
+    });
+    let cursor = 0;
+    let occupied = end;
+    let splitTail = 0;
+    const base = entries.map(e => {
+      const at = cursor + (e.gapBefore ?? 0);
+      cursor = at + e.hold;
+      if (at < frame) {
+        splitTail = Math.max(0, cursor - frame);
+        return { ...e, start: at, hold: Math.min(e.hold, frame - at) };
+      }
+      const start = ripple ? at + end - frame - splitTail : Math.max(at, occupied);
+      const hold = ripple ? e.hold : Math.max(1, cursor - start);
+      occupied = start + hold;
+      return { ...e, start, hold };
+    });
+    const ordered = placeEntries(base, starts, added);
+    // placeEntries extends an exposure through empty space. Keep explicit gaps, including
+    // a lead-in on an empty track, and preserve each planned exposure's own duration.
+    const positions = new Map(base.map(e => [e.id, e]));
+    let previousEnd = 0;
+    const placed = ordered.map(({ id }) => {
+      const old = positions.get(id);
+      const start = old?.start ?? starts.get(id)!;
+      const hold = old?.hold ?? added[indexes.get(id)!].hold;
+      const gapBefore = start - previousEnd;
+      previousEnd = start + hold;
+      return { id, hold, gapBefore };
+    });
+    if (placed.some(p => {
+      const e = positions.get(p.id);
+      return e && (holdOfLayer(entryLayer(p.id)!) !== p.hold || (e.gapBefore ?? 0) !== p.gapBefore) && !editable(p.id);
+    })) return null;
+    return (ids: string[]) => placed.map(p => ({ ...p, id: starts.has(p.id) ? ids[indexes.get(p.id)!] : p.id }));
+  };
+
+  const applyBatchRenameAndOrder = asOneStep(async (ids: string[], opts: BatchRenameOptions) => {
+    if (canvasBusyLock.isLocked()) return;
+    const plan = planBatchRenameAndOrder(deps.shotLayers, ids, { ...opts, canEdit: editable });
+    if (plan.skippedOthers) denied();
+    for (const r of plan.renames) await onUpdateLayerProps?.(r.id, { name: r.newName });
+    const first = plan.orderedIds[0];
+    if (first && plan.ascendingIds?.length) await deps.reorderShownLayers(first, (plan.ascendingIds.indexOf(first) + 1) * 10, plan.ascendingIds);
+  });
+
+  const addLayers = async (ids: string[], opts: Conversion, destination: string | null, frame: number) => {
+    if (canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
+    const byId = new Map(deps.shotLayers.map(l => [l.id, l]));
+    const roots = planConvertLayersToAnimation(deps.shotLayers, ids, opts).items;
+    const allowed = roots.filter(({ sourceId }) => {
+      const source = byId.get(sourceId)!;
+      if (!editableTree(sourceId) || source.meta?.page || source.meta?.animation || source.meta?.cel?.ref !== undefined || source.meta?.shot || source.meta?.camera || source.meta?.audio) return false;
+      for (let p = source.parentId; p; p = byId.get(p)?.parentId ?? null) {
+        const ancestor = byId.get(p);
+        if (ancestor && isAnimationFolder(ancestor)) return false;
+      }
+      for (let p = destination; p; p = byId.get(p)?.parentId ?? null) if (p === sourceId) return false;
+      return true;
+    });
+    if (allowed.length !== roots.length) denied();
+    if (!allowed.length) return;
+    const { items } = planConvertLayersToAnimation(deps.shotLayers, allowed.map(i => i.sourceId), opts);
+    if (destination ? !writableFolder(destination) : !deps.canCreateAnimFolder) return denied();
+    const folder = destination ? entryLayer(destination) : await createLayerWithUndo(
+      t.celWorkflow.folder + ' ' + (deps.shotLayers.filter(isAnimationFolder).length + 1), 'normal', 'group',
+      null, deps.shotId, { meta: { animation: { fps: deps.fps, holdLast: true } }, select: false });
+    if (!folder) return;
+    await waitForLayerModels([folder.id]);
+    const place = insertPlan(folder.id, frame, items.map(i => i.hold));
+    if (!place) return denied();
+    const made: string[] = [];
+    for (const i of items) {
+      const l = entryLayer(i.sourceId)!;
+      const cel = { ...l.meta?.cel, hold: i.hold, unassigned: undefined, gapBefore: undefined, end: undefined };
+      if (opts.copyInsteadOfMove) {
+        const id = await deepCopy(l, folder.id, made.at(-1) ?? folder.id, i.newName, cel);
+        if (!id) return warn(t.alerts.operationFailed);
+        made.push(id);
+      } else {
+        await onUpdateLayerProps(l.id, { name: i.newName, parentId: folder.id, meta: { ...l.meta, cel } });
+        made.push(l.id);
+      }
+    }
+    await writePlacement(folder.id, place(made));
+    setIsAnimationTimelineOpen(true);
+    animEngineRef.current?.goTo(frame);
+    onSelectLayer?.(made[0]);
+  };
+  const convertLayersToAnimation = asOneStep((ids: string[], opts: Conversion) => addLayers(ids, opts, null, 0));
+  const dropLayersToTimeline = asOneStep((ids: string[], folderId: string | null, frame: number, copyMode: boolean) =>
+    addLayers(ids, { order: 'bottomToTop', hold: 1, renameMode: 'keep', copyInsteadOfMove: copyMode }, folderId, frame));
+
+  const singleHold = (folderId: string, frame: number) => {
+    if (deps.ripple) return 1;
+    const split = celInsertAt(celEntriesOf(layersRef.current, folderId), frame);
+    return split?.start === frame ? split.hold : 1;
+  };
+  const duplicateSpecificCelToFrame = asOneStep(async (folderId: string, celId: string, frame: number, afterCurrent = false) => {
+    const entries = celEntriesOf(layersRef.current, folderId);
+    const entry = entries.find(e => e.id === celId);
+    const target = entry ? celLayerOf(entry) : celId;
+    const source = target && directChild(folderId, target);
+    if (!source || !writableFolder(folderId) || !editableTree(source.id)) return denied();
+    const hold = afterCurrent && deps.ripple ? entry?.hold ?? 1 : singleHold(folderId, frame);
+    const place = insertPlan(folderId, frame, [hold]);
+    if (!place) return denied();
+    const id = await deepCopy(source, folderId, celId, nextName(folderId), { hold });
+    if (!id) return warn(t.alerts.operationFailed);
+    await writePlacement(folderId, place([id]));
+    animEngineRef.current?.goTo(frame);
+    onSelectLayer?.(id);
+  });
+
+  const unassignCelEntry = asOneStep(async (folderId: string, entryId: string) => {
+    const l = directChild(folderId, entryId);
+    if (!l || !editable(entryId) || canvasBusyLock.isLocked()) return denied();
+    if (l.meta?.cel?.ref !== undefined) await deleteLayerWithUndo(entryId);
+    else await onUpdateLayerProps?.(entryId, { meta: { ...l.meta, cel: { ...l.meta?.cel, unassigned: true } } });
+  });
+  const deleteCelLayer = asOneStep(async (folderId: string, entryId: string) => {
+    const l = directChild(folderId, entryId);
+    if (!l || !editable(entryId) || canvasBusyLock.isLocked()) return denied();
+    if (!editableTree(entryId)) return denied();
+    if (await atelierConfirm(t.celWorkflow.deletePrompt.replace('{name}', l.name), { tone: 'danger' })
+      && directChild(folderId, entryId) && editableTree(entryId)) await deleteLayerWithUndo(entryId);
+  });
+
+  const makeRefCelIndependent = asOneStep(async (folderId: string, entryId: string) => {
+    const before = celEntriesOf(layersRef.current, folderId);
+    const shell = directChild(folderId, entryId);
+    const timing = shell?.meta?.cel;
+    const source = timing?.ref && directChild(folderId, timing.ref);
+    if (!source || source.meta?.cel?.ref !== undefined || !writableFolder(folderId) || !editable(entryId) || !editableTree(source.id)) return denied();
+    const cel = { ...timing };
+    delete cel.ref;
+    const id = await deepCopy(source, folderId, entryId, nextName(folderId), cel);
+    if (!id) return warn(t.alerts.operationFailed);
+    await waitForLayerModels([id]);
+    if (!await deleteLayerWithUndo(entryId)) return warn(t.alerts.operationFailed);
+    await writePlacement(folderId, before.map(e => ({ id: e.id === entryId ? id : e.id, hold: e.hold, gapBefore: e.gapBefore })));
+    onSelectLayer?.(id);
+  });
+
+  const assign = async (folderId: string, plan: Assignment, placement: Placement, startFrame: number) => {
+    if (!writableFolder(folderId) || !plan.length) return denied();
+    const replace = placement === 'replaceTrack';
+    const bodies = folderCelsOf(layersRef.current, folderId);
+    const sources = new Map(bodies.map(c => [c.id, c]));
+    const old = celEntriesOf(layersRef.current, folderId);
+    // Keep protected siblings in their stack slots, including references and blanks.
+    const protectedEntries = replace ? old.filter(e => !editable(e.id)) : [];
+    const items = plan.filter(i => sources.has(i.celId) && editable(i.celId));
+    if (protectedEntries.length || items.length !== plan.length) denied();
+    if (!items.length) return;
+    const place = replace ? null : insertPlan(folderId, startFrame, items.map(i => i.hold));
+    if (!replace && !place) return denied();
+    const used = new Set<string>();
+    const made: string[] = [];
+    for (const { celId, hold } of items) {
+      const l = directChild(folderId, celId);
+      if (!l) return warn(t.alerts.operationFailed);
+      const info = sources.get(celId)!;
+      if (!used.has(celId) && (replace || (info.unassigned && !info.assignedFrames.length))) {
+        const cel = { ...l.meta?.cel, unassigned: undefined, hold, gapBefore: undefined, end: undefined };
+        await onUpdateLayerProps?.(celId, { meta: { ...l.meta, cel } });
+        made.push(celId);
+      } else {
+        const shell = await createLayerWithUndo('↻ ' + l.name, 'normal', 'group', made.at(-1) ?? folderId, folderId,
+          { meta: { cel: { ref: celId, hold } }, select: false });
+        if (!shell) return warn(t.alerts.operationFailed);
+        made.push(shell.id);
+      }
+      used.add(celId);
+    }
+    if (replace) {
+      for (const e of old) {
+        if (!editable(e.id)) continue;
+        if (e.ref !== undefined) {
+          if (!await deleteLayerWithUndo(e.id)) return warn(t.alerts.operationFailed);
+        } else if (!used.has(e.id)) {
+          const l = entryLayer(e.id)!;
+          await onUpdateLayerProps?.(e.id, { meta: { ...l.meta, cel: { ...l.meta?.cel, unassigned: true } } });
+        }
+      }
+    }
+    const placed: Timing[] = place ? place(made) : made.map((id, i) => ({ id, hold: items[i].hold, gapBefore: 0 }));
+    await writePlacement(folderId, [...placed, ...protectedEntries]);
+  };
+  const applyBatchSpecifyCels = asOneStep(assign);
+  const specifyCelAtFrame = asOneStep((folderId: string, celId: string, frame: number) =>
+    assign(folderId, [{ celId, hold: singleHold(folderId, frame) }], 'atPlayhead', frame));
+
+  const insertRemoveTimelineFrames = asOneStep(async (folderId: string, frame: number, deltaFrames: number) => {
+    if (canvasBusyLock.isLocked()) return;
+    const plan = planInsertRemoveFrames(celEntriesOf(layersRef.current, folderId), frame, deltaFrames);
+    if (plan.affectedIds.some(id => !editable(id))) return denied();
+    if (plan.changed) await writePlacement(folderId, plan.entries);
+  });
+  const reversePicked = asOneStep(async (groups: CelGroup[]) => {
+    if (canvasBusyLock.isLocked()) return;
+    for (const { folderId, ids } of groups) {
+      const entries = celEntriesOf(layersRef.current, folderId);
+      const picked = new Set(ids);
+      const reversed = entries.filter(e => picked.has(e.id));
+      if (reversed.some(e => !editable(e.id))) { denied(); continue; }
+      if (reversed.length > 1) await writePlacement(folderId, entries.map(e => ({
+        id: picked.has(e.id) ? reversed.pop()!.id : e.id, hold: e.hold, gapBefore: e.gapBefore ?? 0,
+      })));
+    }
+  });
+  const celWorkflow = { dropLayersToTimeline, specifyCelAtFrame, duplicateSpecificCelToFrame, unassignCelEntry,
+    deleteCelLayer, makeRefCelIndependent, applyBatchSpecifyCels, insertRemoveTimelineFrames, reversePicked };
+
   return {
+    celWorkflow, convertLayersToAnimation, applyBatchRenameAndOrder,
     commitAnimationPlacement, placeAnimationEntries, shiftPickedCels, holdPickedCels, deletePickedCels, copyAnimationEntries, pasteAnimationEntries,
     moveAnimationTrackClip, batchMoveAnimationTrackClips, trimAnimationTrackClip,
     captureCanvasForStoryboard, applyStoryboardToTimeline, splitAnimationTrackClip, mergeAnimationTrackClips,

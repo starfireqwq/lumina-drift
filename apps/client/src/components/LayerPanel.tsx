@@ -346,6 +346,9 @@ interface LayerPanelProps {
   onCreateVector?: () => void;
   onCreateGroup?: () => void;
   onCreateAnimationFolder?: () => void;
+  onDropLayersToTimeline?: (ids: string[], folderId: string | null, frame: number, copy: boolean) => void;
+  onConvertLayers?: (ids: string[]) => void;
+  onBatchRename?: (ids: string[]) => void;
   onConvertToAnimationFolder?: (layerId: string) => void;
   onCreate3DLayer?: () => void;
   onToggle3DLayerExport?: (layer: LayerModel) => void;
@@ -699,6 +702,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onCreateVector,
   onCreateGroup,
   onCreateAnimationFolder,
+  onDropLayersToTimeline, onConvertLayers, onBatchRename,
   onConvertToAnimationFolder,
   onCreate3DLayer,
   onToggle3DLayerExport,
@@ -1006,6 +1010,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   }, [transferLayerId, batchGroupMenuOpen, showAdjustmentMenu]);
 
   // Drag and Drop state
+  const [touchDrop, setTouchDrop] = useState<{ frame: number; x: number; y: number; height: number; copy: boolean } | null>(null);
   const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
   const [dragOverLayerId, setDragOverLayerId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<'above' | 'below' | 'inside' | null>(null);
@@ -1184,6 +1189,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   };
 
   // Desktop HTML5 Drag & Drop handlers
+  const canConvertSelection = (ids: string[]) => ids.length > 0 && ids.every(id => {
+    const l = byId.get(id);
+    if (!l || l.layerType === 'mask' || l.meta?.animation || l.meta?.page || l.meta?.shot || l.meta?.camera || l.meta?.audio || l.meta?.cel?.ref !== undefined) return false;
+    for (let p = l.parentId; p; p = byId.get(p)?.parentId ?? null) if (byId.get(p)?.meta?.animation) return false;
+    return true;
+  });
   const handleDragStart = (e: React.DragEvent, layerId: string) => {
     // While filtering, rows next to each other are not neighbours in the stack: no drag reordering
     if (e.shiftKey || isShiftDragSelectingRef.current || filterActive || isTouchDraggingRef.current) {
@@ -1191,7 +1202,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       return;
     }
     beginLayerDrag(layerId);
-    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData('application/x-atelier-layers', JSON.stringify(dragIds.current));
     e.dataTransfer.setData('text/plain', layerId);
   };
 
@@ -1262,6 +1274,20 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       } catch {}
     }
 
+    const timelineTarget = (ev: PointerEvent) => {
+      if (!onDropLayersToTimeline) return null;
+      const el = panelDoc.elementFromPoint(ev.clientX, ev.clientY);
+      const grid = el?.closest<HTMLElement>('[data-timeline-cell]');
+      if (!grid) return null;
+      const lane = el?.closest<HTMLElement>('[data-cel-lane]');
+      const bounds = grid.getBoundingClientRect();
+      const row = lane?.getBoundingClientRect() ?? bounds;
+      const cell = Number(grid.dataset.timelineCell);
+      const origin = bounds.left + Number(grid.dataset.timelineLabel) - grid.scrollLeft;
+      const frame = Math.max(0, Math.floor((ev.clientX - origin) / cell));
+      return { frame, folderId: lane?.dataset.folderId ?? null, x: origin + frame * cell, y: row.top, height: row.height, copy: ev.altKey };
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId || !isTouchDraggingRef.current || !activeDraggedIdRef.current) return;
 
@@ -1276,6 +1302,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         }
       }
 
+      setTouchDrop(timelineTarget(ev));
       const el = panelDoc.elementFromPoint(ev.clientX, ev.clientY);
       const targetCard = el?.closest('[data-layer-id]') as HTMLElement | null;
 
@@ -1313,7 +1340,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
     const onPointerUp = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
-      if (
+      const target = ev.type === 'pointerup' && isTouchDraggingRef.current ? timelineTarget(ev) : null;
+      setTouchDrop(null);
+      if (target) {
+        onDropLayersToTimeline?.(dragIds.current, target.folderId, target.frame, target.copy);
+      } else if (
         ev.type === 'pointerup' && isTouchDraggingRef.current &&
         activeDraggedIdRef.current &&
         activeOverIdRef.current &&
@@ -1990,6 +2021,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                 {t.align.title}
               </button>
             )}
+            {onConvertLayers && <button type="button" data-testid="layer-batch-to-anim" className="rounded bg-indigo-950 px-2 py-1 text-xs text-indigo-200 disabled:opacity-40"
+              disabled={busyLocked || !canConvertSelection([...selectedLayerIds])} onClick={() => onConvertLayers([...selectedLayerIds])}>{t.celWorkflow.convert}</button>}
+            {onBatchRename && <button type="button" data-testid="layer-batch-rename" className="rounded bg-neutral-800 px-2 py-1 text-xs disabled:opacity-40"
+              disabled={busyLocked || !selectedLayerIds.size} onClick={() => onBatchRename([...selectedLayerIds])}>{t.celWorkflow.rename}</button>}
             {onClearLayer && (
               <button type="button" data-testid="layer-batch-clear-content" disabled={!selectedLayerIds.size} onClick={() => onClearLayer()}
                 className="flex items-center gap-1 rounded border border-sky-500/50 px-2 py-0.5 text-[11px] text-sky-200 disabled:opacity-40">
@@ -2675,6 +2710,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                         className="atelier-field h-5 w-full px-1 text-[11px]" />
                     ) : (
                       <span className={`truncate text-xs ${isActive ? 'font-semibold text-neutral-100' : 'text-neutral-200'}`} title={`${layer.name} ${t.layers.renameHint}`}>
+                        {layer.meta?.cel?.unassigned && layer.parentId && byId.get(layer.parentId)?.meta?.animation &&
+                          <span data-layer-unassigned className="mr-1 rounded bg-amber-400/10 px-1 text-[10px] text-amber-200">{t.celWorkflow.unassigned}</span>}
                         {layer.name}
                       </span>
                     )}
@@ -2755,6 +2792,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         textureActiveLabel={paperTextureActiveLabel}
       />
 
+      {touchDrop && createPortal(
+        <div data-testid="timeline-layer-drop-indicator" className="pointer-events-none fixed z-[120] border-l-2 border-sky-300"
+          style={{ left: touchDrop.x, top: touchDrop.y, height: touchDrop.height }}>
+          <span className="fixed whitespace-nowrap rounded bg-sky-950 px-2 py-1 text-xs text-white"
+            style={{ left: Math.max(4, Math.min(touchDrop.x, panelWin.innerWidth - 160)), top: Math.max(4, touchDrop.y - 26) }}>
+            #{touchDrop.frame + 1} · {touchDrop.copy ? t.common.copy : t.celWorkflow.move}
+          </span>
+        </div>, panelDoc.body)}
       {menu && (() => {
         const layer = layers.find((l) => l.id === menu.layerId);
         if (!layer) return null;
@@ -2781,6 +2826,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               <button type="button" data-testid="layer-menu-close" aria-label={t.common.close}
                 className="atelier-icon-btn h-8 w-8 text-lg" onClick={() => setMenu(null)}>×</button>
             </div>
+            {onConvertLayers && ids.length > 1 && canConvertSelection(ids) &&
+              <MenuItem label={t.celWorkflow.convertTitle + '…'} onClick={close(() => onConvertLayers(ids))} />}
+            {onBatchRename && (ids.length > 1 || layer.meta?.animation) &&
+              <MenuItem label={t.celWorkflow.rename + '…'} onClick={close(() => onBatchRename(ids))} />}
             {destinations.length > 0 && (
               <details>
                 <summary className="cursor-pointer rounded px-2 py-2 text-xs hover:bg-neutral-800">{t.layers.batchAddToGroup}</summary>

@@ -12,12 +12,13 @@ interface Props {
   onHoldBy?: (delta: number) => void;
   onShift?: (delta: number) => void;
   onCopy: () => void;
+  onReverse?: () => void;
   onDelete?: () => void;
   onClear: () => void;
 }
 
 /** What can be done with several picked cels, below the tracks */
-export const CelPickBar: React.FC<Props> = ({ count, tracks, hold, onHoldBy, onShift, onCopy, onDelete, onClear }) => {
+export const CelPickBar: React.FC<Props> = ({ count, tracks, hold, onHoldBy, onShift, onCopy, onReverse, onDelete, onClear }) => {
   const { t } = useI18n();
   const a = t.animation;
   const btn = 'flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-neutral-300 hover:bg-white/10 hover:text-white disabled:opacity-40 [@media(pointer:coarse)]:h-7 [@media(pointer:coarse)]:min-w-8';
@@ -43,6 +44,7 @@ export const CelPickBar: React.FC<Props> = ({ count, tracks, hold, onHoldBy, onS
         </span>
       )}
       <button type="button" className={btn} data-testid="timeline-pick-copy" title={t.common.copy} aria-label={t.common.copy} onClick={onCopy}><Copy className="h-3.5 w-3.5" /><span className="max-sm:hidden">{t.common.copy}</span></button>
+      {onReverse && count > 1 && <button type="button" className={btn} data-testid="timeline-pick-reverse" onClick={onReverse}>{t.celWorkflow.reverse}</button>}
       {onDelete && <button type="button" className={`${btn} hover:!text-rose-300`} data-testid="timeline-pick-delete" title={t.common.delete} aria-label={t.common.delete} onClick={onDelete}><Trash2 className="h-3.5 w-3.5" /><span className="max-sm:hidden">{t.common.delete}</span></button>}
       <button type="button" className={`${btn} ml-auto`} data-testid="timeline-pick-clear" aria-label={a.clearPick} title={a.clearPick} onClick={onClear}><X className="h-3.5 w-3.5" /></button>
     </div>

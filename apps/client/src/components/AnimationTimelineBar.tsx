@@ -7,7 +7,7 @@ import { AdjustmentKeysLane } from './workspace/AdjustmentKeysLane';
 import { celScopeStore, useCelScopeStore } from './workspace/celScopeStore';
 import {
   drawingStops, scrubStopIndex,
-  ANIMATION_FPS_CHOICES, AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, celLayerOf, entryIndexAt, entryStart,
+  ANIMATION_FPS_CHOICES, AnimationEngine, AnimationTrack, MAX_FLIP_SPAN, MAX_HOLD, MAX_ONION, MAX_TIMELINE_FRAMES, ONION_MODES, OnionSkinConfig, PLAYBACK_SPEEDS, TIMELINE_SLACK, folderCelsOf, celLayerOf, entryIndexAt, entryStart,
   formatTimecode, parseTimecode, sameOnionConfig, planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip, planTrimTrackClip, removeTimelineLabel, trackClipsOf, upsertTimelineLabel, upsertTransformKeyframe, removeTransformKeyframe, moveTransformKeyframe, addOpacityFade, type AnimationClip, type OnionMode, type TimecodeMode,
 } from '../engine/AnimationEngine';
 import {
@@ -57,7 +57,9 @@ import { OverlayPresence } from './OverlayPresence';
 import { subscribeWorkspaceApplied, useAutoSwitchAnimationWorkspace, workspaceActions, usePhoneLayout } from './workspace/dockStore';
 import { useI18n } from '../context/I18nContext';
 import { VideoTrackRow, type TimelineVideo } from './timeline/VideoTrackRow';
-import { AnimThumbImg, CelTrackRow, type CelMenuSpot, type RowDrag, type TrackRowActions } from './timeline/CelTrackRow';
+import { BatchSpecifyCelsModal, CelLabel } from './timeline/CelWorkflowModals';
+import type { useTimelineClipOps } from './workspace/useTimelineClipOps';
+import { AnimThumbImg, CelTrackRow, useLayerDrop, type LayerDrop, type CelMenuSpot, type RowDrag, type TrackRowActions } from './timeline/CelTrackRow';
 import { CelPickBar } from './timeline/CelPickBar';
 import { TrackMenu } from './timeline/TrackMenu';
 import { useTimelineRows, type TimelineRow } from './timeline/useTimelineRows';
@@ -133,6 +135,8 @@ export interface AnimationCelExportPlan {
 export interface CelGroup { folderId: string; ids: string[] }
 
 interface AnimationTimelineBarProps {
+  workflow?: ReturnType<typeof useTimelineClipOps>['celWorkflow'];
+  onDropLayersToTimeline?: LayerDrop;
   engine: AnimationEngine;
   isOpen: boolean;
   onClose: () => void;
@@ -371,7 +375,7 @@ const prefersReducedMotion = isReducedMotion;
  */
 const EMPTY_THUMBS: Record<string, string> = {};
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
-  engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
+  workflow, onDropLayersToTimeline, engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
   arcTrackerOpen = false, arcMarking = false, onToggleArc, onToggleMark, onClearArc, onFlip, onCleanScan, onSquiggleFill,
   autoBreakInstance = false, onToggleAutoBreak, onToggleAutoBreakInstance = onToggleAutoBreak, onRecomputeExposure,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
@@ -615,6 +619,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const kfSuppressClickRef = useRef(false);
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960, top: 0, height: 400 });
   const [showExportModal, setShowExportModal] = useState(false);
+  const [batchSpot, setBatchSpot] = useState<{ folderId: string; frame: number } | null>(null);
+  const pictures = { thumbnails, subscribeThumbnails, getThumbnailsSnapshot, onWant: onWantThumbnail };
   const [celMenu, setCelMenu] = useState<CelMenuSpot | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
   const [labelModal, setLabelModal] = useState<{ frame: number; text: string; existing: boolean } | null>(null);
@@ -653,6 +659,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     onViewChange: syncGridViewport,
   });
   const CELL = cellWidth;
+  const emptyDrop = useLayerDrop(null, CELL, trackLabelWidth, onDropLayersToTimeline);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1236,6 +1243,12 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         className={chip(playback.dropFrames)}>{t.animation.dropFrames}</button>
     </>
   );
+  const openFrameActions = (e: React.MouseEvent) => {
+    if (!activeFolderId) return;
+    setPhoneDrawerOpen(false);
+    setCelMenu({ folderId: activeFolderId, entryId: current?.id ?? null, frame: time, x: e.clientX, y: e.clientY,
+      clipIndex: trackClipsOf(entries).findIndex(c => c.entryIds.includes(current?.id ?? '')) });
+  };
   const iconBtn = 'flex h-7 min-w-7 shrink-0 whitespace-nowrap items-center justify-center gap-0.5 rounded px-1 text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent';
   const chip = (on: boolean) => `flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border px-2 text-[11px] font-bold disabled:opacity-40 ${on ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-neutral-700/70 text-neutral-300 hover:bg-neutral-800'}`;
   const stepper = (label: string, value: number, set: (n: number) => void, min: number, max: number) => (
@@ -1987,7 +2000,11 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             {panel === 'reuse' && (
               <>
                 <span className="shrink-0 text-neutral-400">{t.animation.cel}:</span>
-                {realCels.map((e) => (
+                {workflow && activeFolderId ? folderCelsOf(allLayers, activeFolderId).map(cel => (
+                  <button key={cel.id} type="button" className={chip(false)} onClick={() => { onReuseCel(cel.id); setPanel(null); }}>
+                    <CelLabel cel={cel} pictures={pictures} />
+                  </button>
+                )) : realCels.map((e) => (
                   <button key={e.id} type="button" className={chip(false)} onClick={() => { onReuseCel(e.id); setPanel(null); }}>
                     <AnimThumbImg layerId={e.id} thumbnails={thumbnails} subscribeThumbnails={subscribeThumbnails} getThumbnailsSnapshot={getThumbnailsSnapshot} className="h-5 w-5 rounded bg-white object-contain" />{e.label}
                   </button>
@@ -2427,11 +2444,11 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   <FolderPlus className="h-3.5 w-3.5" />
                 </button>
                 <button type="button" data-testid="timeline-add-cel-btn" onClick={onAddFrame} disabled={!can.addCel} aria-label={t.animation.addCel} title={t.animation.addCel} className={iconBtn}><FilePlus2 className="h-3.5 w-3.5" /></button>
-                <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || realCels.length === 0} aria-label={t.animation.cel} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={() => setPanel('reuse')} disabled={!can.addCel || !activeFolderId} aria-label={t.animation.cel} title={t.animation.cel} className={iconBtn}><Repeat className="h-3.5 w-3.5" /></button>
                 <button type="button" onClick={onAddBlank} disabled={!can.addCel} aria-label={t.animation.blankFrame} title={t.animation.blankFrame} className={iconBtn}>
                   <span aria-hidden className="text-sm leading-none text-neutral-400">×</span>
                 </button>
-                <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} aria-label={t.animation.duplicateCel} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={onDuplicateFrame} disabled={!can.addCel || !celLayerOf(current)} aria-label={t.animation.duplicateCel} title={t.animation.duplicateCel} className={iconBtn}><Copy className="h-3.5 w-3.5" /></button>
                 <button type="button" onClick={onDeleteFrame} disabled={!canEditEntry || entries.length <= 1} title={t.animation.deleteCel} aria-label={t.animation.deleteCel} className={`${iconBtn} hover:!text-rose-400`}><Trash2 className="h-3.5 w-3.5" /></button>
                 {onDuplicateTrackBlank && (
                   <button type="button" data-testid="timeline-duplicate-track-blank" onClick={() => activeFolderId && onDuplicateTrackBlank(activeFolderId)}
@@ -2510,10 +2527,16 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 >
                   <Repeat2 className="h-3.5 w-3.5" />
                 </button>
+                {workflow && <>
+                  <button type="button" data-testid="timeline-batch-specify-btn" className={iconBtn} disabled={!activeFolderId}
+                    title={t.celWorkflow.batch} aria-label={t.celWorkflow.batch} onClick={() => activeFolderId && setBatchSpot({ folderId: activeFolderId, frame: time })}>▤＋</button>
+                  <button type="button" className={iconBtn} disabled={!activeFolderId} title={t.celWorkflow.actions}
+                    aria-label={t.celWorkflow.actions} onClick={openFrameActions}>•••</button>
+                </>}
                 <button
                   type="button"
                   data-testid="timeline-renumber-cels-btn"
-                  disabled={!activeFolderId || realCels.length === 0}
+                  disabled={!activeFolderId}
                   title={t.animation.renameInOrderTooltip} aria-label={t.animation.renameInOrderTooltip}
                   onClick={() => activeFolderId && onRenameInOrder(activeFolderId)}
                   className={iconBtn}
@@ -2670,7 +2693,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             const [firstRow, endRow] = rowsBetween(rows.layout.rows, gridViewport.top - lanesTop, gridViewport.top - lanesTop + gridViewport.height, 64);
             const rowsAbove = rows.layout.rows[firstRow]?.top ?? 0;
             return (
-          <div ref={gridRef} className="relative min-h-0 flex-1 select-none overflow-auto" style={{ touchAction: 'none' }} data-testid="timeline-grid"
+          <div ref={gridRef} data-timeline-cell={CELL} data-timeline-label={trackLabelWidth} {...emptyDrop.handlers} className="relative min-h-0 flex-1 select-none overflow-auto" style={{ touchAction: 'none' }} data-testid="timeline-grid"
             onScroll={(e) => syncGridViewport(e.currentTarget, CELL)}
             onPointerDown={(e) => {
               rootRef.current?.focus({ preventScroll: true });
@@ -2682,6 +2705,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
               }
             }}>
             <div className="relative flex min-h-full flex-col" style={{ width: trackLabelWidth + shownLength * CELL, minWidth: '100%' }}>
+              {emptyDrop.indicator}
               {/* Ruler */}
               <div className="sticky top-0 z-30 flex border-b border-neutral-800 bg-neutral-900" style={{ height: RULER_HEIGHT }}>
                 <div style={{ width: trackLabelWidth }} className="sticky left-0 z-10 flex shrink-0 items-center gap-0.5 border-r border-neutral-800 bg-neutral-900 px-1 text-[10px] leading-5 text-neutral-500"
@@ -2961,6 +2985,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                       celStack={celStack}
                       thumbSide={thumbSideFor(rows.rowHeight)}
                       onWantThumbnail={onWantThumbnail}
+                      onDropLayersToTimeline={onDropLayersToTimeline}
                       actions={rowActions}
                     />
                   );
@@ -3290,6 +3315,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
           onHoldBy={onHoldPicked && ((delta) => onHoldPicked(celGroups(), delta, true))}
           onShift={onShiftPicked && ((delta) => onShiftPicked(celGroups(), delta))}
           onCopy={() => onCopyEntries(celGroups())}
+          onReverse={workflow && (() => void workflow.reversePicked(celGroups()))}
           onDelete={onDeletePicked && (() => onDeletePicked(celGroups()))}
           onClear={() => setSelection(null)}
         />
@@ -3328,27 +3354,71 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         </div>
       )}
 
+      {batchSpot && workflow && <BatchSpecifyCelsModal layers={allLayers} pictures={pictures}
+        folderId={batchSpot.folderId} length={length} startFrame={batchSpot.frame} onClose={() => setBatchSpot(null)}
+        onConfirm={(plan, placement) => void workflow.applyBatchSpecifyCels(batchSpot.folderId, plan, placement, batchSpot.frame)} />}
+
       <OverlayPresence open={Boolean(celMenu)}>
         {(() => {
           if (!celMenu) return null;
           const menuTrack = tracks.find((tr) => tr.folderId === celMenu.folderId);
           const menuEntry = menuTrack?.entries.find((x) => x.id === celMenu.entryId);
-          if (!menuTrack || !menuEntry) return null;
-          const menuEditable = can.editableEntryIds.has(menuEntry.id);
+          if (!menuTrack) return null;
+          const a = t.celWorkflow;
+          const folderCels = folderCelsOf(allLayers, menuTrack.folderId);
+          const menuEditable = !!menuEntry && can.editableEntryIds.has(menuEntry.id);
           const menuClips = trackClipsOf(menuTrack.entries);
           const canSplitHere = Boolean(menuEditable && onSplitTrackClip && planSplitTrackClip(menuTrack.entries, celMenu.frame));
           const mergeTargetIdx = celMenu.clipIndex > 0 ? celMenu.clipIndex : celMenu.clipIndex === 0 && menuClips.length > 1 ? 1 : -1;
           const canMergeHere = Boolean(menuEditable && onMergeTrackClips && mergeTargetIdx > 0);
-          const left = typeof window !== 'undefined' ? Math.min(window.innerWidth - 196, Math.max(8, celMenu.x)) : celMenu.x;
-          const top = typeof window !== 'undefined' ? Math.min(window.innerHeight - 312, Math.max(8, celMenu.y)) : celMenu.y;
+          const left = typeof window !== 'undefined' ? Math.max(8, Math.min(window.innerWidth - 280, celMenu.x)) : celMenu.x;
+          const top = typeof window !== 'undefined' ? Math.max(8, Math.min(window.innerHeight - 492, celMenu.y)) : celMenu.y;
           const itemCls = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent';
           return (
             <div
               data-cel-menu
               role="menu"
-              style={{ left, top }}
-              className="atelier-tl-row fixed z-50 w-48 rounded-xl border border-neutral-700/90 bg-neutral-900/95 p-1 shadow-2xl backdrop-blur"
+              style={{ left, top, maxHeight: "min(480px, calc(100dvh - 16px))", maxWidth: "calc(100vw - 16px)" }}
+              className="atelier-tl-row fixed z-50 w-[272px] overflow-y-auto overscroll-contain rounded-xl border border-neutral-700/90 bg-neutral-900/95 p-1 shadow-2xl backdrop-blur"
             >
+              {workflow && <>
+                <div className="px-2 py-1 text-xs font-bold text-indigo-200">#{celMenu.frame + 1}</div>
+                {(['specify', 'dup-specific'] as const).map(mode => (
+                  <details key={mode}>
+                    <summary data-testid={mode === 'specify' ? 'cel-menu-specify-trigger' : 'cel-menu-dup-specific-trigger'}
+                      className="cursor-pointer rounded-lg px-2.5 py-2 text-xs hover:bg-neutral-800">
+                      {mode === 'specify' ? a.specify : a.duplicate} ▸
+                    </summary>
+                    <div className="max-h-44 overflow-y-auto overscroll-contain bg-black/20">
+                      {folderCels.map(cel => <button type="button" key={cel.id} className={itemCls}
+                        data-testid={mode === 'specify' ? `cel-menu-specify-${cel.id}` : `cel-menu-dup-specific-${cel.id}`}
+                        onClick={() => {
+                          setCelMenu(null);
+                          const run = mode === 'specify' ? workflow.specifyCelAtFrame : workflow.duplicateSpecificCelToFrame;
+                          void run(menuTrack.folderId, cel.id, celMenu.frame);
+                        }}><CelLabel cel={cel} pictures={pictures} /></button>)}
+                    </div>
+                  </details>
+                ))}
+                <button type="button" className={itemCls} data-testid="cel-menu-batch-specify"
+                  onClick={() => { setCelMenu(null); setBatchSpot(celMenu); }}>{a.batch}…</button>
+                <button type="button" className={itemCls} data-testid="cel-menu-batch-rename"
+                  onClick={() => { setCelMenu(null); onRenameInOrder(menuTrack.folderId); }}>{a.rename}…</button>
+                {menuEntry?.ref && <button type="button" className={itemCls} disabled={!menuEditable} data-testid="cel-menu-make-independent"
+                  onClick={() => { setCelMenu(null); void workflow.makeRefCelIndependent(menuTrack.folderId, menuEntry.id); }}>{a.independent}</button>}
+                {menuEntry && <>
+                  <button type="button" className={itemCls} disabled={!menuEditable} data-testid="cel-menu-unassign"
+                    onClick={() => { setCelMenu(null); void workflow.unassignCelEntry(menuTrack.folderId, menuEntry.id); }}>{a.unassign}</button>
+                  <button type="button" className={itemCls + ' !text-rose-300'} disabled={!menuEditable} data-testid="cel-menu-delete-layer"
+                    onClick={() => { setCelMenu(null); void workflow.deleteCelLayer(menuTrack.folderId, menuEntry.id); }}>{a.deleteLayer}</button>
+                </>}
+                <button type="button" className={itemCls} data-testid="cel-menu-insert-frame"
+                  onClick={() => { setCelMenu(null); void workflow.insertRemoveTimelineFrames(menuTrack.folderId, celMenu.frame, 1); }}>{a.insert}</button>
+                <button type="button" className={itemCls} data-testid="cel-menu-remove-frame"
+                  onClick={() => { setCelMenu(null); void workflow.insertRemoveTimelineFrames(menuTrack.folderId, celMenu.frame, -1); }}>{a.remove}</button>
+                <hr className="my-1 border-neutral-700" />
+              </>}
+              {menuEntry && <>
               <button type="button" role="menuitem" disabled={!canSplitHere} className={itemCls}
                 data-testid="cel-menu-split-clip"
                 onClick={() => {
@@ -3433,6 +3503,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <Repeat2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
                 <span className="flex-1 truncate">{t.animation.repeatCels}</span>
               </button>
+              </>}
             </div>
           );
         })()}
@@ -3649,13 +3720,13 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                 <button type="button" onClick={() => { onAddFrame(); setPhoneDrawerOpen(false); }} disabled={!can.addCel} className={chip(false)}>
                   <Plus className="h-3.5 w-3.5" />{t.animation.addCel}
                 </button>
-                <button type="button" onClick={() => { onDuplicateFrame(); setPhoneDrawerOpen(false); }} disabled={!can.addCel || !current || current.ref !== undefined || current.isGroup} className={chip(false)}>
+                <button type="button" onClick={() => { onDuplicateFrame(); setPhoneDrawerOpen(false); }} disabled={!can.addCel || !celLayerOf(current)} className={chip(false)}>
                   <Copy className="h-3.5 w-3.5" />{t.animation.duplicateCel}
                 </button>
                 <button type="button" onClick={() => { onAddBlank(); setPhoneDrawerOpen(false); }} disabled={!can.addCel} className={chip(false)}>
                   <span>×</span>{t.animation.blankFrame}
                 </button>
-                <button type="button" onClick={() => { setPhoneDrawerOpen(false); setPanel('reuse'); }} disabled={!can.addCel || realCels.length === 0} className={chip(false)}>
+                <button type="button" onClick={() => { setPhoneDrawerOpen(false); setPanel('reuse'); }} disabled={!can.addCel || !activeFolderId} className={chip(false)}>
                   <Repeat className="h-3.5 w-3.5" />{t.animation.cel}
                 </button>
                 <button
@@ -3703,7 +3774,14 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     <AlignVerticalSpaceAround className="h-3.5 w-3.5" />{t.spacingChart.title}
                   </button>
                 )}
-                <button type="button" onClick={() => { if (activeFolderId) onRenameInOrder(activeFolderId); setPhoneDrawerOpen(false); }} disabled={!activeFolderId || realCels.length === 0} className={chip(false)}>
+                {workflow && <>
+                  <button type="button" className={chip(false)} disabled={!activeFolderId} onClick={openFrameActions}>{t.celWorkflow.actions}</button>
+                  <button type="button" className={chip(false)} disabled={!activeFolderId} onClick={() => {
+                    setPhoneDrawerOpen(false);
+                    if (activeFolderId) setBatchSpot({ folderId: activeFolderId, frame: time });
+                  }}>{t.celWorkflow.batch}</button>
+                </>}
+                <button type="button" onClick={() => { if (activeFolderId) onRenameInOrder(activeFolderId); setPhoneDrawerOpen(false); }} disabled={!activeFolderId} className={chip(false)}>
                   <ListOrdered className="h-3.5 w-3.5" />{t.animation.renameInOrder}
                 </button>
                 <button type="button" onClick={() => { onMoveFrame(-1); }} disabled={!canEditEntry || currentIdx <= 0} className={chip(false)}>◀ {t.animation.prevCel}</button>
