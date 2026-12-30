@@ -322,7 +322,7 @@ export interface CommandPaletteBuildDeps {
 }
 
 const SEARCH_LANGUAGES = ['zh-TW', 'zh-CN', 'en-US', 'ja-JP'] as const;
-const PALETTE_PANEL_IDS: readonly PanelId[] = [...PANEL_IDS, 'filters', 'align'];
+const PALETTE_PANEL_IDS: readonly PanelId[] = [...PANEL_IDS, 'filters', 'align', 'celStudio'];
 
 export function buildCommandPaletteItems(deps: CommandPaletteBuildDeps): CommandPaletteItem[] {
   const {
@@ -635,5 +635,6 @@ const PANEL_ALIASES: Record<PanelId, readonly string[]> = {
   filters: ['濾鏡', '滤镜', 'Filters', 'フィルター'],
   align: ['對齊', '对齐', 'Align', '整列'],
   shots: ['鏡頭列', '镜头列', '鏡頭', 'Shots', 'shot', 'ショット'],
+  celStudio: ['Animation Cel Studio', 'Cel Pool', '動畫畫格視窗'],
   onion: ['洋蔥皮', '透光台', '洋葱皮', 'Onion Skin', 'Light Table', 'オニオンスキン', 'ライトテーブル'],
 };

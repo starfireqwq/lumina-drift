@@ -27,7 +27,7 @@ export const AnimThumbImg: React.FC<{
 };
 
 /** A cel that is a folder: the small pictures of its layers on top of each other */
-const CelStackThumb: React.FC<Omit<React.ComponentProps<typeof AnimThumbImg>, 'layerId'> & { stack: ShotThumbLayer[] }> = ({ stack, className, ...rest }) => (
+export const CelStackThumb: React.FC<Omit<React.ComponentProps<typeof AnimThumbImg>, 'layerId'> & { stack: ShotThumbLayer[] }> = ({ stack, className, ...rest }) => (
   <span className="pointer-events-none relative isolate h-full w-full">
     {stack.map((l) => (
       <span key={l.id} className="absolute inset-0" style={{ opacity: l.opacity, mixBlendMode: l.blend === 'source-over' ? undefined : l.blend === 'lighter' ? 'plus-lighter' : l.blend as React.CSSProperties['mixBlendMode'] }}>

@@ -8,13 +8,15 @@ import {
 } from '../../engine/celBatchOps';
 import { AtelierModal, modalButton } from '../AtelierModal';
 import { NumericDraftInput } from '../NumericDraftInput';
-import { AnimThumbImg } from './CelTrackRow';
+import { AnimThumbImg, CelStackThumb } from './CelTrackRow';
 
 export type Conversion = ConvertLayersOptions & { copyInsteadOfMove: boolean };
 export type Placement = 'replaceTrack' | 'atPlayhead';
 export type Assignment = ReturnType<typeof planBatchSpecifyCels>;
 type Base = { layers: LayerModel[]; onClose: () => void };
-type Pictures = Omit<React.ComponentProps<typeof AnimThumbImg>, 'layerId' | 'className'>;
+type Pictures = Omit<React.ComponentProps<typeof AnimThumbImg>, 'layerId' | 'className'> & {
+  celStack?: (id: string) => React.ComponentProps<typeof CelStackThumb>['stack'] | null;
+};
 type Label = keyof ReturnType<typeof useI18n>['t']['celWorkflow'];
 const field = 'block mt-1 min-w-0 w-full rounded-md border border-neutral-600 bg-neutral-900 p-2 text-neutral-100';
 const grid = 'grid grid-cols-2 gap-3 [&>*]:min-w-0';
@@ -58,14 +60,14 @@ function Numbering({ options, change, suffix }: { options: Numbers; change: (p: 
   </div>;
 }
 
-function Dialog({ title, id, confirmId, children, onClose, confirm, disabled }: {
+function Dialog({ title, id, confirmId, children, onClose, confirm: handleConfirm, disabled }: {
   title: string; id: string; confirmId: string; children: React.ReactNode; onClose: () => void; confirm: () => void; disabled: boolean;
 }) {
   const { t } = useI18n();
   return <AtelierModal width="lg" title={title} onClose={onClose} footer={<>
     <button type="button" className={modalButton.secondary} onClick={onClose}>{t.common.cancel}</button>
     <button type="button" className={modalButton.primary} disabled={disabled} data-testid={confirmId}
-      onClick={() => { confirm(); onClose(); }}>{t.common.confirm}</button>
+      onClick={() => { handleConfirm(); onClose(); }}>{t.common.confirm}</button>
   </>}>
     <div data-testid={id} className="space-y-3 break-words text-neutral-200">{children}</div>
   </AtelierModal>;
@@ -126,8 +128,11 @@ export function BatchRenameOrderModal({ layers, ids, folderId, onClose, onConfir
 
 export function CelLabel({ cel, pictures }: { cel: FolderCelInfo; pictures: Pictures }) {
   const { t } = useI18n();
+  const stack = cel.isGroup && pictures.celStack?.(cel.id);
   return <>
-    <AnimThumbImg {...pictures} layerId={cel.id} className="h-7 w-7 shrink-0 rounded bg-white object-contain" />
+    {stack ? <span className="flex h-7 w-7 shrink-0 overflow-hidden rounded bg-white" data-cel-stack>
+      <CelStackThumb {...pictures} stack={stack} className="h-full w-full object-contain" />
+    </span> : <AnimThumbImg {...pictures} layerId={cel.id} className="h-7 w-7 shrink-0 rounded bg-white object-contain" />}
     <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{cel.isGroup && '📁 '}{cel.label}</span>
     {cel.unassigned && <small className="text-amber-200">{t.celWorkflow.unassigned}</small>}
   </>;

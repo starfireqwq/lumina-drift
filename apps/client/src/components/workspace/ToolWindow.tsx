@@ -40,7 +40,7 @@ interface ToolWindowProps {
 
 const KEY = (id: string) => `atelier_toolwin_${id}`;
 let nextToolWindowZ = 60;
-const claimTopZ = () => {
+export const claimTopZ = () => {
   nextToolWindowZ = nextToolWindowZ >= 78 ? 61 : nextToolWindowZ + 1;
   return nextToolWindowZ;
 };
@@ -109,37 +109,15 @@ const clampTo = (r: Rect, minW: number, minH: number, keepInside = false, fitVie
 const PHONE_MODE = 'atelier_toolwin_phone_mode';
 const ballPositions = new WeakMap<Window, Map<string, { x: number; y: number }>>();
 
-function clampPhoneRect(view: Window, r?: Rect): Rect {
-  const vw = view.innerWidth, vh = view.innerHeight;
-  const maxH = Math.min(vh * 0.52, vh - 96);
-  const w = Math.min(vw - 16, Math.max(240, r?.w ?? Math.min(310, vw - 24)));
-  const h = Math.min(maxH, Math.max(120, r?.h ?? Math.min(360, maxH)));
+// Keep floating controls clear of display cutouts and the home indicator after rotation.
+export function safeWindowPosition(x: number, y: number, width: number, height: number) {
   return {
-    w, h,
-    x: Math.max(8, Math.min(vw - w - 8, r?.x ?? vw - w - 12)),
-    y: Math.max(48, Math.min(vh - h - 12, r?.y ?? 64)),
+    left: `max(env(safe-area-inset-left, 0px), min(${x}px, calc(100vw - ${width}px - env(safe-area-inset-right, 0px))))`,
+    top: `max(env(safe-area-inset-top, 0px), min(${y}px, calc(100vh - ${height}px - env(safe-area-inset-bottom, 0px))))`,
   };
 }
 
-export const ToolWindow: React.FC<ToolWindowProps> = ({
-  id, title, icon, onClose, children, footer, actions, initial, minW = 260, minH = 160, closeOnEsc = true, bodyClassName = 'p-3',
-  dockPanel, embedded = false, fitViewport = false, autoPlace = true, dataAttributes,
-}) => {
-  const phone = usePhoneLayout();
-  const { t } = useI18n();
-  const view = usePanelWindow();
-  const inPanelWindow = view !== window;
-  const titleId = useId();
-  const [zIndex, setZIndex] = useState<number>(() => claimTopZ());
-  const [rect, setRect] = useState<Rect>(() => clampTo(loadRect(id, initial, view), minW, minH, true, fitViewport, view));
-  const [floating, setFloating] = useState(() => {
-    try { return localStorage.getItem(PHONE_MODE) === 'float'; } catch { return false; }
-  });
-  const sheet = phone && !floating;
-  const sheetHeight = useSheetHeight('atelier_toolwin_sheet_height');
-  const [phoneRect, setPhoneRect] = useState(() => clampPhoneRect(view));
-  const displayRect = phone ? phoneRect : rect;
-  const [guide, setGuide] = useState<BallSide | null>(null);
+export function useWindowBall(id: string, view: Window, embedded: boolean) {
   const [ball, setBall] = useState<{ side: BallSide; y?: number } | null>(null);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const dragged = useRef(false);
@@ -171,7 +149,10 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     const sx = e.clientX, sy = e.clientY;
     startDrag(e, (dx, dy) => {
       dragged.current ||= Math.hypot(dx, dy) > 6;
-      if (dragged.current) setPosition({ x: origin.x + dx, y: origin.y + dy });
+      if (dragged.current) setPosition({
+        x: Math.max(0, Math.min(view.innerWidth - BALL_WIDTH, origin.x + dx)),
+        y: Math.max(0, Math.min(view.innerHeight - BALL_HEIGHT, origin.y + dy)),
+      });
     }, ev => {
       if (ev.type === 'pointercancel') { dragged.current = true; setPosition(origin); return; }
       const dx = ev.clientX - sx, dy = ev.clientY - sy;
@@ -182,6 +163,41 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
       }
     });
   };
+  return { ball, setBall, position, dragged, dragBall };
+}
+
+function clampPhoneRect(view: Window, r?: Rect): Rect {
+  const vw = view.innerWidth, vh = view.innerHeight;
+  const maxH = Math.min(vh * 0.52, vh - 96);
+  const w = Math.min(vw - 16, Math.max(240, r?.w ?? Math.min(310, vw - 24)));
+  const h = Math.min(maxH, Math.max(120, r?.h ?? Math.min(360, maxH)));
+  return {
+    w, h,
+    x: Math.max(8, Math.min(vw - w - 8, r?.x ?? vw - w - 12)),
+    y: Math.max(48, Math.min(vh - h - 12, r?.y ?? 64)),
+  };
+}
+
+export const ToolWindow: React.FC<ToolWindowProps> = ({
+  id, title, icon, onClose, children, footer, actions, initial, minW = 260, minH = 160, closeOnEsc = true, bodyClassName = 'p-3',
+  dockPanel, embedded = false, fitViewport = false, autoPlace = true, dataAttributes,
+}) => {
+  const phone = usePhoneLayout();
+  const { t } = useI18n();
+  const view = usePanelWindow();
+  const inPanelWindow = view !== window;
+  const titleId = useId();
+  const [zIndex, setZIndex] = useState<number>(() => claimTopZ());
+  const [rect, setRect] = useState<Rect>(() => clampTo(loadRect(id, initial, view), minW, minH, true, fitViewport, view));
+  const [floating, setFloating] = useState(() => {
+    try { return localStorage.getItem(PHONE_MODE) === 'float'; } catch { return false; }
+  });
+  const sheet = phone && !floating;
+  const sheetHeight = useSheetHeight('atelier_toolwin_sheet_height');
+  const [phoneRect, setPhoneRect] = useState(() => clampPhoneRect(view));
+  const displayRect = phone ? phoneRect : rect;
+  const [guide, setGuide] = useState<BallSide | null>(null);
+  const { ball, setBall, position, dragged, dragBall } = useWindowBall(id, view, embedded);
   const previousView = useRef(view);
   const bringToFront = () => setZIndex(claimTopZ());
   const rectRef = useRef(rect);
@@ -263,23 +279,24 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
     const start = displayRect;
     const sx = e.clientX;
     let movingDock = false;
-    const label = dockPanel === 'align' ? t.align.title : dockPanel === 'onion' ? t.animation.refWindowTitle : t.filters.title;
+    const label = dockPanel === 'celStudio' ? t.dock.panelNames.celStudio : dockPanel === 'align' ? t.align.title : dockPanel === 'onion' ? t.animation.refWindowTitle : t.filters.title;
     const edgeAt = (x: number) => {
       const dx = x - sx;
       const side = shouldSnapWindowToBall({ ...start, x: start.x + dx }, view.innerWidth, x);
       return (side === 'left' && dx < -6) || (side === 'right' && dx > 6) ? side : null;
     };
+    const preferBall = (x: number) => dockPanel === 'celStudio' && (x <= 20 || x >= view.innerWidth - 20) && !!edgeAt(x);
     startDrag(e, (dx, dy, ev) => {
       applyRect({ ...start, x: start.x + dx, y: start.y + dy });
       let docking = false;
       if (dockPanel && !phone && !inPanelWindow && (movingDock || Math.hypot(dx, dy) >= 6)) {
         movingDock = true;
-        docking = dragDockableTool(dockPanel, label, ev, boxRef.current, false);
+        docking = dragDockableTool(dockPanel, label, ev, boxRef.current, false, preferBall(ev.clientX));
       }
       setGuide(docking ? null : edgeAt(ev.clientX));
     }, ev => {
       setGuide(null);
-      const docked = dockPanel && movingDock && dragDockableTool(dockPanel, label, ev, boxRef.current, true);
+      const docked = dockPanel && movingDock && dragDockableTool(dockPanel, label, ev, boxRef.current, true, preferBall(ev.clientX));
       const side = edgeAt(ev.clientX);
       if (ev.type === 'pointercancel' || (!docked && side)) {
         applyRect(start);
@@ -362,7 +379,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
         style={{ zIndex, display: ball ? 'none' : undefined, ...(sheet ? {
           height: `${(sheetHeight.ratio ?? 0.56) * 100}${VH_UNIT}`,
         } : {
-          left: x, top: y, width: w, height: h || undefined,
+          ...(phone ? safeWindowPosition(x, y, w, h) : { left: x, top: y }), width: w, height: h || undefined,
           maxHeight: phone ? `min(52${VH_UNIT}, calc(100${VH_UNIT} - 96px))`
             : fitViewport ? `calc(100${VH_UNIT} - ${y + 8}px)` : h ? undefined : `max(12rem, calc(100${VH_UNIT} - ${y + 12}px))`,
         }) }}
@@ -389,7 +406,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
         <button type="button" data-testid={`toolwin-ball-${id}`} data-tool-window-ball={id}
           title={t.toolOptions.restoreBall} aria-labelledby={`${titleId}-restore ${titleId}`}
           className="atelier-original-chip fixed flex cursor-grab select-none items-center gap-1 overflow-hidden rounded-full border border-indigo-300/60 bg-indigo-950/80 px-2 text-xs text-white shadow-[0_0_12px_#818cf866] backdrop-blur-md hover:bg-indigo-800 active:cursor-grabbing [&_svg]:h-4 [&_svg]:w-4"
-          style={{ zIndex, left: position.x, top: position.y, width: BALL_WIDTH, height: BALL_HEIGHT, touchAction: 'none' }}
+          style={{ zIndex, ...safeWindowPosition(position.x, position.y, BALL_WIDTH, BALL_HEIGHT), width: BALL_WIDTH, height: BALL_HEIGHT, touchAction: 'none' }}
           onPointerDown={dragBall} onClick={e => {
             if (!dragged.current || e.detail === 0) { setBall(null); bringToFront(); }
           }}>

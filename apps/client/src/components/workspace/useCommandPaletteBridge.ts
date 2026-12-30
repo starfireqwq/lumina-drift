@@ -312,7 +312,7 @@ export function useCommandPaletteBridge(deps: CommandPaletteBridgeDeps) {
         } else if (id === 'align') {
           if (alignOpen) setAlignOpen(false);
           else deps.openAlign();
-        } else if (!isTouchCanvasMode) {
+        } else if (id === 'celStudio' || !isTouchCanvasMode) {
           dockActions.toggle(id);
         } else if (mobileSheet === id) {
           closeMobileSheet();

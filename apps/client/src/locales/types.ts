@@ -976,6 +976,8 @@ export interface Translations {
     infoUndo: string;
     infoDrawTime: string;
     infoCanvasSize: string;
+    infoCreatedAt: string;
+    infoUpdatedAt: string;
     infoCursor: string;
     popOut: string;
     dockBack: string;
@@ -2482,6 +2484,24 @@ export interface Translations {
     overwritePreset: string;
   };
 
+  celStudio: {
+    promote: string;
+    merge: string;
+    clean: string;
+    confirm: string;
+    sequence: string;
+    like: string;
+    newCel: string;
+    grid: string;
+    list: string;
+    all: string;
+    assigned: string;
+    groups: string;
+    solo: string;
+    flip: string;
+    name: string;
+    missing: string;
+  };
   celWorkflow: {
     convert: string;
     convertTitle: string;
@@ -2733,6 +2753,11 @@ export interface Translations {
     rangeDragHint: string;
     lengthDragHint: string;
     timelineHeightHint: string;
+    floatTimeline: string;
+    dockTimeline: string;
+    moveTimeline: string;
+    timelinePlaying: string;
+    timelinePaused: string;
     shootOn: string;
     shootOnTrackTitle: string;
     shootOnSelectedTitle: string;
@@ -3362,6 +3387,7 @@ export interface Translations {
       filters: string;
       align: string;
       onion: string;
+      celStudio: string;
       shots: string;
       mirrorView: string;
       history: string;

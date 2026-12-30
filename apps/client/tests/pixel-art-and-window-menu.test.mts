@@ -61,7 +61,8 @@ test('pixel brush draws a fixed single pixel without smoothing', () => {
 
 test('each regular and tool dock panel occurs once', () => {
   assert.deepEqual(PANEL_GROUPS.map(g => g.id), ['drawing', 'color', 'animation', 'advanced']);
+  assert.ok(PANEL_GROUPS.find(g => g.id === 'animation')?.panels.some(id => id === 'celStudio'));
   const ids = groupedPanelIds();
   assert.equal(ids.length, new Set(ids).size);
-  assert.deepEqual(new Set(ids), new Set([...PANEL_IDS, 'filters', 'align', 'onion']));
+  assert.deepEqual(new Set(ids), new Set([...PANEL_IDS, 'filters', 'align', 'onion', 'celStudio']));
 });

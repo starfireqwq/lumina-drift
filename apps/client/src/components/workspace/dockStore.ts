@@ -6,9 +6,9 @@ import { getUiScale, onUiRescale } from '../../theme/uiScale';
  * Panel docking layout (CSP / Krita style): every panel lives in the left, right or bottom dock,
  * or floats as a resizable window. Shared by the top bar's 視窗 menu and the workspace.
  */
-export type ToolDockPanelId = 'filters' | 'align' | 'onion';
+export type ToolDockPanelId = 'filters' | 'align' | 'onion' | 'celStudio';
 export type PanelId = 'navigator' | 'info' | 'color' | 'subView' | 'mirrorView' | 'history' | 'autoActions' | 'brushToolset' | 'toolProps' | 'layers' | 'layerProps' | 'members' | 'oplog' | 'quickKeys' | 'valuePicker' | 'swatches' | 'colorHistory' | 'reference3d' | 'materials' | 'shots' | ToolDockPanelId;
-export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align' || id === 'onion';
+export const isToolDockPanel = (id: PanelId): id is ToolDockPanelId => id === 'filters' || id === 'align' || id === 'onion' || id === 'celStudio';
 export type DockSide = 'left' | 'right' | 'bottom';
 export type PanelPlace = DockSide | 'float';
 export type SlidersSlot = 'outer' | 'betweenRailAndDock' | 'inner';
@@ -89,7 +89,7 @@ export const TOOL_RAIL_WIDTH_MAX = 220;
 const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
 
 export const PANEL_IDS: PanelId[] = ['navigator', 'info', 'color', 'subView', 'mirrorView', 'history', 'autoActions', 'brushToolset', 'toolProps', 'layerProps', 'layers', 'members', 'oplog', 'quickKeys', 'swatches', 'colorHistory', 'valuePicker', 'reference3d', 'materials', 'shots'];
-const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion'];
+const LAYOUT_PANEL_IDS: PanelId[] = [...PANEL_IDS, 'filters', 'align', 'onion', 'celStudio'];
 /**
  * v1.6 default stacking (Clip Studio style): left dock = sub tools / tool properties, then the colour
  * wheel, then swatches with colour history as a tab; right dock = navigator + info tabs on top, layers below
@@ -182,6 +182,7 @@ const defaultLayout = (): DockLayoutState => ({
     filters: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -352, y: 96, w: 340, h: 420 }, group: 'filters' },
     align: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -304, y: 132, w: 280, h: 420 }, group: 'align' },
     // 洋蔥皮與透光台 (animation): a tool window that floats until docked left or right
+    celStudio: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -398, y: 76, w: 378, h: 600 }, group: 'celStudio' },
     onion: { visible: false, place: 'float', collapsed: false, weight: 1, float: { x: -332, y: 76, w: 312, h: 460 }, group: 'onion' },
   },
   order: defaultOrder(),
@@ -1020,6 +1021,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   shots: '鏡頭列',
   filters: '濾鏡',
   align: '對齊',
+  celStudio: '動畫畫格視窗',
   onion: '洋蔥皮與透光台',
 };
 
@@ -1055,11 +1057,13 @@ export function builtinWorkspaceLayout(id: BuiltinWorkspaceId): DockLayoutState 
       base.activeTab.layers = 'layers';
       set('swatches', { visible: true, place: 'right', weight: 1 });
       set('history', { visible: true, place: 'right', group: 'swatches', weight: 1 });
+      base.activeTab.onion = 'celStudio';
+      set('celStudio', { visible: true, place: 'right', group: 'onion', weight: 1.3 });
       set('onion', { visible: true, place: 'right', weight: 1.3 });
       base.activeTab.swatches = 'swatches';
       base.dockSize.left = 224;
-      base.order = [...base.order.filter(p => !['layers', 'layerProps', 'swatches', 'history', 'onion'].includes(p)),
-        'layers', 'layerProps', 'swatches', 'history', 'onion'];
+      base.order = [...base.order.filter(p => !['layers', 'layerProps', 'swatches', 'history', 'onion', 'celStudio'].includes(p)),
+        'layers', 'layerProps', 'swatches', 'history', 'onion', 'celStudio'];
       break;
     case 'collab':
       // Drawing together: who is here on the right, the room's activity at the bottom

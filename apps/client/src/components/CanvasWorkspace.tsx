@@ -200,6 +200,7 @@ import { useLayerClipboard } from './workspace/useLayerClipboard';
 import { useCanvasImageDropTarget } from './workspace/useCanvasImageDropTarget';
 import { useWorkspaceTextLayers } from './workspace/useWorkspaceTextLayers';
 import { useWorkspaceAlign, useWorkspaceAlignTargets } from './workspace/useWorkspaceAlign';
+import { planCelConversion } from '../engine/celBatchOps';
 import { ConvertToAnimModal, BatchRenameOrderModal } from './timeline/CelWorkflowModals';
 import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { useClipLinkedVideos, type PendingClipVideos } from './workspace/useClipLinkedVideos';
@@ -641,6 +642,7 @@ const ComicStudioOverlay = lazy(() => import('./ComicStudioOverlay').then((m) =>
 const AnimationTimelineBar = lazy(() => import('./AnimationTimelineBar').then((m) => ({ default: m.AnimationTimelineBar })));
 const StoryboardCaptureOverlay = lazy(() => import('./StoryboardCaptureOverlay').then((m) => ({ default: m.StoryboardCaptureOverlay })));
 const StoryboardPanel = lazy(() => import('./StoryboardPanel').then((m) => ({ default: m.StoryboardPanel })));
+const AnimationCelStudio = lazy(() => import('./AnimationCelStudio').then(m => ({ default: m.AnimationCelStudio })));
 const XSheetDrawer = lazy(() => import('./XSheetDrawer').then((m) => ({ default: m.XSheetDrawer })));
 const CameraFrameOverlay = lazy(() => import('./CameraFrameOverlay').then((m) => ({ default: m.CameraFrameOverlay })));
 const CameraToolWindow = lazy(() => import('./CameraToolWindow').then((m) => ({ default: m.CameraToolWindow })));
@@ -990,7 +992,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     align.className = 'contents';
     filters.className = 'contents';
     onion.className = 'contents';
-    return { align, filters, onion };
+    const celStudio = document.createElement('div');
+    celStudio.className = 'contents';
+    return { align, filters, onion, celStudio };
   });
   const railRight = !isTouchCanvasMode && dockLayout.railSide === 'right';
   const [mobileSheet, setMobileSheet] = useState<MobilePanelDef['id'] | null>(null);
@@ -1412,6 +1416,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [audioWindowOpen, setAudioWindowOpen] = useState(false);
   const [subtitleWindowOpen, setSubtitleWindowOpen] = useState(false);
   const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioSolo, setStudioSolo] = useState(false);
+  const soloRef = useRef(false);
+  soloRef.current = studioOpen && studioSolo;
+  const [exposure, setExposure] = useState(1);
+  const sequenceInput = useRef<HTMLInputElement>(null);
+  const pickSequence = () => sequenceInput.current?.click();
   const [xsheetOpen, setXsheetOpen] = useState(false);
   const [deformWindowOpen, setDeformWindowOpen] = useState(false);
   const [deformAddPinMode, setDeformAddPinMode] = useState(false);
@@ -1637,7 +1648,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         time: exporting ? opts.time! : engine?.getTime() ?? 0,
         activeFolderId: animFolderIdRef.current,
         onion: aids ? engine.getOnionSkinConfig() : null,
-        only: opts.only ?? null,
+        only: opts.only ?? (!exporting && soloRef.current && animTimelineOpenRef.current && animFolderIdRef.current ? new Set([animFolderIdRef.current]) : null),
         light: aids ? lightViewFor(local, engine.getTime()) : null,
         // Out-of-Pegs: onion-skin drawings this viewer moved off their pegs
         pegs: aids ? pegTransformsFor(lightTableRef.current, canvas?.width ?? 0, canvas?.height ?? 0) : null,
@@ -4475,7 +4486,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     // Computed now: this render's displayLayersRef was made before animTimelineOpenRef caught up
     if (isEngineReady) layerManagerRef.current?.syncLayers(displayLayersFor(layersRef.current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localVisibility, isEngineReady, isAnimationTimelineOpen]);
+  }, [localVisibility, isEngineReady, isAnimationTimelineOpen, studioSolo, studioOpen, animFolder?.id]);
 
   /** A layer just created through onCreateLayer gets its textures on the next layer sync */
   const waitForLayerItem = async (layerId: string) => {
@@ -7128,7 +7139,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         let anchor: string | undefined;
         if (isMerge) {
           const ids = ops.filter(({ opType }) => opType === 'LAYER_DELETE').map(({ layerId }) => layerId);
-          const plan = planLayerMerge(layersRef.current, ids, canMergeLayerRef.current, () => true);
+          const plan = planLayerMerge(layersRef.current, ids, canMergeLayerRef.current, () => true,
+            Boolean(op.layerCreated.model.meta?.cel));
           if (plan.kind !== 'flatten' || plan.sources.length + 1 !== ids.length) throw new AutoActionStepError('not_editable');
           anchor = plan.anchorId;
         }
@@ -7960,6 +7972,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     let frameVisibility = localVisibilityRef.current;
     let frameFolder = animFolderIdRef.current;
     const playbackDisplay = (time: number) => {
+      if (soloRef.current && animFolderIdRef.current) return displayLayersFor(layersRef.current, { time, only: new Set([animFolderIdRef.current]) });
       if (!solo) return displayLayersFor(layersRef.current, { time });
       if (frameLayers !== layersRef.current || frameVisibility !== localVisibilityRef.current || frameFolder !== animFolderIdRef.current) {
         playbackFrames.clear();
@@ -8801,7 +8814,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
   /** CSP numbers cels 1, 2, 3…: the next number not used yet */
   const nextCelName = () => {
-    const used = new Set(animEntries.map((e) => e.label));
+    const used = new Set(animFolder ? folderCelsOf(layersRef.current, animFolder.id).map(c => c.label) : []);
     let n = animEntries.filter((e) => e.ref === undefined).length + 1;
     while (used.has(String(n))) n++;
     return String(n);
@@ -8958,6 +8971,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
    */
   const createCelLike = async (template: LayerModel, name: string, after: string, folderId: string, meta: LayerMeta | null) => {
     const all = layersRef.current;
+    const focused = activeLayerRef.current;
     const root = await createLayerWithUndo(name, template.blendMode, 'group', after, folderId, { meta, select: false });
     if (!root) return null;
     const copies = new Map<string, string>([[template.id, root.id]]);
@@ -8989,10 +9003,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     };
     await copyInto(template.id, root.id, 0);
-    onSelectLayer?.(copies.get(activeLayerRef.current?.id ?? '') ?? drawable ?? root.id);
+    const sameName = focused && all.find(l => l.name === focused.name && l.layerType === focused.layerType && copies.has(l.id));
+    onSelectLayer?.(copies.get(focused?.id ?? '') ?? copies.get(sameName?.id ?? '') ?? drawable ?? root.id);
     return root;
   };
-  const makeAnimationFrame = asOneStep(async (): Promise<LayerModel | null | undefined> => {
+  const makeAnimationFrame = asOneStep(async (plain = false): Promise<LayerModel | null | undefined> => {
     if (!animFolder) {
       if (canCreateAnimFolder) await createAnimationFolder();
       return;
@@ -9005,12 +9020,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     const here = currentAnimEntry().entry;
     const templateId = celLayerOf(here ?? animEntries[animEntries.length - 1]);
     const sourceLayer = templateId ? layersRef.current.find((l) => l.id === templateId) : undefined;
-    const template = sourceLayer && sourceLayer.layerType === 'group' && sourceLayer.meta?.cel?.ref === undefined ? sourceLayer : undefined;
+    const template = !plain && sourceLayer && sourceLayer.layerType === 'group' && sourceLayer.meta?.cel?.ref === undefined ? sourceLayer : undefined;
     const make = async (after: string, hold: number | null) => {
       const meta = buildNewCelMeta(animFolder, sourceLayer, hold && hold > 1 ? { hold } : null);
       const created = template
         ? await createCelLike(template, nextCelName(), after, folderId, meta)
-        : await createLayerWithUndo(nextCelName(), 'normal', 'raster', after, folderId, { meta });
+        : await createLayerWithUndo(nextCelName(), 'normal', !plain && sourceLayer?.layerType === 'vector' ? 'vector' : 'raster', after, folderId, { meta });
       if (created) mirrorPersonalCelColor([created.id], animFolder, sourceLayer);
       return created;
     };
@@ -9031,12 +9046,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const makeAnimationFrameRef = useRef(makeAnimationFrame);
   makeAnimationFrameRef.current = makeAnimationFrame;
   const newCelsRef = useRef({ waiting: 0, last: Promise.resolve() });
-  const addAnimationFrame = () => {
+  const addAnimationFrame = (plain = false) => {
     const queue = newCelsRef.current;
     if (queue.waiting >= 6) return queue.last;
     queue.waiting++;
     queue.last = queue.last.then(async () => {
-      const created = await makeAnimationFrameRef.current();
+      const created = await makeAnimationFrameRef.current(plain);
       if (created) await waitForLayerModels([created.id]);
       await new Promise((done) => setTimeout(done, 30));
     }).catch((error) => console.warn('[animation] Could not add a cel:', error)).finally(() => { queue.waiting--; });
@@ -10710,9 +10725,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
     }
   };
-  const mergePlanFor = (ids: string[]) => planLayerMerge(layersRef.current, ids,
+  const mergePlanFor = (ids: string[], folderCel = false) => planLayerMerge(layersRef.current, ids,
     canMergeLayer,
-    (layer) => Boolean(layerManagerRef.current?.getLayerItem(layer.id) && (layer.layerType !== 'vector' || vectorEngineRef.current)));
+    (layer) => Boolean(layerManagerRef.current?.getLayerItem(layer.id) && (layer.layerType !== 'vector' || vectorEngineRef.current)), folderCel);
 
   /** Puts a whole style on several layers; the shared light of the canvas stays as it is */
   const applyLayerStyle = asOneStep(async (ids: readonly string[], effects: LayerEffectsMeta | null) => {
@@ -10740,11 +10755,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     if (commit) void saveLayerLight(lit.filter(([l, effects]) => JSON.stringify(l.meta?.effects) !== JSON.stringify(effects)));
   };
 
-  const mergeLayersFromUser = (ids: string[]) => {
+  const convertStudioCel = (id: string) => void celWorkflow.convertCel(id, ids => mergeLayersFromUser(ids, true), groupLayers);
+  const mergeLayersFromUser = (ids: string[], folderCel = false) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
     void queueHistoryAction(async () => {
       if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-      let plan = mergePlanFor(ids);
+      const conversion = folderCel && ids.length === 1 ? planCelConversion(layersRef.current, ids[0]) : null;
+      if (folderCel && (!conversion || entryLayer(ids[0])?.layerType !== 'group' ||
+          conversion.refs.some(ref => ref.isLocked || !canManageLayer(ref)))) return warn(t.celWorkflow.denied);
+      let plan = mergePlanFor(ids, Boolean(conversion));
       if (plan.kind === 'down') {
         // Drawing the layer straight into the one below would lose its filters, effects and tone, or put
         // it under the lower layer's filters: merge both as they look instead
@@ -10765,7 +10784,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
       const lm = layerManagerRef.current;
       const te = tileEngineRef.current;
-      if (!lm || !te || !onCreateLayer || !onDeleteLayer || isCanvasViewer || isGuest || isTransformActive) return;
+      if (!lm || !te || !onCreateLayer || !onDeleteLayer || isCanvasViewer || (isGuest && !(conversion && isP2PRoomActive)) || isTransformActive) return;
       if (animEngineRef.current?.getIsPlaying() || lm.isPlaybackProxyShown()) return warn(t.layers.mergeBlockAppearance);
       const original = layersRef.current;
       const parent = original.find(({ id }) => id === plan.parentId);
@@ -10797,7 +10816,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const label = plan.sources.length ? t.layers.mergeSelected.replace('{count}', String(plan.sources.length + 1)) : t.layers.mergeGroup;
       const history = scopedUndoRef.current;
       const groupId = `op_merge_selection_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const created = await onCreateLayer(plan.target.name, singleGroupBlend, 'raster', plan.anchorId, plan.parentId, { select: false });
+      const created = await onCreateLayer(plan.target.name, singleGroupBlend, 'raster', plan.anchorId, plan.parentId,
+        { select: false, ...(conversion?.cel ? { meta: { cel: conversion.cel } } : {}) });
       if (!created) return warn(t.layers.mergeFailed);
       let complete = false;
       history.beginGroup(groupId);
@@ -10807,6 +10827,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if ([...versions].some(([id, version]) => lm.getLayerItem(id)?.version !== version) ||
             layersRef.current.some((layer) => plan.removedIds.has(layer.id) &&
               (!canMergeLayerRef.current(layer) || (layer.layerType !== 'mask' && layer.isLocked)))) return;
+        if (conversion) {
+          const latest = planCelConversion(layersRef.current, ids[0]);
+          if (!latest || !onUpdateLayerProps || latest.refs.some(ref => ref.isLocked || !canManageLayer(ref))) return;
+          for (const ref of latest.remap(created.id)) await onUpdateLayerProps(ref.id, { meta: ref.meta });
+        }
         for (const snapshot of snapshots) {
           const id = snapshot.model.id;
           if (!await deleteLayerInHistory(id, snapshot)) return;
@@ -12618,11 +12643,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     initialized: false,
     align: { dock: false, open: false },
     filters: { dock: false, open: false },
+    celStudio: { dock: false, open: false },
     onion: { dock: false, open: false },
   });
   useEffect(() => {
     const previous = toolDockSync.current;
-    const sync = (id: 'align' | 'filters' | 'onion', open: boolean, setOpen: (value: boolean) => void) => {
+    const sync = (id: 'align' | 'filters' | 'onion' | 'celStudio', open: boolean, setOpen: (value: boolean) => void) => {
       const dock = dockLayout.panels[id].visible;
       const action = resolveToolDockSync({
         initialized: previous.initialized,
@@ -12649,6 +12675,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (adjustmentInMainWindow) closeAdjustmentDialog();
       }
     });
+    sync('celStudio', studioOpen && isAnimationTimelineOpen, open => {
+      if (open) setIsAnimationTimelineOpen(true);
+      setStudioOpen(open);
+    });
     sync('onion', lightWindowOpen && isAnimationTimelineOpen, (open) => {
       if (open) setIsAnimationTimelineOpen(true);
       setLightWindowOpen(open);
@@ -12656,7 +12686,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     previous.initialized = true;
   }, [
-    dockLayout.panels.align.visible, dockLayout.panels.filters.visible, dockLayout.panels.onion.visible,
+    dockLayout.panels.align.visible, dockLayout.panels.filters.visible, dockLayout.panels.onion.visible, dockLayout.panels.celStudio.visible, studioOpen,
     alignOpen, filterMenuOpen, adjustmentInMainWindow, lightWindowOpen, isAnimationTimelineOpen,
   ]);
 
@@ -12939,6 +12969,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const alignDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.align.place !== 'float');
   const filterDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.filters.place !== 'float');
+  const studioDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.celStudio.place !== 'float');
   const onionDocked = !isTouchCanvasMode && (!floatsAllowed || dockLayout.panels.onion.place !== 'float');
   const closeAlign = () => setAlignOpen(false);
   const panelDefs: PanelDef[] = [
@@ -13296,6 +13327,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           localVisibility={localVisibility}
           onToggleLocalVisibility={toggleLocalVisibility}
           onAddMask={(id) => { if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void trackAutoActionEdit(addLayerMask(id)); }}
+          onConvertCel={convertStudioCel}
           onMergeLayers={mergeLayersFromUser}
           onOpenAlign={openAlign}
           onSplitByColor={openSplitByColor}
@@ -13471,7 +13503,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       title: getPanelDisplayTitle('info', t),
       icon: renderPanelIcon('info'),
       render: () => (
-        <InfoPanel canvasId={canvas.id} canvasWidth={canvas.width} canvasHeight={canvas.height} dpi={canvas.dpi}
+        <InfoPanel createdAt={canvas.createdAt} updatedAt={canvas.updatedAt} layers={layers}
+          canvasId={canvas.id} canvasWidth={canvas.width} canvasHeight={canvas.height} dpi={canvas.dpi}
           userId={user?.id ?? null} isOffline={isOffline} onRefreshMemory={syncMemoryTelemetry} />
       ),
     },
@@ -13641,6 +13674,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onReorder={(id, toIndex) => void reorderShot(id, toIndex)}
         onRename={(id, name) => updateLayerPropsFromPanel(id, { name })} onUpdateShot={updateShotMeta} />
     ),
+  });
+  if (studioDocked && studioOpen && isAnimationTimelineOpen) panelDefs.push({
+    id: 'celStudio', title: getPanelDisplayTitle('celStudio', t), icon: renderPanelIcon('celStudio'),
+    onClose: () => setStudioOpen(false), render: () => <ToolDockSlot host={toolDockHosts.celStudio} />,
   });
   if (onionDocked && lightWindowOpen && isAnimationTimelineOpen) panelDefs.push({
     id: 'onion', title: getPanelDisplayTitle('onion', t), icon: renderPanelIcon('onion'),
@@ -15283,6 +15320,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {layerWorkflow?.kind === 'rename' && <BatchRenameOrderModal layers={shotLayers} ids={layerWorkflow.ids} folderId={layerWorkflow.folderId}
             canEdit={id => { const l = entryLayer(id); return Boolean(l && canManageLayer(l)); }}
             onClose={() => setLayerWorkflow(null)} onConfirm={opts => void applyBatchRenameAndOrder(layerWorkflow.ids, opts)} />}
+          <input hidden ref={sequenceInput} type="file" multiple accept="image/png,image/jpeg,image/webp" onChange={e => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            if (files.length) void celWorkflow.importImageSequence(files, exposure);
+          }} />
           {pages.dialog}
           {/* Timeline sits in the layout (not over the canvas or the canvas switcher) */}
           {!canvasFullscreen && !simpleModeActive && animationEngine && (
@@ -15296,6 +15338,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   setCameraWindowOpen(false);
                   setLightWindowOpen(false);
                   setAudioWindowOpen(false);
+                  setStudioOpen(false);
                   setXsheetOpen(false);
                   setLightCanvasDragMode(false);
                   spacingChart.close();
@@ -15369,7 +15412,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onPegSideChange={changePegSide}
                 onSetEntryHold={setEntryHoldByHand}
                 onSetLastCelStaysOn={setLastCelStaysOn}
-                onSetEntriesHold={setAnimationEntriesHold}
+                onSetEntriesHold={(folderId, ids, n) => { setExposure(n); setAnimationEntriesHold(folderId, ids, n); }}
                 onPlaceMouthShapes={(folderId, items) => void placeMouthShapes(folderId, items)}
                 videos={timelineVideos}
                 onChangeVideo={(id, video) => videoObjects.change(id, video)}
@@ -15388,7 +15431,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 onKeyframePanelChange={setKeyframePanelOpen}
                 onDeleteFrame={deleteAnimationFrame}
                 onMoveFrame={moveAnimationFrame}
-                onSetHold={setAnimationHold}
+                onSetHold={n => { setExposure(n); setAnimationHold(n); }}
                 onUpdateCelMeta={updateAnimationCelMeta}
                 onUpdateLabels={setAnimationLabels}
                 onRepeatEntries={repeatAnimationEntries}
@@ -15434,6 +15477,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 storyboardOpen={storyboardOpen}
                 storyboardCutCount={storyboardDoc.cuts.length}
                 onToggleStoryboard={() => setStoryboardOpen((v) => !v)}
+                studioOpen={studioOpen} onToggleStudio={() => setStudioOpen(v => !v)}
+                onImportSequence={pickSequence}
                 xsheetOpen={xsheetOpen}
                 onToggleXSheet={() => setXsheetOpen((v) => !v)}
                 deformWindowOpen={deformWindowOpen}
@@ -15526,10 +15571,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               {inbetweenOpen ? <InbetweenWindow ops={inbetween} /> : <SpacingChartWindow tracks={animTracks} ops={celSpacing} onDraw={inbetween.open} />}
             </Suspense>
           )}
-          {isAnimationTimelineOpen && (cameraWindowOpen || lightWindowOpen || audioWindowOpen || subtitleWindowOpen || xsheetOpen || playbackWindowOpen || deformWindowOpen || rigWindowOpen || motionBlurWindowOpen) && (
+          {isAnimationTimelineOpen && (studioOpen || cameraWindowOpen || lightWindowOpen || audioWindowOpen || subtitleWindowOpen || xsheetOpen || playbackWindowOpen || deformWindowOpen || rigWindowOpen || motionBlurWindowOpen) && (
             <WorkspaceAnimRuntimeConsumer>
-              {({ animFrame }) => (
+              {({ animFrame, animPlaying }) => (
                 <>
+                  {studioOpen && animationEngine && createPortal(
+                    <Suspense fallback={null}>
+                      <AnimationCelStudio embedded={studioDocked} layers={shotLayers} tracks={animTracks} activeFolderId={animFolder?.id ?? null}
+                        engine={animationEngine} frame={animFrame} length={animTimelineLength} playing={animPlaying}
+                        pictures={{ thumbnails: {}, celStack, subscribeThumbnails, getThumbnailsSnapshot, onWant: wantThumbnail }}
+                        workflow={celWorkflow} ripple={animRipple} onRipple={toggleAnimRipple} autoBreak={autoBreakInstance}
+                        onAutoBreak={() => { setAutoBreakInstance(!autoBreakInstance); saveAutoBreakInstance(!autoBreakInstance); }}
+                        solo={studioSolo} onSolo={() => setStudioSolo(v => !v)} onClose={() => setStudioOpen(false)}
+                        onTrack={id => selectAnimationCell(id, animFrame)} onConvert={convertStudioCel}
+                        onNew={plain => void addAnimationFrame(plain)} onRename={() => animFolder && openBatchRename([animFolder.id])}
+                        onImport={pickSequence} onHold={setAnimationHold} exposure={exposure} setExposure={setExposure} />
+                    </Suspense>, toolDockHosts.celStudio)}
                   {deformWindowOpen && (
                     <Suspense fallback={null}>
                       <DeformAnimationWindow
@@ -15619,7 +15676,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   {xsheetOpen && (
                     <Suspense fallback={null}>
                       <XSheetDrawer
-                        open={xsheetOpen}
+                        open={xsheetOpen} layers={shotLayers} workflow={celWorkflow}
                         onClose={() => setXsheetOpen(false)}
                         tracks={animTracks}
                         audioLayers={audioLayers}
@@ -16122,6 +16179,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       {!alignDocked && <ToolDockSlot host={toolDockHosts.align} />}
       {!filterDocked && <ToolDockSlot host={toolDockHosts.filters} />}
+      {!studioDocked && <ToolDockSlot host={toolDockHosts.celStudio} />}
       {!onionDocked && <ToolDockSlot host={toolDockHosts.onion} />}
       {createPortal(<OverlayPresence open={alignOpen && Boolean(canvas)} kind="popover">
         <Suspense fallback={null}><LayerAlignWindow embedded={alignDocked} targetLabel={alignTargetLabel} targetCount={alignTargetsList.length}

@@ -12,6 +12,26 @@ function integer(value: number | undefined, fallback: number, min: number, max: 
   return value !== undefined && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.trunc(value))) : fallback;
 }
 
+/** Keep drawing metadata on the original layer. Timing belongs to its new parent. */
+export function planCelConversion(layers: readonly LayerModel[], id: string) {
+  const source = layers.find(l => l.id === id);
+  if (!source || source.meta?.cel?.ref !== undefined ||
+      !layers.some(l => l.id === source.parentId && isAnimationFolder(l))) return null;
+  const { cel, ...drawing } = source.meta ?? {};
+  const refs = layers.filter(l => l.meta?.cel?.ref === id);
+  const remap = (replacement: string) => refs.map(l => ({
+    id: l.id, meta: { ...l.meta, cel: { ...l.meta?.cel, ref: replacement } },
+  }));
+  return { drawing, cel, refs, remap };
+}
+
+export function planImageSequence<T extends { name: string }>(files: readonly T[], frames = 1) {
+  const hold = integer(frames, 1, 1, MAX_HOLD);
+  return files.filter(f => /\.(png|jpe?g|webp)$/i.test(f.name))
+    .sort((a, b) => compareNaturalNames(a.name, b.name))
+    .map((file, i) => ({ file, name: file.name.replace(/\.[^.]+$/, ''), hold, frame: i * hold }));
+}
+
 type LayerOrder = 'bottomToTop' | 'topToBottom' | 'nameAsc' | 'nameDesc';
 interface Numbering {
   prefix?: string;

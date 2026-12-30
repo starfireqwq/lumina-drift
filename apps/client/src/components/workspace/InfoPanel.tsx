@@ -13,6 +13,9 @@ interface Props {
   canvasWidth: number;
   canvasHeight: number;
   dpi?: number;
+  createdAt?: number;
+  updatedAt?: number;
+  layers?: readonly { updatedAt?: number }[];
   userId: string | null;
   isOffline: boolean;
   /** Re-reads GPU / undo memory into the shared telemetry (called while the panel is open) */
@@ -63,13 +66,32 @@ const InfoCursorValue = React.memo(({ canvasWidth, canvasHeight, rowIndex }: {
 });
 InfoCursorValue.displayName = 'InfoCursorValue';
 
+const validTimestamp = (value?: number): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8.64e15;
+
+export function formatCanvasDates(formatter: Intl.DateTimeFormat, { createdAt, updatedAt, layers }: Pick<Props, 'createdAt' | 'updatedAt' | 'layers'>) {
+  let latest = validTimestamp(updatedAt) ? updatedAt : undefined;
+  for (const layer of layers ?? []) {
+    if (validTimestamp(layer.updatedAt) && (latest === undefined || layer.updatedAt > latest)) latest = layer.updatedAt;
+  }
+  return {
+    created: validTimestamp(createdAt) ? formatter.format(createdAt) : '—',
+    modified: latest === undefined ? '—' : formatter.format(latest),
+  };
+}
+
 /**
  * 資訊面板 (Info): memory in use, drawing time on this canvas, canvas size and the cursor's X / Y,
  * docked with the navigator in the default layout.
  */
-export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, canvasHeight, dpi, userId, isOffline, onRefreshMemory }) => {
+export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, canvasHeight, dpi, createdAt, updatedAt, layers, userId, isOffline, onRefreshMemory }) => {
   noteRender('InfoPanel');
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const formatter = React.useMemo(() => new Intl.DateTimeFormat(language, {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }), [language]);
+  const dates = React.useMemo(() => formatCanvasDates(formatter, { createdAt, updatedAt, layers }),
+    [formatter, createdAt, updatedAt, layers]);
   const memory = useWorkspaceMemoryStats();
   const { memberStats } = useSocketTelemetry();
   const [tick, setTick] = useState(0);
@@ -103,6 +125,8 @@ export const InfoPanel: React.FC<Props> = React.memo(({ canvasId, canvasWidth, c
     },
     { id: 'undo', label: t.layoutPlus.infoUndo, value: `${formatMegabytes(memory.undoBytes)} · ${memory.undoSteps}` },
     { id: 'time', label: t.layoutPlus.infoDrawTime, value: formatDrawTimeExact(drawTimeMs, t) },
+    { id: 'created-at', label: t.layoutPlus.infoCreatedAt, value: dates.created },
+    { id: 'updated-at', label: t.layoutPlus.infoUpdatedAt, value: dates.modified },
     { id: 'size', label: t.layoutPlus.infoCanvasSize, value: formatCanvasSize(canvasWidth, canvasHeight, dpi) },
   ];
   rows.push({

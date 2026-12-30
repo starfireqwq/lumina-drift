@@ -6,9 +6,11 @@ import {
   type LayerModel,
   type TimelineLabel,
 } from '@atelier/shared';
+import type { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { useI18n } from '../context/I18nContext';
 import {
   type AnimationTrack,
+  folderCelsOf, entryIndexAt, MAX_TIMELINE_FRAMES,
   buildXSheetCsv,
   buildXSheetRows,
 } from '../engine/AnimationEngine';
@@ -40,6 +42,8 @@ function useDrawerPlace(open: boolean): React.CSSProperties | undefined {
 }
 
 export interface XSheetDrawerProps {
+  layers: LayerModel[];
+  workflow: ReturnType<typeof useTimelineClipOps>['celWorkflow'];
   open: boolean;
   onClose: () => void;
   tracks: AnimationTrack[];
@@ -58,7 +62,7 @@ export interface XSheetDrawerProps {
 }
 
 export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
-  open,
+  open, layers, workflow,
   onClose,
   tracks,
   audioLayers,
@@ -79,10 +83,12 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
   const xs = t.xsheet;
   const activeRowRef = useRef<HTMLTableRowElement | null>(null);
 
+  const [spot, setSpot] = useState<{ folderId: string; frame: number } | null>(null);
   const effectiveTotal = Math.max(1, totalFrames);
+  const visibleRows = Math.max(effectiveTotal, (spot?.frame ?? 0) + 1);
   const rows = useMemo(
-    () => buildXSheetRows(tracks, effectiveTotal, fps, labels),
-    [tracks, effectiveTotal, fps, labels],
+    () => buildXSheetRows(tracks, visibleRows, fps, labels),
+    [tracks, visibleRows, fps, labels],
   );
 
   const audioCuesByFrame = useMemo(() => {
@@ -107,6 +113,57 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
     if (!open) return;
     activeRowRef.current?.scrollIntoView({ block: 'nearest' });
   }, [open, currentFrame]);
+
+  useEffect(() => {
+    if (spot && !tracks.some(track => track.folderId === spot.folderId)) setSpot(null);
+  }, [spot, tracks]);
+  const [draft, setDraft] = useState('');
+  const [picked, setPicked] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  const [pending, setPending] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const entries = tracks.find(track => track.folderId === spot?.folderId)?.entries ?? [];
+  const entry = spot && entries[entryIndexAt(entries, spot.frame)];
+  const pool = spot ? folderCelsOf(layers, spot.folderId) : [];
+  const target = pool.find(c => c.id === picked) ?? pool[0];
+  const choose = (folderId: string, frame: number) => {
+    if (pending) return;
+    setDraft('');
+    setInvalid(false);
+    setPicked('');
+    setSpot({ folderId, frame });
+    onSelectCell(folderId, frame);
+  };
+  useLayoutEffect(() => {
+    if (spot && !pending) input.current?.focus({ preventScroll: true });
+  }, [spot, pending]);
+  const edit = async (action: 'type' | 'assign' | 'duplicate' | 'blank' | 'unassign') => {
+    if (!spot || pending) return;
+    const { folderId, frame } = spot;
+    const matches = pool.filter(c => c.label === draft.trim());
+    if (action === 'type' && matches.length !== 1) {
+      setInvalid(true);
+      input.current?.select();
+      return;
+    }
+    setPending(true);
+    try {
+      if (action === 'type') {
+        if (await workflow.specifyCelAtFrame(folderId, matches[0].id, frame)) {
+          const next = Math.min(MAX_TIMELINE_FRAMES - 1, frame + 1);
+          setDraft('');
+          setSpot({ folderId, frame: next });
+          onSelectCell(folderId, next);
+        }
+        return;
+      }
+      if (action === 'assign' && target) await workflow.specifyCelAtFrame(folderId, target.id, frame);
+      if (action === 'duplicate' && target) await workflow.duplicateSpecificCelToFrame(folderId, target.id, frame);
+      if (action === 'blank') await workflow.insertBlankAtFrame(folderId, frame);
+      if (action === 'unassign' && entry) await workflow.unassignCelEntry(folderId, entry.id);
+      setSpot(null);
+    } finally { setPending(false); }
+  };
 
   if (!open) return null;
 
@@ -135,6 +192,32 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
       style={place}
       className="fixed inset-y-12 right-0 z-[68] flex w-[min(460px,94vw)] flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl backdrop-blur-md"
     >
+      {spot && <fieldset data-testid="xsheet-cell-menu" disabled={pending} className="order-1 flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-t border-neutral-700 bg-neutral-900 p-2 text-xs text-white [&_button]:min-h-8 [&_button]:rounded [&_button]:bg-neutral-800 [&_button]:px-2 [&_button:disabled]:opacity-40"
+        onKeyDown={e => {
+          e.stopPropagation();
+          if (e.key === 'Escape' && !pending) setSpot(null);
+        }}>
+        <span className="font-mono">{spot.frame + 1}</span>
+        <input ref={input} data-testid="xsheet-cel-name" className="min-w-0 flex-1 rounded bg-black p-2" value={draft}
+          autoComplete="off" aria-label={t.celStudio.name} placeholder={t.celStudio.name} aria-invalid={invalid}
+          onChange={e => { setDraft(e.target.value); setInvalid(false); }}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
+              e.preventDefault();
+              void edit('type');
+            }
+          }} />
+        <button onClick={() => setSpot(null)} aria-label={t.common.close}>×</button>
+        {invalid && <span role="alert" className="w-full text-amber-300">{t.celStudio.missing}</span>}
+        <select className="w-full rounded bg-neutral-800 p-2" aria-label={t.celWorkflow.specify}
+          value={target?.id ?? ''} onChange={e => setPicked(e.target.value)}>
+          {pool.map(cel => <option key={cel.id} value={cel.id}>{cel.label}</option>)}
+        </select>
+        <button disabled={!target} onClick={() => void edit('assign')}>{t.celWorkflow.specify}</button>
+        <button disabled={!target} onClick={() => void edit('duplicate')}>{t.celWorkflow.duplicate}</button>
+        <button onClick={() => void edit('blank')}>× {t.animation.blankFrame}</button>
+        <button disabled={!entry || !editableEntryIds.has(entry.id)} onClick={() => void edit('unassign')}>{t.celWorkflow.unassign}</button>
+      </fieldset>}
       {/* Header */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-neutral-800 bg-neutral-900/90 px-3 py-2">
         <div className="flex items-center gap-2 whitespace-nowrap text-xs font-semibold text-white">
@@ -272,7 +355,8 @@ export const XSheetDrawer: React.FC<XSheetDrawerProps> = ({
                       return (
                         <td
                           key={cell.folderId}
-                          onClick={() => onSelectCell(cell.folderId, row.frame)}
+                          onClick={() => choose(cell.folderId, row.frame)}
+                          onContextMenu={e => { e.preventDefault(); choose(cell.folderId, row.frame); }}
                           onDoubleClick={() => {
                             if (cell.kind === 'start' && cell.entryId) cycleMark(cell.entryId, cell.mark);
                           }}

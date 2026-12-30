@@ -49,7 +49,7 @@ test('nested portals opt into anchored popovers and balance capture listeners', 
   ] as const) {
     const src = source(name);
     const portals = src.split('createPortal(').slice(1);
-    assert.equal(portals.length, name === 'LayerPanel' ? 5 : name === 'workspace/ToolOptionsBar' ? 2 : 1, name);
+    assert.equal(portals.length, name === 'LayerPanel' ? 6 : name === 'workspace/ToolOptionsBar' ? 2 : 1, name);
     for (const portal of portals) assert.match(portal, /^\s*(?:<OverlayPresence [^>]+>\s*)?<div[^>]*data-popover-portal="true"/, name);
     for (const handler of handlers) {
       for (const method of ['add', 'remove']) {

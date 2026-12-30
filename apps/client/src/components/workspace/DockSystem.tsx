@@ -370,9 +370,9 @@ const applyDrop = (source: DragSource, target: DropTarget | null, at?: { screenX
   }
 };
 
-export function dragDockableTool(id: ToolDockPanelId, label: string, e: PointerEvent, windowEl: HTMLElement | null, done: boolean) {
+export function dragDockableTool(id: ToolDockPanelId, label: string, e: PointerEvent, windowEl: HTMLElement | null, done: boolean, skipDock = false) {
   const source = { kind: 'panel', id } as const;
-  const hit = e.type === 'pointercancel' ? null : findTarget(e.clientX, e.clientY, source, true, windowEl);
+  const hit = skipDock || e.type === 'pointercancel' ? null : findTarget(e.clientX, e.clientY, source, true, windowEl);
   const target = hit?.kind === 'dock' || hit?.kind === 'tab' ? hit : null;
   setDrag(done ? null : { source, label, x: e.clientX, y: e.clientY, target });
   if (done) applyDrop(source, target);

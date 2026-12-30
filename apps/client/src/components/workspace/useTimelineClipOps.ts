@@ -1,11 +1,11 @@
 import { useCallback, useRef, type ComponentProps, type RefObject } from 'react';
 import { planApplyStoryboardToTimeline, type CelMark, type LayerMeta, type LayerModel, type StoryboardDocument, type TileData, type TimelineLabel } from '@atelier/shared';
 import {
-  BLANK_CEL_NAME, folderCelsOf, isAnimationFolder, celInsertAt, celEntriesOf, celLayerOf, entryStart, holdsWithout, MAX_HOLD, normalizeTimelineLabels, placeEntries,
+  MAX_TIMELINE_FRAMES, BLANK_CEL_NAME, folderCelsOf, isAnimationFolder, celInsertAt, celEntriesOf, celLayerOf, entryStart, holdsWithout, MAX_HOLD, normalizeTimelineLabels, placeEntries,
   planBatchMoveTrackClips, planMergeTrackClips, planMoveTrackClip, planRepeatCels, planSplitTrackClip,
   planTrimTrackClip, shownEntries, type AnimationEngine,
 } from '../../engine/AnimationEngine';
-import { planBatchRenameAndOrder, planConvertLayersToAnimation, planInsertRemoveFrames, type BatchRenameOptions } from '../../engine/celBatchOps';
+import { planCelConversion, planImageSequence, planBatchRenameAndOrder, planConvertLayersToAnimation, planInsertRemoveFrames, type BatchRenameOptions } from '../../engine/celBatchOps';
 import type { Assignment, Conversion, Placement } from '../timeline/CelWorkflowModals';
 import type { useLayerClipboard } from './useLayerClipboard';
 import { cropImageDataUrl, type StoryboardCropRect } from '../../engine/storyboardCapture';
@@ -914,7 +914,9 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     });
     if (!ready) return warn(t.alerts.operationFailed);
     const pending: Promise<void>[] = [];
-    if (commitAnimationPlacement(folderId, placed, [], [], pending)) await Promise.all(pending);
+    if (!commitAnimationPlacement(folderId, placed, [], [], pending)) return false;
+    await Promise.all(pending);
+    return true;
   };
 
   // Plan before creating any layers. Reserve the full inserted interval, including holds.
@@ -1115,7 +1117,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       }
     }
     const placed: Timing[] = place ? place(made) : made.map((id, i) => ({ id, hold: items[i].hold, gapBefore: 0 }));
-    await writePlacement(folderId, [...placed, ...protectedEntries]);
+    return writePlacement(folderId, [...placed, ...protectedEntries]);
   };
   const applyBatchSpecifyCels = asOneStep(assign);
   const specifyCelAtFrame = asOneStep((folderId: string, celId: string, frame: number) =>
@@ -1139,7 +1141,106 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       })));
     }
   });
-  const celWorkflow = { dropLayersToTimeline, specifyCelAtFrame, duplicateSpecificCelToFrame, unassignCelEntry,
+  const insertBlankAtFrame = asOneStep(async (folderId: string, frame: number) => {
+    if (!writableFolder(folderId)) return denied();
+    const place = insertPlan(folderId, frame, [1]);
+    if (!place) return denied();
+    const blank = await createLayerWithUndo(BLANK_CEL_NAME, 'normal', 'group', folderId, folderId,
+      { meta: { cel: { ref: '', hold: 1 } }, select: false });
+    if (blank) await writePlacement(folderId, place([blank.id]));
+  });
+
+  const cleanUnassigned = asOneStep(async (folderId: string) => {
+    const refs = new Set(layersRef.current.map(l => l.meta?.cel?.ref));
+    const candidates = folderCelsOf(layersRef.current, folderId).filter(c =>
+      c.unassigned && !refs.has(c.id) && !entryLayer(c.id)?.isLocked && editableTree(c.id));
+    if (!candidates.length || canvasBusyLock.isLocked()) return;
+    if (!await atelierConfirm(t.celStudio.confirm.replace('{n}', String(candidates.length)), { tone: 'danger' })) return;
+    for (const c of candidates) {
+      if (canvasBusyLock.isLocked()) return;
+      const layer = directChild(folderId, c.id);
+      if (layer?.meta?.cel?.unassigned && layer.meta.cel.ref === undefined && !layer.isLocked &&
+          !layersRef.current.some(l => l.meta?.cel?.ref === c.id) && editableTree(c.id)) await deleteLayerWithUndo(c.id);
+    }
+  });
+
+  const convertCel = asOneStep(async (id: string, merge: (ids: string[]) => void,
+    groupLayers: (ids: string[], opts: { name: string; meta?: LayerMeta }) => Promise<LayerModel | null>) => {
+    const source = entryLayer(id);
+    const folder = source?.parentId;
+    const plan = planCelConversion(layersRef.current, id);
+    if (!source || !folder || !plan || !onUpdateLayerProps || !writableFolder(folder) ||
+        source.isLocked || !editableTree(id) || plan.refs.some(ref => ref.isLocked || !deps.canManageLayer(ref))) return denied();
+    const redirect = async (target: string) => {
+      for (const ref of plan.remap(target)) {
+        await onUpdateLayerProps(ref.id, { meta: ref.meta });
+      }
+    };
+    if (source.layerType === 'group') {
+      const kids = layersRef.current.filter(l => l.parentId === id);
+      const child = kids[0];
+      // Unwrap a plain container without rasterizing its vector or losing its masks.
+      if (kids.length !== 1 || !['raster', 'vector'].includes(child.layerType) ||
+          Object.keys(plan.drawing).length || source.opacity !== 1 || !source.isVisible ||
+          source.blendMode !== 'normal' || source.clipToBelow) return merge([id]);
+      await onUpdateLayerProps(child.id, { name: source.name, parentId: folder, meta: { ...child.meta, cel: plan.cel } });
+      if (!await deps.waitForLayerState(() => entryLayer(child.id)?.parentId === folder)) return warn(t.alerts.operationFailed);
+      await redirect(child.id);
+      if (await deleteLayerWithUndo(id)) onSelectLayer?.(child.id);
+      return;
+    }
+    if (source.layerType !== 'raster' && source.layerType !== 'vector') return denied();
+    const group = await groupLayers([id], { name: source.name, meta: plan.cel ? { cel: plan.cel } : undefined });
+    if (!group) return;
+    await waitForLayerModels([group.id]);
+    await redirect(group.id);
+    await onUpdateLayerProps(id, { meta: plan.drawing });
+    onSelectLayer?.(id);
+  });
+
+  const importImageSequence = asOneStep(async (files: File[], frames: number) => {
+    const plan = planImageSequence(files, frames);
+    if (!canvas || !onCreateLayer || !deps.canCreateAnimFolder || canvasBusyLock.isLocked() ||
+        !plan.length || plan.length * plan[0].hold > MAX_TIMELINE_FRAMES) return denied();
+    const busy = canvasBusyLock.acquire({ reason: 'image-import', messageKey: 'imageImport', progress: 0, timeoutMs: 60000 });
+    try {
+      let folder: LayerModel | null = null;
+      let after: string | null = null;
+      for (const [i, { file, name, hold }] of plan.entries()) {
+        busy.update({ progress: 100 * i / plan.length, detail: (i + 1) + '/' + plan.length });
+        const image = new Image();
+        const url = URL.createObjectURL(file);
+        try {
+          image.src = url;
+          await image.decode();
+          const off = document.createElement('canvas');
+          const scale = Math.min(1, canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+          off.width = Math.max(1, Math.round(image.naturalWidth * scale));
+          off.height = Math.max(1, Math.round(image.naturalHeight * scale));
+          const ctx = off.getContext('2d');
+          if (!ctx) throw Error();
+          ctx.drawImage(image, 0, 0, off.width, off.height);
+          if (!folder) {
+            folder = await createLayerWithUndo(t.celWorkflow.folder + ' ' + (deps.shotLayers.filter(isAnimationFolder).length + 1),
+              'normal', 'group', null, deps.shotId, { meta: { animation: { fps: deps.fps, holdLast: true } }, select: false });
+            if (!folder) return;
+            await waitForLayerModels([folder.id]);
+            after = folder.id;
+          }
+          const layer = await onCreateLayer(name, 'normal', 'raster', after, folder.id, { meta: { cel: { hold } }, select: false });
+          if (!layer || !await waitForLayerItem(layer.id)) throw Error();
+          await deps.stampImportedImage(layer, off, Math.round((canvas.width - off.width) / 2), Math.round((canvas.height - off.height) / 2));
+          after = layer.id;
+        } finally { URL.revokeObjectURL(url); }
+      }
+      setIsAnimationTimelineOpen(true);
+      if (folder) onSelectLayer?.(folder.id);
+      animEngineRef.current?.goTo(0);
+    } catch { warn(t.alerts.operationFailed); }
+    finally { busy.release(); }
+  });
+
+  const celWorkflow = { insertBlankAtFrame, cleanUnassigned, convertCel, importImageSequence, dropLayersToTimeline, specifyCelAtFrame, duplicateSpecificCelToFrame, unassignCelEntry,
     deleteCelLayer, makeRefCelIndependent, applyBatchSpecifyCels, insertRemoveTimelineFrames, reversePicked };
 
   return {

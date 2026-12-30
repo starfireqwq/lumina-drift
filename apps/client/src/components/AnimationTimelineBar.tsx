@@ -43,7 +43,7 @@ import { TimelineScrollRow } from './workspace/TimelineScrollRow';
 import {
   AlignVerticalSpaceAround, ArrowRightToLine, BoxSelect, PaintBucket, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, Film, Folder, FolderPlus, Headphones, Lamp, Smile, Link2, ListOrdered, Loader2, MessageSquare, Minus, Music, Pause, Play, Plus,
   Repeat, Repeat2, Scissors, SkipBack, SkipForward, SlidersHorizontal, TableProperties, Tag, Trash2, Users, Volume2, VolumeX, X,
-  ExternalLink,
+  ExternalLink, PanelBottom,
   MoveHorizontal, Activity, BookOpen, Eraser, FilePlus2, GitFork, Layers, Move, RefreshCw, Split, Wand2, Wind,
 } from 'lucide-react';
 import { AtelierModal, modalButton } from './AtelierModal';
@@ -76,6 +76,9 @@ import { LIP_SHAPES, lipSyncCues, resolveLipSyncMap, type LipShape, type LipSync
 import { TIMELINE_CELL_MAX, TIMELINE_CELL_MIN, timelineRulerStep } from '../utils/timelineZoom';
 import { fingerCelHandle, fingerOnEdge, moveRangeEdge, rangeBetween } from '../utils/timelineView';
 import type { ShotThumbLayer } from './workspace/useShotThumbnails';
+import { safeWindowPosition } from './workspace/ToolWindow';
+import { useTimelineWindow } from './workspace/useTimelineWindow';
+import { BALL_HEIGHT, BALL_WIDTH } from './workspace/toolWindowBall';
 import { useTimelineView } from './workspace/useTimelineView';
 
 /** What to put in a GIF / video / sequence: one folder (solo), every animation folder (team), or the whole picture */
@@ -339,6 +342,9 @@ interface AnimationTimelineBarProps {
   storyboardCutCount?: number;
   onToggleStoryboard?: () => void;
   xsheetOpen?: boolean;
+  studioOpen?: boolean;
+  onToggleStudio?: () => void;
+  onImportSequence?: () => void;
   onToggleXSheet?: () => void;
   /** A3.1-A3.3 Deform Keyframes, Skeleton Rig & Motion Blur windows */
   deformWindowOpen?: boolean;
@@ -389,7 +395,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   audioLayers = [], audioAssetSummaries = {}, audioWindowOpen = false, onToggleAudioWindow, audioScrubEnabled = false, onToggleAudioScrub, onToggleAudioMute, onUpdateAudioTrack,
   subtitleLayers = [], subtitleWindowOpen = false, onToggleSubtitleWindow,
   storyboardOpen = false, storyboardCutCount = 0, onToggleStoryboard,
-  xsheetOpen = false, onToggleXSheet,
+  studioOpen, onToggleStudio, onImportSequence, xsheetOpen = false, onToggleXSheet,
   deformWindowOpen = false, onToggleDeformWindow,
   rigWindowOpen = false, onToggleRigWindow,
   motionBlurWindowOpen = false, onToggleMotionBlurWindow,
@@ -564,6 +570,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   }, [panel, onKeyframePanelChange]);
   // Opening slides the timeline up from the bottom edge; closing slides it back down before it goes
   const [retained, setRetained] = useState(isOpen);
+  const win = useTimelineWindow(rootRef, isOpen || retained);
   useEffect(() => {
     if (isOpen) {
       setRetained(true);
@@ -620,7 +627,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const [gridViewport, setGridViewport] = useState({ left: 0, width: 960, top: 0, height: 400 });
   const [showExportModal, setShowExportModal] = useState(false);
   const [batchSpot, setBatchSpot] = useState<{ folderId: string; frame: number } | null>(null);
-  const pictures = { thumbnails, subscribeThumbnails, getThumbnailsSnapshot, onWant: onWantThumbnail };
+  const pictures = { thumbnails, celStack, subscribeThumbnails, getThumbnailsSnapshot, onWant: onWantThumbnail };
   const [celMenu, setCelMenu] = useState<CelMenuSpot | null>(null);
   const [noteModal, setNoteModal] = useState<{ entryId: string; label: string; text: string } | null>(null);
   const [labelModal, setLabelModal] = useState<{ frame: number; text: string; existing: boolean } | null>(null);
@@ -1420,13 +1427,14 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   const pegState = pegsOf(lightTable);
   const pegTotal = pegCount(lightTable);
 
-  return (
-    <div ref={rootRef} tabIndex={-1} onKeyDown={onTimelineKey} data-anim-timeline data-phone={isPhone ? '1' : undefined} data-phase={isOpen ? 'open' : 'closing'}
+  const floatLabel = win.floating ? t.animation.dockTimeline : t.animation.floatTimeline;
+  const timeline = (
+    <div ref={rootRef} onPointerDownCapture={win.floating ? win.bringToFront : undefined} tabIndex={-1} onKeyDown={onTimelineKey} data-anim-timeline data-phone={isPhone ? '1' : undefined} data-phase={isOpen ? 'open' : 'closing'}
       data-busy-locked={busyLocked ? 'true' : undefined}
       aria-busy={busyLocked || undefined}
       inert={busyLocked || undefined}
-      style={{ touchAction: 'none', '--tl-height': timelineHeight ? `${timelineHeight}px` : undefined } as React.CSSProperties}
-      className={`atelier-timeline relative z-10 flex shrink-0 flex-col overflow-hidden border-t border-neutral-800 bg-neutral-950/95 outline-none ${resizing ? '' : 'transition-all duration-200'} ${
+      style={{ ...win.style, display: win.ball ? 'none' : undefined, touchAction: 'none', '--tl-height': timelineHeight ? `${timelineHeight}px` : undefined } as React.CSSProperties}
+      className={`atelier-timeline relative z-10 flex shrink-0 flex-col overflow-hidden border-t border-neutral-800 bg-neutral-950/95 outline-none ${win.floating ? 'rounded-xl border shadow-2xl' : resizing ? '' : 'transition-all duration-200'} ${
         isCollapsed ? 'h-10' : timelineHeight ? 'h-[var(--tl-height)] max-h-[70vh]' : isPhone ? 'h-40 max-h-[44vh]' : 'h-52 sm:h-56'
       } ${isOpen && !busyLocked ? '' : 'pointer-events-none'} ${busyLocked ? 'opacity-60' : ''}`}>
       {/* Transport */}
@@ -1435,6 +1443,19 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
         className="h-10 border-b border-neutral-800/80 bg-neutral-900/90 text-xs text-neutral-300"
         rightSlot={
           <div className="flex shrink-0 items-center gap-1 px-1.5">
+            {win.floating && <span data-testid="timeline-drag-handle" title={t.animation.moveTimeline}
+              className="flex h-8 w-8 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
+              onPointerDown={win.move}><Move className="h-4 w-4" /></span>}
+            <button type="button" data-testid="timeline-float-toggle" aria-pressed={win.floating}
+              title={floatLabel} aria-label={floatLabel} className={iconBtn}
+              onClick={() => { win.bringToFront(); win.setFloating(!win.floating); }}>
+              {win.floating ? <PanelBottom className="h-4 w-4" /> : <ExternalLink className="h-4 w-4" />}
+            </button>
+            <button type="button" data-testid="timeline-minimize-ball" title={t.toolOptions.minimizeBall}
+              aria-label={t.toolOptions.minimizeBall} className={iconBtn}
+              onClick={() => { win.bringToFront(); win.setBall({ side: 'right' }); }}>
+              <Minus className="h-4 w-4" />
+            </button>
             {hasTimelineContent && (
               <button type="button" data-testid="timeline-export-btn" onClick={() => setShowExportModal(true)} title={t.animation.exportModalTitle} aria-label={t.animation.exportModalTitle}
                 className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-600/30">
@@ -1482,6 +1503,10 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             {storyboardCutCount > 0 && <span className="font-mono text-[10px]">{storyboardCutCount}</span>}
           </button>
         )}
+        {onToggleStudio && <button type="button" data-testid="timeline-cel-studio-btn" onClick={onToggleStudio}
+          aria-pressed={studioOpen} title={t.dock.panelNames.celStudio} aria-label={t.dock.panelNames.celStudio} className={chip(!!studioOpen)}>▦</button>}
+        {onImportSequence && !isPhone && <button type="button" data-testid="timeline-import-sequence-btn" onClick={onImportSequence}
+          disabled={!can.createFolder} className={chip(false)}>{t.celStudio.sequence}</button>}
         {onToggleXSheet && !isPhone && (
           <button
             type="button"
@@ -3933,6 +3958,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                     <Clapperboard className="h-3.5 w-3.5" />{t.storyboard.openPanel}
                   </button>
                 )}
+                {onToggleStudio && <button type="button" className={chip(!!studioOpen)} onClick={() => { setPhoneDrawerOpen(false); onToggleStudio(); }}>{t.dock.panelNames.celStudio}</button>}
+                {onImportSequence && <button type="button" className={chip(false)} disabled={!can.createFolder} onClick={() => { setPhoneDrawerOpen(false); onImportSequence(); }}>{t.celStudio.sequence}</button>}
                 {onToggleXSheet && (
                   <button type="button" data-testid="phone-drawer-xsheet-btn" onClick={() => { setPhoneDrawerOpen(false); onToggleXSheet(); }} className={chip(xsheetOpen)}>
                     <TableProperties className="h-3.5 w-3.5" />{t.xsheet.openDrawer}
@@ -4016,5 +4043,20 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
       />
     </div>
   );
+  return <>
+    <div ref={win.dock} className="contents" />
+    {createPortal(timeline, win.host)}
+    {win.ball && isOpen && createPortal(
+      <button type="button" data-testid="timeline-ball" data-tool-window-ball="timeline"
+        title={t.toolOptions.restoreBall} aria-label={[t.toolOptions.restoreBall, t.animation.timeline, 'F' + (time + 1), isPlaying ? t.animation.timelinePlaying : t.animation.timelinePaused].join(' · ')}
+        className="fixed flex cursor-grab select-none items-center justify-center gap-1 rounded-full border border-indigo-300 bg-indigo-950 text-xs text-white shadow-lg"
+        style={{ zIndex: win.zIndex, ...safeWindowPosition(win.position.x, win.position.y, BALL_WIDTH, BALL_HEIGHT), width: BALL_WIDTH, height: BALL_HEIGHT, touchAction: 'none' }}
+        onPointerDown={win.dragBall} onClick={e => {
+          if (!win.dragged.current || e.detail === 0) { win.setBall(null); win.bringToFront(); }
+        }}>
+        {isPlaying ? <Play className="h-3 w-3 text-emerald-300" /> : <Pause className="h-3 w-3" />}
+        F{time + 1}
+      </button>, document.body)}
+  </>;
 });
 AnimationTimelineBar.displayName = 'AnimationTimelineBar';

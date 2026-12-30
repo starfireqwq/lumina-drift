@@ -38,6 +38,7 @@ export function planLayerMerge(
   ids: Iterable<string>,
   canManage: (layer: LayerModel) => boolean,
   canRasterize: (layer: LayerModel) => boolean = () => false,
+  folderCel = false,
 ): LayerMergePlan {
   const selected = new Set(ids);
   if (selected.size === 0) return { kind: 'blocked', reason: 'empty' };
@@ -71,7 +72,9 @@ export function planLayerMerge(
     return { kind: 'blocked', reason: 'textVector' };
   }
   if (members.some(isVideoLayer)) return { kind: 'blocked', reason: 'video' };
-  if (members.some((layer) => layer.meta?.animation || layer.meta?.cel || layer.meta?.audio || layer.meta?.camera || layer.meta?.keyframes?.length)) {
+  const celRoot = folderCel && roots.length === 1 && target.layerType === 'group' &&
+    target.meta?.cel?.ref === undefined && layers.some(l => l.id === target.parentId && l.meta?.animation) ? target.id : null;
+  if (members.some((layer) => layer.meta?.animation || (layer.meta?.cel && layer.id !== celRoot) || layer.meta?.audio || layer.meta?.camera || layer.meta?.keyframes?.length)) {
     return { kind: 'blocked', reason: 'appearance' };
   }
   for (const mask of masks) removedIds.add(mask.id);

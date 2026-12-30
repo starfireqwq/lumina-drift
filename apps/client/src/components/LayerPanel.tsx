@@ -347,6 +347,7 @@ interface LayerPanelProps {
   onCreateGroup?: () => void;
   onCreateAnimationFolder?: () => void;
   onDropLayersToTimeline?: (ids: string[], folderId: string | null, frame: number, copy: boolean) => void;
+  onConvertCel?: (id: string) => void;
   onConvertLayers?: (ids: string[]) => void;
   onBatchRename?: (ids: string[]) => void;
   onConvertToAnimationFolder?: (layerId: string) => void;
@@ -702,7 +703,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onCreateVector,
   onCreateGroup,
   onCreateAnimationFolder,
-  onDropLayersToTimeline, onConvertLayers, onBatchRename,
+  onDropLayersToTimeline, onConvertCel, onConvertLayers, onBatchRename,
   onConvertToAnimationFolder,
   onCreate3DLayer,
   onToggle3DLayerExport,
@@ -2794,7 +2795,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       />
 
       {touchDrop && createPortal(
-        <div data-testid="timeline-layer-drop-indicator" className="pointer-events-none fixed z-[120] border-l-2 border-sky-300"
+        <div data-popover-portal="true" data-testid="timeline-layer-drop-indicator" className="pointer-events-none fixed z-[120] border-l-2 border-sky-300"
           style={{ left: touchDrop.x, top: touchDrop.y, height: touchDrop.height }}>
           <span className="fixed whitespace-nowrap rounded bg-sky-950 px-2 py-1 text-xs text-white"
             style={{ left: Math.max(4, Math.min(touchDrop.x, panelWin.innerWidth - 160)), top: Math.max(4, touchDrop.y - 26) }}>
@@ -2827,6 +2828,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
               <button type="button" data-testid="layer-menu-close" aria-label={t.common.close}
                 className="atelier-icon-btn h-8 w-8 text-lg" onClick={() => setMenu(null)}>×</button>
             </div>
+            {onConvertCel && ids.length === 1 && layer.meta?.cel?.ref === undefined &&
+              ['raster', 'vector', 'group'].includes(layer.layerType) && layers.some(l => l.id === layer.parentId && l.meta?.animation) &&
+              <MenuItem label={layer.layerType === 'group' ? t.celStudio.merge : t.celStudio.promote} onClick={close(() => onConvertCel(layer.id))} />}
             {onConvertLayers && ids.length > 1 && canConvertSelection(ids) &&
               <MenuItem label={t.celWorkflow.convertTitle + '…'} onClick={close(() => onConvertLayers(ids))} />}
             {onBatchRename && (ids.length > 1 || layer.meta?.animation) &&

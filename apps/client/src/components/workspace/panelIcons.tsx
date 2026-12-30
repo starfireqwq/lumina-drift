@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import {
-  AlignCenter, Blend, Box, Clapperboard, ClockArrowUp, Compass, FolderKanban, Grid3x3, Lamp, History, Image, Info, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
+  AlignCenter, Blend, Box, Clapperboard, ClockArrowUp, Compass, Film, FolderKanban, Grid3x3, Lamp, History, Image, Info, Keyboard, Layers, ListVideo, Paintbrush, Palette, PictureInPicture2,
   SlidersHorizontal, Sparkles, SwatchBook, Terminal, Users, type LucideIcon,
 } from 'lucide-react';
 import type { Translations as Translation } from '../../locales/types';
@@ -28,6 +28,7 @@ export const PANEL_ICON_COMPONENTS: Record<PanelId, LucideIcon> = {
   materials: FolderKanban,
   filters: Sparkles,
   align: AlignCenter,
+  celStudio: Film,
   onion: Lamp,
   shots: Clapperboard,
 };

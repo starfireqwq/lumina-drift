@@ -54,6 +54,13 @@ export function placeBall(slot: number, side: BallSide, vw: number, vh: number,
   return initial;
 }
 
+export function clampTimelinePosition(x: number, y: number, width: number, height: number, vw: number, vh: number) {
+  return {
+    left: Math.max(8, Math.min(x, vw - width - 8)),
+    top: Math.max(48, Math.min(y, vh - height - 12)),
+  };
+}
+
 export function shouldSnapWindowToBall(rect: { x: number; w: number }, vw: number, pointerX: number): BallSide | null {
   if (rect.x < -rect.w * 0.45 || pointerX <= 20) return 'left';
   if (rect.x + rect.w > vw + rect.w * 0.45 || pointerX >= vw - 20) return 'right';
