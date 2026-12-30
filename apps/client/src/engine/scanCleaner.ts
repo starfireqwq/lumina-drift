@@ -9,6 +9,15 @@ export interface ScanCleanerOptions {
 
 const unit = (v: number) => Math.min(1, Math.max(0, v));
 
+export function auxiliaryChannel(r: number, g: number, b: number) {
+  const max = Math.max(r,g,b), chroma = max - Math.min(r,g,b);
+  if (chroma < 18 || chroma < max * 0.14) return;
+  const hue = (360 + 60 * (max === r ? (g-b)/chroma : max === g ? 2+(b-r)/chroma : 4+(r-g)/chroma)) % 360;
+  if (hue < 40 || hue >= 320) return 'redLines';
+  if (hue >= 75 && hue < 170) return 'greenLines';
+  if (hue >= 185 && hue < 275) return 'blueLines';
+}
+
 /** Straight scan input. Returns transparent, premultiplied ink planes. */
 export function cleanScannedLineArt(rgba: Uint8Array | Uint8ClampedArray, width: number, height: number,
   opts: ScanCleanerOptions = {}) {
@@ -32,14 +41,9 @@ export function cleanScannedLineArt(rgba: Uint8Array | Uint8ClampedArray, width:
   for (let p = 0; p < n; p++) {
     const i = p*4, r = rgba[i], g = rgba[i+1], b = rgba[i+2], opacity = rgba[i+3]/255;
     if (!opacity) continue;
-    const max = Math.max(r,g,b), min = Math.min(r,g,b), chroma = max-min;
-    let plane = mainLines;
-    if (opts.separateColorLines && chroma >= 18 && chroma >= max*0.14) {
-      const hue = (360 + 60 * (max === r ? (g-b)/chroma : max === g ? 2+(b-r)/chroma : 4+(r-g)/chroma)) % 360;
-      if (hue < 40 || hue >= 320) plane = redLines;
-      else if (hue >= 75 && hue < 170) plane = greenLines;
-      else if (hue >= 185 && hue < 275) plane = blueLines;
-    }
+    const min = Math.min(r,g,b);
+    const channel = opts.separateColorLines && auxiliaryChannel(r,g,b);
+    const plane = channel === 'redLines' ? redLines : channel === 'greenLines' ? greenLines : channel === 'blueLines' ? blueLines : mainLines;
     if (plane !== mainLines) {
       // Remove the white paper component while retaining the original ink hue.
       const alpha = Math.round((255-min)*opacity);

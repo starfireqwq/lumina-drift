@@ -422,6 +422,11 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     }),
   ] : [];
 
+  if (currentCanvas) layerItems.unshift({
+    kind: 'item', testId: 'menu-sketch-cleanup', label: t.sketchCleanup.title + '…', icon: <Eraser />,
+    onSelect: () => window.dispatchEvent(new CustomEvent('lumina:sketch-cleanup')), disabled: busyLocked,
+  });
+
   // 檢視: soft proof and gamut warning only recolour this screen (see SoftProofController)
   const gamut = useDisplayGamut();
   const softProof = useSoftProof();

@@ -261,6 +261,7 @@ interface AnimationTimelineBarProps {
   onClearArc?: () => void;
   onFlip?: (direction: -1 | 1) => void;
   onCleanScan?: () => void;
+  onSketchCleanup?: () => void;
   onSquiggleFill?: () => void;
   onToggleAutoBreak?: (enabled: boolean) => void;
   onToggleAutoBreakInstance?: (enabled: boolean) => void;
@@ -382,7 +383,7 @@ const prefersReducedMotion = isReducedMotion;
 const EMPTY_THUMBS: Record<string, string> = {};
 export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.memo(({
   workflow, onDropLayersToTimeline, engine, isOpen, onClose, tracks, activeFolderId, thumbnails = EMPTY_THUMBS, subscribeThumbnails, getThumbnailsSnapshot, celStack, onWantThumbnail, ownerNames, can,
-  arcTrackerOpen = false, arcMarking = false, onToggleArc, onToggleMark, onClearArc, onFlip, onCleanScan, onSquiggleFill,
+  arcTrackerOpen = false, arcMarking = false, onToggleArc, onToggleMark, onClearArc, onFlip, onCleanScan, onSketchCleanup, onSquiggleFill,
   autoBreakInstance = false, onToggleAutoBreak, onToggleAutoBreakInstance = onToggleAutoBreak, onRecomputeExposure,
   onCreateFolder, onAddFrame, onDuplicateFrame, onReuseCel, onAddBlank, onKeyframePanelChange, onDeleteFrame, onMoveFrame, onSetHold, onUpdateCelMeta, onUpdateLabels, onRepeatEntries, onOpenSpacing, onOpenCelColor, onRenameInOrder, onJumpKeyframe, onToggleShared, onFpsChange,
   onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple, currentShotId, onSelectShot,
@@ -2620,6 +2621,8 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
                   onClick={() => onFlip?.(-1)} aria-label={t.animation.flipPrev} title={t.animation.flipPrev}>◀</button>
                 <button type="button" data-testid="timeline-flip-btn" className={chip(false)} disabled={isPlaying}
                   onClick={() => onFlip?.(1)} aria-label={t.animation.flipNext} title={t.animation.flipNext}>▶</button>
+                <button type="button" title={t.sketchCleanup.title} data-testid="timeline-sketch-cleanup-btn" className={chip(false)}
+                  disabled={isPlaying || !onSketchCleanup} onClick={onSketchCleanup}>{t.sketchCleanup.title}</button>
                 <button type="button" title={t.animation.scanCleaner} aria-label={t.animation.scanCleaner} data-testid="timeline-scan-cleaner-btn" className={chip(false)}
                   disabled={isPlaying || !onCleanScan} onClick={onCleanScan}><Eraser className="h-3.5 w-3.5" /></button>
                 <button type="button" title={t.animation.squiggleFill} aria-label={t.animation.squiggleFill} data-testid="timeline-squiggle-fill-btn" className={chip(false)}

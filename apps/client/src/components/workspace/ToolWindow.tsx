@@ -36,6 +36,7 @@ interface ToolWindowProps {
   /** Until the user moves it, it opens where it covers the least (default true); false = always at `initial` */
   autoPlace?: boolean;
   dataAttributes?: Record<`data-${string}`, string>;
+  minimizeTestId?: string;
 }
 
 const KEY = (id: string) => `atelier_toolwin_${id}`;
@@ -180,7 +181,7 @@ function clampPhoneRect(view: Window, r?: Rect): Rect {
 
 export const ToolWindow: React.FC<ToolWindowProps> = ({
   id, title, icon, onClose, children, footer, actions, initial, minW = 260, minH = 160, closeOnEsc = true, bodyClassName = 'p-3',
-  dockPanel, embedded = false, fitViewport = false, autoPlace = true, dataAttributes,
+  dockPanel, embedded = false, fitViewport = false, autoPlace = true, dataAttributes, minimizeTestId,
 }) => {
   const phone = usePhoneLayout();
   const { t } = useI18n();
@@ -335,7 +336,7 @@ export const ToolWindow: React.FC<ToolWindowProps> = ({
           </button>
         )}
         {!embedded && (
-          <button type="button" data-testid={`toolwin-minimize-${id}`} title={t.toolOptions.minimizeBall}
+          <button type="button" data-testid={minimizeTestId ?? `toolwin-minimize-${id}`} title={t.toolOptions.minimizeBall}
             aria-label={t.toolOptions.minimizeBall} className="atelier-icon-btn h-8 w-8"
             onClick={() => setBall({ side: !sheet && displayRect.x + displayRect.w / 2 < view.innerWidth / 2 ? 'left' : 'right' })}>
             <Minimize2 className="h-4 w-4" />

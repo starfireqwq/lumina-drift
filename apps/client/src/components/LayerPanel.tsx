@@ -3001,6 +3001,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   onClick={close(() => window.dispatchEvent(new CustomEvent('lumina:open-freq-sep', { detail: { layerId: layer.id } })))} />
               </>
             )}
+            {(layer.layerType === 'raster' || layer.layerType === 'vector') && (
+              <MenuItem testId="layer-menu-sketch-cleanup" label={t.sketchCleanup.title + '…'}
+                onClick={close(() => window.dispatchEvent(new CustomEvent('lumina:sketch-cleanup', { detail: { layerId: layer.id } })))} />
+            )}
             {layer.layerType !== 'mask' && layer.layerType !== 'adjustment' && (
               <MenuItem testId="layer-menu-filter-mask" label={t.toolsM6.filterMaskMenuItem}
                 disabledReason={readOnly ? (isGuest ? t.layers.guestCannotPaste : t.collab.viewerReadOnlyWarn) : null}

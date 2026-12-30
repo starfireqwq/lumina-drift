@@ -21,6 +21,7 @@ export interface TracedLines {
 
 export interface TraceOptions {
   threshold?: number;
+  minComponentArea?: number;
   step?: number;
   /** Zero or null keeps sampling independent of the rest of the drawing. */
   maxPoints?: number | null;
@@ -99,7 +100,7 @@ export function traceLines(px: Uint8Array | Uint8ClampedArray, width: number, he
     const piece = [start];
     seen[start] = 1;
     for (let i = 0; i < piece.length; i++) for (const [dx, dy] of D8) { const q = piece[i] + dy * w + dx; if (mask[q] && !seen[q]) { seen[q] = 1; piece.push(q); } }
-    if (piece.length >= 6) for (const p of piece) keep.push(p); else for (const p of piece) mask[p] = 0;
+    if (piece.length >= (options.minComponentArea ?? 6)) for (const p of piece) keep.push(p); else for (const p of piece) mask[p] = 0;
   }
   ink = keep.sort((a, b) => a - b);
   const depth = depthOf(mask, w, ink);

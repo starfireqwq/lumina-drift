@@ -1,6 +1,7 @@
 import { ArcTrackerOverlay } from './ArcTrackerOverlay';
 import { scrubFlipFrame, type ArcTrack } from '../engine/flippingAndArcs';
 import { cleanScannedLineArt } from '../engine/scanCleaner';
+import { computeCleanupPreviewScale, type CleanupSource, type CleanupResult, type SketchCleanupParams } from '../engine/sketchCleanup';
 import { renderSquiggleFillLayer, type SquiggleLayerMeta } from '../engine/squiggleFill';
 import { loadAutoBreakInstance, saveAutoBreakInstance, planAutoBreakInstance, planRecomputeExposure } from '../engine/celInstanceOps';
 import { useAutoSwitchAnimationWorkspace, workspaceActions } from './workspace/dockStore';
@@ -615,6 +616,7 @@ function LayerGradientHandles({ children }: { children: (edit: GradientEdit) => 
 
 // Opened rarely and heavy (WebGL filter editors, brush packs, timeline, modals): loaded on first use
 const SplitLayerByColorModal = lazy(() => import('./SplitLayerByColorModal').then((m) => ({ default: m.SplitLayerByColorModal })));
+const SketchCleanupWindow = lazy(() => import('./SketchCleanupWindow').then(m => ({ default: m.SketchCleanupWindow })));
 const ColorizeMaskModal = lazy(() => import('./ColorizeMaskModal').then((m) => ({ default: m.ColorizeMaskModal })));
 const PaintOnAdjustmentModal = lazy(() => import('./PaintOnAdjustmentModal').then((m) => ({ default: m.PaintOnAdjustmentModal })));
 const CanvasSnapshotsModal = lazy(() => import('./CanvasSnapshotsModal').then((m) => ({ default: m.CanvasSnapshotsModal })));
@@ -1956,6 +1958,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [isColorRefOpen, setIsColorRefOpen] = useState<boolean>(false);
   const [isColorRangeOpen, setIsColorRangeOpen] = useState<boolean>(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [cleanup, setCleanup] = useState<{
+    id: string; canvasId: string; name: string; hasSelection: boolean;
+    read: (full: boolean, params: SketchCleanupParams) => Promise<CleanupSource>;
+    preview: (source: CleanupSource, pixels: Uint8Array) => void;
+    apply: (result: CleanupResult, params: SketchCleanupParams) => Promise<void>;
+    clear: () => void;
+  } | null>(null);
   const filterMenuOpenRef = useRef(false);
   filterMenuOpenRef.current = filterMenuOpen;
   // The filter window keeps showing its last filter while it fades out, so the id outlives filterMenuOpen
@@ -5480,6 +5489,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const openFilterRef = useRef<(id?: string) => void>(() => {});
   openFilterRef.current = (id) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
+    if (cleanup) setCleanup(null);
     const def = getFilter(id);
     if (id && !def) return;
     if (def?.tool) {
@@ -11442,7 +11452,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     canvas, layers, layersRef, activeLayerRef, currentId: currentShotId, canEdit: canEditShots && Boolean(onCreateLayer), selfId: user?.id ?? null,
     isEngineReady, layerManagerRef, viewportRef, containerRef, animEngineRef, requestRenderRef,
     isBusy: () => autoActionBusyRef.current,
-    toolHoldsPixels: isTransformActive || Boolean(adjustmentEditor?.open) || filterMenuOpen,
+    toolHoldsPixels: isTransformActive || Boolean(adjustmentEditor?.open) || filterMenuOpen || !!cleanup,
     wrapAround: wrapAroundEnabled, paper: paperVisible ? effectivePaperColor : null, thumbSource: shotThumbSource,
     displayLayersFor, displayLayersRef, localVisibilityRef, asOneStep, showExactly,
     createLayer: (...args) => trackAutoActionEdit(createLayerWithUndo(...args)),
@@ -11704,7 +11714,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   // ---------- Layer masks ----------
   /** A real layer mask (a 'mask' layer, synced and saved): from the selection if there is one, else showing everything */
-  const addLayerMask = async (layerId: string) => {
+  const addLayerMask = async (layerId: string, cleanupMask?: Uint8Array) => {
     const target = layersRef.current.find((l) => l.id === layerId);
     if (!target || !onCreateLayer || !canvas) return;
     if (target.layerType === 'mask' || target.meta?.cel?.ref !== undefined) {
@@ -11720,7 +11730,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       warn('只能替自己可編輯的圖層加蒙版。');
       return;
     }
-    const sel = selectionEngineRef.current?.hasSelection() ? selectionEngineRef.current.getMaskArray() : null;
+    const sel = cleanupMask ?? (selectionEngineRef.current?.hasSelection() ? selectionEngineRef.current.getMaskArray() : null);
     const mask = await onCreateLayer(`${target.name} 的蒙版`, 'normal', 'mask', layerId, layerId, { select: false });
     const item = mask && (await waitForLayerItem(mask.id));
     const te = tileEngineRef.current;
@@ -11760,6 +11770,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     });
     updateUndoRedoState();
     commitTilePatch(mask.id, tiles, false, '加圖層蒙版');
+    if (cleanupMask) return true;
     if (sel) handleClearSelection();
     onSelectLayer?.(mask.id);
     warn('已加圖層蒙版：現在畫在蒙版上（黑色或橡皮擦隱藏、白色顯示）。點圖層縮圖回到圖層。', 4000);
@@ -12135,6 +12146,119 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     warn(t.animation.exposureMerged.replace('{n}', String(redirects.size)), 2500);
   };
 
+  // A direct sibling inside an animation folder would insert another frame.
+  const parentForCelSibling = async (layer: LayerModel) => {
+    const parent = layer.parentId;
+    if (!parent || !entryLayer(parent)?.meta?.animation) return parent ?? null;
+    const { cel, paletteColor, ...rest } = layer.meta ?? {};
+    const repeats = layersRef.current.filter(l => l.parentId === parent && l.meta?.cel?.ref === layer.id);
+    if (!onUpdateLayerProps || !canManageLayer(layer) || repeats.some(l => !canManageLayer(l))) throw new Error('Cannot group');
+    const group = await groupLayers([layer.id], { name: layer.name, meta: { cel, paletteColor } });
+    if (!group) throw new Error('Cannot group');
+    await waitForLayerModels([group.id]);
+    await onUpdateLayerProps(layer.id, { meta: rest });
+    for (const l of repeats) await onUpdateLayerProps(l.id, { meta: { ...l.meta, cel: { ...l.meta?.cel, ref: group.id } } });
+    return group.id;
+  };
+
+  const openCleanup = (id: string | null | undefined = activeLayerRef.current?.id) => {
+    const layer = entryLayer(id ?? undefined);
+    const lm = layerManagerRef.current, te = tileEngineRef.current;
+    if (!layer || !canvas || !lm || !te || !onCreateLayer || !isEngineReady || isCanvasViewer ||
+        !canEditPixels(layer) || (layer.layerType !== 'vector' && layer.layerType !== 'raster') ||
+        isDrivenLiveLayer(layer) || layer.meta?.cel?.ref !== undefined || transformLayerIdRef.current ||
+        canvasBusyLock.isLocked() || autoActionBusyRef.current || filterBusy || adjustmentEditor?.open) {
+      warn(t.sketchCleanup.invalid);
+      return;
+    }
+    closeFilters();
+    const { width, height } = canvas;
+    const version = lm.getLayerVersion(layer.id);
+    const selection = selectionEngineRef.current?.getMaskArray() ?? null;
+    const stale = () => {
+      const live = entryLayer(layer.id);
+      return layerManagerRef.current !== lm || !live || !canEditPixels(live) || live.parentId !== layer.parentId ||
+        lm.getLayerVersion(layer.id) !== version || (selectionEngineRef.current?.getMaskArray() ?? null) !== selection;
+    };
+    const rect = {x:0,y:0,w:width,h:height};
+    const read = async (full: boolean, params: SketchCleanupParams): Promise<CleanupSource> => {
+      if (stale()) throw new Error('Source changed');
+      const factor = full ? 1 : computeCleanupPreviewScale(width,height,lm.deviceProfile.isConstrained,lm.maxTextureSize);
+      const sample = factor < 1 ? await lm.readFilterThumbnailPixels(layer.id,false,Math.floor(Math.max(width,height)*factor)) : null;
+      if (factor < 1 && !sample) throw new Error('Preview unavailable');
+      const w = sample?.width ?? width, h = sample?.height ?? height;
+      const sx = w/width, sy = h/height, scale = Math.min(sx,sy);
+      const vectors = layer.layerType === 'vector' ? vectorEngineRef.current?.getStrokes(layer.id) : undefined;
+      // The thumbnail is only for comparing the original and for pixel cleanup. Trace the actual vector paths.
+      const rgba = sample?.pixels ?? (full && vectors && params.mode === 'retrace' ? undefined :
+        await readLayerArea(lm,layer.id,rect,stale));
+      if (rgba === null || stale()) throw new Error('Source changed');
+      const strokes = scale === 1 ? vectors : vectors?.map(s => ({
+        ...s, baseWidth:s.baseWidth*scale, anchors:s.anchors.map(a => ({
+          ...a,x:a.x*sx,y:a.y*sy,width:a.width*scale,
+          cp1x:a.cp1x == null ? undefined : a.cp1x*sx, cp1y:a.cp1y == null ? undefined : a.cp1y*sy,
+          cp2x:a.cp2x == null ? undefined : a.cp2x*sx, cp2y:a.cp2y == null ? undefined : a.cp2y*sy,
+        })),
+      }));
+      return { sourceFingerprint:layer.id+'@'+version, width:w,height:h,scale,rgba,strokes,
+        mask:readFilterMask(selection,width,{x:0,y:0,w,h},sx,sy) };
+    };
+    let texture: RenderTexture | undefined;
+    const clear = () => {
+      const current = filterPreviewRef.current;
+      if (current?.kind === 'overlay' && current.texture === texture) clearFilterPreview();
+      texture = undefined;
+    };
+    const preview = (source: CleanupSource, pixels: Uint8Array) => {
+      if (stale()) throw new Error('Source changed');
+      const {width:w,height:h} = source;
+      if (!texture || texture.destroyed) {
+        clearFilterPreview();
+        texture = RenderTexture.create({width:w,height:h,resolution:1});
+        filterPreviewRef.current = {kind:'overlay',texture,beforePixels:source.rgba};
+      }
+      te.writeRegion(texture,0,0,w,h,pixels);
+      lm.setFilterOverlay(texture,layer.sortOrder,layer.id);
+      syncFilterSplit();
+      requestRenderRef.current();
+    };
+    const apply = async (result: CleanupResult, params: SketchCleanupParams) => {
+      if (stale() || canvasBusyLock.isLocked()) throw new Error('Source changed');
+      const painted = await changedFilterTiles(null,result.rgba,rect,te.tileSize,stale);
+      if (!painted?.after.length) throw new Error('No ink');
+      const tiles = await compressTiles(painted.after);
+      if (stale()) throw new Error('Source changed');
+      clear();
+      await asOneStep(async () => {
+        const parent = await parentForCelSibling(layer);
+        const name = layer.name + ' (' + t.sketchCleanup.suffix + ')';
+        const created = await onCreateLayer(name,'normal',result.outputFormat,layer.id,parent,{select:false});
+        if (!created || !await waitForLayerItem(created.id) || lm !== layerManagerRef.current) throw new Error('Cannot create layer');
+        const strokes = result.strokes.map(s => ({...s,id:crypto.randomUUID(),layerId:created.id,createdAt:Date.now()}));
+        lm.writeRegion(created.id,0,0,width,height,result.rgba);
+        const desc = t.sketchCleanup.title;
+        recordLayerCreation(created,tiles,{desc,strokes});
+        if (strokes.length) {
+          const payload = {tiles,vectorRemovedIds:[],vectorAdded:strokes};
+          applyVectorPayload(created.id,payload);
+          commitOp(created.id,'VECTOR_EDIT',payload);
+          // Preserve the exact selection even when the vector engine later redraws a crossing stroke.
+          if (selection && params.scope === 'selection' && !await addLayerMask(created.id,selection)) throw new Error('Missing mask');
+        } else commitTilePatch(created.id,tiles,false,desc);
+        onSelectLayer?.(created.id);
+      })();
+    };
+    setCleanup({id:crypto.randomUUID(),canvasId:canvas.id,name:layer.name,hasSelection:!!selection,read,preview,clear,apply});
+  };
+  const cleanupOpener = useRef(openCleanup);
+  cleanupOpener.current = openCleanup;
+  useEffect(() => {
+    const open = (event: Event) => cleanupOpener.current((event as CustomEvent).detail?.layerId);
+    window.addEventListener('lumina:sketch-cleanup',open);
+    return () => window.removeEventListener('lumina:sketch-cleanup',open);
+  },[]);
+  useEffect(() => { setCleanup(null); },[canvas?.id]);
+
   const handleCleanScan = asOneStep(async () => {
     const layer = editableAnimationRaster();
     if (!layer || !canvas) return;
@@ -12146,19 +12270,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     }
     const result = cleanScannedLineArt(rgba, canvas.width, canvas.height, { separateColorLines: true, denoiseSpecks: true });
     const colors = (['redLines', 'blueLines', 'greenLines'] as const).filter(key => result[key].some(Boolean));
-    let parent = layer.parentId;
-    // A direct sibling in an animation folder would become a new frame.
-    if (colors.length && parent && entryLayer(parent)?.meta?.animation) {
-      const { cel, paletteColor, ...rest } = layer.meta ?? {};
-      const repeats = layersRef.current.filter(l => l.parentId === parent && l.meta?.cel?.ref === layer.id);
-      if (!onUpdateLayerProps || repeats.some(l => !canManageLayer(l))) throw new Error('Cannot group');
-      const group = await groupLayers([layer.id], { name: layer.name, meta: { cel, paletteColor } });
-      if (!group) throw new Error('Cannot group');
-      parent = group.id;
-      await waitForLayerModels([parent]);
-      await onUpdateLayerProps(layer.id, { meta: rest });
-      for (const l of repeats) await onUpdateLayerProps(l.id, { meta: { ...l.meta, cel: { ...l.meta?.cel, ref: parent } } });
-    }
+    const parent = colors.length ? await parentForCelSibling(layer) : layer.parentId;
     for (const key of colors) {
       const created = await createLayerWithUndo(t.animation[key], 'normal', 'raster', undefined, parent ?? null,
         { select: false, belowLayerId: layer.id });
@@ -14870,7 +14982,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               />
 
               <FilterSplitOverlay
-                active={(filterMenuOpen && Boolean(layerFilterId)) || isColorCurvesOpen}
+                active={!!cleanup || (filterMenuOpen && Boolean(layerFilterId)) || isColorCurvesOpen}
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
                 getSelectionArea={() => {
@@ -15356,6 +15468,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   if (engine) engine.goTo(scrubFlipFrame(engine.getTime(), direction, 1, animTimelineLength));
                 }}
                 onCleanScan={() => runAnimationEdit(handleCleanScan)}
+                onSketchCleanup={() => {
+                  const shown = celLayerOf(currentAnimEntry().entry);
+                  const selected = activeLayerRef.current;
+                  openCleanup(shown && selected && celOfLayer(layersRef.current, selected.id)?.celId === shown ? selected.id : shown);
+                }}
                 onSquiggleFill={() => runAnimationEdit(handleSquiggleFill)}
                 tracks={animShownTracks}
                 activeFolderId={animFolder?.id ?? null}
@@ -15559,6 +15676,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {foilLookOpen && canvas && (
             <Suspense fallback={null}>
               <FoilLookWindow layers={layers} layerManagerRef={layerManagerRef} canvasWidth={canvas.width} canvasHeight={canvas.height} canKeep={canManageLayer} isMine={foilLayer.mayHoldMotion} onKeep={foilLayer.keepLook} onMotion={foilLayer.setMotion} title={canvas.title} />
+            </Suspense>
+          )}
+          {cleanup && cleanup.canvasId === canvas.id && (
+            <Suspense fallback={null}>
+              <SketchCleanupWindow key={cleanup.id} {...cleanup} foreground={brushProps.color || '#000000'} onClose={() => setCleanup(null)} />
             </Suspense>
           )}
           {isAnimationTimelineOpen && celColorOpen && (
