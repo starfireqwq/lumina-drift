@@ -12185,6 +12185,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return;
     }
     closeFilters();
+    closeMobileSheet();
+    closeToolPopover();
     const { width, height } = canvas;
     const version = lm.getLayerVersion(layer.id);
     const selection = selectionEngineRef.current?.getMaskArray() ?? null;
