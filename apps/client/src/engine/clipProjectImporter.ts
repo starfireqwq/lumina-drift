@@ -25,6 +25,7 @@ export type ClipImportSummaryItem =
   | { code: 'extra_timelines'; count: number; selectedName?: string; names?: string[] }
   | { code: 'layer_3d_missing_cache'; layerName: string }
   | { code: 'layer_3d_unreadable_cache'; layerName: string }
+  | { code: 'layer_cache_unreadable'; layerName: string }
   | { code: 'layer_vector_unparsed_no_cache'; layerName: string };
 
 /** A video the .clip only links to: where it is and where it shows */
@@ -46,7 +47,7 @@ export interface ClipLinkedVideo {
 
 export interface ClipImportSummary {
   linkedVideos?: ClipLinkedVideo[];
-  /** 3D layer names converted to raster via LayerRenderMipmap */
+  /** 3D layer names converted to raster from stored mipmaps */
   converted3d: string[];
   /** Non-3D special layers (e.g. vector/text/frame/gradient/tone) rasterized from render cache */
   rasterizedFallback: string[];
@@ -64,7 +65,7 @@ export type ClipImportSummaryLabels = Pick<Translations['navbar'],
   | 'clipSummaryTrack3d' | 'clipSummaryTrackAudioExternal' | 'clipSummaryAudioFrameRange'
   | 'clipSummaryTrackCamera' | 'clipSummaryTrackOtherAnimation'
   | 'clipSummaryExtraTimelines' | 'clipSummarySelectedTimeline' | 'clipSummaryOtherTimelineNames'
-  | 'clipSummaryLayer3dMissingCache' | 'clipSummaryLayer3dUnreadableCache' | 'clipSummaryLayerVectorUnparsedNoCache'
+  | 'clipSummaryLayerUnreadableCache' | 'clipSummaryLayer3dMissingCache' | 'clipSummaryLayer3dUnreadableCache' | 'clipSummaryLayerVectorUnparsedNoCache'
 >;
 
 function fillSummaryLabel(template: string, values: Record<string, string | number>): string {
@@ -98,6 +99,8 @@ export function formatClipImportSummaryItem(item: ClipImportSummaryItem, labels:
       return fillSummaryLabel(labels.clipSummaryLayer3dMissingCache, { name: item.layerName });
     case 'layer_3d_unreadable_cache':
       return fillSummaryLabel(labels.clipSummaryLayer3dUnreadableCache, { name: item.layerName });
+    case 'layer_cache_unreadable':
+      return fillSummaryLabel(labels.clipSummaryLayerUnreadableCache, { name: item.layerName });
     case 'layer_vector_unparsed_no_cache':
       return fillSummaryLabel(labels.clipSummaryLayerVectorUnparsedNoCache, { name: item.layerName });
   }
@@ -164,7 +167,8 @@ export function decodeClipSummaryItemFromNote(raw: string): ClipImportSummaryIte
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const item = value as Record<string, unknown>;
     const { code, count, layerName, names, startFrame, endFrame, selectedName } = item;
-    if (code === 'layer_3d_missing_cache' || code === 'layer_3d_unreadable_cache' || code === 'layer_vector_unparsed_no_cache') {
+    if (code === 'layer_3d_missing_cache' || code === 'layer_3d_unreadable_cache'
+      || code === 'layer_cache_unreadable' || code === 'layer_vector_unparsed_no_cache') {
       return typeof layerName === 'string' ? { code, layerName } : null;
     }
     if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return null;
@@ -244,6 +248,12 @@ interface ClipOffscreenCache {
   blockData: Uint8Array;
   sourceScaleX: number;
   sourceScaleY: number;
+}
+
+interface ClipLayerCache {
+  cache: ClipOffscreenCache;
+  offsetX: number;
+  offsetY: number;
 }
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -366,7 +376,7 @@ export async function unpackClipProject(
     if (layerId > 0 && !vectorListByLayerId.has(layerId)) vectorListByLayerId.set(layerId, row);
   }
 
-  function readOffscreen(id: number, scaleToCanvas: boolean): ClipOffscreenCache | null {
+  function readOffscreen(id: number, sourceScale?: number): ClipOffscreenCache | null {
     const offscreen = offscreenByMainId.get(id);
     if (!(offscreen?.Attribute instanceof Uint8Array)) return null;
     const blockData = readClipExternalChunk(container, externalIdFromSqliteValue(offscreen.BlockData));
@@ -375,12 +385,12 @@ export async function unpackClipProject(
     if (!attr) return null;
     return {
       attr, blockData,
-      sourceScaleX: scaleToCanvas ? sourceWidth / attr.width : 1,
-      sourceScaleY: scaleToCanvas ? sourceHeight / attr.height : 1,
+      sourceScaleX: sourceScale ?? sourceWidth / attr.width,
+      sourceScaleY: sourceScale ?? sourceHeight / attr.height,
     };
   }
 
-  function resolveOffscreenForMipmap(mipmapId: number, preferredScale = 100): ClipOffscreenCache | null {
+  function resolveOffscreenForMipmap(mipmapId: number, timelineOriginal = false): ClipOffscreenCache | null {
     const visited = new Set<number>();
     let infoId = Number(mipmapByMainId.get(mipmapId)?.BaseMipmapInfo);
     let bestScale = -Infinity;
@@ -391,9 +401,12 @@ export async function unpackClipProject(
       if (!info) break;
       infoId = Number(info.NextIndex);
       const currentScale = Number(info.ThisScale);
-      const preferred = Math.round(currentScale) === preferredScale;
+      if (!Number.isFinite(currentScale) || currentScale <= 0) continue;
+      const preferred = Math.round(currentScale) === 100;
       if (!preferred && !(currentScale > bestScale)) continue;
-      const cache = readOffscreen(Number(info.Offscreen), !preferred);
+      // Original timeline buffers can be padded beyond the canvas at every mipmap level.
+      const sourceScale = preferred ? 1 : timelineOriginal ? 100 / currentScale : undefined;
+      const cache = readOffscreen(Number(info.Offscreen), sourceScale);
       if (!cache) continue;
       if (preferred) return cache;
       bestCache = cache;
@@ -501,25 +514,26 @@ export async function unpackClipProject(
     });
   }
 
-  function register3dLayer(layer: LayerModel, renderCache: ClipOffscreenCache | null, offsetX: number, offsetY: number): void {
-    if (!renderCache) {
-      // LayerThumbnail stores an atlas of UI previews at multiple sizes.
-      summary.skipped.push({ code: 'layer_3d_missing_cache', layerName: layer.name });
-      return;
-    }
-
-    summary.converted3d.push(layer.name);
+  function registerLayerCaches(
+    layer: LayerModel,
+    sources: ClipLayerCache[],
+    unreadableCode?: 'layer_cache_unreadable' | 'layer_3d_unreadable_cache',
+  ): void {
     let reportedUnreadable = false;
     layerTileProviders[layer.id] = async () => {
-      try {
-        const tiles = await decodeCache(renderCache, { offsetX, offsetY });
-        if (tiles.length > 0) return tiles;
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (error instanceof Error && error.name === 'AbortError') throw error;
+      let readable = false;
+      for (const { cache, offsetX, offsetY } of sources) {
+        try {
+          const tiles = await decodeCache(cache, { offsetX, offsetY, throwOnUnreadable: true });
+          if (tiles.length) return tiles;
+          readable = true;
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+        }
       }
-      if (!reportedUnreadable) {
-        summary.skipped.push({ code: 'layer_3d_unreadable_cache', layerName: layer.name });
+      if (unreadableCode && !reportedUnreadable && (!readable || unreadableCode === 'layer_3d_unreadable_cache')) {
+        summary.skipped.push({ code: unreadableCode, layerName: layer.name });
         reportedUnreadable = true;
       }
       return [];
@@ -627,14 +641,30 @@ export async function unpackClipProject(
         return createSolidColorTiles(width, height, rgb >>> 16, (rgb >>> 8) & 0xff, rgb & 0xff, 255);
       };
     } else if (!camera && !audio) {
-      const cache = resolveOffscreenForMipmap(Number(row.LayerRenderMipmap), 100);
-      const offsetX = (Number(row.LayerOffsetX) || 0) + (Number(row.LayerRenderOffscrOffsetX) || 0);
-      const offsetY = (Number(row.LayerOffsetY) || 0) + (Number(row.LayerRenderOffscrOffsetY) || 0);
+      const renderMipmap = Number(row.LayerRenderMipmap);
+      const originalMipmap = Number(row.TimeLineOriginalMipmap);
+      const render = resolveOffscreenForMipmap(renderMipmap);
+      const original = resolveOffscreenForMipmap(originalMipmap, true);
+      const layerOffsetX = Number(row.LayerOffsetX) || 0;
+      const layerOffsetY = Number(row.LayerOffsetY) || 0;
+      const offsetX = layerOffsetX + (Number(row.LayerRenderOffscrOffsetX) || 0);
+      const offsetY = layerOffsetY + (Number(row.LayerRenderOffscrOffsetY) || 0);
+      const sources: ClipLayerCache[] = [];
+      if (render) sources.push({ cache: render, offsetX, offsetY });
+      // Some timeline layers reference external render chunks that were never saved.
+      if (original) sources.push({
+        cache: original,
+        offsetX: layerOffsetX + (Number(row.TimeLineRenderOriginalOffsetX ?? row.LayerRenderOffscrOffsetX) || 0),
+        offsetY: layerOffsetY + (Number(row.TimeLineRenderOriginalOffsetY ?? row.LayerRenderOffscrOffsetY) || 0),
+      });
       if (layerIds3D.has(mainId)) {
-        register3dLayer(layer, cache, offsetX, offsetY);
+        if (sources.length) {
+          summary.converted3d.push(name);
+          registerLayerCaches(layer, sources, 'layer_3d_unreadable_cache');
+        } else {
+          summary.skipped.push({ code: 'layer_3d_missing_cache', layerName: name });
+        }
       } else {
-        if (cache) layerTileProviders[layer.id] = () => decodeCache(cache, { offsetX, offsetY });
-
         const vectorStrokeIndex = Number(row.VectorNormalStrokeIndex ?? 0);
         const vectorFillIndex = Number(row.VectorNormalFillIndex ?? 0);
         const vectorBalloonIndex = Number(row.VectorNormalBalloonIndex ?? 0);
@@ -653,13 +683,18 @@ export async function unpackClipProject(
           if (decoded.ok) {
             layer.layerType = 'vector';
             vectorStrokes[layer.id] = decoded.strokes;
-          } else if (cache) {
+          } else if (sources.length) {
             summary.rasterizedFallback.push(name);
           } else {
             summary.skipped.push({ code: 'layer_vector_unparsed_no_cache', layerName: name });
           }
-        } else if (cache && layerType !== 0 && layerType !== 1 && layerType !== 256) {
+        } else if (sources.length && layerType !== 0 && layerType !== 1 && layerType !== 256) {
           summary.rasterizedFallback.push(name);
+        }
+        if (sources.length) {
+          registerLayerCaches(layer, sources, layer.layerType === 'vector' ? undefined : 'layer_cache_unreadable');
+        } else if (!isVectorLayer && (renderMipmap > 0 || originalMipmap > 0)) {
+          summary.skipped.push({ code: 'layer_cache_unreadable', layerName: name });
         }
       }
     }
@@ -720,8 +755,6 @@ export async function unpackClipProject(
     vectorStrokes,
     previewDataUrl,
     filePath: undefined,
-    ...(timeline.hasTimeline || summary.converted3d.length || summary.rasterizedFallback.length || summary.skipped.length
-      ? { clipImportSummary: summary }
-      : {}),
+    clipImportSummary: summary,
   };
 }

@@ -100,6 +100,11 @@ function detachTilesForTransfer(tiles: TileData[]): { cloned: TileData[]; transf
   return { cloned, transfer };
 }
 
+export function isProjectCloneError(error: unknown) {
+  const e = error as { name?: string; message?: string } | null;
+  return e?.name === 'DataCloneError' || /could not be cloned|cannot be cloned|failed to clone/i.test(e?.message ?? '');
+}
+
 class ProjectIoWorkerClient {
   private worker: Worker | null = null;
   private workerInit: Promise<Worker | null> | null = null;
@@ -237,7 +242,22 @@ class ProjectIoWorkerClient {
         signal.addEventListener('abort', onAbort, { once: true });
       }
       this.pending.set(id, { resolve, reject, onProgress: options?.onProgress, cleanup });
-      worker.postMessage({ ...payload, id }, transfer);
+      try {
+        worker.postMessage({ ...payload, id }, transfer);
+      } catch (error) {
+        this.pending.delete(id);
+        cleanup();
+        this.scheduleIdle();
+        // A failed clone never queued the job. Keep the original tile buffers
+        // and pack locally without crossing the worker boundary again.
+        if (payload.kind !== 'lumina-pack-zip' || !isProjectCloneError(error)) {
+          reject(error);
+          return;
+        }
+        void executeProjectIoTask(payload, {
+          inWorker: false, isCancelled: () => Boolean(signal?.aborted), onProgress: options?.onProgress,
+        }).then(res => resolve(res.result as ProjectIoResultMap[K]), reject);
+      }
     });
   }
 

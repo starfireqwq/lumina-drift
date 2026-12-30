@@ -16,6 +16,7 @@ export interface ClipOffscreenAttribute {
 }
 
 export interface ClipDecodeTileOptions {
+  throwOnUnreadable?: boolean;
   canvasWidth: number;
   canvasHeight: number;
   scale: number;
@@ -286,7 +287,10 @@ async function decodeDirectTiles(
     const copyHeight = Math.min(height, attr.height - y);
     if (copyWidth <= 0 || copyHeight <= 0) continue;
     const block = await decodeBlock(chunk, attr, isMask);
-    if (!block) continue;
+    if (!block) {
+      if (options.throwOnUnreadable) throw new Error('Unreadable image block');
+      continue;
+    }
 
     let bytes = block;
     if (copyWidth !== tileSize || copyHeight !== tileSize) {
@@ -325,7 +329,10 @@ async function decodeTransformedTiles(
     for (const chunk of chunks) {
       if (chunk.col * blockW >= attr.width || chunk.row * blockH >= attr.height) continue;
       const block = await decodeBlock(chunk, attr, isMask);
-      if (!block) continue;
+      if (!block) {
+        if (options.throwOnUnreadable) throw new Error('Unreadable image block');
+        continue;
+      }
       if (hasContent(block, isMask, background[0])) blockMap.set(chunk.blockIndex, block);
       else blockMap.delete(chunk.blockIndex);
     }

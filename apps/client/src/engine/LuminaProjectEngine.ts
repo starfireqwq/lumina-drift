@@ -35,7 +35,7 @@ import {
   canvasSnapshotStore, decodeSnapshotIndex, parseSnapshotPackFile, SNAPSHOT_INDEX_FILE, snapshotSceneFiles, type CanvasSnapshotEntry,
 } from './canvasSnapshots';
 import { layerAttachments } from '../services/layerAttachments';
-import { projectIoWorkerClient } from './projectIoWorkerClient';
+import { isProjectCloneError, projectIoWorkerClient } from './projectIoWorkerClient';
 import { decodeLayerTilesBinary, UnsupportedLuminaTileVersionError } from './luminaTilePack';
 import { assertSafeCanvasSize } from './imageExportMetadata';
 import { pageTurns } from './filterArea';
@@ -1688,7 +1688,22 @@ export class LuminaProjectEngine {
         }));
 
       onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
-      let res = await desktop.saveLuminaNative({
+      // Retry only a rejected IPC clone, before any bytes could reach disk.
+      // Use the existing full archive path and the already chosen destination.
+      const writeNative = async (payload: unknown) => {
+        try {
+          return await desktop.saveLuminaNative(payload);
+        } catch (error) {
+          if (!isProjectCloneError(error) || !desktop.saveLuminaFile || !targetPath) throw error;
+          const archive = await this.packProject(canvas, layers, getLayerCanvases, onProgress, fastAccess,
+            options?.signal, undefined, { includeHistory, historyResolution: getProjectHistoryResolution() });
+          savedLuminaSnapshots.delete(canvas.id);
+          const written = await desktop.saveLuminaFile({ defaultName: filename, existingFilePath: targetPath,
+            onlyExisting: options?.onlyExisting, format: 'lumina', data: new Uint8Array(archive.uint8) });
+          return { ...written, fingerprint: undefined };
+        }
+      };
+      let res = await writeNative({
         defaultName: filename,
         existingFilePath: targetPath,
         onlyExisting: options?.onlyExisting,
@@ -1715,7 +1730,7 @@ export class LuminaProjectEngine {
           onProgress?.({ stage: 'layers', done: idx + 1, total: Math.max(1, reuseLayerIds.length), percent: Math.round((100 * (idx + 1)) / Math.max(1, reuseLayerIds.length)) });
         }
         onProgress?.({ stage: 'write', done: 0, total: 1, percent: 0 });
-        res = await desktop.saveLuminaNative({
+        res = await writeNative({
           defaultName: filename,
           existingFilePath: targetPath,
           onlyExisting: options?.onlyExisting,
