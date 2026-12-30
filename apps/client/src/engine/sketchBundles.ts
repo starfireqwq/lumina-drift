@@ -1,0 +1,71 @@
+import type { Centerline } from './cleanLineCore';
+
+// Close narrow ribbons only where ink continues along the local tangent.
+export function closeSketchRibbons(src:Uint8Array,w:number,h:number,radius:number){
+  const out=src.slice(), reach=Math.min(10,Math.round(2*radius+2));
+  const ink=(i:number)=>src[4*i+3]>=64;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+    const i=y*w+x;
+    if(!ink(i))continue;
+    for(const normal of [1,w]){
+      const tangent=normal===1?w:1;
+      if(ink(i+normal)||(!ink(i-tangent)&&!ink(i+tangent)))continue;
+      const end=Math.min(reach,normal===1?w-1-x:h-1-y);
+      for(let d=2;d<=end;d++){
+        const j=i+d*normal;
+        if(!ink(j))continue;
+        if(!ink(i-normal)&&!ink(j+normal)&&src[i*4+3]===255&&src[j*4+3]===255)break;
+        if((ink(j-tangent)||ink(j+tangent)) && Math.abs(src[i*4]-src[j*4])<45){
+          for(let k=1;k<d;k++)out.set(src.subarray(i*4,i*4+4),(i+k*normal)*4);
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+export function mergeSketchPaths(lines:Centerline[],radius:number){
+  const length=(l:Centerline)=>l.points.reduce((d,p,i,a)=>i?d+Math.hypot(p.x-a[i-1].x,p.y-a[i-1].y):0,0);
+  const sizes=new Map(lines.map(l=>[l,length(l)]));
+  const sorted=lines.filter(l=>!l.closed && sizes.get(l)!>8 && !l.points.some(p=>p.joint)).sort((a,b)=>sizes.get(b)!-sizes.get(a)!);
+  const bounds=sorted.map(l=>l.points.reduce((b,p)=>[Math.min(b[0],p.x),Math.min(b[1],p.y),Math.max(b[2],p.x),Math.max(b[3],p.y)],[Infinity,Infinity,-Infinity,-Infinity]));
+  const gone=new Set<Centerline>(), changed=new Map<Centerline,Centerline>();
+  for(let i=0;i<sorted.length;i++){
+    const main=sorted[i];
+    if(gone.has(main))continue;
+    const a=main.points;
+    const sums=a.map(()=>({x:0,y:0,n:0}));
+    for(let j=i+1;j<sorted.length;j++){
+      const other=sorted[j];
+      const box=bounds[i],otherBox=bounds[j],pad=radius*1.7;
+      if(otherBox[0]>box[2]+pad||otherBox[1]>box[3]+pad||otherBox[2]<box[0]-pad||otherBox[3]<box[1]-pad)continue;
+      if(gone.has(other)||other.points.some((p,k)=>k>0 && k<other.points.length-1 && p.corner))continue;
+      const b=other.points;
+      if(Math.abs((a[0].r??0)-(b[0].r??0))+Math.abs((a[0].g??0)-(b[0].g??0))+Math.abs((a[0].b??0)-(b[0].b??0))>42) continue;
+      const hits=[];
+      for(let k=0;k<b.length;k++){
+        const p=b[k],u=b[Math.max(0,k-1)],v=b[Math.min(k+1,b.length-1)];
+        let best=radius*1.7,hit;
+        for(let m=1;m<a.length;m++){
+          const q=a[m-1],dx=a[m].x-q.x,dy=a[m].y-q.y,l2=dx*dx+dy*dy;
+          if(!l2||Math.abs(dx*(v.x-u.x)+dy*(v.y-u.y))<.88*Math.sqrt(l2)*Math.hypot(v.x-u.x,v.y-u.y))continue;
+          const t=Math.min(1,Math.max(0,((p.x-q.x)*dx+(p.y-q.y)*dy)/l2));
+          const x=p.x-q.x-t*dx,y=p.y-q.y-t*dy,d=Math.hypot(x,y);
+          if(d<best){best=d;hit={m:t<.5?m-1:m,x,y};}
+        }
+        if(hit)hits.push(hit);
+        if(k+1-hits.length>b.length*.15)break;
+      }
+      if(hits.length<b.length*.85)continue;
+      // Uniformly separated parallel paths are intentional contours.
+      const mean=hits.reduce((s,p)=>s+Math.hypot(p.x,p.y),0)/hits.length;
+      if(mean>.25 && hits.every(p=>Math.abs(Math.hypot(p.x,p.y)-mean)<.3))continue;
+      gone.add(other);
+      for(const {m,x,y} of hits){sums[m].x+=x;sums[m].y+=y;sums[m].n++;}
+    }
+    if(sums.some(s=>s.n))changed.set(main,{...main,points:a.map((p,m)=>p.corner||!m||m===a.length-1?p:
+      {...p,x:p.x+sums[m].x/(1+sums[m].n),y:p.y+sums[m].y/(1+sums[m].n)})});
+  }
+  return lines.filter(l=>!gone.has(l)).map(l=>changed.get(l)??l);
+}

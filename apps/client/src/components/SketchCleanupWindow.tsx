@@ -306,9 +306,9 @@ export function SketchCleanupWindow(props: Props) {
           <button type="button" data-testid="sketch-cleanup-brush-clear" className={button()} disabled={!p.marks.length}
             onClick={()=>change({marks:[]})}>{l.clearMarks}</button>
         </div>}
-        {retrace && toggle('consolidate',l.consolidate,p.multiStrokeCleanup==='conservative',
-          v=>change({multiStrokeCleanup:v?'conservative':'off'}))}
-        {retrace && p.multiStrokeCleanup==='conservative' && slider('mergeRadius',4,.5,.5)}
+        {retrace && toggle('consolidate',l.consolidate,p.multiStrokeCleanup!=='off',
+          v=>change({multiStrokeCleanup:v?'smart':'off'}))}
+        {retrace && p.multiStrokeCleanup!=='off' && slider('mergeRadius',4,.5,.5)}
       </div>
       <div className="space-y-1 border-t border-neutral-700 pt-3">
         {retrace ? <>{slider('lineWidth',12,0.5,0.5)}

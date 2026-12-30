@@ -9,7 +9,7 @@ export const rgbOf = (hex: string) => {
 };
 
 /** Lines as vector strokes: as few anchors as keep the curve within half a pixel of the line */
-export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerline[]): CleanStroke[] {
+export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerline[], strength=0): CleanStroke[] {
   const lines = 'curves' in input ? input : packCenterlines(input);
   return lines.curves.map(({ from, to, closed }) => {
     const n = to - from, last = closed ? n : n - 1;
@@ -22,21 +22,61 @@ export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerl
       const u = lines.x[q] - lines.x[c], v = lines.y[q] - lines.y[c];
       return x * u + y * v < 0.8 * Math.hypot(x, y) * Math.hypot(u, v);
     };
-    /** The way the line goes at a point, from the points around it; at a corner before and after it apart */
-    const way = (k: number, side: -1 | 1): [number, number] => {
-      const p = id(k - 1), c = id(k), q = id(k + 1);
-      const ax = lines.x[c] - lines.x[p], ay = lines.y[c] - lines.y[p], bx = lines.x[q] - lines.x[c], by = lines.y[q] - lines.y[c];
-      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
-      const corner = sharp(k);
-      const x = (corner && side > 0) || !la ? bx : (corner || !lb ? ax : ax / la + bx / lb), y = (corner && side > 0) || !la ? by : (corner || !lb ? ay : ay / la + by / lb);
-      const l = Math.hypot(x, y) || 1;
-      return [x / l, y / l];
-    };
     const along = [0];
-    for (let k = 1; k <= last; k++) along.push(along[k - 1] + Math.hypot(lines.x[id(k)] - lines.x[id(k - 1)], lines.y[id(k)] - lines.y[id(k - 1)]));
-    const curve = (a: number, b: number) => {
-      const third = (along[b] - along[a]) / 3, [ux, uy] = way(a, 1), [vx, vy] = way(b, -1), p = id(a), q = id(b);
-      return { a: { x: lines.x[p], y: lines.y[p] }, c: { x: lines.x[p] + ux * third, y: lines.y[p] + uy * third }, d: { x: lines.x[q] - vx * third, y: lines.y[q] - vy * third }, b: { x: lines.x[q], y: lines.y[q] } };
+    for (let k=1;k<=last;k++) along.push(along[k-1]+Math.hypot(lines.x[id(k)]-lines.x[id(k-1)],lines.y[id(k)]-lines.y[id(k-1)]));
+    const tolerance = 0.5 + 3 * strength;
+    // Regress the tangent on signed arc length, stopping at locked vertices.
+    const way = (k:number, side:number) => {
+      let x=0,y=0;
+      for(const dir of [-1,1]) {
+        if((sharp(k)||lines.joint[id(k)]) && side!==dir) continue;
+        for(let j=1;j<=Math.min(n-1,strength?4+Math.round(6*strength):1);j++){
+          const l=k+dir*j;
+          if(!closed && (l<0||l>last)) break;
+          const i=id(l), dx=lines.x[i]-lines.x[id(k)],dy=lines.y[i]-lines.y[id(k)];
+          const d=Math.hypot(dx,dy),w=dir*d/(1+d*d/32);
+          x+=dx*w;y+=dy*w;
+          if(d>=4+6*strength || sharp(l)||lines.joint[i])break;
+        }
+      }
+      const len=Math.hypot(x,y)||1;
+      return [x/len,y/len];
+    };
+    const curve = (a:number,b:number) => {
+      const p={x:lines.x[id(a)],y:lines.y[id(a)]}, q={x:lines.x[id(b)],y:lines.y[id(b)]};
+      const x=q.x-p.x,y=q.y-p.y,L=Math.hypot(x,y),span=along[b]-along[a]||1;
+      let straight=L>0 && span<L*1.15;
+      for(let k=a+1;straight && k<b;k++) straight=Math.abs((lines.x[id(k)]-p.x)*y-(lines.y[id(k)]-p.y)*x)<=tolerance*L;
+      if(straight)return {a:p,b:q,c:{x:p.x+x/3,y:p.y+y/3},d:{x:q.x-x/3,y:q.y-y/3}};
+      const [ux,uy]=way(a,1),[vx,vy]=way(b,-1);
+      let left=span/3,right=left;
+      const ts=Array.from({length:b-a+1},(_,j)=>(along[a+j]-along[a])/span);
+      for(let iter=0;strength && iter<4;iter++){
+        let aa=0,ab=0,bb=0,ar=0,br=0;
+        for(let j=1;j<b-a;j++){
+          const i=id(a+j);
+          let t=ts[j],s=1-t;
+          const rx=lines.x[i]-p.x,ry=lines.y[i]-p.y;
+          if(iter){
+            const ex=t*t*(3-2*t)*x+3*s*t*(s*left*ux-t*right*vx)-rx;
+            const ey=t*t*(3-2*t)*y+3*s*t*(s*left*uy-t*right*vy)-ry;
+            const dx=6*s*t*x+3*s*(1-3*t)*left*ux+3*t*(3*t-2)*right*vx;
+            const dy=6*s*t*y+3*s*(1-3*t)*left*uy+3*t*(3*t-2)*right*vy;
+            const ddx=6*(1-2*t)*x+6*(3*t-2)*left*ux+6*(3*t-1)*right*vx;
+            const ddy=6*(1-2*t)*y+6*(3*t-2)*left*uy+6*(3*t-1)*right*vy;
+            const den=dx*dx+dy*dy+ex*ddx+ey*ddy;
+            if(den>1e-6)t=ts[j]=Math.max(ts[j-1],Math.min(ts[j+1],t-(ex*dx+ey*dy)/den));
+            s=1-t;
+          }
+          const A=3*s*s*t,B=-3*s*t*t,X=rx-t*t*(3-2*t)*x,Y=ry-t*t*(3-2*t)*y;
+          aa+=A*A;bb+=B*B;ab+=A*B*(ux*vx+uy*vy);ar+=A*(ux*X+uy*Y);br+=B*(vx*X+vy*Y);
+        }
+        const det=aa*bb-ab*ab;
+        if(det<1e-8)break;
+        left=Math.max(span*.04,Math.min(span*.7,(ar*bb-br*ab)/det));
+        right=Math.max(span*.04,Math.min(span*.7,(br*aa-ar*ab)/det));
+      }
+      return {a:p,b:q,c:{x:p.x+ux*left,y:p.y+uy*left},d:{x:q.x-vx*right,y:q.y-vy*right}};
     };
     const kept = new Set([0, last]);
     const todo: Array<[number, number]> = [];
@@ -49,7 +89,7 @@ export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerl
       const [a, b] = todo.pop()!;
       if (b - a < 2) continue;
       const { a: s, c, d, b: e } = curve(a, b), pts = sampleBezierSegment(s, c, d, e, Math.min(64, (b - a) * 2));
-      let far = 0.5, at = -1;
+      let far = tolerance, at = -1;
       for (let k = a + 1; k < b; k++) {
         const x = lines.x[id(k)], y = lines.y[id(k)], f = (along[k] - along[a]) / (along[b] - along[a] || 1);
         let near = Infinity;
@@ -167,13 +207,14 @@ export function detectCornersMultiScale(line: Centerline, options: CleanOptions 
   }) };
 }
 
-export function smoothPreservingCorners(line: Centerline, smoothStrength = 0.7): Centerline {
+export function smoothPreservingCorners(line: Centerline, smoothStrength = 0.7, multiScale=false): Centerline {
   const amount = Math.min(1, Math.max(0, smoothStrength));
   let result = line;
   for (let pass = 0; pass < 3 && amount; pass++) {
     const points = result.points.map((v, i) => {
       if (v.corner || v.joint || (!line.closed && (!i || i === line.points.length - 1))) return v;
-      const a = along(result, i, -2, true), b = along(result, i, 2, true);
+      const window = !multiScale || line.closed ? 2 : 2 + amount * (pass === 0 ? 4 : 12);
+      const a = along(result, i, -window, true), b = along(result, i, window, true);
       const t = distance(a, v) / (distance(a, v) + distance(b, v) || 1);
       return { ...v, x: lerp(v.x, lerp(a.x, b.x, t), amount / 2), y: lerp(v.y, lerp(a.y, b.y, t), amount / 2) };
     });

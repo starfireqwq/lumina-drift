@@ -87,7 +87,7 @@ const cleanupProperties = {
   faintLineBoost: cleanupRange(0, 100, 20),
   threshold: cleanupRange(1, 255, 64),
   auxColorMode: { ...choice('keep', 'remove', 'separate'), default: 'keep' },
-  multiStrokeCleanup: { ...choice('off', 'conservative'), default: 'off' },
+  multiStrokeCleanup: { ...choice('off', 'conservative', 'smart'), default: 'smart' },
   mergeRadius: cleanupRange(0, 16, 2),
 };
 const animationFrame = { ...int, minimum: 0, description: 'Zero-indexed frame.' };

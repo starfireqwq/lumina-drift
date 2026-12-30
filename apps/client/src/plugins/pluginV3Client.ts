@@ -631,7 +631,7 @@ function parseSketchCleanupParams(args: McpArgs): SketchCleanupParams {
     faintLineBoost: amount('faintLineBoost', 100),
     threshold: amount('threshold', 255, 1),
     auxColorMode: enumArg(args.auxColorMode, 'auxColorMode', ['keep', 'remove', 'separate'], defaults.auxColorMode),
-    multiStrokeCleanup: enumArg(args.multiStrokeCleanup, 'multiStrokeCleanup', ['off', 'conservative'], defaults.multiStrokeCleanup),
+    multiStrokeCleanup: enumArg(args.multiStrokeCleanup, 'multiStrokeCleanup', ['off', 'conservative', 'smart'], defaults.multiStrokeCleanup),
     mergeRadius: amount('mergeRadius', 16),
   };
 }
