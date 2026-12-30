@@ -1,0 +1,346 @@
+// Build the desktop renderer and Electron main first. Run with no arguments for all
+// scenarios, or pass gallery, track, or bake (space-separated for a subset).
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { createRequire } = require('node:module');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { pathToFileURL } = require('node:url');
+
+const clientRoot = path.resolve(__dirname, '..');
+const requireClient = createRequire(path.join(clientRoot, 'package.json'));
+const requireServer = createRequire(path.resolve(clientRoot, '../server/package.json'));
+const mainFile = path.join(clientRoot, 'dist-electron', 'main.js');
+const rendererFile = path.join(clientRoot, 'dist', 'index.html');
+const rendererUrl = pathToFileURL(rendererFile).href;
+const timeout = 45_000;
+
+function launchOffline({ appData, userData, downloads, mainFile }) {
+  const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
+  const { EventEmitter } = require('node:events');
+  const http = require('node:http');
+  const path = require('node:path');
+
+  app.setPath('appData', appData);
+  for (const key of ['userData', 'sessionData', 'documents']) app.setPath(key, userData);
+  app.setPath('downloads', downloads);
+
+  // Desktop main probes the fixed Fastify port even when starting in solo mode.
+  const get = http.get;
+  http.get = function (url, ...args) {
+    if (url !== 'http://127.0.0.1:3000/health') return get.call(this, url, ...args);
+    const request = new EventEmitter();
+    request.setTimeout = () => request;
+    request.destroy = () => request;
+    process.nextTick(() => request.emit('error', new Error('Offline smoke session')));
+    return request;
+  };
+
+  let pendingExport;
+  globalThis.armV1107Export = (extension) => {
+    pendingExport = { extension, state: 'waiting' };
+  };
+  globalThis.getV1107Export = () => pendingExport;
+  function destination(filename) {
+    if (!pendingExport || pendingExport.state !== 'waiting') return null;
+    if (path.extname(filename ?? '').toLowerCase() !== pendingExport.extension) {
+      pendingExport.state = `unexpected export name ${filename}`;
+      return null;
+    }
+    pendingExport.path = path.join(downloads, `gallery-export${pendingExport.extension}`);
+    return pendingExport;
+  }
+
+  // Only replace the OS picker. The actual native write or browser download still runs.
+  dialog.showSaveDialog = async (_window, options) => {
+    const target = destination(options?.defaultPath);
+    if (!target) return { canceled: true };
+    target.state = 'native';
+    return { canceled: false, filePath: target.path };
+  };
+
+  app.whenReady().then(() => {
+    session.defaultSession.webRequest.onBeforeRequest({
+      urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'],
+    }, (_details, done) => done({ cancel: true }));
+    session.defaultSession.on('will-download', (event, item) => {
+      const target = destination(item.getFilename());
+      if (!target) {
+        event.preventDefault();
+        return;
+      }
+      target.state = 'downloading';
+      item.setSavePath(target.path);
+      item.once('done', (_event, state) => { target.state = state; });
+    });
+  });
+
+  const loadFile = BrowserWindow.prototype.loadFile;
+  const rendererReady = new Promise((resolve) => { globalThis.startV1107Renderer = resolve; });
+  BrowserWindow.prototype.loadFile = async function (file, ...args) {
+    await this.loadURL('data:text/html,<title>Isolated v1.10.7 smoke</title>');
+    await rendererReady;
+    return loadFile.call(this, file, ...args);
+  };
+
+  require(mainFile);
+  for (const name of ['start-server', 'stop-server', 'start-tunnel']) {
+    ipcMain.removeHandler(`atelier:${name}`);
+    ipcMain.handle(`atelier:${name}`, () => name === 'start-tunnel' ? { success: false } : false);
+  }
+  globalThis.exitV1107 = () => setImmediate(() => app.exit(0));
+}
+
+async function waitFor(label, read) {
+  const end = Date.now() + timeout;
+  do {
+    const result = await read();
+    if (result) return result;
+    await delay(100);
+  } while (Date.now() < end);
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function readLocalCanvases(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('LuminaDrift_OfflineStorage');
+      request.onupgradeneeded = () => request.transaction.abort();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const rows = db.transaction('offline_canvases', 'readonly').objectStore('offline_canvases').getAll();
+        rows.onsuccess = () => resolve(rows.result.map(({ canvas, layers }) => ({ canvas, layers })));
+        rows.onerror = () => reject(rows.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+function readLayers(page) {
+  return page.evaluate(() => window.__debugPixi.layerManager.getLayers().map(({ model }) => model));
+}
+
+function cardFor(page, title) {
+  return page.getByTestId('gallery-stacks-section').locator('button.atelier-gallery-item')
+    .filter({ has: page.getByText(title, { exact: true }) });
+}
+
+async function openGallery(page) {
+  await page.getByTestId('gallery-stacks-section').waitFor({ state: 'visible' });
+}
+
+async function waitForCanvas(page, canvasId) {
+  await page.locator('[data-canvas-presented="true"] canvas').first().waitFor({ state: 'visible' });
+  await page.waitForFunction((id) => window.__debugPixi?.layerManager?.getLayers()
+    .some(({ model }) => model.canvasId === id && model.layerType === 'raster'), canvasId, { timeout });
+}
+
+async function createCanvas(page, title) {
+  await openGallery(page);
+  await page.getByRole('textbox', { name: 'Canvas Room Name' }).fill(title);
+  await page.getByRole('button', { name: 'Custom Size' }).click();
+  await page.getByRole('spinbutton', { name: 'Width (px)' }).fill('256');
+  await page.getByRole('spinbutton', { name: 'Height (px)' }).fill('256');
+  await page.getByRole('button', { name: 'Start Solo Drawing' }).click();
+  await page.locator('[data-canvas-presented="true"] canvas').first().waitFor({ state: 'visible' });
+  const record = await waitFor(`offline fixture ${title} in IndexedDB`, async () => {
+    const canvases = await readLocalCanvases(page);
+    return canvases.find(({ canvas }) => canvas.title === title);
+  });
+  assert.match(record.canvas.id, /^local_/);
+  await waitForCanvas(page, record.canvas.id);
+  return record;
+}
+
+async function reloadGallery(page) {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await openGallery(page);
+}
+
+async function openTimeline(page) {
+  const timeline = page.locator('[data-anim-timeline][data-phase="open"]');
+  if (!(await timeline.isVisible())) {
+    await page.getByRole('button', { name: 'Window', exact: true }).click();
+    await page.getByTestId('window-submenu-animation').click();
+    await page.getByTestId('window-toggle-timeline').click();
+  }
+  await timeline.waitFor({ state: 'visible' });
+  return timeline;
+}
+
+function actionIn(scope, pattern) {
+  return scope.locator('button, [role="menuitem"]').and(scope.getByText(pattern, { exact: true }));
+}
+
+async function confirmDeletion(page, subject) {
+  const confirm = page.locator('[data-atelier-dialog-confirm]').filter({ visible: true });
+  await confirm.waitFor({ state: 'visible' });
+  const dialog = page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ has: confirm });
+  assert.match(await dialog.innerText(), subject);
+  await confirm.click();
+  await confirm.waitFor({ state: 'hidden' });
+}
+
+async function main(scenario){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ld107-ui-'));
+  const [appData,local,userData,downloads]=['app','local','user','downloads'].map(name=>{
+    const dir=path.join(root,name);fs.mkdirSync(dir);return dir;
+  });
+  const launcher=path.join(root,'launch.cjs');
+  fs.writeFileSync(launcher,'('+launchOffline.toString()+')('+JSON.stringify({appData,userData,downloads,mainFile})+')');
+  const app=await requireServer('playwright-core')._electron.launch({
+    executablePath:requireClient('electron'),args:['--noerrdialogs','--user-data-dir='+userData,launcher],
+    env:{...process.env,APPDATA:appData,LOCALAPPDATA:local,PORT:'0'},timeout:60000
+  });
+  let page;
+  try{
+    page=await app.firstWindow();
+    page.setDefaultTimeout(25000);
+    page.on('pageerror',e=>console.log('PAGE',e.message));
+    page.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,300))});
+    await page.addInitScript(()=>{
+      if(location.protocol!=='file:')return;
+      localStorage.setItem('atelier_language','en-US');
+      localStorage.setItem('atelier_session_mode','offline');
+      localStorage.setItem('atelier_onboarding_done','1');
+      for(const obj of [Worker.prototype,MessagePort.prototype,IDBObjectStore.prototype]){
+        const k=obj===IDBObjectStore.prototype?'put':'postMessage',orig=obj[k];
+        obj[k]=function(...args){try{return orig.apply(this,args)}catch(e){console.error('clone failure',k,e.stack);throw e}};
+      }
+    });
+    await app.evaluate(()=>globalThis.startV1107Renderer());
+    await page.waitForURL(rendererUrl+'*',{timeout:60000});
+    await page.waitForTimeout(1800);
+    if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
+    assert.ok(['gallery','track','bake','save'].includes(scenario));
+    if(scenario==='save'){
+      await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
+      await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
+      await page.waitForTimeout(2500);
+      for(let i=0;i<6;i++){
+        const skip=page.getByText('Not now',{exact:true}).first();
+        const accept=page.locator('[data-atelier-dialog-confirm]:visible').first();
+        if(await skip.isVisible())await skip.click();
+        else if(await accept.isVisible())await accept.click();
+        await delay(400);
+      }
+      await app.evaluate(()=>globalThis.armV1107Export('.lumina'));
+      await page.keyboard.press('Control+Shift+s');
+      await waitFor('save',async()=>fs.existsSync(path.join(downloads,'gallery-export.lumina')));
+      await delay(1000);
+      const saved=path.join(downloads,'gallery-export.lumina');
+      const count=(await readLayers(page)).length;
+      await reloadGallery(page);
+      await page.locator('input[type=file][accept*="lumina"]').first().setInputFiles(saved);
+      await page.waitForFunction(n=>window.__debugPixi?.layerManager?.getLayers().length===n,count,{timeout:90000});
+      console.log('SAVED AND REOPENED',count,downloads);return;
+    }
+    const first=await createCanvas(page,'LD107A');
+    if(scenario==='gallery'){
+      await reloadGallery(page);
+      await createCanvas(page,'LD107B');await reloadGallery(page);
+      const card=cardFor(page,'LD107A');
+      await card.click({button:'right'});
+      const menu=page.getByRole('menu');
+      await menu.waitFor();
+      for(const label of ['Export .lumina','Export PNG','Duplicate','Delete','Select'])assert.ok((await menu.innerText()).includes(label));
+      await menu.getByText('Duplicate',{exact:true}).click();
+      await waitFor('third card',async()=>(await readLocalCanvases(page)).length===3);
+      await card.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:7,clientX:200,clientY:240,button:0,isPrimary:true});
+      await menu.waitFor();
+      await app.evaluate(()=>globalThis.armV1107Export('.lumina'));
+      await menu.getByText('Export .lumina',{exact:true}).click();
+      await waitFor('export',()=>fs.existsSync(path.join(downloads,'gallery-export.lumina')));
+      await card.click({button:'right'});
+      await menu.getByText('Select',{exact:true}).click();
+      await cardFor(page,'LD107B').click();
+      await page.getByTestId('gallery-stacks-section').getByText(/^Delete/).first().click();
+      await confirmDeletion(page,/2/);
+      await waitFor('delete',async()=>(await readLocalCanvases(page)).length===1);
+      await reloadGallery(page);assert.equal((await readLocalCanvases(page)).length,1);
+      console.log('PASS gallery');return;
+    }
+    if(scenario==='track'){
+      await openTimeline(page);
+      const count=async()=> (await readLocalCanvases(page)).find(r=>r.canvas.id===first.canvas.id).layers.filter(l=>l.meta?.animation).length;
+      const initial=await count();
+      for(let n=1;n<=2;n++){
+        if(!initial && n===1)await page.getByRole('button',{name:'Create Animation Folder',exact:true}).first().click();
+        else await page.getByTestId('timeline-create-folder-btn').click();
+        await waitFor('new track',async()=>await count()===initial+n);
+      }
+      const rates=async()=> (await readLocalCanvases(page)).find(r=>r.canvas.id===first.canvas.id).layers.filter(l=>l.meta?.animation).map(l=>l.meta.animation.fps);
+      const previous=await rates();
+      const fps=page.getByRole('combobox',{name:'Frames per second'}).first();
+      const value=previous[0]===24?12:24;
+      await fps.dispatchEvent('pointerdown',{pointerType:'mouse',button:0});
+      await fps.selectOption(String(value));
+      await waitFor('synchronized FPS',async()=> (await rates()).every(r=>r===value));
+      await fps.blur();
+      await page.keyboard.press('Control+z');
+      await delay(800);
+      console.log('undo rates',previous,await rates());
+      await waitFor('single FPS undo',async()=>JSON.stringify(await rates())===JSON.stringify(previous));
+      console.log('PASS fps');
+      await page.getByTestId('timeline-delete-track-btn').click();
+      await confirmDeletion(page,/frames/i);
+      await waitFor('delete',async()=>await count()===initial+1);
+      await page.keyboard.press('Control+z');
+      await waitFor('undo',async()=>await count()===initial+2);
+      console.log('PASS track');return;
+    }
+    await bake(page,first);
+  }catch(e){
+    console.log('ARTIFACTS',root);
+    if(page&&!page.isClosed()){
+      console.log((await page.locator('body').innerText()).slice(-1100));
+      await page.screenshot({path:path.join(root,'failure.png')});
+    }
+    throw e;
+  }finally{await app.evaluate(()=>globalThis.exitV1107()).catch(()=>{});}
+}
+(async()=>{
+  const scenarios=process.argv[2]==='save'?['save']:process.argv.length>2?process.argv.slice(2):['gallery','track','bake'];
+  for(const scenario of scenarios)await main(scenario);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+async function bake(page,first){
+  const box=await page.locator('[data-canvas-presented="true"] canvas').first().boundingBox();
+  const x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.keyboard.press('b');
+  await page.mouse.move(x-50,y-40);await page.mouse.down();
+  await page.mouse.move(x+45,y+45,{steps:20});await page.mouse.up();
+  await delay(500);
+  await openTimeline(page);
+  await page.getByTestId('timeline-deform-btn').click();
+  await page.getByTestId('deform-mode-mesh').click();
+  await page.getByTestId('deform-enable-btn').click();
+  await page.getByTestId('deform-add-key-btn').waitFor();
+  if(await page.getByTestId('deform-add-key-btn').isEnabled())await page.getByTestId('deform-add-key-btn').click();
+  await page.getByTestId('deform-bake-btn').click();
+  const check=async()=>page.evaluate(async(layers)=>{
+    const lm=window.__debugPixi?.layerManager;
+    if(!lm)return false;
+    const folder=layers.find(l=>l.meta?.animation);
+    const cels=layers.filter(l=>l.meta?.cel);
+    if(!folder||!cels.length||!cels.every(l=>l.parentId===folder.id))return false;
+    const data=await lm.readLayerCroppedPixelsAsync(cels[0].id);
+    return !!data?.data.some((a,i)=>i%4===3&&a>0);
+  },(await readLocalCanvases(page)).find(r=>r.canvas.id===first.canvas.id).layers);
+  await waitFor('baked pixels',check);
+  await delay(2000);
+  await reloadGallery(page);
+  await cardFor(page,first.canvas.title).click();
+  await waitForCanvas(page,first.canvas.id);
+  await waitFor('reloaded baked pixels',check);
+  console.log('PASS bake');
+}
