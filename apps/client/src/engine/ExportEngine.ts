@@ -98,6 +98,7 @@ import {
   type VideoRecorderCandidate,
   type WebCodecsVideoCandidate,
 } from './videoExport';
+import { androidFileBridge } from './androidExport';
 import { ExportFrameError } from './exportQueue';
 import { encodeStereoPcmToWav } from './wavEncoder';
 import { MovPngMuxer } from './movPngMuxer';
@@ -521,6 +522,7 @@ export class ExportEngine {
 
   /**
    * CSP-style save location picker + file write:
+   * - In Android WebView: hand the original Blob to the SAF bridge
    * - In Electron desktop: uses a pre-picked session `pickedFileId` or opens native `showSaveDialog`
    * - In supporting browsers: opens `showSaveFilePicker` when available
    * - Otherwise falls back to browser download
@@ -536,6 +538,11 @@ export class ExportEngine {
     },
   ): Promise<{ saved: boolean; canceled?: boolean; filePath?: string; fallbackDownload?: boolean }> {
     const ext = opts.extension.replace(/^\./, '').toLowerCase();
+    const mobile = androidFileBridge();
+    if (mobile) {
+      const result = await mobile.saveLuminaFile({ data: blob, defaultName: filename });
+      return result.saved ? result : { saved: false, canceled: true };
+    }
     const bridge = getDesktopExportFileBridge();
     if (bridge) {
       const data = new Uint8Array(await blob.arrayBuffer());

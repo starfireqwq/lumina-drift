@@ -205,11 +205,17 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
             future = picking;
         }
         if (future == null) return;
-        if (code != Activity.RESULT_OK || data == null || data.getData() == null) {
+        Uri uri;
+        try {
+            uri = code == Activity.RESULT_OK && data != null ? data.getData() : null;
+        } catch (RuntimeException error) {
+            future.completeExceptionally(error);
+            return;
+        }
+        if (uri == null) {
             future.complete(null);
             return;
         }
-        Uri uri = data.getData();
         try {
             activity.getContentResolver().takePersistableUriPermission(uri,
                 data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
@@ -254,7 +260,10 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
                 out.write(data);
             }
             session.stagedBytes += data.length;
-            progress.report("receive", session.stagedBytes, total);
+            if (session.stagedBytes == total || session.stagedBytes / (1024 * 1024)
+                    != (session.stagedBytes - data.length) / (1024 * 1024)) {
+                progress.report("receive", session.stagedBytes, total);
+            }
         }
     }
 
@@ -285,7 +294,8 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
                 try (InputStream in = new FileInputStream(session.transfer);
                      OutputStream out = activity.getContentResolver().openOutputStream(session.uri, "wt")) {
                     if (out == null) throw new Exception("無法寫入選擇的檔案。");
-                    copy(in, out, length, "write", progress);
+                    if (copy(in, out, length, "write", progress) != length)
+                        throw new Exception("暫存檔讀取不完整，請重新儲存。");
                     out.flush();
                 }
                 return session.uri.toString();
@@ -299,14 +309,19 @@ final class ProjectFiles implements LocalBridgeServer.SaveTarget {
 
     private static long copy(InputStream in, OutputStream out, long total, String phase,
                              LocalBridgeServer.Progress progress) throws Exception {
-        byte[] buffer = new byte[256 * 1024];
+        byte[] buffer = new byte[64 * 1024];
         long done = 0;
+        long reported = 0;
         progress.report(phase, 0, total);
         int count;
         while ((count = in.read(buffer)) != -1) {
             out.write(buffer, 0, count);
             done += count;
-            progress.report(phase, done, total);
+            // Avoid queuing thousands of WebView evaluations for a large video.
+            if (done == total || done - reported >= Math.max(buffer.length, total / 100)) {
+                progress.report(phase, done, total);
+                reported = done;
+            }
         }
         return done;
     }

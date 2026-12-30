@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { CanvasModel, LayerModel } from '@atelier/shared';
+import { androidFileBridge } from '../engine/androidExport';
+import { ExportEngine } from '../engine/ExportEngine';
 import {
   ReplayParticipantInfo,
   ReplayProgress,
@@ -73,6 +75,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<TimeLapseEngine | null>(null);
   const recordedVideoUrlRef = useRef<string | null>(null);
+  const savingRef = useRef(false);
 
   const [status, setStatus] = useState<ReplayStatus>('idle');
   const [progress, setProgress] = useState<ReplayProgress>({
@@ -90,8 +93,10 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
   const [speed, setSpeed] = useState<number>(4);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [recordProgress, setRecordProgress] = useState<number>(0);
-  const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
-  const [recordedExtension, setRecordedExtension] = useState<VideoExportFormat>('webm');
+  const [isSaving, setIsSaving] = useState(false);
+  const [recording, setRecording] = useState<{
+    blob: Blob; filename: string; extension: VideoExportFormat; url: string | null;
+  } | null>(null);
   const [videoFormat, setVideoFormat] = useState<VideoExportFormat>('webm');
   const [videoResolution, setVideoResolution] = useState<VideoExportResolution>('4k');
   const [finish, setFinishState] = useState<TimeLapseFinish>(loadFinish);
@@ -155,6 +160,8 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
     return () => {
       engine.destroy();
       engineRef.current = null;
+      setRecording(null);
+      setIsRecording(false);
       if (recordedVideoUrlRef.current) {
         URL.revokeObjectURL(recordedVideoUrlRef.current);
         recordedVideoUrlRef.current = null;
@@ -196,8 +203,27 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
     engineRef.current?.seek(val);
   };
 
+  const saveRecording = async (video: NonNullable<typeof recording>) => {
+    const engine = engineRef.current;
+    if (!engine || savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    try {
+      engine.prepareForVideoSave();
+      await ExportEngine.saveExportBlob(video.blob, video.filename, { extension: video.extension });
+    } catch (err) {
+      if (engineRef.current === engine) {
+        await atelierAlert(unwrapMediaRecorderError(err).message, { tone: 'danger' });
+      }
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
   const handleExportVideo = async () => {
-    if (!engineRef.current || progress.totalOps === 0) return;
+    const engine = engineRef.current;
+    if (!engine || progress.totalOps === 0 || isRecording || savingRef.current) return;
 
     try {
       setIsRecording(true);
@@ -206,26 +232,32 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
         URL.revokeObjectURL(recordedVideoUrlRef.current);
         recordedVideoUrlRef.current = null;
       }
-      setRecordedVideoUrl(null);
+      setRecording(null);
 
-      const blob = await engineRef.current.exportTimeLapseVideo(
+      const blob = await engine.exportTimeLapseVideo(
         videoFormat,
         (pct) => {
-          setRecordProgress(pct);
+          if (engineRef.current === engine) setRecordProgress(pct);
         },
         videoResolution,
         finish
       );
 
-      const url = URL.createObjectURL(blob);
+      if (engineRef.current !== engine) return;
+      const extension = getVideoExtensionFromBlob(blob, videoFormat);
+      const filename = `lumina_timelapse_${canvas?.title || 'drawing'}.${extension}`;
+      const url = androidFileBridge() ? null : URL.createObjectURL(blob);
       recordedVideoUrlRef.current = url;
-      setRecordedExtension(getVideoExtensionFromBlob(blob, videoFormat));
-      setRecordedVideoUrl(url);
+      const video = { blob, filename, extension, url };
+      setRecording(video);
+      setIsRecording(false);
+      if (!url) await saveRecording(video);
     } catch (err: unknown) {
+      if (engineRef.current !== engine) return;
       const error = unwrapMediaRecorderError(err);
       await atelierAlert(`匯出縮時影片失敗: ${error.message}`, { tone: 'danger' });
     } finally {
-      setIsRecording(false);
+      if (engineRef.current === engine) setIsRecording(false);
     }
   };
 
@@ -385,7 +417,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
               max={progress.totalOps}
               value={progress.currentOpIndex}
               onChange={handleScrubberChange}
-              disabled={progress.totalOps === 0 || isRecording}
+              disabled={progress.totalOps === 0 || isRecording || isSaving}
               className="w-full h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
             />
           </div>
@@ -397,7 +429,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
               <button
                 type="button"
                 onClick={handlePlayPause}
-                disabled={progress.totalOps === 0 || isRecording}
+                disabled={progress.totalOps === 0 || isRecording || isSaving}
                 className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-xs rounded-xl shadow-lg shadow-indigo-950 transition"
               >
                 {status === 'playing' ? (
@@ -416,7 +448,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
               <button
                 type="button"
                 onClick={handleRewind}
-                disabled={progress.totalOps === 0 || isRecording}
+                disabled={progress.totalOps === 0 || isRecording || isSaving}
                 title={t.replay.restart}
                 className="p-2 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 text-neutral-300 hover:text-white rounded-xl transition"
               >
@@ -554,7 +586,7 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
               <button
                 type="button"
                 onClick={handleExportVideo}
-                disabled={progress.totalOps === 0 || isRecording}
+                disabled={progress.totalOps === 0 || isRecording || isSaving}
                 className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-xs rounded-xl shadow-lg shadow-emerald-950 transition"
               >
                 {isRecording ? (
@@ -573,20 +605,26 @@ export const TimeLapseModal: React.FC<TimeLapseModalProps> = ({
           </div>
 
           {/* Download Box if video recorded */}
-          {recordedVideoUrl && (
+          {recording && (
             <div className="mt-2 p-3.5 bg-emerald-950/40 border border-emerald-800/80 rounded-xl flex items-center justify-between text-xs text-emerald-300 animate-in fade-in duration-200">
               <div className="flex items-center gap-2">
                 <Video className="w-4 h-4 text-emerald-400" />
                 <span className="font-medium">{t.replay.exportComplete}</span>
               </div>
-              <a
-                href={recordedVideoUrl}
-                download={`lumina_timelapse_${canvas?.title || 'drawing'}.${recordedExtension}`}
+              {recording.url ? <a
+                href={recording.url}
+                download={recording.filename}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg shadow transition"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{t.replay.downloadVideo}</span>
-              </a>
+              </a> : (
+                <button type="button" disabled={isSaving} onClick={() => void saveRecording(recording)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold rounded-lg shadow transition">
+                  {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  <span>{t.replay.downloadVideo}</span>
+                </button>
+              )}
             </div>
           )}
         </div>

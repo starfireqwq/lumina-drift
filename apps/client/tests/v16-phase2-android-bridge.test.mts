@@ -438,6 +438,102 @@ test('Prepared session survives blocked PUT retry and native failure discards st
   assert.deepEqual(calls, ['chunk', 'commit', 'chunk', 'discard x selected']);
 });
 
+test('Android video: save and re-save the same 64 MiB Blob in bounded slices even with loopback available', async () => {
+  const size = 64 * 1024 * 1024 + 17;
+  const step = 256 * 1024;
+  let prepared = 0, committed = 0, received = 0, slices = 0;
+  const h = loadBridge({
+    request(url, init) {
+      if (url.pathname.endsWith('/config')) return Response.json({
+        token: 'video', port: 1234, hasBridgePrepare: true, hasBridgeCommit: true,
+      });
+      if (url.pathname.endsWith('/save-prepare')) {
+        assert.equal(Number(url.searchParams.get('size')), size);
+        received = 0;
+        return Response.json({ session: String(++prepared) });
+      }
+      if (url.pathname.endsWith('/save-commit')) {
+        assert.equal(init.method, 'POST');
+        assert.equal(new Headers(init.headers).get('X-Lumina-Bridge-Token'), 'video');
+        assert.equal(url.searchParams.get('session'), String(prepared));
+        assert.equal(Number(url.searchParams.get('size')), size);
+        assert.equal(received, size);
+        committed++;
+        return Response.json({ saved: true });
+      }
+      assert.fail('Unexpected request ' + url);
+    },
+  });
+  class VirtualMovie extends Blob {
+    get size() { return size; }
+    async arrayBuffer(): Promise<ArrayBuffer> { throw new Error('Whole movie read'); }
+    slice(start = 0, end = size) {
+      assert.equal(start, received, 'previous slice must be written before reading the next');
+      assert.equal(end, Math.min(size, start + step));
+      slices++;
+      return new Blob([new Uint8Array(end - start).fill((start / step) & 255)]);
+    }
+  }
+  h.window.__luminaNativeSave = {
+    writeChunk(token: string, id: string, chunk: string, total: number) {
+      assert.equal(token, 'video');
+      assert.equal(id, String(prepared));
+      assert.equal(total, size);
+      assert.equal(chunk.length, Math.min(step, size - received));
+      assert.equal(chunk.charCodeAt(0), (received / step) & 255);
+      received += chunk.length;
+      return '{"ok":true}';
+    },
+  };
+  const data = new VirtualMovie([], { type: 'video/webm;codecs=vp9' });
+  const save = () => h.window.atelierMobile.saveLuminaFile({ data, defaultName: 'replay.webm' });
+  const first = save();
+  await assert.rejects(save, /等待/);
+  assert.equal((await first).saved, true);
+  assert.equal((await save()).saved, true);
+  assert.equal(slices, 2 * Math.ceil(size / step));
+  assert.equal(committed, 2);
+  assert.equal(h.window.btoaCalls + h.promptCalls, 0);
+});
+
+test('Android video: extension-only MP4 cancels, discards failed staging and retries without a PUT', async () => {
+  let attempt = 0;
+  const calls: string[] = [];
+  const h = loadBridge({
+    hasBridgePrepare: true,
+    request(url) {
+      if (url.pathname.endsWith('/save-prepare')) {
+        return Response.json(++attempt === 1 ? { canceled: true } : { session: String(attempt) });
+      }
+    },
+  });
+  h.window.__luminaNativeSave = {
+    writeChunk(_: string, id: string) {
+      calls.push('write' + id);
+      return id === '2' ? { error: 'disk full' } : { ok: true };
+    },
+    discard(_: string, id: string) { calls.push('discard' + id); return {}; },
+    commit(_: string, id: string) { calls.push('commit' + id); return { saved: true }; },
+  };
+  const data = new Blob(['abc']);
+  const save = () => h.window.atelierMobile.saveLuminaFile({ data, defaultName: 'replay.MP4' });
+  assert.equal((await save()).saved, false);
+  await assert.rejects(save, /disk full/);
+  assert.equal((await save()).saved, true);
+  assert.deepEqual(calls, ['write2', 'discard2', 'write3', 'commit3']);
+  assert.ok(!h.fetches.some(entry => entry.startsWith('PUT ')));
+});
+
+test('Android SAF stages on disk and streams to the provider with a fixed buffer', () => {
+  const files = fs.readFileSync(path.join(sourceDir, 'ProjectFiles.java'), 'utf8');
+  assert.doesNotMatch(files, /ByteArrayOutputStream|readAllBytes|Base64|new byte\[\(int\)/);
+  assert.match(files, /new FileOutputStream\(session\.transfer, true\)/);
+  assert.match(files, /new FileInputStream\(session\.transfer\)/);
+  assert.match(files, /openOutputStream\(session\.uri, "wt"\)/);
+  assert.match(files, /new byte\[64 \* 1024\]/);
+  assert.match(files, /finally\s*\{\s*sessions\.remove\(id\);\s*session\.transfer\.delete\(\)/);
+});
+
 for (const notify of [true, false]) {
   test('Same-origin SAF waits beyond 35 seconds via ' + (notify ? 'event' : 'poll'), async () => {
     let elapsed = 0;

@@ -44,6 +44,7 @@ import {
   type VideoRecorderCandidate,
   type WebCodecsVideoCandidate,
 } from './videoExport';
+import { androidFileBridge, createVideoBlobTarget } from './androidExport';
 import {
   DEFAULT_TIMELAPSE_FINISH,
   computeReplayMemoryBudgetedEdge,
@@ -185,7 +186,7 @@ export class TimeLapseEngine {
   private mediaRecorder: MediaRecorder | null = null;
   private recordingStream: MediaStream | null = null;
   private recordingCancelled: boolean = false;
-  private recordedChunks: Blob[] = [];
+  private previewFlattened = false;
 
   private options: ReplayEngineOptions;
 
@@ -302,10 +303,7 @@ export class TimeLapseEngine {
     this.ops = [];
 
     this.setSeedParticipants(seedParticipants);
-    const rasterCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'adjustment').length);
-    this.configureWorkingSize(
-      computeReplayMemoryBudgetedEdge(this.width, this.height, rasterCount, REPLAY_PREVIEW_MAX_LONG_EDGE, 300, 720),
-    );
+    this.configureWorkingSize(this.replayEdge());
     this.clearAll();
     this.setStatus('loading');
     this.emitProgress();
@@ -518,13 +516,47 @@ export class TimeLapseEngine {
     this.releaseMaskCanvases();
   }
 
+  private replayEdge(candidate?: { width: number; height: number }) {
+    const mobile = Boolean(androidFileBridge());
+    const count = this.layers.filter(l =>
+      l.layerType !== 'group' && (candidate !== undefined || l.layerType !== 'adjustment')
+    ).length;
+    return computeReplayMemoryBudgetedEdge(
+      this.width, this.height, count + (mobile ? this.maskLayerIds.size : 0),
+      candidate ? Math.max(candidate.width, candidate.height) : REPLAY_PREVIEW_MAX_LONG_EDGE,
+      candidate ? (mobile ? 256 : 480) : (mobile ? 160 : 300),
+      mobile ? 64 : 720,
+    );
+  }
+
+  private releaseReplayBuffers() {
+    this.releaseLayerCanvases();
+    this.scaledLayersCache = null;
+    if (this.scaledTileCanvas) {
+      this.scaledTileCanvas.width = 0;
+      this.scaledTileCanvas.height = 0;
+      this.scaledTileCanvas = null;
+    }
+    this.imageDataPool.clear();
+    this.activeCursors.clear();
+  }
+
+  // Leave the composited frame visible until the user actually resumes replay.
+  public prepareForVideoSave() {
+    if (!androidFileBridge() || this.previewFlattened) return;
+    if (this.status === 'playing') this.pause();
+    this.previewFlattened = true;
+    this.releaseReplayBuffers();
+  }
+
   private configureWorkingSize(maxLongEdge: number) {
     const next = computeReplayWorkSize(this.width, this.height, maxLongEdge);
     const changed = next.width !== this.workWidth || next.height !== this.workHeight;
     this.workWidth = next.width;
     this.workHeight = next.height;
     this.workScale = next.scale;
-    if (changed) {
+    if (changed || this.previewFlattened) {
+      this.previewFlattened = false;
       this.scaledLayersCache = null;
       this.releaseLayerCanvases();
       this.rebuildMaskCanvases();
@@ -711,6 +743,7 @@ export class TimeLapseEngine {
    * followed by active collaborator brush cursors (with avatars & names).
    */
   private compositePreview(now = performance.now()) {
+    if (this.previewFlattened) return;
     const baseScaled = this.getScaledLayersForWorkScale();
     const useFinal = this.forceFinalVisibility || (this.ops.length > 0 && this.currentOpIndex >= this.ops.length);
     // Filter masks come with the finished picture: working them out on every replayed frame would stall it
@@ -1012,6 +1045,8 @@ export class TimeLapseEngine {
     if (this.ops.length === 0) return;
     if (this.currentOpIndex >= this.ops.length) {
       this.seek(0);
+    } else if (this.previewFlattened) {
+      this.seek(this.currentOpIndex);
     }
     this.setStatus('playing');
     this.lastStepTimestamp = performance.now();
@@ -1041,7 +1076,8 @@ export class TimeLapseEngine {
       cancelAnimationFrame(this.animationFrameId);
       this.animationFrameId = null;
     }
-    this.clearAll();
+    if (this.previewFlattened) this.previewCtx.clearRect(0, 0, this.workWidth, this.workHeight);
+    else this.clearAll();
     this.currentOpIndex = 0;
     if (this.status !== 'loading' && this.status !== 'error') {
       this.setStatus('paused');
@@ -1055,6 +1091,7 @@ export class TimeLapseEngine {
   public seek(targetIndex: number) {
     const wasPlaying = this.status === 'playing';
     this.pause();
+    if (this.previewFlattened) this.configureWorkingSize(this.replayEdge());
 
     const clamped = Math.max(0, Math.min(targetIndex, this.ops.length));
     this.clearAll();
@@ -1492,20 +1529,20 @@ export class TimeLapseEngine {
       throw lastError ?? new Error('無法初始化視訊編碼器');
     } finally {
       this.speed = originalSpeed;
-      // Restore compact preview working size and release export-resolution backing canvases
-      const prevIdx = this.currentOpIndex;
-      const rasterCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'adjustment').length);
-      this.configureWorkingSize(
-        computeReplayMemoryBudgetedEdge(this.width, this.height, rasterCount, REPLAY_PREVIEW_MAX_LONG_EDGE, 300, 720),
-      );
-      if (this.ops.length > 0 && prevIdx > 0) {
-        this.seek(prevIdx);
+      if (!this.recordingCancelled) {
+        if (androidFileBridge()) {
+          this.prepareForVideoSave();
+        } else {
+          const prevIdx = this.currentOpIndex;
+          this.configureWorkingSize(this.replayEdge());
+          if (this.ops.length > 0 && prevIdx > 0) this.seek(prevIdx);
+        }
       }
     }
   }
 
   /**
-   * Offline constant-30fps WebCodecs encoder with fast-start MP4 / WebM muxing.
+   * Offline constant-30fps WebCodecs encoder. Android MP4 writes its index at EOF.
    * Ensures accurate duration metadata, instant scrubbing/seeking, zero real-time lag spikes,
    * and bounded memory on large multi-layer canvases.
    */
@@ -1539,13 +1576,15 @@ export class TimeLapseEngine {
       }
     }
     if (!selectedConfig) return null;
+    if (this.recordingCancelled) throw new Error('縮時影片匯出已取消');
 
     let addVideoChunk: (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => void;
-    let finalizeMuxer: () => ArrayBuffer;
+    const output = androidFileBridge() ? createVideoBlobTarget() : null;
+    let finalizeMuxer: () => Blob;
 
     if (candidate.container === 'mp4') {
-      const { Muxer, ArrayBufferTarget } = await import('mp4-muxer');
-      const target = new ArrayBufferTarget();
+      const { Muxer, ArrayBufferTarget, StreamTarget } = await import('mp4-muxer');
+      const target = output ? new StreamTarget(output.options) : new ArrayBufferTarget();
       const muxer = new Muxer({
         target,
         video: {
@@ -1554,17 +1593,18 @@ export class TimeLapseEngine {
           height: candidate.height,
           frameRate: fps,
         },
-        fastStart: 'in-memory',
+        fastStart: output ? false : 'in-memory',
         firstTimestampBehavior: 'offset',
       });
       addVideoChunk = (chunk, meta) => muxer.addVideoChunk(chunk, meta);
       finalizeMuxer = () => {
         muxer.finalize();
-        return target.buffer;
+        return target instanceof ArrayBufferTarget
+          ? new Blob([target.buffer], { type: candidate.mimeType }) : output!.finish(candidate.mimeType);
       };
     } else {
-      const { Muxer, ArrayBufferTarget } = await import('webm-muxer');
-      const target = new ArrayBufferTarget();
+      const { Muxer, ArrayBufferTarget, StreamTarget } = await import('webm-muxer');
+      const target = output ? new StreamTarget(output.options) : new ArrayBufferTarget();
       const muxer = new Muxer({
         target,
         video: {
@@ -1578,21 +1618,14 @@ export class TimeLapseEngine {
       addVideoChunk = (chunk, meta) => muxer.addVideoChunk(chunk, meta);
       finalizeMuxer = () => {
         muxer.finalize();
-        return target.buffer;
+        return target instanceof ArrayBufferTarget
+          ? new Blob([target.buffer], { type: candidate.mimeType }) : output!.finish(candidate.mimeType);
       };
     }
 
+    if (this.recordingCancelled) throw new Error('縮時影片匯出已取消');
     this.pause();
-    const layerCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'mask').length);
-    const exportMaxEdge = computeReplayMemoryBudgetedEdge(
-      this.width,
-      this.height,
-      layerCount,
-      Math.max(candidate.width, candidate.height),
-      480,
-      720,
-    );
-    this.configureWorkingSize(exportMaxEdge);
+    this.configureWorkingSize(this.replayEdge(candidate));
     this.seek(0);
     this.setStatus('recording');
 
@@ -1601,7 +1634,11 @@ export class TimeLapseEngine {
       ? createFinishSurface(this.previewCanvas, candidate.width, candidate.height, finish)
       : createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
     let prevShowcaseCanvas: HTMLCanvasElement | null = null;
-    const disposePrevShowcase = () => {
+    let disposed = false;
+    const disposeSurfaces = () => {
+      if (disposed) return;
+      disposed = true;
+      surface.dispose();
       if (prevShowcaseCanvas) {
         prevShowcaseCanvas.width = 0;
         prevShowcaseCanvas.height = 0;
@@ -1610,7 +1647,7 @@ export class TimeLapseEngine {
     };
 
     let encoderError: Error | null = null;
-    const encoder = new VideoEncoder({
+    const encoderInit: VideoEncoderInit = {
       output: (chunk, meta) => {
         try {
           addVideoChunk(chunk, meta);
@@ -1621,25 +1658,35 @@ export class TimeLapseEngine {
       error: (err) => {
         encoderError = unwrapMediaRecorderError(err);
       },
-    });
+    };
+    let encoder: VideoEncoder;
+    try {
+      encoder = new VideoEncoder(encoderInit);
+    } catch (error) {
+      disposeSurfaces();
+      throw error;
+    }
 
     const waitForQueueDrain = async () => {
       if (encoder.encodeQueueSize <= 6) return;
-      await new Promise<void>((resolve) => {
-        let done = false;
-        const finishDrain = () => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          encoder.removeEventListener('dequeue', onDequeue);
-          resolve();
-        };
-        const onDequeue = () => {
-          if (encoder.encodeQueueSize <= 3) finishDrain();
-        };
-        const timer = setTimeout(finishDrain, 30);
-        encoder.addEventListener('dequeue', onDequeue);
-      });
+      // A timeout alone is not backpressure on a slow mobile encoder.
+      const deadline = performance.now() + 30000;
+      do {
+        await new Promise<void>((resolve) => {
+          const finishDrain = () => {
+            clearTimeout(timer);
+            encoder.removeEventListener('dequeue', onDequeue);
+            resolve();
+          };
+          const onDequeue = () => {
+            if (encoder.encodeQueueSize <= 3) finishDrain();
+          };
+          const timer = setTimeout(finishDrain, 30);
+          encoder.addEventListener('dequeue', onDequeue);
+        });
+        if (this.recordingCancelled || encoderError) return;
+        if (performance.now() > deadline) throw new Error('影片編碼器逾時');
+      } while (output && encoder.encodeQueueSize > 6);
     };
 
     try {
@@ -1684,6 +1731,7 @@ export class TimeLapseEngine {
             this.activeCursors.clear();
             this.forceFinalVisibility = true;
             this.compositePreview(simTimeMs);
+            this.prepareForVideoSave();
             finalFrameRendered = true;
           }
           if (finish.endEffect !== 'none' && 'renderEndEffect' in surface && typeof surface.renderEndEffect === 'function') {
@@ -1724,11 +1772,12 @@ export class TimeLapseEngine {
       if (this.recordingCancelled) {
         throw new Error('縮時影片匯出已取消');
       }
+      disposeSurfaces();
       await encoder.flush();
       if (encoderError) throw encoderError;
-
-      const buffer = finalizeMuxer();
-      const blob = new Blob([buffer], { type: candidate.mimeType });
+      if (this.recordingCancelled) throw new Error('縮時影片匯出已取消');
+      encoder.close();
+      const blob = finalizeMuxer();
       if (blob.size === 0) {
         throw new Error(`視訊編碼器未輸出有效影像資料 (${candidate.mimeType})`);
       }
@@ -1746,8 +1795,7 @@ export class TimeLapseEngine {
       } catch {
         // Ignore close errors
       }
-      disposePrevShowcase();
-      surface.dispose();
+      disposeSurfaces();
     }
   }
 
@@ -1759,17 +1807,7 @@ export class TimeLapseEngine {
     exportSpeed: number = this.speed,
   ): Promise<Blob> {
     this.pause();
-    // Size working canvases to the export output resolution (memory-budgeted for 200+ layer 6K-8K canvases)
-    const layerCount = Math.max(1, this.layers.filter((l) => l.layerType !== 'group' && l.layerType !== 'mask').length);
-    const exportMaxEdge = computeReplayMemoryBudgetedEdge(
-      this.width,
-      this.height,
-      layerCount,
-      Math.max(candidate.width, candidate.height),
-      480,
-      720,
-    );
-    this.configureWorkingSize(exportMaxEdge);
+    this.configureWorkingSize(this.replayEdge(candidate));
     this.seek(0);
     this.setStatus('recording');
 
@@ -1777,9 +1815,14 @@ export class TimeLapseEngine {
     const surface = styled
       ? createFinishSurface(this.previewCanvas, candidate.width, candidate.height, finish)
       : createScaledRecordingSurface(this.previewCanvas, candidate.width, candidate.height);
-    surface.syncFrame();
-
-    const stream = surface.canvas.captureStream(60);
+    let stream: MediaStream;
+    try {
+      surface.syncFrame();
+      stream = surface.canvas.captureStream(androidFileBridge() ? 30 : 60);
+    } catch (error) {
+      surface.dispose();
+      throw error;
+    }
     const requestStreamFrame = () => {
       try {
         const track = stream.getVideoTracks?.()[0] as { requestFrame?: () => void } | undefined;
@@ -1790,7 +1833,7 @@ export class TimeLapseEngine {
     };
     requestStreamFrame();
     this.recordingStream = stream;
-    this.recordedChunks = [];
+    const chunks: Blob[] = [];
 
     let recorder: MediaRecorder;
     try {
@@ -1812,7 +1855,7 @@ export class TimeLapseEngine {
 
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) {
-        this.recordedChunks.push(e.data);
+        chunks.push(e.data);
       }
     };
 
@@ -1820,8 +1863,14 @@ export class TimeLapseEngine {
       let settled = false;
       let rafId: number | null = null;
       let stopTimer: ReturnType<typeof setTimeout> | null = null;
+      let prevShowcaseCanvas: HTMLCanvasElement | null = null;
 
       const cleanup = () => {
+        recorder.ondataavailable = recorder.onerror = recorder.onstop = null;
+        if (prevShowcaseCanvas) {
+          prevShowcaseCanvas.width = prevShowcaseCanvas.height = 0;
+          prevShowcaseCanvas = null;
+        }
         if (rafId !== null) {
           cancelAnimationFrame(rafId);
           rafId = null;
@@ -1849,7 +1898,15 @@ export class TimeLapseEngine {
           return;
         }
         const blobType = recorder.mimeType || candidate.mimeType || 'video/webm';
-        const finalBlob = new Blob(this.recordedChunks, { type: blobType });
+        let finalBlob: Blob;
+        try {
+          finalBlob = new Blob(chunks, { type: blobType });
+        } catch (error) {
+          reject(error);
+          return;
+        } finally {
+          chunks.length = 0;
+        }
         if (finalBlob.size === 0) {
           this.setStatus('paused');
           this.emitProgress();
@@ -1861,23 +1918,21 @@ export class TimeLapseEngine {
         resolve(finalBlob);
       };
 
-      recorder.onerror = (e) => {
+      const fail = (e: unknown) => {
         if (settled) return;
         settled = true;
         cleanup();
+        chunks.length = 0;
         this.setStatus('paused');
         this.emitProgress();
         reject(unwrapMediaRecorderError(e));
       };
+      recorder.onerror = fail;
 
       try {
         recorder.start(100);
       } catch (err) {
-        settled = true;
-        cleanup();
-        this.setStatus('paused');
-        this.emitProgress();
-        reject(unwrapMediaRecorderError(err));
+        fail(err);
         return;
       }
 
@@ -1891,9 +1946,14 @@ export class TimeLapseEngine {
       let pacedStart = -1;
       let holdStart = -1;
       let holdDurationMs = 0;
-      let prevShowcaseCanvas: HTMLCanvasElement | null = null;
-
       const checkCompletion = (now: number) => {
+        try {
+          renderFrame(now);
+        } catch (error) {
+          fail(error);
+        }
+      };
+      const renderFrame = (now: number) => {
         if (settled || this.recordingCancelled || this.status !== 'recording') {
           return;
         }
@@ -1926,6 +1986,7 @@ export class TimeLapseEngine {
             this.activeCursors.clear();
             this.forceFinalVisibility = true;
             this.compositePreview(now);
+            this.prepareForVideoSave();
             holdStart = now;
             holdDurationMs = endHoldMs(finish.endHoldSec, finish.endEffect);
             this.emitProgress();
@@ -1957,7 +2018,11 @@ export class TimeLapseEngine {
               } catch {
                 // Ignore if requestData is unsupported right before stop
               }
-              recorder.stop();
+              try {
+                recorder.stop();
+              } catch (error) {
+                fail(error);
+              }
             }
           }, 60);
         }
@@ -2008,14 +2073,7 @@ export class TimeLapseEngine {
     stopMediaStream(this.recordingStream);
     this.recordingStream = null;
     this.stop();
-    this.releaseLayerCanvases();
-    if (this.scaledTileCanvas) {
-      this.scaledTileCanvas.width = 0;
-      this.scaledTileCanvas.height = 0;
-      this.scaledTileCanvas = null;
-    }
-    this.imageDataPool.clear();
-    this.activeCursors.clear();
+    this.releaseReplayBuffers();
     this.avatarImages.clear();
   }
 }

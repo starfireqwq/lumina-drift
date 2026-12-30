@@ -1,8 +1,7 @@
 (() => {
   'use strict';
   // Lumina Drift Android bridge. Loaded before the app bundle by scripts/package-android.mjs.
-  // Saving streams the Blob with fetch() to a loopback receiver started by MainActivity
-  // (LocalBridgeServer.java): no window.prompt(), no Base64, no main-thread blocking.
+  // Project saves prefer loopback. Videos go straight to bounded native staging.
   const BRIDGE = '/__lumina/bridge/';
   const TOKEN_HEADER = 'X-Lumina-Bridge-Token';
   const nativeFetch = window.fetch.bind(window);
@@ -277,14 +276,21 @@
   const transferViaNativeChunks = async (config, session, blob) => {
     const chunkSize = 256 * 1024;
     for (let offset = 0; offset < blob.size; offset += chunkSize) {
-      const bytes = new Uint8Array(await blob.slice(offset, offset + chunkSize).arrayBuffer());
+      const end = Math.min(offset + chunkSize, blob.size);
+      const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+      if (bytes.byteLength !== end - offset) throw new Error('檔案讀取不完整。');
       let chunk = '';
       for (let i = 0; i < bytes.length; i += 8192) {
         chunk += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
       }
       nativeSave(config, 'writeChunk', session, chunk, blob.size);
     }
-    const result = nativeSave(config, 'commit', session, blob.size);
+    // Avoid blocking the WebView JS thread for the entire provider write.
+    const result = config.hasBridgeCommit
+      ? await readJson(await nativeFetch(BRIDGE + 'save-commit?' + new URLSearchParams({
+          session, size: String(blob.size),
+        }), { method: 'POST', headers: { [TOKEN_HEADER]: config.token }, cache: 'no-store' }))
+      : nativeSave(config, 'commit', session, blob.size);
     return { saved: Boolean(result.saved), filePath: result.filePath };
   };
   let saving = false;
@@ -299,11 +305,15 @@
       if (!prepared.session) return { saved: false };
       session = prepared.session;
       if (typeof payload.onProgress === 'function') progressListeners.set(session, payload.onProgress);
-      const result = await withTransportFallback(config, () => bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: blob,
-      }), () => transferViaNativeChunks(config, session, blob), true);
+      const chunks = () => transferViaNativeChunks(config, session, blob);
+      const video = /^video\//i.test(blob.type) || /\.(webm|mp4|mov)$/i.test(payload.defaultName || '');
+      const result = video && window.__luminaNativeSave?.writeChunk
+        ? await chunks()
+        : await withTransportFallback(config, () => bridgeRequest(`/v1/save/${encodeURIComponent(session)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: blob,
+          }), chunks, true);
       if (result.saved) session = undefined;
       return { saved: Boolean(result.saved), filePath: result.filePath };
     } catch (error) {

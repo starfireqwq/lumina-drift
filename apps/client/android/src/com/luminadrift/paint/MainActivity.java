@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private VendorStylusBridge vendorStylus;
     private final NativeGamepadBridge nativeGamepad = new NativeGamepadBridge();
     private ProjectFiles files;
+    private final NativeSaveJsBridge nativeSave = new NativeSaveJsBridge();
     private CloudSyncBridge cloudSync;
     private LocalBridgeServer bridge;
     private final LanSignalingServer lanSignaling = new LanSignalingServer();
@@ -143,7 +144,7 @@ public final class MainActivity extends Activity {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
-        web.addJavascriptInterface(new NativeSaveJsBridge(), "__luminaNativeSave");
+        web.addJavascriptInterface(nativeSave, "__luminaNativeSave");
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -388,7 +389,19 @@ public final class MainActivity extends Activity {
                         port = 0;
                     }
                     return json(200, "{\"version\":1,\"port\":" + port + ",\"token\":" + NativeEvents.quote(bridge.token())
-                        + ",\"hasBridgePrepare\":true,\"hasNativeSave\":true}");
+                        + ",\"hasBridgePrepare\":true,\"hasNativeSave\":true,\"hasBridgeCommit\":true}");
+                }
+                case "save-commit": {
+                    // shouldInterceptRequest runs off the UI thread. Reuse the authenticated
+                    // native commit and never retry an ambiguous provider write.
+                    if (!"POST".equals(request.getMethod())) return json(403, "{\"error\":\"Invalid method\"}");
+                    for (java.util.Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
+                        if (LocalBridgeServer.TOKEN_HEADER.equalsIgnoreCase(header.getKey())) {
+                            return json(200, nativeSave.commit(header.getValue(),
+                                uri.getQueryParameter("session"), Long.parseLong(uri.getQueryParameter("size"))));
+                        }
+                    }
+                    return json(403, "{\"error\":\"Invalid token\"}");
                 }
                 case "save-prepare":
                     return json(200, startSave(uri.getQueryParameter("name"), uri.getQueryParameter("existing"),
