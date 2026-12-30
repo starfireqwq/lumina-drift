@@ -20,6 +20,10 @@ import { PLUGIN_LIMITS } from '../src/plugins/pluginApi';
 const server = () => new LocalMcpServer(async name => ({ name }));
 const token = 'ac'.repeat(32);
 const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+const newWriteTools = [
+  'layers.sketch_cleanup', 'animation.sketch_cleanup_folder', 'animation.convert_layers_to_folder',
+  'animation.assign_cel', 'animation.batch_rename_cels', 'animation.convert_cel_type',
+];
 async function request(s: LocalMcpServer, body: unknown = list) {
   const status = s.getStatus();
   return (await fetch(status.endpointUrl!, { method: 'POST', headers: {
@@ -53,6 +57,15 @@ test('preferred port, busy fallback, default read-only and exact tool inventory'
     assert.equal((await call({ padding: 'x'.repeat(5 * 1024 * 1024) })).result.structuredContent.name, 'brush.set_state');
     b.setAllowWrite(false);
     assert.match((await call({ size: 1 })).error.message, /read-only/);
+    for (const name of newWriteTools) {
+      assert.ok(MCP_WRITE_TOOLS.some(tool => tool === name));
+      const body = { ...list, method: 'tools/call', params: { name, arguments: {} } };
+      assert.match((await request(b, body)).error.message, /read-only/);
+      b.setAllowWrite(true);
+      assert.match((await request(b, { ...body, params: { name, arguments: { nested: { stabilizer: 0 } } } })).error.message, /stabilizer/i);
+      assert.equal((await request(b, body)).result.structuredContent.name, name);
+      b.setAllowWrite(false);
+    }
   } finally { await a.stop(); await b.stop(); }
 });
 
@@ -122,7 +135,7 @@ for (const direct of [false, true]) {
   });
 }
 
-function fixture(width = 25, height = 25) {
+function fixture(width = 25, height = 25, timestamps: { createdAt?: number; updatedAt?: number } = {}) {
   const data = new Uint8Array(width * height * 4), reference = data.slice();
   const selection = createHeadlessSelectionBridge(width, height);
   const undo: unknown[] = [];
@@ -148,7 +161,7 @@ function fixture(width = 25, height = 25) {
   const run = async (toolName: string, args: Record<string, unknown> = {}, collab = false) => {
     const tx = new PluginCanvasTransaction(adapter);
     const result = await executeMcpCanvasTool({
-      tx, canvasInfo: { width, height, dpi: 300, tileSize: adapter.tileSize! },
+      tx, canvasInfo: { width, height, dpi: 300, tileSize: adapter.tileSize!, ...timestamps },
       toolName, args: { layerId: 'paint', ...args }, allowWrite: true, isCollaborativeRoom: collab,
     });
     if (result.mutated) tx.commit(toolName);
@@ -163,7 +176,7 @@ test('real canvas transactions, bucket, selection, filters and pixel I/O', async
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { atelierDesktop: { isElectron: true, pluginV3: {} } } });
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else Reflect.deleteProperty(globalThis, 'window'); });
-  const meta = fixture(8, 8);
+  const meta = fixture(8, 8, { createdAt: 1700000000000, updatedAt: 1700000005000 });
   const model = { ...meta.adapter.getLayers()[0], opacity: 0.7, blendMode: 'multiply' as const, clipToBelow: true, alphaLocked: true, isVisible: false };
   const layers = [model];
   meta.adapter.getLayers = () => layers;
@@ -177,6 +190,14 @@ test('real canvas transactions, bucket, selection, filters and pixel I/O', async
   assert.equal((info.result as any).activeLayerId, 'paint');
   assert.equal((info.result as any).layerCount, 1);
   assert.equal((info.result as any).hasSelection, false);
+  assert.equal((info.result as any).createdAt, 1700000000000);
+  assert.equal((info.result as any).updatedAt, 1700000005000);
+  const withoutTimestamps = (await fixture(8, 8).run('canvas.get_info')).result as { createdAt: unknown; updatedAt: unknown };
+  assert.deepEqual([withoutTimestamps.createdAt, withoutTimestamps.updatedAt], [null, null]);
+  for (const tool of newWriteTools) {
+    await assert.rejects(meta.run(tool, {}, true), /collaborat|room/i);
+    await assert.rejects(meta.run(tool, { stabilizerMode: 0 }), /stabilizer/i);
+  }
   meta.data.set([44, 55, 66, 255], 4);
   let copied: number[] = [];
   meta.adapter.applyLayerTiles = (id, tiles) => {

@@ -85,12 +85,13 @@ export function useLayerEditHistory(deps: Deps) {
     const asOneStep = <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
       (...args: A): Promise<R> => history.asOneStep(() => run(...args));
     const currentGroup = () => history.currentGroup();
+    const beginLayerEditStep = () => history.beginGesture('key');
     /** For a sender of its own (the layer panel, which merges settings still on their way) */
     const recordLayerProps = (id: string, props: Partial<LayerModel>) => { if (mine(id)) history.recordProps(id, props); };
     const recordPaper = (before: string, after: string) => history.recordPaper(before, after);
     const viewOf = (groupId?: string) => history.viewOf(groupId);
     const remapViews = (oldId: string, newId: string) => history.remapLayer(oldId, newId);
-    return { onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, viewOf, remapViews, asOneStep, currentGroup, recordLayerProps, recordPaper };
+    return { onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, viewOf, remapViews, asOneStep, currentGroup, beginLayerEditStep, recordLayerProps, recordPaper };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history, can.create, can.props, can.order, can.lock, can.visibility]);
 }

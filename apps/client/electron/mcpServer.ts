@@ -68,6 +68,38 @@ const mode = choice('replace', 'add', 'subtract', 'intersect');
 const tool = (name: string, write: boolean, description: string, properties: Record<string, unknown> = {}, required: string[] = []): McpToolDescriptor =>
   ({ name, write, description, inputSchema: { type: 'object', properties, required } });
 
+const cleanupRange = (minimum: number, maximum: number, value: number) =>
+  ({ ...num, minimum, maximum, default: value });
+const cleanupProperties = {
+  mode: { ...choice('retrace', 'preserve'), default: 'retrace' },
+  outputFormat: { ...choice('vector', 'raster'), default: 'vector', description: 'Preserve mode always outputs raster.' },
+  lineWidth: cleanupRange(0.5, 12, 2),
+  followOriginalWidth: { ...bool, default: true },
+  widthDelta: cleanupRange(-6, 6, 0),
+  edgeMode: { ...choice('smooth', 'crisp', 'hard'), default: 'smooth' },
+  smoothStrength: cleanupRange(0, 100, 55),
+  cornerSensitivity: cleanupRange(0, 100, 65),
+  denoiseLevel: cleanupRange(0, 100, 25),
+  gapCloseRadius: cleanupRange(0, 16, 4),
+  colorMode: { ...choice('black', 'foreground', 'custom', 'preserve'), default: 'black' },
+  customColor: { ...str, pattern: '^#[a-fA-F0-9]{6}$', default: '#000000' },
+  removeWhiteBg: { ...bool, default: true },
+  faintLineBoost: cleanupRange(0, 100, 20),
+  threshold: cleanupRange(1, 255, 64),
+  auxColorMode: { ...choice('keep', 'remove', 'separate'), default: 'keep' },
+  multiStrokeCleanup: { ...choice('off', 'conservative'), default: 'off' },
+  mergeRadius: cleanupRange(0, 16, 2),
+};
+const animationFrame = { ...int, minimum: 0, description: 'Zero-indexed frame.' };
+const celHold = { ...int, minimum: 1, maximum: 240 };
+const ids = { type: 'array', items: str, minItems: 1 };
+const numbering = {
+  prefix: str, suffix: str,
+  start: { ...int, minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  step: { ...int, minimum: 1, maximum: 100 },
+  padDigits: { ...int, minimum: 0, maximum: 4 },
+};
+
 const MCP_TOOLS: readonly McpToolDescriptor[] = [
   tool('canvas.capture_preview', false, 'Scaled PNG preview of visible layers or one layer.', { ...layer, maxSide: { ...int, default: 512, maximum: 1024, minimum: 1 } }),
   tool('pixels.sample_color', false, 'Sample straight RGBA and hex. Defaults to composite without layerId.', source, ['x', 'y']),
@@ -127,7 +159,7 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
   tool('history.redo', true, 'Request workspace redo.'),
   {
     name: 'canvas.get_info',
-    description: 'Read dimensions, DPI, tile size, active layer, layer count and selection status.',
+    description: 'Read dimensions, DPI, tile size, active layer, layer count, selection status, and createdAt and updatedAt timestamps when available.',
     write: false,
     inputSchema: { type: 'object', properties: {} },
   },
@@ -295,6 +327,33 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
       },
     },
   },
+  tool('layers.sketch_cleanup', true, 'Clean line art from a layer into a new layer. Defaults to the active layer.', {
+    ...cleanupProperties, ...layer, name: str, scope: { ...choice('layer', 'selection'), default: 'layer' },
+  }),
+  tool('animation.sketch_cleanup_folder', true, 'Clean drawings in an animation folder into a new folder, preserving cel timing and references.', {
+    ...cleanupProperties, folderId: str, startFrame: animationFrame,
+    endFrame: { ...animationFrame, description: 'Inclusive zero-indexed end frame.' },
+    celIds: ids, temporalStabilize: { ...bool, default: true }, suffix: str,
+  }, ['folderId']),
+  tool('animation.convert_layers_to_folder', true, 'Convert layers into an animation folder or insert them into an existing folder.', {
+    layerIds: ids, order: { ...choice('bottomToTop', 'topToBottom', 'nameAsc', 'nameDesc'), default: 'bottomToTop' },
+    hold: { ...celHold, default: 1 }, renameMode: { ...choice('keep', 'sequential'), default: 'keep' },
+    ...numbering, copyInsteadOfMove: { ...bool, default: false }, folderName: str, destinationFolderId: str,
+    startFrame: { ...animationFrame, default: 0 },
+  }, ['layerIds']),
+  tool('animation.assign_cel', true, 'Assign, duplicate, or unassign a cel. Assign and duplicate require a frame.', {
+    folderId: str, action: { ...choice('assign', 'duplicate', 'unassign'), default: 'assign' },
+    celId: str, entryId: { ...str, description: 'Timeline entry ID. Use it to identify the entry to unassign.' },
+    frame: animationFrame, hold: celHold,
+  }, ['folderId']),
+  tool('animation.batch_rename_cels', true, 'Rename or reorder multiple cels.', {
+    folderId: str, celIds: ids, orderBasis: choice('keep', 'timeline', 'bottomToTop', 'topToBottom', 'nameAsc', 'nameDesc', 'reverse'),
+    applyOrderToStack: { ...bool, default: true }, renameMode: { ...choice('keep', 'sequential', 'findReplace'), default: 'sequential' },
+    ...numbering, find: str, replace: str,
+  }),
+  tool('animation.convert_cel_type', true, 'Convert between group and single-layer cels. Defaults to switching to the other type.', {
+    ...layer, targetType: choice('group', 'single'),
+  }, ['layerId']),
   {
     name: 'animation.inbetween',
     description: 'Generate one or more automatic in-between line-art frames between two keyframe layers (single-step undo).',
@@ -309,6 +368,7 @@ const MCP_TOOLS: readonly McpToolDescriptor[] = [
         steps: { type: 'integer' },
         gapClosing: { type: 'number' },
         namePrefix: { type: 'string' },
+        outputFormat: { ...choice('raster', 'vector'), default: 'raster' },
       },
       required: ['fromLayerId', 'toLayerId'],
     },

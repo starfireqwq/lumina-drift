@@ -967,19 +967,25 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     return (ids: string[]) => placed.map(p => ({ ...p, id: starts.has(p.id) ? ids[indexes.get(p.id)!] : p.id }));
   };
 
-  const applyBatchRenameAndOrder = asOneStep(async (ids: string[], opts: BatchRenameOptions) => {
+  const applyBatchRenameAndOrder = asOneStep(async (ids: string[], opts: BatchRenameOptions, live = false) => {
     if (canvasBusyLock.isLocked()) return;
-    const plan = planBatchRenameAndOrder(deps.shotLayers, ids, { ...opts, canEdit: editable });
+    const reorder = live ? onReorderLayer : deps.reorderShownLayers;
+    const plan = planBatchRenameAndOrder(live ? layersRef.current : deps.shotLayers, ids, { ...opts, canEdit: editable });
+    const first = plan.orderedIds[0];
+    const ascending = plan.ascendingIds;
+    if (live && (!onUpdateLayerProps || (ascending?.length && !reorder))) return;
     if (plan.skippedOthers) denied();
     for (const r of plan.renames) await onUpdateLayerProps?.(r.id, { name: r.newName });
-    const first = plan.orderedIds[0];
-    if (first && plan.ascendingIds?.length) await deps.reorderShownLayers(first, (plan.ascendingIds.indexOf(first) + 1) * 10, plan.ascendingIds);
+    const reordered = Boolean(first && ascending?.length && reorder);
+    if (first && ascending?.length) await reorder?.(first, (ascending.indexOf(first) + 1) * 10, ascending);
+    return { orderedIds: plan.orderedIds, renames: plan.renames, skippedOthers: plan.skippedOthers, reordered };
   });
 
-  const addLayers = async (ids: string[], opts: Conversion, destination: string | null, frame: number) => {
+  const addLayers = async (ids: string[], opts: Conversion, destination: string | null, frame: number, live?: { folderName?: string }) => {
     if (canvasBusyLock.isLocked() || !onUpdateLayerProps) return;
-    const byId = new Map(deps.shotLayers.map(l => [l.id, l]));
-    const roots = planConvertLayersToAnimation(deps.shotLayers, ids, opts).items;
+    const layers = live ? layersRef.current : deps.shotLayers;
+    const byId = new Map(layers.map(l => [l.id, l]));
+    const roots = planConvertLayersToAnimation(layers, ids, opts).items;
     const allowed = roots.filter(({ sourceId }) => {
       const source = byId.get(sourceId)!;
       if (!editableTree(sourceId) || source.meta?.page || source.meta?.animation || source.meta?.cel?.ref !== undefined || source.meta?.shot || source.meta?.camera || source.meta?.audio) return false;
@@ -991,11 +997,11 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       return true;
     });
     if (allowed.length !== roots.length) denied();
-    if (!allowed.length) return;
-    const { items } = planConvertLayersToAnimation(deps.shotLayers, allowed.map(i => i.sourceId), opts);
+    if (!allowed.length || (live && allowed.length !== roots.length)) return;
+    const { items } = planConvertLayersToAnimation(layers, allowed.map(i => i.sourceId), opts);
     if (destination ? !writableFolder(destination) : !deps.canCreateAnimFolder) return denied();
     const folder = destination ? entryLayer(destination) : await createLayerWithUndo(
-      t.celWorkflow.folder + ' ' + (deps.shotLayers.filter(isAnimationFolder).length + 1), 'normal', 'group',
+      live?.folderName?.trim() || t.celWorkflow.folder + ' ' + (deps.shotLayers.filter(isAnimationFolder).length + 1), 'normal', 'group',
       null, deps.shotId, { meta: { animation: { fps: deps.fps, holdLast: true } }, select: false });
     if (!folder) return;
     await waitForLayerModels([folder.id]);
@@ -1014,12 +1020,16 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
         made.push(l.id);
       }
     }
-    await writePlacement(folder.id, place(made));
+    const written = await writePlacement(folder.id, place(made));
+    if (live && !written) return;
     setIsAnimationTimelineOpen(true);
     animEngineRef.current?.goTo(frame);
     onSelectLayer?.(made[0]);
+    return { folderId: folder.id, celIds: made };
   };
-  const convertLayersToAnimation = asOneStep((ids: string[], opts: Conversion) => addLayers(ids, opts, null, 0));
+  const convertLayersToAnimation = asOneStep((ids: string[], opts: Conversion,
+    live?: { destinationFolderId?: string; startFrame: number; folderName?: string }) =>
+    addLayers(ids, opts, live?.destinationFolderId ?? null, live?.startFrame ?? 0, live));
   const dropLayersToTimeline = asOneStep((ids: string[], folderId: string | null, frame: number, copyMode: boolean) =>
     addLayers(ids, { order: 'bottomToTop', hold: 1, renameMode: 'keep', copyInsteadOfMove: copyMode }, folderId, frame));
 
@@ -1028,20 +1038,21 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     const split = celInsertAt(celEntriesOf(layersRef.current, folderId), frame);
     return split?.start === frame ? split.hold : 1;
   };
-  const duplicateSpecificCelToFrame = asOneStep(async (folderId: string, celId: string, frame: number, afterCurrent = false) => {
+  const duplicateSpecificCelToFrame = asOneStep(async (folderId: string, celId: string, frame: number, afterCurrent = false, holdOverride?: number) => {
     const entries = celEntriesOf(layersRef.current, folderId);
     const entry = entries.find(e => e.id === celId);
     const target = entry ? celLayerOf(entry) : celId;
     const source = target && directChild(folderId, target);
     if (!source || !writableFolder(folderId) || !editableTree(source.id)) return denied();
-    const hold = afterCurrent && deps.ripple ? entry?.hold ?? 1 : singleHold(folderId, frame);
+    const hold = holdOverride ?? (afterCurrent && deps.ripple ? entry?.hold ?? 1 : singleHold(folderId, frame));
     const place = insertPlan(folderId, frame, [hold]);
     if (!place) return denied();
     const id = await deepCopy(source, folderId, celId, nextName(folderId), { hold });
     if (!id) return warn(t.alerts.operationFailed);
-    await writePlacement(folderId, place([id]));
+    const written = await writePlacement(folderId, place([id]));
     animEngineRef.current?.goTo(frame);
     onSelectLayer?.(id);
+    if (written) return id;
   });
 
   const unassignCelEntry = asOneStep(async (folderId: string, entryId: string) => {
@@ -1117,11 +1128,19 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       }
     }
     const placed: Timing[] = place ? place(made) : made.map((id, i) => ({ id, hold: items[i].hold, gapBefore: 0 }));
-    return writePlacement(folderId, [...placed, ...protectedEntries]);
+    const written = await writePlacement(folderId, [...placed, ...protectedEntries]);
+    return written ? made : written;
   };
-  const applyBatchSpecifyCels = asOneStep(assign);
-  const specifyCelAtFrame = asOneStep((folderId: string, celId: string, frame: number) =>
-    assign(folderId, [{ celId, hold: singleHold(folderId, frame) }], 'atPlayhead', frame));
+  const applyBatchSpecifyCels = asOneStep(async (...args: Parameters<typeof assign>) => {
+    const result = await assign(...args);
+    return Array.isArray(result) ? true : result;
+  });
+  const assignCelAtFrame = (folderId: string, celId: string, frame: number, hold = singleHold(folderId, frame)) =>
+    assign(folderId, [{ celId, hold }], 'atPlayhead', frame);
+  const specifyCelAtFrame = asOneStep(async (folderId: string, celId: string, frame: number) => {
+    const result = await assignCelAtFrame(folderId, celId, frame);
+    return Array.isArray(result) ? true : result;
+  });
 
   const insertRemoveTimelineFrames = asOneStep(async (folderId: string, frame: number, deltaFrames: number) => {
     if (canvasBusyLock.isLocked()) return;
@@ -1164,7 +1183,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     }
   });
 
-  const convertCel = asOneStep(async (id: string, merge: (ids: string[]) => void,
+  const convertCel = asOneStep(async (id: string, merge: (ids: string[]) => Promise<LayerModel | void>,
     groupLayers: (ids: string[], opts: { name: string; meta?: LayerMeta }) => Promise<LayerModel | null>) => {
     const source = entryLayer(id);
     const folder = source?.parentId;
@@ -1186,7 +1205,10 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
       await onUpdateLayerProps(child.id, { name: source.name, parentId: folder, meta: { ...child.meta, cel: plan.cel } });
       if (!await deps.waitForLayerState(() => entryLayer(child.id)?.parentId === folder)) return warn(t.alerts.operationFailed);
       await redirect(child.id);
-      if (await deleteLayerWithUndo(id)) onSelectLayer?.(child.id);
+      if (await deleteLayerWithUndo(id)) {
+        onSelectLayer?.(child.id);
+        return child;
+      }
       return;
     }
     if (source.layerType !== 'raster' && source.layerType !== 'vector') return denied();
@@ -1196,6 +1218,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     await redirect(group.id);
     await onUpdateLayerProps(id, { meta: plan.drawing });
     onSelectLayer?.(id);
+    return group;
   });
 
   const importImageSequence = asOneStep(async (files: File[], frames: number) => {
@@ -1240,7 +1263,7 @@ export function useTimelineClipOps(deps: TimelineClipOpsDeps) {
     finally { busy.release(); }
   });
 
-  const celWorkflow = { insertBlankAtFrame, cleanUnassigned, convertCel, importImageSequence, dropLayersToTimeline, specifyCelAtFrame, duplicateSpecificCelToFrame, unassignCelEntry,
+  const celWorkflow = { insertBlankAtFrame, cleanUnassigned, convertCel, importImageSequence, dropLayersToTimeline, specifyCelAtFrame, assignCelAtFrame, duplicateSpecificCelToFrame, unassignCelEntry,
     deleteCelLayer, makeRefCelIndependent, applyBatchSpecifyCels, insertRemoveTimelineFrames, reversePicked };
 
   return {

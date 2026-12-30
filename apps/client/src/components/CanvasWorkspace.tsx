@@ -2592,7 +2592,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // What the painter changes about layers goes out through these and can be undone. Undo itself, and what
   // records a step of its own, uses the `send…` ones.
   const {
-    onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, asOneStep, currentGroup, recordLayerProps, recordPaper, viewOf: historyViewOf, remapViews,
+    onCreateLayer, onUpdateLayerProps, onReorderLayer, onToggleLock, onToggleVisibility, asOneStep, currentGroup, beginLayerEditStep, recordLayerProps, recordPaper, viewOf: historyViewOf, remapViews,
   } = useLayerEditHistory({
     layersRef, scopedUndoRef,
     sendCreateLayer, sendLayerProps, sendLayerOrder, sendToggleLock, sendToggleVisibility,
@@ -6738,7 +6738,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return;
     }
     settleVectorEdit();
-    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await undoNow(); }, 'undo');
+    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) return queueHistoryAction(async () => { await settleHistory(); await undoNow(); }, 'undo');
   };
   const handleScopedRedo = () => {
     if (inFreeTransform) {
@@ -6746,7 +6746,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       return;
     }
     settleVectorEdit();
-    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) void queueHistoryAction(async () => { await settleHistory(); await redoNow(); }, 'redo');
+    if (!autoActionBusyRef.current && !canvasBusyLock.isLocked()) return queueHistoryAction(async () => { await settleHistory(); await redoNow(); }, 'redo');
   };
   /** 歷史紀錄: undo / redo step by step up to the clicked row (each step checked, see runHistoryJump) */
   const handleHistoryJump = (plan: HistoryJumpPlan) => {
@@ -10769,9 +10769,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   };
 
   const convertStudioCel = (id: string) => void celWorkflow.convertCel(id, ids => mergeLayersFromUser(ids, true), groupLayers);
-  const mergeLayersFromUser = (ids: string[], folderCel = false) => {
+  const mergeLayersFromUser = async (ids: string[], folderCel = false, fromMcp = false) => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
-    void queueHistoryAction(async () => {
+    return queueHistoryAction(async () => {
       if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
       const conversion = folderCel && ids.length === 1 ? planCelConversion(layersRef.current, ids[0]) : null;
       if (folderCel && (!conversion || entryLayer(ids[0])?.layerType !== 'group' ||
@@ -10809,26 +10809,40 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           (!isOffline && colorPreviewRef.current.localLayerColors[layer.id] != null)))) {
         return warn(t.layers.mergeBlockAppearance);
       }
-      const revision = lm.getVisibleCompositeVersion();
-      const versions = new Map<string, number | undefined>([...plan.removedIds].map((id) => [id, lm.getLayerItem(id)?.version]));
-      const stillCurrent = () => original === layersRef.current && layerManagerRef.current === lm &&
-        !lm.isContextLost() && lm.getVisibleCompositeVersion() === revision &&
-        [...versions].every(([id, version]) => lm.getLayerItem(id)?.version === version);
+      const sameWorkspace = () => original === layersRef.current && layerManagerRef.current === lm &&
+        !lm.isContextLost() && !canvasBusyLock.isLocked();
       // Text/vector display pixels are rasterized in the same render pass as the other sources.
       // The LAYER_DELETE snapshots keep the editable originals, including vector strokes and masks.
       const singleGroupBlend = plan.sources.length === 0 && plan.target.layerType === 'group' &&
         plan.target.blendMode !== 'normal' && plan.target.blendMode !== 'pass_through'
         ? plan.target.blendMode
         : 'normal';
-      const tiles = await lm.readLayerMergeTiles(plan, te.getAllTileCoords(), singleGroupBlend !== 'normal');
-      if (!tiles || !stillCurrent()) return warn(t.layers.mergeBlockAppearance);
-      const snapshots: RemovedLayer[] = [];
-      for (const root of [...plan.sources, plan.target]) snapshots.push(await snapshotLayerTree(root));
-      if (!stillCurrent() || canvasBusyLock.isLocked()) return warn(t.layers.mergeBlockAppearance);
+      const captureMerge = async () => {
+        if (!sameWorkspace()) return;
+        const revision = lm.getVisibleCompositeVersion();
+        const versions = new Map([...plan.removedIds].map(id => [id, lm.getLayerItem(id)?.version]));
+        const stillCurrent = () => sameWorkspace() && lm.getVisibleCompositeVersion() === revision &&
+          [...versions].every(([id, version]) => lm.getLayerItem(id)?.version === version);
+        const tiles = await lm.readLayerMergeTiles(plan, te.getAllTileCoords(), singleGroupBlend !== 'normal');
+        if (!stillCurrent()) return { changed: true } as const;
+        if (!tiles) return;
+        const snapshots: RemovedLayer[] = [];
+        for (const root of [...plan.sources, plan.target]) snapshots.push(await snapshotLayerTree(root));
+        if (!stillCurrent()) return { changed: true } as const;
+        return { changed: false, tiles, snapshots, versions } as const;
+      };
+      let captured = await captureMerge();
+      // A preceding MCP timeline edit may still be refreshing the displayed frame.
+      if (fromMcp && captured?.changed && sameWorkspace()) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        captured = await captureMerge();
+      }
+      if (!captured || captured.changed) return warn(t.layers.mergeBlockAppearance);
+      const { tiles, snapshots, versions } = captured;
 
       const label = plan.sources.length ? t.layers.mergeSelected.replace('{count}', String(plan.sources.length + 1)) : t.layers.mergeGroup;
       const history = scopedUndoRef.current;
-      const groupId = `op_merge_selection_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const groupId = history.getActiveGroup() ?? `op_merge_selection_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const created = await onCreateLayer(plan.target.name, singleGroupBlend, 'raster', plan.anchorId, plan.parentId,
         { select: false, ...(conversion?.cel ? { meta: { cel: conversion.cel } } : {}) });
       if (!created) return warn(t.layers.mergeFailed);
@@ -10859,9 +10873,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         onSelectLayer?.(created.id);
         requestRenderRef.current();
         complete = true;
+        return created;
       } finally {
         history.endGroup();
-        if (!complete && layerManagerRef.current === lm) {
+        if (!complete && !fromMcp && layerManagerRef.current === lm) {
           await undoNow(groupId);
           history.discardRedoGroup(groupId);
           warn(t.layers.mergeFailed);
@@ -11611,8 +11626,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const { createPluginHostAdapter } = useWorkspacePluginBridge({
     canvas,
+    beginLayerEditStep,
+    onUndo: handleScopedUndo,
+    onRedo: handleScopedRedo,
+    rollbackMcpHistory: async (groupId) => {
+      const history = scopedUndoRef.current;
+      await queueHistoryAction(async () => { await undoNow(groupId); });
+      if (history.countGroupOps(groupId)) throw new Error('Could not roll back the MCP workspace edit.');
+      history.discardRedoGroup(groupId);
+      updateUndoRedoState();
+    },
+    isWorkspaceBusy: () => autoActionBusyRef.current || canvasBusyLock.isLocked(),
     layerManagerRef,
     tileEngineRef,
+    vectorEngineRef,
     transformLayerIdRef,
     // Text editing state is declared below and only read when a plugin runs.
     get textEdit() { return textEdit; },
@@ -11622,7 +11649,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     isGuest,
     isCanvasViewer,
     onCreateLayer,
+    sendCreateLayer,
     waitForLayerItem,
+    waitForLayerModels,
+    waitForLayerState,
+    recordLayerCreation,
+    applyVectorPayload,
+    commitOp,
+    get addLayerMask() { return addLayerMask; },
+    get parentForCelSibling() { return parentForCelSibling; },
+    celWorkflow,
+    convertLayersToAnimation,
+    applyBatchRenameAndOrder,
+    mergeCel: ids => mergeLayersFromUser(ids, true, true),
+    groupLayers,
     stampImportedImage,
     layersRef,
     resolveCurrentCanvasRole,

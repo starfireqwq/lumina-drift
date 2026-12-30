@@ -1,7 +1,10 @@
 import { tiledBucketFill } from '../engine/tiledBucketFill';
 import { tiledGapClosedFill } from '../engine/tiledGapClosingFill';
-import { applyGaussianBlur, contractSelectionMask, expandSelectionMask, floodFillMagicWand, hslToRgb, normalizeLayerEffectsMeta, rgbToHsl, type LayerEffectsMeta } from '@atelier/shared';
-import { TweenSession } from '../engine/inbetweenJob';
+import { applyGaussianBlur, contractSelectionMask, expandSelectionMask, floodFillMagicWand, hslToRgb, normalizeLayerEffectsMeta, rgbToHsl, type LayerEffectsMeta, type VectorStroke } from '@atelier/shared';
+import { TweenSession, type NewStroke } from '../engine/inbetweenJob';
+import { rasterizeCleanStrokes } from '../engine/cleanLineCore';
+import { defaultCleanupParams, SketchCleanupPipeline, type CleanStroke, type SketchCleanupParams } from '../engine/sketchCleanup';
+import { premultipliedToStraight, straightToPremultiplied } from '../utils/premultiply';
 import { guessColors, segmentLines, SURE_ENOUGH, type ColoredFrame } from '../engine/regionColor';
 import { bucketMask } from '../engine/rasterToolPixels';
 import {
@@ -545,11 +548,92 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 type McpArgs = Record<string, unknown>;
 type Region = { x: number; y: number; width: number; height: number };
-function numeric(value: unknown, min: number, max: number, integer = false) {
+function numeric(value: unknown, min: number, max: number, integer = false, key?: string) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
-    throw new Error(`Expected ${integer ? 'integer' : 'number'} in [${min}, ${max}].`);
+    throw new Error(`${key ? key + ': ' : ''}Expected ${integer ? 'integer' : 'number'} in [${min}, ${max}].`);
   }
   return value;
+}
+
+function optionalInteger(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER) {
+  return value === undefined ? undefined : numeric(value, min, max, true);
+}
+
+function enumArg<T extends string>(value: unknown, key: string, values: readonly T[], fallback: T): T {
+  if (value === undefined) return fallback;
+  const match = values.find(option => option === value);
+  if (match === undefined) throw new Error(`${key} must be one of: ${values.join(', ')}.`);
+  return match;
+}
+
+function booleanArg(args: McpArgs, key: string, fallback: boolean): boolean {
+  const value = args[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean.`);
+  return value;
+}
+
+function optionalString(args: McpArgs, key: string): string | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new Error(`${key} must be a string.`);
+  return value;
+}
+
+function nonEmptyId(value: unknown, key: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${key} must be a non-empty string.`);
+  return value.trim();
+}
+
+function optionalId(args: McpArgs, key: string): string | undefined {
+  return args[key] === undefined ? undefined : nonEmptyId(args[key], key);
+}
+
+function idList(value: unknown, key: string): string[] {
+  if (!Array.isArray(value) || value.length === 0) throw new Error(`${key} must be a non-empty array of IDs.`);
+  return value.map(id => nonEmptyId(id, key));
+}
+
+function parseCelNumbering(args: McpArgs) {
+  return {
+    prefix: optionalString(args, 'prefix'),
+    suffix: optionalString(args, 'suffix'),
+    start: optionalInteger(args.start, 0),
+    step: optionalInteger(args.step, 1, 100),
+    padDigits: optionalInteger(args.padDigits, 0, 4),
+  };
+}
+
+function parseSketchCleanupParams(args: McpArgs): SketchCleanupParams {
+  const defaults = defaultCleanupParams;
+  const amount = (key: keyof SketchCleanupParams, max: number, min = 0) =>
+    numeric(args[key] === undefined ? defaults[key] : args[key], min, max, false, key);
+  const mode = enumArg(args.mode, 'mode', ['retrace', 'preserve'], defaults.mode);
+  const outputFormat = enumArg(args.outputFormat, 'outputFormat', ['vector', 'raster'], defaults.outputFormat);
+  const customColor = optionalString(args, 'customColor') ?? defaults.customColor;
+  if (!/^#[\da-f]{6}$/i.test(customColor)) throw new Error('customColor must be #RRGGBB.');
+  return {
+    ...defaults,
+    mode,
+    outputFormat: mode === 'preserve' ? 'raster' : outputFormat,
+    scope: enumArg(args.scope, 'scope', ['layer', 'selection'], defaults.scope),
+    lineWidth: amount('lineWidth', 12, 0.5),
+    followOriginalWidth: booleanArg(args, 'followOriginalWidth', defaults.followOriginalWidth),
+    widthDelta: amount('widthDelta', 6, -6),
+    edgeMode: enumArg(args.edgeMode, 'edgeMode', ['smooth', 'crisp', 'hard'], defaults.edgeMode),
+    smoothStrength: amount('smoothStrength', 100),
+    cornerSensitivity: amount('cornerSensitivity', 100),
+    denoiseLevel: amount('denoiseLevel', 100),
+    gapCloseRadius: amount('gapCloseRadius', 16),
+    colorMode: enumArg(args.colorMode, 'colorMode', ['black', 'foreground', 'custom', 'preserve'], defaults.colorMode),
+    customColor,
+    removeWhiteBg: booleanArg(args, 'removeWhiteBg', defaults.removeWhiteBg),
+    faintLineBoost: amount('faintLineBoost', 100),
+    threshold: amount('threshold', 255, 1),
+    auxColorMode: enumArg(args.auxColorMode, 'auxColorMode', ['keep', 'remove', 'separate'], defaults.auxColorMode),
+    multiStrokeCleanup: enumArg(args.multiStrokeCleanup, 'multiStrokeCleanup', ['off', 'conservative'], defaults.multiStrokeCleanup),
+    mergeRadius: amount('mergeRadius', 16),
+  };
 }
 
 function* blocks(rect: Region) {
@@ -760,6 +844,40 @@ export interface McpCanvasHostExtras {
   getCameraState?: () => unknown;
   setCameraState?: (input: Record<string, unknown>) => Promise<unknown>;
   setLayerEffects?: (layerId: string, effects: LayerEffectsMeta | null) => Promise<{ layerId: string; effects: LayerEffectsMeta | null }>;
+  getVectorStrokes?: (layerId: string) => readonly VectorStroke[] | undefined;
+  getForegroundColor?: () => string;
+  createCleanedLayer?: (input: {
+    sourceLayerId: string; name: string; outputFormat: 'vector' | 'raster';
+    rgba: Uint8Array; strokes: CleanStroke[]; selectionMask?: Uint8Array | null; auxiliaryRgba?: Uint8Array;
+  }) => Promise<{ layerId: string; name: string; layerType: 'vector' | 'raster'; auxiliaryLayerId?: string }>;
+  createVectorLayer?: (input: {
+    name: string; strokes: NewStroke[]; rgba: Uint8Array; aboveLayerId?: string; parentId?: string | null;
+  }) => Promise<{ layerId: string; name: string }>;
+  sketchCleanupFolder?: (input: {
+    folderId: string; params: SketchCleanupParams; startFrame?: number; endFrame?: number; celIds?: string[]; suffix?: string;
+  }) => Promise<{
+    folderId: string; name: string; computedDrawings: number; referencedCels: number; totalSlots: number;
+    outputFormat: 'vector' | 'raster'; celIds: string[];
+  }>;
+  convertLayersToFolder?: (input: {
+    layerIds: string[]; order: 'bottomToTop' | 'topToBottom' | 'nameAsc' | 'nameDesc'; hold: number;
+    renameMode: 'keep' | 'sequential'; prefix?: string; suffix?: string; start?: number; step?: number; padDigits?: number;
+    copyInsteadOfMove: boolean; folderName?: string; destinationFolderId?: string; startFrame: number;
+  }) => Promise<{ folderId: string; celIds: string[]; count: number }>;
+  assignCel?: (input: {
+    folderId: string; action: 'assign' | 'duplicate' | 'unassign'; celId: string; frame?: number; hold?: number;
+  }) => Promise<{
+    folderId: string; action: 'assign' | 'duplicate' | 'unassign'; celId: string;
+    createdLayerId?: string; frame?: number; unassigned?: boolean;
+  }>;
+  batchRenameCels?: (input: {
+    folderId?: string; celIds?: string[]; orderBasis: 'keep' | 'timeline' | 'bottomToTop' | 'topToBottom' | 'nameAsc' | 'nameDesc' | 'reverse';
+    applyOrderToStack: boolean; renameMode: 'keep' | 'sequential' | 'findReplace';
+    prefix?: string; suffix?: string; start?: number; step?: number; padDigits?: number; find?: string; replace?: string;
+  }) => Promise<{ orderedIds: string[]; renames: Array<{ id: string; oldName: string; newName: string }>; skippedOthers: number; reordered: boolean }>;
+  convertCelType?: (input: { layerId: string; targetType?: 'group' | 'single' }) => Promise<{
+    previousLayerId: string; layerId: string; layerType: 'group' | 'raster' | 'vector'; remappedRefCount: number; converted: boolean;
+  }>;
 }
 
 function sampleRegionColors(
@@ -808,13 +926,13 @@ export async function executeMcpCanvasTool(options: {
   onUndo?: () => void | Promise<void>;
   onRedo?: () => void | Promise<void>;
   hostExtras?: McpCanvasHostExtras;
-  canvasInfo: { width: number; height: number; dpi: number; tileSize: number };
+  canvasInfo: { width: number; height: number; dpi: number; tileSize: number; createdAt?: number | null; updatedAt?: number | null };
   toolName: string;
   args: Record<string, unknown>;
   allowWrite: boolean;
   isCollaborativeRoom: boolean;
 }): Promise<{ result: unknown; mutated: boolean }> {
-  const { tx, canvasInfo, toolName, args, allowWrite, isCollaborativeRoom } = options;
+  const { tx, canvasInfo, toolName, args, allowWrite, isCollaborativeRoom, hostExtras } = options;
 
   const policy = checkV3RuntimePolicy(isCollaborativeRoom, true);
   if (!policy.allowed) {
@@ -844,7 +962,10 @@ export async function executeMcpCanvasTool(options: {
       const active = (await rpc('layers.getActive', {})).result as { id: string } | null;
       const layers = (await rpc('layers.list', {})).result as unknown[];
       const selection = (await rpc('selection.getInfo', {})).result as { hasSelection: boolean };
-      return { result: { ...canvasInfo, activeLayerId: active?.id ?? null, layerCount: layers.length, hasSelection: selection.hasSelection }, mutated: false };
+      return { result: {
+        ...canvasInfo, createdAt: canvasInfo.createdAt ?? null, updatedAt: canvasInfo.updatedAt ?? null,
+        activeLayerId: active?.id ?? null, layerCount: layers.length, hasSelection: selection.hasSelection,
+      }, mutated: false };
     }
     case 'canvas.capture_preview': {
       const scale = Math.min(1, Math.min(1024, numeric(args.maxSide ?? 512, 1, Number.MAX_SAFE_INTEGER, true)) / Math.max(width, height));
@@ -1181,15 +1302,80 @@ export async function executeMcpCanvasTool(options: {
       return { result: materialBrushStore.get(), mutated: false };
     }
 
+    case 'layers.sketch_cleanup': {
+      const params = parseSketchCleanupParams(args);
+      const targetId = optionalId(args, 'layerId') ??
+        ((await rpc('layers.getActive', {})).result as { id: string } | null)?.id;
+      if (!targetId) throw new Error('Sketch cleanup requires a source layer.');
+      const name = optionalString(args, 'name')?.trim() || 'Cleaned Line Art';
+      let selectionMask: Uint8Array | null = null;
+      if (params.scope === 'selection') {
+        const info = (await rpc('selection.getInfo', {})).result as { hasSelection: boolean };
+        if (!info.hasSelection) throw new Error('Selection scope requires an active selection.');
+        selectionMask = new Uint8Array(width * height);
+        for (const rect of blocks(canvas)) {
+          const { buffer } = await rpc('selection.readMask', { rect });
+          if (buffer?.byteLength !== rect.width * rect.height) throw new Error('Invalid selection mask response.');
+          const bytes = new Uint8Array(buffer);
+          for (let row = 0; row < rect.height; row++) {
+            selectionMask.set(bytes.subarray(row * rect.width, (row + 1) * rect.width),
+              (rect.y + row) * width + rect.x);
+          }
+        }
+      }
+      const strokes = params.mode === 'retrace' ? hostExtras?.getVectorStrokes?.(targetId) : undefined;
+      const source = strokes?.length
+        ? { strokes }
+        : { rgba: straightToPremultiplied(await read(canvas, targetId, false)) };
+      const result = new SketchCleanupPipeline().run(
+        { ...source, width, height, sourceFingerprint: targetId, mask: selectionMask },
+        params, hostExtras?.getForegroundColor?.(),
+      );
+      let cleaned: { layerId: string; name: string; auxiliaryLayerId?: string };
+      if (hostExtras?.createCleanedLayer) {
+        cleaned = await hostExtras.createCleanedLayer({
+          sourceLayerId: targetId, name, outputFormat: result.outputFormat, rgba: result.rgba,
+          strokes: result.strokes, selectionMask, auxiliaryRgba: result.auxiliary,
+        });
+      } else {
+        const created = (await rpc('layers.create', { name })).result as { id: string; name?: string };
+        await write(canvas, premultipliedToStraight(result.rgba), created.id, false);
+        cleaned = { layerId: created.id, name: created.name ?? name };
+      }
+      const round = (value: number) => Math.round(value * 100) / 100;
+      return {
+        result: {
+          layerId: cleaned.layerId,
+          name: cleaned.name,
+          layerType: result.outputFormat,
+          strokeCount: result.strokes.length,
+          openGapCount: result.markers.length,
+          gapMarkers: result.markers.map(({ x, y, candidate }) => ({
+            x: round(x), y: round(y),
+            ...(candidate ? { candidate: { x: round(candidate.x), y: round(candidate.y) } } : {}),
+          })),
+          ...(cleaned.auxiliaryLayerId ? { auxiliaryLayerId: cleaned.auxiliaryLayerId } : {}),
+        },
+        mutated: true,
+      };
+    }
+
     case 'animation.inbetween': {
       const fromLayerId = typeof args.fromLayerId === 'string' && args.fromLayerId.trim() ? args.fromLayerId.trim() : '';
       const toLayerId = typeof args.toLayerId === 'string' && args.toLayerId.trim() ? args.toLayerId.trim() : '';
       if (!fromLayerId || !toLayerId) throw new Error('fromLayerId and toLayerId are required.');
+      const outputFormat = enumArg(args.outputFormat, 'outputFormat', ['raster', 'vector'], 'raster');
       const gap = numeric(args.gapClosing ?? 2, 0, 16);
       const fromPx = await read(canvas, fromLayerId, false);
       const toPx = await read(canvas, toLayerId, false);
+      const fromStrokes = hostExtras?.getVectorStrokes?.(fromLayerId);
+      const toStrokes = hostExtras?.getVectorStrokes?.(toLayerId);
       const session = new TweenSession(width, height);
-      const loaded = session.load({ pixels: fromPx }, { pixels: toPx }, gap);
+      const loaded = session.load(
+        { pixels: straightToPremultiplied(fromPx), strokes: fromStrokes ? [...fromStrokes] : undefined },
+        { pixels: straightToPremultiplied(toPx), strokes: toStrokes ? [...toStrokes] : undefined },
+        gap,
+      );
       if (loaded.problem) {
         throw new Error(`In-between source issue on ${loaded.problem.side}: ${loaded.problem.why}`);
       }
@@ -1199,21 +1385,33 @@ export async function executeMcpCanvasTool(options: {
         ? Array.from({ length: stepCount }, (_, i) => (i + 1) / (stepCount + 1))
         : [numeric(args.t ?? 0.5, 0.01, 0.99)];
       const prefix = typeof args.namePrefix === 'string' && args.namePrefix.trim() ? args.namePrefix.trim().slice(0, 48) : 'Inbetween';
+      const requestedTarget = typeof args.targetLayerId === 'string' ? args.targetLayerId.trim() : '';
       const createdLayerIds: string[] = [];
       const targetLayerIds: string[] = [];
+      const strokeCounts: number[] = [];
       for (let i = 0; i < fractions.length; i++) {
         const fraction = fractions[i];
-        let destId = fractions.length === 1 && typeof args.targetLayerId === 'string' && args.targetLayerId.trim()
-          ? args.targetLayerId.trim()
-          : '';
+        const name = fractions.length === 1 ? prefix : `${prefix} ${i + 1}/${fractions.length}`;
+        let destId = fractions.length === 1 ? requestedTarget : '';
+        let vectorPixels: Uint8Array | undefined;
+        if (outputFormat === 'vector') {
+          const strokes = session.strokes(fraction, [0, 0]);
+          const rgba = rasterizeCleanStrokes(strokes, width, height, 'smooth');
+          strokeCounts.push(strokes.length);
+          if (!requestedTarget && hostExtras?.createVectorLayer) {
+            const created = await hostExtras.createVectorLayer({ name, strokes, rgba });
+            createdLayerIds.push(created.layerId);
+            targetLayerIds.push(created.layerId);
+            continue;
+          }
+          vectorPixels = premultipliedToStraight(rgba);
+        }
         if (!destId) {
-          const created = (await rpc('layers.create', {
-            name: fractions.length === 1 ? prefix : `${prefix} ${i + 1}/${fractions.length}`,
-          })).result as { id: string };
+          const created = (await rpc('layers.create', { name })).result as { id: string };
           destId = created.id;
           createdLayerIds.push(destId);
         }
-        const drawn = session.draw(fraction, [0, 0]);
+        const drawn = vectorPixels ?? session.draw(fraction, [0, 0]);
         await write(canvas, drawn, destId, false);
         targetLayerIds.push(destId);
       }
@@ -1224,6 +1422,7 @@ export async function executeMcpCanvasTool(options: {
           fractions,
           matchedRatio: matched.found,
           gapsCount: matched.gaps.length,
+          ...(outputFormat === 'vector' ? { outputFormat, strokeCounts } : {}),
         },
         mutated: true,
       };
@@ -1320,6 +1519,76 @@ export async function executeMcpCanvasTool(options: {
       const frame = args.frame !== undefined ? numeric(args.frame, 0, 10000, true) : undefined;
       const hold = args.hold !== undefined ? numeric(args.hold, 1, 240, true) : undefined;
       return { result: await options.hostExtras.addAnimationCel({ folderId, name, frame, hold }), mutated: true };
+    }
+
+    case 'animation.sketch_cleanup_folder': {
+      const folderId = nonEmptyId(args.folderId, 'folderId');
+      const params = parseSketchCleanupParams({ ...args, scope: 'layer' });
+      params.temporalStabilize = booleanArg(args, 'temporalStabilize', params.temporalStabilize);
+      const startFrame = optionalInteger(args.startFrame, 0);
+      const endFrame = optionalInteger(args.endFrame, 0);
+      if (startFrame !== undefined && endFrame !== undefined && startFrame > endFrame) {
+        throw new Error('endFrame must be greater than or equal to startFrame.');
+      }
+      const celIds = args.celIds === undefined ? undefined : idList(args.celIds, 'celIds');
+      const suffix = optionalString(args, 'suffix');
+      if (!hostExtras?.sketchCleanupFolder) throw new Error('Animation folder sketch cleanup is unavailable in this environment.');
+      const result = await hostExtras.sketchCleanupFolder({ folderId, params, startFrame, endFrame, celIds, suffix });
+      return { result, mutated: true };
+    }
+
+    case 'animation.convert_layers_to_folder': {
+      const input = {
+        layerIds: idList(args.layerIds, 'layerIds'),
+        order: enumArg(args.order, 'order', ['bottomToTop', 'topToBottom', 'nameAsc', 'nameDesc'], 'bottomToTop'),
+        hold: optionalInteger(args.hold, 1, 240) ?? 1,
+        renameMode: enumArg(args.renameMode, 'renameMode', ['keep', 'sequential'], 'keep'),
+        ...parseCelNumbering(args),
+        copyInsteadOfMove: booleanArg(args, 'copyInsteadOfMove', false),
+        folderName: optionalString(args, 'folderName'),
+        destinationFolderId: optionalId(args, 'destinationFolderId'),
+        startFrame: optionalInteger(args.startFrame, 0) ?? 0,
+      };
+      if (!hostExtras?.convertLayersToFolder) throw new Error('Converting layers to an animation folder is unavailable in this environment.');
+      return { result: await hostExtras.convertLayersToFolder(input), mutated: true };
+    }
+
+    case 'animation.assign_cel': {
+      const folderId = nonEmptyId(args.folderId, 'folderId');
+      const action = enumArg(args.action, 'action', ['assign', 'duplicate', 'unassign'], 'assign');
+      const celId = optionalId(args, 'celId');
+      const entryId = optionalId(args, 'entryId');
+      const targetId = action === 'unassign' ? entryId ?? celId : celId ?? entryId;
+      if (!targetId) throw new Error('celId or entryId is required.');
+      const frame = optionalInteger(args.frame, 0);
+      if (action !== 'unassign' && frame === undefined) throw new Error('frame is required to assign or duplicate a cel.');
+      const hold = optionalInteger(args.hold, 1, 240);
+      if (!hostExtras?.assignCel) throw new Error('Animation cel assignment is unavailable in this environment.');
+      return { result: await hostExtras.assignCel({ folderId, action, celId: targetId, frame, hold }), mutated: true };
+    }
+
+    case 'animation.batch_rename_cels': {
+      const input = {
+        folderId: optionalId(args, 'folderId'),
+        celIds: args.celIds === undefined ? undefined : idList(args.celIds, 'celIds'),
+        orderBasis: enumArg(args.orderBasis, 'orderBasis', ['keep', 'timeline', 'bottomToTop', 'topToBottom', 'nameAsc', 'nameDesc', 'reverse'], 'keep'),
+        applyOrderToStack: booleanArg(args, 'applyOrderToStack', true),
+        renameMode: enumArg(args.renameMode, 'renameMode', ['keep', 'sequential', 'findReplace'], 'sequential'),
+        ...parseCelNumbering(args),
+        find: optionalString(args, 'find'),
+        replace: optionalString(args, 'replace'),
+      };
+      if (!hostExtras?.batchRenameCels) throw new Error('Animation cel batch rename is unavailable in this environment.');
+      return { result: await hostExtras.batchRenameCels(input), mutated: true };
+    }
+
+    case 'animation.convert_cel_type': {
+      const layerId = nonEmptyId(args.layerId, 'layerId');
+      const targetType = args.targetType === undefined
+        ? undefined : enumArg(args.targetType, 'targetType', ['group', 'single'], 'group');
+      if (!hostExtras?.convertCelType) throw new Error('Animation cel type conversion is unavailable in this environment.');
+      const result = await hostExtras.convertCelType({ layerId, targetType });
+      return { result, mutated: result.converted };
     }
 
     case 'camera.get_state': {
