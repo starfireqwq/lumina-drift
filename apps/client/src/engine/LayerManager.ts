@@ -819,6 +819,7 @@ export class LayerManager {
    */
   public get paperTextureContainer(): Container {
     this.paperTextureOverlay ??= new PaperTextureOverlay();
+    this.paperTextureOverlay.container.visible = this.paperVisible;
     return this.paperTextureOverlay.container;
   }
 
@@ -826,7 +827,9 @@ export class LayerManager {
   public setPaperTexture(settings: Partial<CanvasPaperTexture>): void {
     if (this.destroyed || this.isContextLost()) return;
     this.paperTextureOverlay ??= new PaperTextureOverlay();
-    if (this.paperTextureOverlay.apply(settings, this.canvasWidth, this.canvasHeight)) this.onStageChange?.();
+    const changed = this.paperTextureOverlay.apply(settings, this.canvasWidth, this.canvasHeight);
+    this.paperTextureOverlay.container.visible = this.paperVisible;
+    if (changed) this.onStageChange?.();
   }
 
   public getPaperTexture(): CanvasPaperTexture | null {
@@ -838,6 +841,7 @@ export class LayerManager {
     const color = bgColor && bgColor.trim() !== '' ? bgColor : this.lastBgColor;
     this.lastBgColor = color;
     this.paperVisible = visible;
+    if (this.paperTextureOverlay) this.paperTextureOverlay.container.visible = this.paperVisible;
     this.backgroundGraphic.visible = visible;
     this.backgroundGraphic.clear();
 

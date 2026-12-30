@@ -280,10 +280,10 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
       }
     };
-    window.addEventListener('pointerdown', close);
+    window.addEventListener('pointerdown', close, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('pointerdown', close, true);
       window.removeEventListener('keydown', onKey, true);
     };
   }, [menu]);
@@ -655,7 +655,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           }}><Download size={14} /></button>
       </div>
       {menu && createPortal(
-        <div ref={menuRef} role="menu" aria-label={menu.kind === 'group' ? brushGroupLabel(menu.group, t) : menu.kind === 'export' ? labels.exportAllPack : labels.brushActions}
+        <div data-popover-portal="true" ref={menuRef} role="menu" aria-label={menu.kind === 'group' ? brushGroupLabel(menu.group, t) : menu.kind === 'export' ? labels.exportAllPack : labels.brushActions}
           className="atelier-chrome fixed z-[110] flex flex-col overflow-y-auto rounded border border-neutral-600 p-1 text-xs shadow-xl"
           style={{ width: menuWidth, maxHeight: window.innerHeight - menuTop - 4,
             left: Math.max(4, Math.min(window.innerWidth - menuWidth - 4, menu.x)), top: menuTop }}

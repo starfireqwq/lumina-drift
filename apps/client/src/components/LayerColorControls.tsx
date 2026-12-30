@@ -62,10 +62,10 @@ function ColorPopover({ title, testId, trigger, children }: {
       setOpen(false);
       anchorRef.current?.focus();
     };
-    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('pointerdown', dismissOutside, true);
     document.addEventListener('keydown', dismissOnEscape, true);
     return () => {
-      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('pointerdown', dismissOutside, true);
       document.removeEventListener('keydown', dismissOnEscape, true);
     };
   }, [open]);
@@ -76,7 +76,7 @@ function ColorPopover({ title, testId, trigger, children }: {
       'aria-expanded': open, 'aria-controls': open ? id : undefined,
     })}
     {open && createPortal(
-      <div ref={setPopoverEl} id={id} role="dialog" aria-label={title} tabIndex={-1} data-testid={testId}
+      <div data-popover-portal="true" ref={setPopoverEl} id={id} role="dialog" aria-label={title} tabIndex={-1} data-testid={testId}
         style={{ top, left, maxHeight }}
         onKeyDown={(event) => event.stopPropagation()}
         className="atelier-popover atelier-menu-in fixed z-[95] w-[17rem] max-w-[calc(100vw-16px)] space-y-2.5 overflow-y-auto overscroll-contain p-2.5 text-xs">

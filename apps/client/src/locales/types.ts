@@ -1488,6 +1488,7 @@ export interface Translations {
     manageGroupTooltip: string;
     groupBlocked: string;
     cannotMoveOthers: string;
+    cannotAddToFolder: string;
     cannotMaskOthers: string;
     notYourLayer: string;
     cannotDelete: string;

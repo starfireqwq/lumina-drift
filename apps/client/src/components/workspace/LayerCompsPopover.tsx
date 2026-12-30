@@ -117,7 +117,7 @@ export const LayerCompsPopover: React.FC<Props> = ({ canvasId, layers, canChange
         <Layers3 className="h-3.5 w-3.5" />
       </button>
       {open && createPortal(
-        <div ref={pos.setPopoverEl} role="dialog" aria-label={tr.title} data-testid="layer-comps-popover"
+        <div data-popover-portal="true" ref={pos.setPopoverEl} role="dialog" aria-label={tr.title} data-testid="layer-comps-popover"
           style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
           className="atelier-popover fixed z-[95] w-[16rem] max-w-[calc(100vw-16px)] overflow-y-auto p-3 text-xs">
           <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-neutral-200"><Layers3 className="h-3.5 w-3.5" />{tr.title}</div>

@@ -1531,6 +1531,7 @@ export const jaJP: Translations = {
     manageGroupTooltip: 'フォルダーから出す／変更する',
     groupBlocked: '他の絵師のレイヤーが含まれているため、グループ化できません',
     cannotMoveOthers: '他の絵師のレイヤーは移動できません',
+    cannotAddToFolder: 'このフォルダーにはレイヤーを追加できません',
     cannotMaskOthers: '他の絵師のレイヤーにマスクを追加することはできません',
     notYourLayer: 'あなたのレイヤーではありません',
     cannotDelete: '削除できません',

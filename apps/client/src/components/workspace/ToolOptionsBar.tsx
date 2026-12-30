@@ -156,7 +156,7 @@ export const ColorPopoverButton: React.FC<{
         className="h-7 w-8 shrink-0 rounded border-2 border-neutral-600"
         style={{ backgroundColor: color, backgroundImage: mixed ? 'repeating-linear-gradient(135deg, transparent 0 4px, #737373 4px 8px)' : undefined }} />
       {open && typeof document !== 'undefined' && createPortal(
-        <div ref={pos.setPopoverEl} data-outline-color role="dialog" aria-label={label}
+        <div data-popover-portal="true" ref={pos.setPopoverEl} data-outline-color role="dialog" aria-label={label}
           style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
           className="fixed z-[95] w-60 max-w-[calc(100vw-16px)] overflow-y-auto atelier-popover atelier-menu-in p-3">
           <div className="mb-2 text-[11px] font-bold text-neutral-300">{label}</div>
@@ -223,7 +223,7 @@ const GradientPopoverButton: React.FC<{
         <span className="absolute inset-0" style={{ background: bgCss }} />
       </button>
       {open && typeof document !== 'undefined' && createPortal(
-        <div
+        <div data-popover-portal="true"
           ref={pos.setPopoverEl}
           role="dialog"
           aria-label={label}

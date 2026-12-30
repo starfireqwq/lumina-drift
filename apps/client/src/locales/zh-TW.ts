@@ -1531,6 +1531,7 @@ export const zhTW: Translations = {
     manageGroupTooltip: '移出或更換圖層組',
     groupBlocked: '包含別人的圖層，不能群組',
     cannotMoveOthers: '不能移動別人的圖層',
+    cannotAddToFolder: '無法將圖層加入這個資料夾',
     cannotMaskOthers: '不能替別人的圖層加蒙版',
     notYourLayer: '不是你的圖層',
     cannotDelete: '不能刪除',

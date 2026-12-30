@@ -101,6 +101,7 @@ import {
   CanvasUnit,
   clampDpi,
   computeGroupedAscendingNonMaskIds,
+  computeTidiedAscendingNonMaskIds,
   filterTopLevelSelectedLayers,
   findTopAnchorForParent,
   orderLayersForReparenting,
@@ -203,7 +204,7 @@ import { useTimelineClipOps } from './workspace/useTimelineClipOps';
 import { useClipLinkedVideos, type PendingClipVideos } from './workspace/useClipLinkedVideos';
 import { aclSubject, madeInRoomBy, ownedByOther } from '../engine/p2p/p2pLayerAcl';
 import { useCelScope } from './workspace/useCelScope';
-import { planLayerMove } from '../utils/layerMove';
+import { planLayerMove, type MultiLayerMove } from '../utils/layerMove';
 import { celScopeStore } from './workspace/celScopeStore';
 import { CelScopeBar } from './CelScopeBar';
 import { mixFilterValues } from '../engine/celScope';
@@ -11320,6 +11321,46 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       : ascendingIds;
     return onReorderLayer?.(layerId, newSortOrder, ids);
   };
+  const applyLayerMove = async (current: LayerModel[], plan: MultiLayerMove) => {
+    if (isCanvasViewer || canvasBusyLock.isLocked() || !onReorderLayer || !plan.movedRootIds.length) return;
+    const target = current.find((l) => l.id === plan.parentId);
+    if (plan.parentId !== null && (!target || target.layerType !== 'group' ||
+      (isOffline && !isP2PRoomActive ? target.isLocked : !folderAccess.canAdd(target)))) {
+      return warn(t.layers.cannotAddToFolder);
+    }
+    const roots = filterTopLevelSelectedLayers(current, plan.movedRootIds);
+    if (roots.length !== plan.movedRootIds.length || roots.some((l) => !canManageLayer(l))) {
+      return warn(t.layers.cannotMoveOthers);
+    }
+    if (plan.parentChangedIds.length && !onUpdateLayerProps) return;
+    const changed = new Set(plan.parentChangedIds);
+    for (const layer of orderLayersForReparenting(current, roots, plan.parentId)) {
+      if (changed.has(layer.id)) await onUpdateLayerProps?.(layer.id, { parentId: plan.parentId });
+    }
+    await reorderShownLayers(plan.movedRootIds[0], plan.sortOrder, plan.ascendingIds);
+    if (target && isAnimationFolder(target)) setIsAnimationTimelineOpen(true);
+  };
+  const moveLayersToGroup = asOneStep(async (ids: string[], targetGroupId: string | null) => {
+    const current = tidyLayerModels(shotLayers).layers;
+    const selected = filterTopLevelSelectedLayers(current, ids);
+    const roots = selected.filter(canManageLayer);
+    if (roots.length !== selected.length) warn(t.layers.cannotMoveOthers);
+    if (!roots.length) return;
+    const moved = new Set(roots.map((l) => l.id));
+    const parents = new Map(current.map((l) => [l.id, l.parentId]));
+    for (let id = targetGroupId; id; id = parents.get(id) ?? null) {
+      if (moved.has(id)) return;
+    }
+    const patched = current.map((l) => moved.has(l.id) ? { ...l, parentId: targetGroupId } : l);
+    await applyLayerMove(current, {
+      parentId: targetGroupId, movedRootIds: [...moved],
+      parentChangedIds: roots.filter((l) => (l.parentId ?? null) !== targetGroupId).map((l) => l.id),
+      ascendingIds: computeTidiedAscendingNonMaskIds(patched), sortOrder: 0,
+    });
+  });
+  const reorderMultipleLayers = asOneStep(async (plan: MultiLayerMove) => {
+    await applyLayerMove(shotLayers, plan);
+  });
   /** A track or video dropped beside another one on the timeline: the same as dropping its layer there */
   const moveTimelineRow = (id: string, besideId: string, side: 'above' | 'below') => {
     if (autoActionBusyRef.current || canvasBusyLock.isLocked()) return;
@@ -13228,6 +13269,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           onTransferLayer={onTransferLayer}
           onClaimLayer={(id) => { if (!canvasBusyLock.isLocked()) onClaimLayer?.(id); }}
           onReorderLayer={reorderShownLayers}
+          onMoveLayersToGroup={moveLayersToGroup}
+          onReorderMultipleLayers={reorderMultipleLayers}
+          onMoveDenied={(reason) => warn(reason === 'folder' ? t.layers.cannotAddToFolder : t.layers.cannotMoveOthers)}
           onUpdateLayerProps={updateLayerPropsFromPanel}
           localVisibility={localVisibility}
           onToggleLocalVisibility={toggleLocalVisibility}

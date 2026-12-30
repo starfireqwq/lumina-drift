@@ -1531,6 +1531,7 @@ export const zhCN: Translations = {
     manageGroupTooltip: '移出或更换图层组',
     groupBlocked: '包含别人的图层，不能编组',
     cannotMoveOthers: '不能移动别人的图层',
+    cannotAddToFolder: '无法将图层加入此文件夹',
     cannotMaskOthers: '不能替别人的图层添加蒙版',
     notYourLayer: '不是你的图层',
     cannotDelete: '不能删除',

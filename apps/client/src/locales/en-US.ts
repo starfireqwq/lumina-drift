@@ -1531,6 +1531,7 @@ export const enUS: Translations = {
     manageGroupTooltip: 'Remove from or change layer group',
     groupBlocked: 'Contains layers owned by others; cannot group',
     cannotMoveOthers: 'Cannot move layers owned by other painters',
+    cannotAddToFolder: 'Cannot add layers to this folder',
     cannotMaskOthers: 'Cannot add mask to layers owned by other painters',
     notYourLayer: 'Not your layer',
     cannotDelete: 'Cannot delete',

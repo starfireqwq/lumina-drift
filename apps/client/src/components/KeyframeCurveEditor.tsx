@@ -190,12 +190,12 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
       }
     };
     window.addEventListener('resize', reposition);
-    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('resize', reposition);
-      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey, true);
     };
@@ -615,7 +615,7 @@ export const KeyframeCurveEditor: React.FC<KeyframeCurveEditorProps> = ({
       {popoverOpen &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div
+          <div data-popover-portal="true"
             ref={popoverRef}
             style={{ left: popoverPos.left, top: popoverPos.top, width: 264 }}
             onPointerDown={(e) => e.stopPropagation()}

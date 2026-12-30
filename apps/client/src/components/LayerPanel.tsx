@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { planLayerMove } from '../utils/layerMove';
+import { planLayerMove, planMultiLayerMove, type MultiLayerMove } from '../utils/layerMove';
 import { createPortal } from 'react-dom';
 import { usePanelWindow } from './workspace/panelPopout';
 import { noteRender } from './workspace/renderProbe';
@@ -363,6 +363,9 @@ interface LayerPanelProps {
   onReleaseLayer: (layerId: string) => void;
   onClaimLayer: (layerId: string, force?: boolean) => void;
   onTransferLayer?: (layerId: string, targetUserId: string) => void;
+  onMoveLayersToGroup?: (ids: string[], targetGroupId: string | null) => void | Promise<void>;
+  onReorderMultipleLayers?: (plan: MultiLayerMove) => void | Promise<void>;
+  onMoveDenied?: (reason: 'folder' | 'ownership') => void;
   onReorderLayer: (layerId: string, newSortOrder: number, ascendingIds?: string[]) => void | Promise<void>;
   onUpdateLayerProps?: (layerId: string, props: Partial<LayerModel>) => void | Promise<void>;
   onPreviewLayerEffects?: (layerId: string, effects: LayerEffectsMeta | null) => void;
@@ -535,10 +538,10 @@ const BlendModeDropdown: React.FC<{
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setIsOpen(false);
     };
-    panelDoc.addEventListener('mousedown', handleClickOutside);
+    panelDoc.addEventListener('pointerdown', handleClickOutside, true);
     panelDoc.addEventListener('keydown', handleKeyDown);
     return () => {
-      panelDoc.removeEventListener('mousedown', handleClickOutside);
+      panelDoc.removeEventListener('pointerdown', handleClickOutside, true);
       panelDoc.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
@@ -565,8 +568,8 @@ const BlendModeDropdown: React.FC<{
       </button>
 
       {isOpen && typeof document !== 'undefined' && createPortal(
-        <div
-          ref={pos.setPopoverEl}
+        <div data-popover-portal="true"
+          role="listbox" ref={pos.setPopoverEl}
           onClick={(e) => e.stopPropagation()}
           style={{ top: pos.top, left: pos.left, maxHeight: Math.min(288, pos.maxHeight) }}
           className="fixed w-60 max-w-[calc(100vw-16px)] overflow-y-auto bg-neutral-900/95 backdrop-blur-xl border border-neutral-700 rounded-xl shadow-2xl p-1 z-[95] animate-in fade-in zoom-in-95"
@@ -655,7 +658,7 @@ const LayerThumbImg: React.FC<{
         backgroundSize: '6px 6px',
       }}
     >
-      {url && <img src={url} alt="" className={className} />}
+      {url && <img src={url} alt="" draggable={false} style={{ WebkitTouchCallout: 'none' }} className={className + ' pointer-events-none select-none'} />}
     </span>
   );
 };
@@ -713,6 +716,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   onClaimLayer,
   onTransferLayer,
   onReorderLayer,
+  onMoveLayersToGroup, onReorderMultipleLayers, onMoveDenied,
   onUpdateLayerProps,
   onPreviewLayerEffects,
   onBakeScreentone,
@@ -775,9 +779,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   const maskOf = new Map(allLayers.filter((l) => l.layerType === 'mask' && l.parentId).map((m) => [m.parentId as string, m]));
   const activeMask = allLayers.find((l) => l.id === activeLayerId && l.layerType === 'mask') || null;
   const canManage = (l: LayerModel) => !busyLocked && (isOfflineCanvas ? !readOnly : (canManageProp ? canManageProp(l) : Boolean(user && l.ownerId === user.id)));
-  const canAddToFolder = (folder: LayerModel) => !busyLocked && (isOfflineCanvas
+  const canAddToFolder = (folder: LayerModel) => !busyLocked && !readOnly && (isOfflineCanvas && !isP2PRoomActive
     ? !readOnly && !folder.isLocked
     : (folderAccess?.canAdd(folder) ?? canManage(folder)));
+  const canMoveRoot = (layer: LayerModel) => !readOnly && canManage(layer) &&
+    (!isP2PRoomActive || !canManageProp || canManageProp(layer));
   // Groups nest: a row's depth and whether a collapsed group above hides it
   const byId = new Map(layers.map((l) => [l.id, l]));
   const displayMode = isOfflineCanvas ? 'shared' : paletteColorMode;
@@ -820,18 +826,26 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       : parent && !canAddToFolder(parent) ? t.layers.mergeBlockOtherOwner : null;
     return { label, disabledReason };
   };
+  const panelRoot = useRef<HTMLDivElement>(null);
+  const suppressDismissClick = useRef(false);
   const [menu, setMenu] = useState<{ x: number; y: number; layerId: string } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
-      if (e.type === 'pointerdown' && (e.target as HTMLElement)?.closest?.('[data-layer-menu]')) return;
+      if (e.type === 'pointerdown') {
+        if ((e.target as HTMLElement)?.closest?.('[data-layer-menu]')) return;
+        if (panelRoot.current?.contains(e.target as Node)) {
+          suppressDismissClick.current = true;
+          e.stopPropagation();
+        }
+      }
       setMenu(null);
     };
-    panelWin.addEventListener('pointerdown', close);
+    panelWin.addEventListener('pointerdown', close, true);
     panelWin.addEventListener('keydown', close);
     return () => {
-      panelWin.removeEventListener('pointerdown', close);
+      panelWin.removeEventListener('pointerdown', close, true);
       panelWin.removeEventListener('keydown', close);
     };
   }, [menu]);
@@ -1121,7 +1135,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
   // Unified reorder logic for both Mouse Drop and Touch Drag. A group moves with its content. The
   // new parent is set before the order is sent: the server keeps every group's content right below it.
-  const executeReorder = (fromId: string, toId: string, pos: 'above' | 'below' | 'inside', enterOpenGroup = true) => {
+  const dragIds = useRef<string[]>([]);
+  const beginLayerDrag = (id: string) => {
+    dragIds.current = selectedLayerIds.size > 1 && selectedLayerIds.has(id) ? [...selectedLayerIds] : [id];
+    setDraggedLayerId(id);
+  };
+  const executeReorder = (fromId: string, toId: string, pos: 'above' | 'below' | 'inside', enterOpenGroup = true, ids: string[] = [fromId]) => {
     const moving = byId.get(fromId);
     const target = byId.get(toId);
     // A group cannot go inside itself
@@ -1129,6 +1148,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     // Just below an open group's row is its top layer's place: dropped there, the layer goes in
     const into = pos === 'inside' || (enterOpenGroup && pos === 'below' && target.layerType === 'group'
       && !collapsedGroups.has(target.id) && layers.some((l) => l.parentId === target.id));
+    if (ids.length > 1) {
+      const selected = filterTopLevelSelectedLayers(layers, ids);
+      if (selected.some((l) => isWithin(target, l.id))) return;
+      const roots = selected.filter(canMoveRoot);
+      if (roots.length !== selected.length) onMoveDenied?.('ownership');
+      const multi = planMultiLayerMove(layers, roots.map((l) => l.id), toId, into ? 'inside' : pos);
+      if (!multi) return;
+      const folder = multi.parentId ? byId.get(multi.parentId) : undefined;
+      if (folder && !canAddToFolder(folder)) return onMoveDenied?.('folder');
+      if (onReorderMultipleLayers) return onReorderMultipleLayers(multi);
+      return applyFallbackMove(roots, multi);
+    }
     const plan = planLayerMove(layers, fromId, toId, into ? 'inside' : pos);
     if (!plan) return;
     const parent = plan.parentId ? byId.get(plan.parentId) : undefined;
@@ -1155,11 +1186,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   // Desktop HTML5 Drag & Drop handlers
   const handleDragStart = (e: React.DragEvent, layerId: string) => {
     // While filtering, rows next to each other are not neighbours in the stack: no drag reordering
-    if (e.shiftKey || isShiftDragSelectingRef.current || filterActive) {
+    if (e.shiftKey || isShiftDragSelectingRef.current || filterActive || isTouchDraggingRef.current) {
       e.preventDefault();
       return;
     }
-    setDraggedLayerId(layerId);
+    beginLayerDrag(layerId);
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', layerId);
   };
@@ -1198,7 +1229,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       // From the drop itself: the last dragover's state may not have rendered yet
       onImportImages!(readDroppedImages(e.dataTransfer), { layerId: targetId, pos: rowDropPos(e, targetId) });
     } else if (draggedLayerId && draggedLayerId !== targetId && dropPosition && !filterActive) {
-      executeReorder(draggedLayerId, targetId, dropPosition);
+      executeReorder(draggedLayerId, targetId, dropPosition, true, dragIds.current);
     }
     setDraggedLayerId(null);
     setDragOverLayerId(null);
@@ -1214,12 +1245,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   // Mobile Touch / Pointer Drag Reorder Handler
   const startTouchDrag = (e: React.PointerEvent | PointerEvent, layerId: string) => {
     if (filterActive) return;
+    if (isTouchDraggingRef.current) return;
+    e.preventDefault();
     isTouchDraggingRef.current = true;
     activeDraggedIdRef.current = layerId;
     activeOverIdRef.current = null;
     activeDropPosRef.current = null;
 
-    setDraggedLayerId(layerId);
+    beginLayerDrag(layerId);
     setDragOverLayerId(null);
     setDropPosition(null);
 
@@ -1230,7 +1263,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     }
 
     const onPointerMove = (ev: PointerEvent) => {
-      if (!isTouchDraggingRef.current || !activeDraggedIdRef.current) return;
+      if (ev.pointerId !== e.pointerId || !isTouchDraggingRef.current || !activeDraggedIdRef.current) return;
 
       if (listContainerRef.current) {
         const containerRect = listContainerRef.current.getBoundingClientRect();
@@ -1278,14 +1311,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
       if (
-        isTouchDraggingRef.current &&
+        ev.type === 'pointerup' && isTouchDraggingRef.current &&
         activeDraggedIdRef.current &&
         activeOverIdRef.current &&
         activeDropPosRef.current
       ) {
-        executeReorder(activeDraggedIdRef.current, activeOverIdRef.current, activeDropPosRef.current);
+        executeReorder(activeDraggedIdRef.current, activeOverIdRef.current, activeDropPosRef.current, true, dragIds.current);
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
           try {
             navigator.vibrate(25);
@@ -1313,6 +1347,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
   };
 
   // Filter out child layers of collapsed groups for display list
+  const groupLabel = (g: LayerModel) => (
+    <span className="flex min-w-0 items-center gap-1.5">
+      {g.meta?.animation ? <Film className="h-3 w-3 text-indigo-400" /> : <Folder className="h-3 w-3 text-amber-400" />}
+      <span className="truncate">{g.name}</span>
+      {g.meta?.animation && <small className="shrink-0">{t.animation.timeline}</small>}
+    </span>
+  );
   const allGroups = layers.filter((l) => l.layerType === 'group' && canAddToFolder(l));
   const availableTransferMembers = roomMembers.filter(
     (m) => m.userId !== user?.id && (isOfflineCanvas || m.userId !== LOCAL_ARTIST_USER_ID)
@@ -1343,24 +1384,34 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
     setIsBatchMode(false);
   };
 
+  const applyFallbackMove = async (roots: LayerModel[], plan: MultiLayerMove) => {
+    if (!onUpdateLayerProps && plan.parentChangedIds.length) return;
+    for (const l of orderLayersForReparenting(allLayers, roots, plan.parentId)) {
+      if (plan.parentChangedIds.includes(l.id)) await onUpdateLayerProps?.(l.id, { parentId: plan.parentId });
+    }
+    await onReorderLayer(roots[0].id, plan.sortOrder, plan.ascendingIds);
+  };
+
   const moveLayersToGroup = async (ids: Iterable<string>, targetGroupId: string | null) => {
-    if (!onUpdateLayerProps) return;
+    if (readOnly || busyLocked) return;
+    if (onMoveLayersToGroup) return onMoveLayersToGroup([...ids], targetGroupId);
     const targetGroup = targetGroupId ? byId.get(targetGroupId) : undefined;
-    const roots = filterTopLevelSelectedLayers(layers, ids).filter(
-      (l) => !targetGroup || !isWithin(targetGroup, l.id)
-    );
-    if (!roots.length) return;
+    if (targetGroupId && (!targetGroup || !canAddToFolder(targetGroup))) return;
+    const selected = filterTopLevelSelectedLayers(layers, ids);
+    const roots = selected.filter(canMoveRoot);
+    if (roots.length !== selected.length) onMoveDenied?.('ownership');
+    if (!roots.length || (targetGroup && roots.some((l) => isWithin(targetGroup, l.id)))) return;
     const movedIds = new Set(roots.map((l) => l.id));
     const patched = allLayers.map((l) => (movedIds.has(l.id) ? { ...l, parentId: targetGroupId } : l));
-    const ascendingIds = computeTidiedAscendingNonMaskIds(patched);
-    for (const l of orderLayersForReparenting(allLayers, roots, targetGroupId)) {
-      await Promise.resolve(onUpdateLayerProps(l.id, { parentId: targetGroupId }));
-    }
-    await Promise.resolve(onReorderLayer(roots[0].id, 0, ascendingIds));
+    await applyFallbackMove(roots, {
+      parentId: targetGroupId, movedRootIds: [...movedIds],
+      parentChangedIds: roots.filter((l) => (l.parentId ?? null) !== targetGroupId).map((l) => l.id),
+      ascendingIds: computeTidiedAscendingNonMaskIds(patched), sortOrder: 0,
+    });
   };
 
   const handleBatchMoveToGroup = (targetGroupId: string | null) => {
-    if (selectedLayerIds.size === 0 || !onUpdateLayerProps) return;
+    if (selectedLayerIds.size === 0 || (!onMoveLayersToGroup && !onUpdateLayerProps)) return;
     const ids = Array.from(selectedLayerIds);
     void moveLayersToGroup(ids, targetGroupId);
     setSelectedLayerIds(new Set());
@@ -1556,6 +1607,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
 
   return (
     <div
+      ref={panelRoot}
+      onPointerDownCapture={() => { suppressDismissClick.current = false; }}
+      onClickCapture={(e) => {
+        if (suppressDismissClick.current && e.detail > 0) {
+          suppressDismissClick.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       data-busy-locked={busyLocked ? 'true' : undefined}
       aria-busy={busyLocked || undefined}
       inert={busyLocked || undefined}
@@ -1662,7 +1722,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   {allGroups.map((g) => (
                     <button key={g.id} type="button" onClick={() => { void moveLayersToGroup([active.id], g.id); setGroupSelectLayerId(null); }}
                       className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] ${active.parentId === g.id ? 'bg-indigo-600 text-white' : 'text-neutral-200 hover:bg-neutral-800'}`}>
-                      <span className="truncate">{g.name}</span>{active.parentId === g.id && <Check className="h-3 w-3" />}
+                      {groupLabel(g)}{active.parentId === g.id && <Check className="h-3 w-3" />}
                     </button>
                   ))}
                 </div>
@@ -1746,7 +1806,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   <UserCheck className="h-3.5 w-3.5" />
                 </button>
                 {transferLayerId === active.id && typeof document !== 'undefined' && createPortal(
-                  <div ref={transferPos.setPopoverEl} style={{ top: transferPos.top, left: transferPos.left, maxHeight: transferPos.maxHeight }}
+                  <div data-popover-portal="true" role="menu" ref={transferPos.setPopoverEl} style={{ top: transferPos.top, left: transferPos.left, maxHeight: transferPos.maxHeight }}
                     className="fixed z-[95] w-52 max-w-[calc(100vw-16px)] overflow-y-auto atelier-popover atelier-menu-in p-1.5">
                     {availableTransferMembers.length === 0 ? (
                       <div className="py-2 text-center text-[11px] text-neutral-500">{t.layers.noOtherMembers}</div>
@@ -1805,7 +1865,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                 </button>
                 {showAdjustmentMenu && typeof document !== 'undefined' && createPortal(
-                  <div ref={adjustmentPos.setPopoverEl} role="menu" aria-label={t.layers.adjustment.add}
+                  <div data-popover-portal="true" ref={adjustmentPos.setPopoverEl} role="menu" aria-label={t.layers.adjustment.add}
                     style={{ top: adjustmentPos.top, left: adjustmentPos.left, maxHeight: adjustmentPos.maxHeight }}
                     className="fixed z-[95] w-52 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain atelier-popover atelier-menu-in p-1">
                     {ADJUSTMENT_KINDS.map((kind) => {
@@ -1945,12 +2005,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             <button type="button" disabled={selectedLayerIds.size === 0} onClick={() => handleBatchMoveToGroup(null)}
               className="rounded border border-neutral-700 px-2 py-0.5 text-[11px] text-rose-300 disabled:opacity-40">{t.layers.batchRemoveFromGroup}</button>
             {batchGroupMenuOpen && typeof document !== 'undefined' && createPortal(
-              <div ref={batchGroupPos.setPopoverEl} style={{ top: batchGroupPos.top, left: batchGroupPos.left, maxHeight: batchGroupPos.maxHeight }}
+              <div data-popover-portal="true" role="menu" data-testid="layer-batch-group-menu" ref={batchGroupPos.setPopoverEl} style={{ top: batchGroupPos.top, left: batchGroupPos.left, maxHeight: batchGroupPos.maxHeight }}
                 className="fixed z-[95] w-44 max-w-[calc(100vw-16px)] overflow-y-auto atelier-popover atelier-menu-in p-1">
                 {allGroups.map((g) => (
-                  <button key={g.id} type="button" onClick={() => handleBatchMoveToGroup(g.id)}
+                  <button key={g.id} type="button" role="menuitem" data-testid={`batch-group-option-${g.id}`}
+                    disabled={selectedLayerIds.has(g.id) || ancestorsOf(g).some((a) => selectedLayerIds.has(a.id))}
+                    onClick={() => handleBatchMoveToGroup(g.id)}
                     className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11px] text-neutral-200 hover:bg-neutral-800">
-                    <Folder className="h-3 w-3 text-amber-400" /><span className="truncate">{g.name}</span>
+                    {groupLabel(g)}
                   </button>
                 ))}
               </div>,
@@ -2120,7 +2182,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
             const isActive = layer.id === activeLayerId;
             const isOwner = user?.id === layer.ownerId;
             const canEditRow = isOfflineCanvas ? !readOnly : isOwner;
-            const canMove = isOfflineCanvas ? canEditRow : (isOwner || isAdmin || layer.isPublic || !layer.ownerId);
+            const canMove = !readOnly && (isOfflineCanvas ? canEditRow : (isOwner || isAdmin || layer.isPublic || !layer.ownerId));
             const isGroup = layer.layerType === 'group';
             const isAdjustment = layer.layerType === 'adjustment';
             const adjustmentKind = isAdjustment ? layer.meta?.adjustment?.kind : undefined;
@@ -2309,6 +2371,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                     setMenu({ x: e.clientX, y: e.clientY, layerId: layer.id });
                   }}
                   onPointerDown={(e) => {
+                    suppressNextRowClickRef.current = false;
                     if (e.pointerType !== 'touch' && e.button === 0 && e.shiftKey && editingLayerId !== layer.id) {
                       const targetEl = e.target as HTMLElement | null;
                       if (!targetEl?.closest('button, input, textarea, select')) {
@@ -2340,7 +2403,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                     const { clientX, clientY } = e;
                     if (longPressRef.current) clearTimeout(longPressRef.current);
                     longPressRef.current = setTimeout(() => {
-                      onSelectLayer(layer.id);
+                      if (!selectedLayerIds.has(layer.id)) onSelectLayer(layer.id);
+                      suppressNextRowClickRef.current = true;
                       setMenu({ x: clientX, y: clientY, layerId: layer.id });
                     }, 550);
                   }}
@@ -2643,21 +2707,25 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
                     {showReadOnlyBadge && (
                       <span title={t.layers.readOnlyTooltip} className="text-[10px] text-neutral-500"><Lock className="h-2.5 w-2.5 opacity-60" /></span>
                     )}
-                    {canMove && !isBatchMode && !filterActive && (
+                    {canMove && !filterActive && (
                       <span title={t.layers.dragReorderTooltip} style={{ touchAction: 'none' }}
                         draggable
                         onDragStart={(e) => {
                           e.stopPropagation();
                           handleDragStart(e, layer.id);
                         }}
-                        className="cursor-grab rounded p-0.5 opacity-35 hover:bg-neutral-700 group-hover:opacity-100"
+                        className="relative cursor-grab rounded p-0.5 text-neutral-400 hover:bg-neutral-700 group-hover:text-white"
                         onClick={(e) => e.stopPropagation()}
                         onPointerDown={(e) => {
                           e.stopPropagation();
+                          if (e.pointerType === 'mouse') return;
                           try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* no capture */ }
                           startTouchDrag(e, layer.id);
                         }}>
                         <GripVertical className="h-3.5 w-3.5" />
+                        {draggedLayerId === layer.id && dragIds.current.length > 1 && (
+                          <span className="pointer-events-none absolute -left-3 -top-1 rounded-full bg-indigo-600 px-1 text-[10px] text-white">{dragIds.current.length}</span>
+                        )}
                       </span>
                     )}
                   </div>
@@ -2691,6 +2759,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         const layer = layers.find((l) => l.id === menu.layerId);
         if (!layer) return null;
         const ids = selectedLayerIds.size > 1 && selectedLayerIds.has(layer.id) ? Array.from(selectedLayerIds) : [layer.id];
+        const movable = filterTopLevelSelectedLayers(layers, ids).filter(canMoveRoot);
+        const destinations = movable.length ? allGroups.filter((g) => !movable.some((l) => isWithin(g, l.id))) : [];
         const menuMerge = mergePresentation(ids);
         const groupBlocked = ids.map((id) => byId.get(id)).some((l) => !l || !canManage(l)) ? t.layers.groupBlocked : null;
         const parent = layer.parentId ? byId.get(layer.parentId) : undefined;
@@ -2704,9 +2774,24 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
           ? { top: y, maxHeight: below }
           : { bottom: panelWin.innerHeight - y, maxHeight: above };
         return createPortal(
-          <div data-layer-menu role="menu" aria-label={t.layers.menuAria.replace('{name}', layer.name)} style={{ left: x, width: menuWidth, ...place }}
+          <div data-popover-portal="true" data-layer-menu role="menu" aria-label={t.layers.menuAria.replace('{name}', layer.name)} style={{ left: x, width: menuWidth, ...place }}
             className="fixed z-[90] overflow-y-auto overscroll-contain atelier-popover atelier-menu-in p-1">
-            <div className="truncate px-2 py-1 text-[10px] text-neutral-500">{ids.length > 1 ? t.layers.selectedCountLayers.replace('{count}', String(ids.length)) : layer.name}</div>
+            <div className="flex items-center gap-1 pl-2 text-[10px] text-neutral-400">
+              <span className="min-w-0 flex-1 truncate">{ids.length > 1 ? t.layers.selectedCountLayers.replace('{count}', String(ids.length)) : layer.name}</span>
+              <button type="button" data-testid="layer-menu-close" aria-label={t.common.close}
+                className="atelier-icon-btn h-8 w-8 text-lg" onClick={() => setMenu(null)}>×</button>
+            </div>
+            {destinations.length > 0 && (
+              <details>
+                <summary className="cursor-pointer rounded px-2 py-2 text-xs hover:bg-neutral-800">{t.layers.batchAddToGroup}</summary>
+                {destinations.map((g) => (
+                  <button key={g.id} type="button" role="menuitem" onClick={close(() => void moveLayersToGroup(ids, g.id))}
+                    className="flex w-full rounded px-3 py-2 text-left text-xs hover:bg-neutral-800">
+                    {groupLabel(g)}
+                  </button>
+                ))}
+              </details>
+            )}
             {layer.layerType === 'group' && !layer.meta?.animation && !layer.meta?.camera && !layer.meta?.audio
               && layer.meta?.cel?.ref === undefined && onConvertToAnimationFolder && (
               <MenuItem testId="layer-menu-convert-to-anim-folder" label={t.layers.convertToAnimationFolder}

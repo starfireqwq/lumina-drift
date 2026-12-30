@@ -118,7 +118,7 @@ export const SelectionAdvancedPopover: React.FC<{
       </button>
       {typeof document !== 'undefined' && createPortal(
         <OverlayPresence open={open} kind="popover">
-          <div ref={pos.setPopoverEl} role="dialog" aria-label={hasSelection ? tr.title : tr.slots} data-selection-advanced
+          <div data-popover-portal="true" ref={pos.setPopoverEl} role="dialog" aria-label={hasSelection ? tr.title : tr.slots} data-selection-advanced
             style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
             className="atelier-popover fixed z-[95] w-[17rem] max-w-[calc(100vw-16px)] overflow-y-auto p-3 text-xs">
             {hasSelection && (
