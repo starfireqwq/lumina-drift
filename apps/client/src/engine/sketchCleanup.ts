@@ -1,3 +1,4 @@
+import { simplifySketchJunctions } from './sketchCrossings';
 import { restorePairedRims } from './sketchRims';
 import { deduplicateSlivers, alignSketchJunctions } from './sketchJunctions';
 
@@ -307,7 +308,10 @@ export class SketchCleanupPipeline {
             if(!src.strokes && p.multiStrokeCleanup==='smart') strokes[i].opacity=1;
           }
         }
-        if(!src.strokes && !marks.length && p.multiStrokeCleanup==='smart' && p.smoothStrength>0)alignSketchJunctions(strokes,p.smoothStrength/100);
+        if(!src.strokes && !marks.length && p.multiStrokeCleanup==='smart' && p.smoothStrength>0) {
+          alignSketchJunctions(strokes,p.smoothStrength/100);
+          if(p.mergeRadius>0) strokes=simplifySketchJunctions(strokes,this.prepared.pixels!,w,scale);
+        }
         rgba = rasterizeCleanStrokes(strokes,w,h,p.edgeMode);
       }
       const { areas, pixels }=this.prepared;
