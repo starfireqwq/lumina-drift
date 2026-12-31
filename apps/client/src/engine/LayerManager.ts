@@ -8536,6 +8536,8 @@ export class LayerManager {
     item.sprite.visible = true;
   }
 
+  public onMeshReady: (() => void) | null = null;
+
   private syncDeformMesh(item: LayerItem, rd: RenderDeformPayload | undefined) {
     if (!rd) {
       if (item.deformMesh || item.deformMeshGeom) this.dropDeformMesh(item);
@@ -8545,10 +8547,12 @@ export class LayerManager {
       if (!this.deformPending.has(rd.hash)) {
         this.deformPending.add(rd.hash);
         const loader = rd.kind === 'skin' ? loadRigSkin(rd.hash) : loadDeformMesh(rd.hash);
-        void loader.finally(() => {
+        void loader.then(mesh => {
           this.deformPending.delete(rd.hash);
-          if (!this.destroyed) this.onStageChange?.();
-        });
+          if (this.destroyed || !mesh) return;
+          this.onMeshReady?.();
+          this.onStageChange?.();
+        }, () => this.deformPending.delete(rd.hash));
       }
       return;
     }

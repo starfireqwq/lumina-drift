@@ -455,7 +455,7 @@ import { StoryboardStore } from '../services/storyboardStore';
 import { getEffectivePaperColor, readLayerColorPreferences, resolveInheritedCelColorMeta, savePaperVisibility, updateColorOverrides } from '../utils/layerColorDisplay';
 import { getUserColor } from '../utils/userColors';
 import {
-  AnimationEngine, AnimationTrack, animationDisplay, BLANK_CEL_NAME, folderCelsOf, celEntriesOf, celHeldByHand, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, shownEntries, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
+  AnimationEngine, AnimationTrack, animationDisplay, keyedDrawingEnd, BLANK_CEL_NAME, folderCelsOf, celEntriesOf, celHeldByHand, celInsertAt, celLayerOf, celOfLayer, entryIndexAt, entryStart, exportSegments, shownEntries, findAdjacentKeyframe, adjacentDrawingFrame, frameSignature, isAnimationFolder, MAX_HOLD, MAX_TIMELINE_FRAMES, movedByKeyframes,
   normalizeTimelineLabels, placeEntries, planSequentialCelRenames, trackLength, upsertTransformKeyframe,
   drawingStops, FLIP_SCRUB_SPAN, FLIP_SCRUB_STEP_PX, onionNeighbour, scrubStopIndex,
   type LightTableDisplayItem,
@@ -2352,7 +2352,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   animEntriesRef.current = animEntries;
   // Timeline length: set on the edited folder (or another track), else up to the end of the longest track
   const animFps = useMemo(() => timelineFps(layers, currentShotId), [layers, currentShotId]);
-  const animAutoLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(1, videosEnd(shotLayers, animFps), ...animTracks.map((t) => trackLength(t.entries))));
+  const animAutoLength = Math.min(MAX_TIMELINE_FRAMES, Math.max(keyedDrawingEnd(shotLayers), videosEnd(shotLayers, animFps), ...animTracks.map((t) => trackLength(t.entries))));
   const animSetLength = Number(animFolder?.meta?.animation?.length ?? animFolders.find((f) => f.meta?.animation?.length)?.meta?.animation?.length) || 0;
   const animTimelineLength = animSetLength > 0 ? Math.max(1, Math.min(MAX_TIMELINE_FRAMES, Math.round(animSetLength))) : animAutoLength;
   // As the timeline shows them: a last cel that stays on reaches the end
@@ -8000,30 +8000,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (cached) return cached;
       const displayed = displayLayersFor(frameLayers, { time });
       if (playbackFrames.size >= 16) playbackFrames.delete(playbackFrames.keys().next().value!);
-      playbackFrames.set(time, displayed);
+      if (!displayed.some(l => l.renderDeform && !l.renderDeform.positions)) playbackFrames.set(time, displayed);
       return displayed;
     };
     const videoStage = () => liveLayersRef.current?.stageRef.current ?? null;
     let lastSyncSig = '';
     let lastPrefetchSig = '';
-    const buildDisplaySig = (list: ReturnType<typeof displayLayersFor>) => {
-      let s = '';
-      for (let i = 0; i < list.length; i++) {
-        const l = list[i] as LayerModel & { onionTint?: number; renderTransform?: { isIdentity: boolean; a: number; b: number; c: number; d: number; tx: number; ty: number } };
-        if (!l.isVisible) continue;
-        s += `${l.id}:${l.opacity.toFixed(3)}:${l.onionTint ?? ''}`;
-        if (l.renderTransform && !l.renderTransform.isIdentity) {
-          const { a, b, c, d, tx, ty } = l.renderTransform;
-          s += `@${a.toFixed(3)},${b.toFixed(3)},${c.toFixed(3)},${d.toFixed(3)},${tx.toFixed(1)},${ty.toFixed(1)}`;
-        }
-        const adjustmentKey = (l as { renderAdjustmentKey?: string }).renderAdjustmentKey;
-        if (adjustmentKey) s += `~${adjustmentKey}`;
-        const videoTime = (l as { renderVideoTime?: number }).renderVideoTime;
-        if (videoTime !== undefined) s += `>${videoTime}`;
-        s += '|';
-      }
-      return s;
-    };
+    // Use the same pose identity for live playback, proxy misses and encoded frames.
+    const buildDisplaySig = (list: ReturnType<typeof displayLayersFor>) =>
+      frameSignature(list, l => String((l as { onionTint?: number }).onionTint ?? ''));
     // RAM Proxy + LZ4 Disk Overflow Cache (A4.2): keeps RAM strictly bounded (64 MB constrained /
     // 256 MB desktop), spills evicted proxy frames to disk (OPFS / IndexedDB), prefetches along
     // playback direction, invalidates only affected frames by layer version, and prewarms next shot.
@@ -8670,6 +8655,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         } else show();
       });
     };
+    const resampleMeshes = () => {
+      playbackFrames.clear();
+      lastSyncSig = '';
+      if (!seekDisposed) show();
+    };
+    if (layerManagerRef.current) layerManagerRef.current.onMeshReady = resampleMeshes;
     videoPictureRef.current = () => {
       lastSyncSig = '';
       if (!seeking) show();
@@ -8771,6 +8762,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       unsubFrame();
       unsubPlay();
       seekDisposed = true;
+      if (layerManagerRef.current?.onMeshReady === resampleMeshes) layerManagerRef.current.onMeshReady = null;
       videoPictureRef.current = null;
       window.removeEventListener('pointerdown', settleSeek, true);
       window.removeEventListener('keydown', settleSeek, true);

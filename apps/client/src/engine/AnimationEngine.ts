@@ -539,6 +539,17 @@ export function findAdjacentKeyframe(
   return adjacentKeyframeFrame(all, currentFrame, direction);
 }
 
+/** Animated drawings can exist outside any cel track. Explicit timeline lengths still win. */
+export function keyedDrawingEnd(layers: readonly AnimLayer[]): number {
+  let end = 1;
+  for (const { meta } of layers) {
+    if (meta?.deformAnim?.enabled) {
+      for (const k of meta.deformAnim.keyframes ?? []) if (Number.isFinite(k.frame)) end = Math.max(end, k.frame + 1);
+    }
+  }
+  return end;
+}
+
 export const isAnimationFolder = (l: AnimLayer) => l.layerType === 'group' && Boolean(l.meta?.animation);
 
 /** The folder is a track whose last cel stays on to the end of the timeline */
@@ -1974,7 +1985,7 @@ export function frameSignature(
     if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;
     if (l.renderVideoTime !== undefined) s += `>${l.renderVideoTime}`;
     if (l.renderDepthBlur !== undefined && l.renderDepthBlur > 0) s += `*b${l.renderDepthBlur.toFixed(2)}`;
-    if (l.renderDeform) s += `^d${l.renderDeform.key}`;
+    if (l.renderDeform) s += `^d${l.renderDeform.hash}:${l.renderDeform.key}${l.renderDeform.positions ? "" : "?"}`;
     if (l.renderMotionBlur) s += `!m${l.renderMotionBlur.vx.toFixed(1)},${l.renderMotionBlur.vy.toFixed(1)}`;
     if (l.renderGhosts?.length) s += `!g${l.renderGhosts.length}`;
     if (extra) s += `#${extra(l)}`;
