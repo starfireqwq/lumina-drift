@@ -2559,6 +2559,8 @@ export const jaJP: Translations = {
     confirmSave: '保存',
     allBrushes: 'すべてのブラシ',
     applyBrush: 'このブラシを適用',
+    exportActive: '現在の設定を書き出す (.asbrush)',
+    exportStored: '保存済みの設定を書き出す (.asbrush)',
     exportSingle: 'ブラシ書き出し',
     exportSingleAbr: '.abr で書き出し（汎用ブラシ形式）',
     exportQrCard: 'QR コード共有カードで書き出し (.png)',

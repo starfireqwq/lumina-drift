@@ -2559,6 +2559,8 @@ export const enUS: Translations = {
     confirmSave: 'Save',
     allBrushes: 'All Brushes',
     applyBrush: 'Apply Brush',
+    exportActive: 'Export Current Settings (.asbrush)',
+    exportStored: 'Export Saved Preset (.asbrush)',
     exportSingle: 'Export Brush',
     exportSingleAbr: 'Export as .abr (Universal Brush Format)',
     exportQrCard: 'Export QR Code Share Card (.png)',

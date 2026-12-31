@@ -2559,6 +2559,8 @@ export const zhCN: Translations = {
     confirmSave: '确认保存',
     allBrushes: '全部画笔',
     applyBrush: '应用此画笔',
+    exportActive: '导出当前设置 (.asbrush)',
+    exportStored: '导出已保存的预设 (.asbrush)',
     exportSingle: '导出此画笔',
     exportSingleAbr: '导出为 .abr（通用画笔格式）',
     exportQrCard: '导出 QR Code 分享图 (.png)',

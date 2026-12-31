@@ -434,18 +434,23 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     }
   };
 
+  const exportNative = (preset: AtelierBrushPreset) => exportWhole([preset], ([brush]) => {
+    const name = sanitizeFileName(brush.name, 'Lumina-Drift-Brush');
+    downloadBlob(BrushPackageManager.exportPresetToJson(brush), 'application/json', name + '.asbrush');
+  });
+
   const menuItems: Array<[string, () => void]> = [];
   if (menu?.kind === 'brush') {
     if (menu.brush.id === selectedId) {
-      menuItems.push([labels.overwriteWithCurrent, () => void overwriteBrush(menu.brush)]);
+      menuItems.push(
+        [labels.overwriteWithCurrent, () => void overwriteBrush(menu.brush)],
+        [labels.exportActive, () => void exportNative(brushPresetFromProps(currentBrushProps, menu.brush))],
+      );
     }
     menuItems.push(
       [labels.renameBrush, () => beginEdit({ kind: 'rename', brush: menu.brush })],
       [labels.copyBrush, () => void copyBrush(menu.brush, brushGroup(menu.brush), true)],
-      [labels.exportSingle, () => void exportWhole([menu.brush], ([brush]) => {
-        const fileBaseName = sanitizeFileName(brush.name, 'Lumina-Drift-Brush');
-        downloadBlob(BrushPackageManager.exportPresetToJson(brush), 'application/json', `${fileBaseName}.asbrush`);
-      })],
+      [menu.brush.id === selectedId ? labels.exportStored : labels.exportSingle, () => void exportNative(menu.brush)],
       [labels.exportSingleAbr, () => void exportAbr([menu.brush], menu.brush.name)],
       [labels.exportQrCard, () => void exportWhole([menu.brush], ([brush]) => {
         const fileBaseName = sanitizeFileName(brush.name, 'Lumina-Drift-Brush');

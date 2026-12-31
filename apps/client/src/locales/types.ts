@@ -2468,6 +2468,8 @@ export interface Translations {
     confirmSave: string;
     allBrushes: string;
     applyBrush: string;
+    exportActive: string;
+    exportStored: string;
     exportSingle: string;
     exportSingleAbr: string;
     exportQrCard: string;

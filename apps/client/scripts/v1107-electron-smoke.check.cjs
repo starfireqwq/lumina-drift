@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -337,6 +337,66 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='nativebrush'){
+      await page.keyboard.press('b');await delay(400);
+      const toggle=page.getByTestId('brush-search-toggle').first();
+      if(!await toggle.isVisible()){
+        await page.getByRole('button',{name:'Window',exact:true}).click();
+        await page.getByText('Sub Tools',{exact:true}).last().click();
+      }
+      await toggle.waitFor();
+      const input=page.locator('input[type=file][accept*="asbrush"]').first();
+      const ink=path.join(root,'ink.asbrush');
+      const name='Test ink 6px';
+      fs.writeFileSync(ink,JSON.stringify({id:'ink',name,version:'2.0',category:'Ink',properties:{
+        size:6,minSize:6,brushType:'pen',color:'#000000',opacity:1,flow:1,hardness:1,spacing:0.08,
+        scatter:0,stabilizerLevel:0,antiAlias:'strong',isEraser:false,pressureCurve:'linear'
+      }}));
+      await input.setInputFiles(ink);
+      const active=page.locator('[data-brush-selected=true] button[title="Test ink 6px"]').first();
+      await active.waitFor({timeout:7000});
+      const aa=page.locator('[data-workspace-entry=options]:visible').first().getByRole('radio',{name:'Anti-aliasing: None'});
+      await aa.click();await delay(150);
+      const draw=async y=>{
+        const points=await page.evaluate(y=>{
+          const {app,viewport}=window.__debugPixi,r=app.canvas.getBoundingClientRect();
+          return [80,176].map(x=>{const p=viewport.canvasToScreen(x,y);return [r.left+p.x,r.top+p.y]});
+        },y);
+        await page.mouse.move(...points[0]);await page.mouse.down();
+        await page.mouse.move(...points[1],{steps:24});await page.mouse.up();await delay(350);
+        return page.evaluate(y=>{
+          const {brushRenderer,layerManager:lm}=window.__debugPixi;
+          const id=lm.getLayers().find(v=>v.model.layerType==='raster').model.id;
+          const px=lm.layerToCanvas(id).getContext('2d').getImageData(128,y-9,1,18).data;
+          const {size,hardness,antiAlias}=brushRenderer.getProperties();
+          return {size,hardness,antiAlias,edge:Array.from(px).filter((_,i)=>i%4===3)};
+        },y);
+      };
+      const before=await draw(88);
+      assert.equal(before.antiAlias,'none');assert.equal(before.size,6);
+      assert.ok(before.edge.filter(x=>x>=128).length>=5);
+      const exportBrush=async(label,dest)=>{
+        await app.evaluate(()=>globalThis.armV1107Export('.asbrush'));
+        await active.click({button:'right'});
+        await page.getByRole('menuitem',{name:label+' (.asbrush)',exact:true}).click({timeout:4000});
+        await waitFor('native brush',()=>app.evaluate(()=>globalThis.getV1107Export()?.state==='completed'));
+        fs.renameSync(path.join(downloads,'gallery-export.asbrush'),dest);
+        return JSON.parse(fs.readFileSync(dest,'utf8')).properties;
+      };
+      const live=path.join(root,'active.asbrush');
+      const current=await exportBrush('Export Current Settings',live);
+      const stored=await exportBrush('Export Saved Preset',path.join(root,'stored.asbrush'));
+      assert.equal(stored.antiAlias,'strong');assert.equal(current.antiAlias,'none');
+      assert.equal(current.size,6);assert.equal(current.hardness,1);
+      assert.equal(await aa.getAttribute('aria-checked'),'true');
+      await page.locator('[data-workspace-entry=options]:visible').first().getByRole('radio',{name:'Anti-aliasing: Weak'}).click();
+      await input.setInputFiles(live);
+      await page.waitForFunction(()=>window.__debugPixi.brushRenderer.getProperties().antiAlias==='none',null,{timeout:6000});
+      const after=await draw(136);
+      console.log('before / after',JSON.stringify([before,after]));
+      assert.deepEqual(after,before);
+      console.log('PASS native preset and live export, reimport and edge equality');return;
+    }
     if(scenario==='blend'){
       await page.keyboard.press('b');await delay(200);
       const id=await page.evaluate(()=>{

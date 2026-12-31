@@ -2559,6 +2559,8 @@ export const zhTW: Translations = {
     confirmSave: '確認保存',
     allBrushes: '全部筆刷',
     applyBrush: '套用此筆刷',
+    exportActive: '匯出目前設定 (.asbrush)',
+    exportStored: '匯出已儲存的預設 (.asbrush)',
     exportSingle: '匯出此筆刷',
     exportSingleAbr: '匯出為 .abr（通用筆刷格式）',
     exportQrCard: '匯出 QR Code 分享圖 (.png)',
