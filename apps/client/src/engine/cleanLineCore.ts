@@ -435,7 +435,7 @@ export function rebuildJunctions(lines: Centerline[]): Centerline[] {
   return [...lines.filter(l => !used.has(l)), ...result];
 }
 
-export interface GapOptions { gapCloseRadius: number; directionTolerance?: number }
+export interface GapOptions { gapCloseRadius: number; directionTolerance?: number; limitAt?:(p:CenterPoint)=>number }
 export interface GapMarker extends XY { candidate?: XY }
 
 export function closeDirectionalGaps(input: readonly Centerline[], options: GapOptions) {
@@ -461,6 +461,7 @@ export function closeDirectionalGaps(input: readonly Centerline[], options: GapO
     const d = distance(a.p, b.p);
     if (!d) { occupied.add(a.p); occupied.add(b.p); continue; }
     if (d > radius || dot(a.dir, b.dir) > -cosine) continue;
+    if(options.limitAt && d>Math.min(options.limitAt(a.p),options.limitAt(b.p)))continue;
     const u = unit(a.p, b.p);
     if (dot(u, a.dir) < cosine || dot(u, b.dir) > -cosine) continue;
     // Opposing parallel rays must actually be collinear, even for staggered ends.
@@ -485,7 +486,7 @@ export function closeDirectionalGaps(input: readonly Centerline[], options: GapO
     }
   }
   for (const { line, last, p, dir } of endpoints()) {
-    let best = radius, hit: XY | undefined, target: { line: Centerline; i: number; t: number } | undefined, candidate: XY | undefined, near = radius;
+    let best = Math.min(radius,options.limitAt?.(p)??radius), hit: XY | undefined, target: { line: Centerline; i: number; t: number } | undefined, candidate: XY | undefined, near = radius;
     for (const other of lines) {
       const q = other.points;
       for (let i = 0; i < q.length - Number(!other.closed); i++) {

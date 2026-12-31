@@ -5,7 +5,7 @@ const key = (p: { x: number; y: number }) => Math.round(p.x * 1000) + ',' + Math
 
 /** Two paths between the very same junctions can enclose a thin sliver of paper.
  * Keep round pupils, pointed loops and deliberately separated paths. */
-export function deduplicateSlivers(lines: Centerline[], radius: number) {
+export function deduplicateSlivers(lines: Centerline[], radius: number, ink?: Uint8Array, width = 0) {
   if (!radius) return lines;
   const seen = new Map<string, Centerline>();
   const keep = new Set(lines);
@@ -21,6 +21,45 @@ export function deduplicateSlivers(lines: Centerline[], radius: number) {
     if (!old) {
       seen.set(id, line);
       continue;
+    }
+    // Thinning can turn a small double trace into an unsupported pointed loop.
+    // Do not discard a pointed shape if the original ink actually follows it.
+    if (ink && width && span <= radius * 5) {
+      // Reject a sharp detour across a strip of bare paper if the short
+      // direct path is covered by ink throughout.
+      const blankSamples = (l: Centerline) =>
+        l.points.filter((p) => (ink[4 * (Math.round(p.y) * width + Math.round(p.x)) + 3] ?? 0) < 24).length;
+      const sharp = (l: Centerline) => l.points.slice(1, -1).some((p) => p.corner);
+      if (sharp(line) !== sharp(old) && span >= radius * 2) {
+        const [detour, direct] = sharp(line) ? [line, old] : [old, line];
+        if (blankSamples(detour) >= 2 && !blankSamples(direct)) {
+          keep.delete(detour);
+          seen.set(id, direct);
+          continue;
+        }
+      }
+      const unsupported = (path: Centerline) => {
+        let reach = 0;
+        for (const p of path.points) {
+          const x = Math.round(p.x),
+            y = Math.round(p.y);
+          let peak = 0;
+          for (let v = y - 1; v <= y + 1; v++)
+            for (let u = x - 1; u <= x + 1; u++) {
+              if (u >= 0 && u < width) peak = Math.max(peak, ink[4 * (v * width + u) + 3] ?? 0);
+            }
+          if (peak < 24)
+            reach = Math.max(reach, Math.min(Math.hypot(p.x - a.x, p.y - a.y), Math.hypot(p.x - b.x, p.y - b.y)));
+        }
+        return reach > Math.max(2, span * 0.75);
+      };
+      const drop = unsupported(line),
+        dropOld = unsupported(old);
+      if (drop !== dropOld) {
+        keep.delete(drop ? line : old);
+        seen.set(id, drop ? old : line);
+        continue;
+      }
     }
     const offset = (p: CenterPoint) => ((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)) / (span || 1);
     const all = [...pts, ...old.points];

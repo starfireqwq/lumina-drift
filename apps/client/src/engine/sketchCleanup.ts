@@ -1,3 +1,9 @@
+import { deduplicateSlivers, alignSketchJunctions } from './sketchJunctions';
+
+import { pruneFaintBranches, collapseInkKnots, landTapers, trimInkTriangles, trimOverruns, healShortSeams } from './sketchSeams';
+import { takeSketchDetails, sketchCrowding, faintInkDensity, filterSketchDetails } from './sketchDetails';
+import { continueSketch } from './sketchContinuity';
+import { sketchInkScale, closeSketchRibbons, mergeSketchPaths } from './sketchBundles';
 import { changeLineWidth, type VectorStroke } from '@atelier/shared';
 import { auxiliaryChannel, cleanScannedLineArt } from './scanCleaner';
 import { closeDirectionalGaps, detectCornersMultiScale, extractPreservedCenterlines, fitCornerPreservingStrokes,
@@ -154,16 +160,14 @@ function maskPixels(pixels: Uint8Array, mask: Uint8Array) {
   for (let i = 0; i < pixels.length; i++) pixels[i] = Math.round(pixels[i]*mask[i >> 2]/255);
 }
 
-import { deduplicateSlivers, alignSketchJunctions } from './sketchJunctions';
-
-import { continueSketch } from './sketchContinuity';
-import { sketchInkScale, closeSketchRibbons, mergeSketchPaths } from './sketchBundles';
 export class SketchCleanupPipeline {
   readonly stats = { runs: [0,0,0,0], hits: [0,0,0,0], ms: [0,0,0,0], rasterTraces: 0 };
   private keys: string[] = [];
   private prepared!: ReturnType<typeof prepare>;
   private traced: Centerline[] = [];
   private inkScale = 1;
+  private density?:ReturnType<typeof faintInkDensity>;
+  private details: Centerline[] = [];
   private lines: Centerline[] = [];
   private markers: GapMarker[] = [];
   private output!: CleanupResult;
@@ -193,8 +197,10 @@ export class SketchCleanupPipeline {
     stage(0,[src.sourceFingerprint,w,h,scale,p.scope,!!src.strokes && p.mode,p.removeWhiteBg,p.faintLineBoost,p.denoiseLevel,p.auxColorMode,marks.filter(m=>m.kind!=='guide')],() => {
       this.prepared = prepare(src,p);
     });
-    stage(1,[p.mode,p.cornerSensitivity,p.threshold,p.multiStrokeCleanup,p.mergeRadius,marks.some(m=>m.kind==='protect')],() => {
+    stage(1,[p.mode,p.cornerSensitivity,p.threshold,p.multiStrokeCleanup,p.mergeRadius,!!marks.length,marks.some(m=>m.kind==='protect')],() => {
       const { strokes, pixels } = this.prepared;
+      this.details=[];
+      this.density=undefined;
       this.inkScale=pixels && p.mode==='retrace' && p.multiStrokeCleanup==='smart' && !marks.some(m=>m.kind==='protect')
         ? sketchInkScale(pixels,p.faintLineBoost) : 1;
       const options = { cornerSensitivity: p.cornerSensitivity/100, smoothStrength: 0, threshold: Math.max(1,p.threshold*scale*this.inkScale),
@@ -207,7 +213,17 @@ export class SketchCleanupPipeline {
         // Raster extraction already rebuilds junctions and locks multi-scale corners before resampling.
         this.stats.rasterTraces++;
         const bundle=p.multiStrokeCleanup!=='off' && p.mergeRadius>0 && !marks.some(m=>m.kind==='protect');
-        const ink=bundle?closeSketchRibbons(pixels!,w,h,p.mergeRadius*scale):pixels!;
+        const parts=p.multiStrokeCleanup==='smart' && !marks.length
+          ? takeSketchDetails(pixels!,w,h,options.threshold,scale) : {body:pixels!,details:[]};
+        this.details=parts.details;
+        if(this.inkScale<.55 && !marks.length && p.denoiseLevel && p.multiStrokeCleanup==='smart'){
+          const density=this.density=faintInkDensity(pixels!,w,h,scale);
+          for(let i=0;i<w*h;i++){
+            const a=parts.body[i*4+3];
+            if(a && a<options.threshold*(1+2*density(i%w,Math.floor(i/w))))parts.body.fill(0,i*4,i*4+4);
+          }
+        }
+        const ink=bundle?closeSketchRibbons(parts.body,w,h,p.mergeRadius*scale):parts.body;
         this.traced = extractPreservedCenterlines(ink,w,h,options);
         if(bundle && p.denoiseLevel>0) for(let pass=0;pass<2;pass++){
           const degree=new Map<number,number>();
@@ -226,18 +242,41 @@ export class SketchCleanupPipeline {
       const smartRaster=p.mode==='retrace' && !src.strokes && !marks.length && p.multiStrokeCleanup==='smart';
       const detail=Math.sqrt(this.inkScale);
       const gap=p.gapCloseRadius*scale*detail;
-      const cleaned=smartRaster && p.denoiseLevel?deduplicateSlivers(free,p.mergeRadius*scale*detail):free;
+      const radius=p.mergeRadius*scale*detail;
+      const cleaned=smartRaster && p.denoiseLevel ? deduplicateSlivers(free,radius,this.prepared.pixels!,w) : free;
+      const crowded=smartRaster?sketchCrowding(cleaned,scale):undefined;
+      const retained=this.details.slice();
       const paths=smartRaster?continueSketch(cleaned,this.prepared.pixels!,w,gap,
-        p.threshold*scale*this.inkScale,p.denoiseLevel*detail,scale):free;
-      const closed = closeDirectionalGaps(paths,{gapCloseRadius:gap});
+        p.threshold*scale*this.inkScale,p.denoiseLevel*detail,scale,crowded):free;
+      const trimmed=smartRaster && p.denoiseLevel
+        ? trimInkTriangles(collapseInkKnots(paths,this.prepared.pixels!,w,radius,gap),radius)
+        : paths;
+      const healed=smartRaster && p.denoiseLevel ? healShortSeams(trimOverruns(trimmed,scale),scale) : trimmed;
+      const stitched=smartRaster && gap>0 ? continueSketch(healed,this.prepared.pixels!,w,gap,
+        p.threshold*scale*this.inkScale,0,scale,sketchCrowding(healed,scale),retained) : healed;
+      const landed=smartRaster?landTapers(stitched,gap,scale):stitched;
+      const closed = closeDirectionalGaps(landed,{gapCloseRadius:gap,limitAt:crowded?p=>crowded(p)?3*scale:gap:undefined});
       const smooth = closed.lines.map(line => smoothPreservingCorners(line,p.smoothStrength/100,
         !smartRaster || line.points.length>18 || this.inkScale>.8));
       const smart=p.multiStrokeCleanup==='smart';
       const bundled=smart && !marks.length?mergeSketchPaths(smooth,p.mergeRadius*scale*detail):smooth;
       const grouped = consolidateSketchStrokes(bundled,p.multiStrokeCleanup==='smart'?'off':p.multiStrokeCleanup,p.mergeRadius*scale,marks,scale);
       const aligned = p.temporalStabilize ? temporalStabilize(this.previous,grouped,marks) : grouped;
-      this.lines = excludeLines([...aligned,...keep],marks);
-      this.markers = buildGapLeakMarkers(this.lines,closed.openGapMarkers)
+      const finalPaths=smartRaster && this.inkScale<.55 && p.denoiseLevel
+        ? pruneFaintBranches(aligned,Math.min(12,p.denoiseLevel*.5)*scale)
+        : aligned;
+      const details=smartRaster && p.denoiseLevel && retained.length
+        ? filterSketchDetails(retained,finalPaths,p.threshold*scale*this.inkScale,scale,p.mergeRadius*scale)
+        : retained;
+      this.lines = excludeLines([...finalPaths,...keep,...details],marks);
+      // A deleted spur must not leave an orphan warning in empty space.
+      let open=closed.openGapMarkers;
+      if(finalPaths.length!==aligned.length){
+        const tips=new Set<string>();
+        for(const l of finalPaths)for(const p of [l.points[0],l.points[l.points.length-1]])tips.add(p.x+','+p.y);
+        open=open.filter(g=>tips.has(g.x+','+g.y));
+      }
+      this.markers = buildGapLeakMarkers(this.lines,open)
         .filter(({x,y}) => !mask || mask[Math.round(y)*w+Math.round(x)]);
     });
     const color = p.colorMode === 'preserve' ? null : rgbOf(p.colorMode === 'foreground' ? foreground : p.colorMode === 'custom' ? p.customColor : '#000000');
@@ -253,7 +292,8 @@ export class SketchCleanupPipeline {
           for(const line of lines)for(const q of line.points){
             const pressure=Math.min(1,(q.a??1)*1.65);
             const floor=p.lineWidth*scale*(.30+.15*pressure);
-            q.halfWidth=Math.max(floor,q.halfWidth*(.62+.38*pressure));
+            const density=this.density?.(q.x,q.y)??0;
+            q.halfWidth=Math.max(floor,q.halfWidth*(.62+.38*pressure))*(1-.28*density);
           }
         }
         strokes = fitCornerPreservingStrokes(lines,p.smoothStrength/100);
