@@ -1,3 +1,4 @@
+import { restorePairedRims } from './sketchRims';
 import { deduplicateSlivers, alignSketchJunctions } from './sketchJunctions';
 
 import { pruneFaintBranches, collapseInkKnots, landTapers, trimInkTriangles, trimOverruns, healShortSeams } from './sketchSeams';
@@ -268,12 +269,14 @@ export class SketchCleanupPipeline {
       const details=smartRaster && p.denoiseLevel && retained.length
         ? filterSketchDetails(retained,finalPaths,p.threshold*scale*this.inkScale,scale,p.mergeRadius*scale)
         : retained;
-      this.lines = excludeLines([...finalPaths,...keep,...details],marks);
+      const outlined=smartRaster && p.mergeRadius>0
+        ? restorePairedRims(finalPaths,this.prepared.pixels!,w,scale) : finalPaths;
+      this.lines = excludeLines([...outlined,...keep,...details],marks);
       // A deleted spur must not leave an orphan warning in empty space.
       let open=closed.openGapMarkers;
-      if(finalPaths.length!==aligned.length){
+      if(finalPaths.length!==aligned.length || outlined!==finalPaths){
         const tips=new Set<string>();
-        for(const l of finalPaths)for(const p of [l.points[0],l.points[l.points.length-1]])tips.add(p.x+','+p.y);
+        for(const l of outlined)for(const p of [l.points[0],l.points[l.points.length-1]])tips.add(p.x+','+p.y);
         open=open.filter(g=>tips.has(g.x+','+g.y));
       }
       this.markers = buildGapLeakMarkers(this.lines,open)
@@ -304,7 +307,7 @@ export class SketchCleanupPipeline {
             if(!src.strokes && p.multiStrokeCleanup==='smart') strokes[i].opacity=1;
           }
         }
-        if(!src.strokes && !marks.length && p.multiStrokeCleanup==='smart' && p.smoothStrength>0)alignSketchJunctions(strokes);
+        if(!src.strokes && !marks.length && p.multiStrokeCleanup==='smart' && p.smoothStrength>0)alignSketchJunctions(strokes,p.smoothStrength/100);
         rgba = rasterizeCleanStrokes(strokes,w,h,p.edgeMode);
       }
       const { areas, pixels }=this.prepared;

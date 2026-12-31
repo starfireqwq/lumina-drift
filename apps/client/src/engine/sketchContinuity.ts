@@ -48,7 +48,7 @@ export function continueSketch(
   const candidates: { a: Tip; b: Tip; cost: number; corner?: CenterPoint; fragment?: Centerline; overlap?: boolean }[] =
     [];
   // Require a continuous trace of pigment when recovering a span beyond the empty gap limit.
-  function supported(p: CenterPoint, q: CenterPoint, strict = false, faint = false) {
+  function supported(p: CenterPoint, q: CenterPoint, strict = false, faint = false, minCoverage = strict ? 0.9 : 0.45) {
     const d = dist(p, q),
       steps = Math.ceil(d);
     if (!strict && d <= gap) return true;
@@ -63,7 +63,7 @@ export function continueSketch(
         blank = 0;
       } else if (++blank > gap) return false;
     }
-    return weak >= (steps - 1) * (strict ? 0.9 : 0.45);
+    return weak >= (steps - 1) * minCoverage;
   }
   tips.sort((a, b) => a.p.x - b.p.x);
   for (let i = 0; i < tips.length; i++) {
@@ -110,6 +110,20 @@ export function continueSketch(
             candidates.push({ a, b, overlap: true, cost: d * 2 });
             continue;
           }
+        }
+        // A broken stepped outline has opposing tangents but its short join
+        // can be oblique. Require pigment across the displacement.
+        const longSides = Math.min(a.line.points.length, b.line.points.length) >= 32;
+        if (
+          d <= gap &&
+          dot < (longSides ? -0.75 : -0.88) &&
+          fit > (longSides ? 0.4 : 0.48) &&
+          Math.min(a.span, b.span) >= 10 * scale &&
+          Math.min(a.line.points.length, b.line.points.length) >= 12 &&
+          supported(a.p, b.p, true, true, 0.67)
+        ) {
+          candidates.push({ a, b, cost: d * (2 - fit) });
+          continue;
         }
         // Pressure can fade before an ear or a fold. Follow a supported
         // continuation onto a short stub, or span a light break on two long arcs.
@@ -218,7 +232,7 @@ export function continueSketch(
   if (fragments && gap > 0) {
     // An existing two-arm corner can receive a third line. Require a visible
     // approach on the draft and a continuation on the far side of the node.
-    const corners = tips.filter((t) => count.get(key(t.p)) === 2);
+    const corners = tips.filter((t) => [2, 3].includes(count.get(key(t.p))!));
     for (const line of lines) {
       if (line.closed) continue;
       const ps = line.points;
@@ -236,15 +250,30 @@ export function continueSketch(
     const claimed = new Set<string>();
     let start = 0;
     for (const a of tips) {
-      if (a.span < 9 * scale || count.get(key(a.p)) !== 1 || crowded?.(a.p)) continue;
+      if (a.span < 9 * scale || count.get(key(a.p)) !== 1) continue;
       while (start < corners.length && corners[start].p.x < a.p.x - gap * 1.35) start++;
       let best = gap * 1.35,
         hit: CenterPoint | undefined;
       for (let j = start; j < corners.length && corners[j].p.x <= a.p.x + best; j++) {
         const b = corners[j],
           d = dist(a.p, b.p);
-        if (a.line === b.line || !d || d > best || a.x * b.x + a.y * b.y > -0.93 || !sameInk(a.p, b.p)) continue;
-        if ((b.p.x - a.p.x) * a.x + (b.p.y - a.p.y) * a.y < 0.965 * d || claimed.has(key(b.p))) continue;
+        const knot = count.get(key(b.p)) === 3;
+        if (
+          (crowded?.(a.p) || knot) &&
+          !(
+            knot &&
+            a.span >= 10 * scale &&
+            b.span >= 10 * scale &&
+            Math.min(a.p.a ?? 1, b.p.a ?? 1) > 0.42 &&
+            d > gap * 0.65 &&
+            supported(a.p, b.p, false, true)
+          )
+        )
+          continue;
+        if (a.line === b.line || !d || d > best || a.x * b.x + a.y * b.y > (knot ? -0.85 : -0.93) || !sameInk(a.p, b.p))
+          continue;
+        if ((b.p.x - a.p.x) * a.x + (b.p.y - a.p.y) * a.y < (knot ? 0.925 : 0.965) * d || claimed.has(key(b.p)))
+          continue;
         if (d <= gap ? !supported(a.p, b.p, true) : !supported(a.p, b.p)) continue;
         best = d;
         hit = b.p;
@@ -285,7 +314,20 @@ export function continueSketch(
   for (const { a, b, corner, fragment, overlap } of candidates) {
     if (used.has(a.p) || used.has(b.p) || junctions.has(a.p) || junctions.has(b.p) || tails.has(a.p) || tails.has(b.p))
       continue;
-    if (corner && dist(a.p, b.p) > 3 * scale && (crowded?.(a.p) || crowded?.(b.p))) continue;
+    if (corner && dist(a.p, b.p) > 3 * scale && (crowded?.(a.p) || crowded?.(b.p))) {
+      // Inside dense ink, only restore a small missing point between
+      // substantial, well-defined arms. Never extend across a third line.
+      if (
+        dist(a.p, b.p) > gap ||
+        Math.min(a.span, b.span) < 9 * scale ||
+        Math.min(a.p.a ?? 1, b.p.a ?? 1) < 0.36 ||
+        Math.max(dist(a.p, corner), dist(b.p, corner)) > gap ||
+        Math.min(dist(a.p, corner), dist(b.p, corner)) < 3 * scale ||
+        Math.abs(a.x * b.x + a.y * b.y) > 0.6
+      )
+        continue;
+      if (tips.some((t) => t.line !== a.line && t.line !== b.line && dist(t.p, corner) < gap * 1.15)) continue;
+    }
     const left = owners.get(a.p)!,
       right = owners.get(b.p)!;
     if (left === right) continue;

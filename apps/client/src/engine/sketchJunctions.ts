@@ -89,49 +89,83 @@ interface Arm {
   start: boolean;
   dx: number;
   dy: number;
+  internal: boolean;
+  ux: number;
+  uy: number;
   reach: number;
   stroke: Stroke;
 }
 
 /** Align only the continuation through an unambiguous junction.
  * Leave the shared vertex and the transverse arm of a T exactly in place. */
-export function alignSketchJunctions(strokes: Stroke[]) {
+export function alignSketchJunctions(strokes: Stroke[], strength = 0.55) {
   const nodes = new Map<string, Arm[]>(),
     changed = new Set<Stroke>();
   for (const stroke of strokes) {
     const ps = stroke.anchors;
     if (stroke.closed || ps.length < 2) continue;
-    for (const start of [true, false]) {
-      const a = ps[start ? 0 : ps.length - 1],
-        b = ps[start ? 1 : ps.length - 2];
-      const x = (start ? a.cp2x : a.cp1x) ?? a.x,
-        y = (start ? a.cp2y : a.cp1y) ?? a.y;
-      const reach = Math.hypot(x - a.x, y - a.y);
-      if (reach < 0.5 || Math.hypot(a.x - b.x, a.y - b.y) < 5) continue;
-      const id = key(a);
-      if (!nodes.has(id)) nodes.set(id, []);
-      nodes.get(id)!.push({ anchor: a, start, dx: (x - a.x) / reach, dy: (y - a.y) / reach, reach, stroke });
+    for (let i = 0; i < ps.length; i++) {
+      const a = ps[i];
+      for (const start of [true, false]) {
+        const b = ps[i + (start ? 1 : -1)];
+        if (!b) continue;
+        const x = (start ? a.cp2x : a.cp1x) ?? a.x,
+          y = (start ? a.cp2y : a.cp1y) ?? a.y;
+        const reach = Math.hypot(x - a.x, y - a.y),
+          span = Math.hypot(a.x - b.x, a.y - b.y);
+        if (reach < 0.5 || span < 5) continue;
+        const id = key(a);
+        if (!nodes.has(id)) nodes.set(id, []);
+        nodes
+          .get(id)!
+          .push({
+            anchor: a,
+            start,
+            dx: (x - a.x) / reach,
+            dy: (y - a.y) / reach,
+            internal: i > 0 && i < ps.length - 1,
+            ux: (b.x - a.x) / span,
+            uy: (b.y - a.y) / span,
+            reach,
+            stroke,
+          });
+      }
     }
   }
   for (const arms of nodes.values()) {
     if (arms.length < 2 || arms.length > 4) continue;
     const score = (a: Arm, b: Arm) => a.dx * b.dx + a.dy * b.dy;
+    // A split inside one trajectory may have two independent handles.
+    // Prefer its own continuation. Allow a larger tangent mismatch only
+    // where the chords on both sides confirm a shallow, smooth bend.
+    const compatible = (a: Arm, b: Arm) => {
+      if ((a.internal || b.internal) && a.stroke !== b.stroke) return false;
+      const chord = a.ux * b.ux + a.uy * b.uy;
+      if (a.stroke === b.stroke && chord > -0.87) return false;
+      return score(a, b) < -0.92 || (chord < -0.9 && score(a, b) < -Math.cos(((22 + 26 * strength) * Math.PI) / 180));
+    };
     const used = new Set<Arm>();
     for (const a of arms) {
       if (used.has(a)) continue;
-      const mates = arms.filter((b) => !used.has(b) && score(a, b) < -0.92);
+      const mates = arms.filter((b) => !used.has(b) && compatible(a, b));
       if (mates.length !== 1) continue;
       const b = mates[0];
-      if (arms.some((c) => c !== a && score(c, b) < -0.92)) continue;
-      const len = Math.hypot(a.dx - b.dx, a.dy - b.dy);
-      const x = (a.dx - b.dx) / len,
-        y = (a.dy - b.dy) / len;
+      if (arms.some((c) => c !== a && compatible(c, b))) continue;
+      // Favour the longer handle. This keeps a long silhouette steady
+      // while letting the shorter side turn to meet it.
+      const weight = score(a, b) < -0.92 && !a.internal ? 1 : Math.sqrt(a.reach / b.reach);
+      const dx = weight * a.dx - b.dx,
+        dy = weight * a.dy - b.dy;
+      const len = Math.hypot(dx, dy);
+      const x = dx / len,
+        y = dy / len;
       for (const arm of [a, b]) {
         const p = arm.anchor,
           dir = arm === a ? 1 : -1;
         // Bound handle travel, especially on very long straight segments.
         const move = Math.hypot(x * dir - arm.dx, y * dir - arm.dy) * arm.reach;
-        const mix = Math.min(1, 2 / (move || 1));
+        const limit = arm.reach > 32 ? Math.min(2, strength * 6) : strength * 6;
+        const mix = Math.min(1, limit / (move || 1));
         const cx = p.x + arm.reach * (arm.dx + (x * dir - arm.dx) * mix);
         const cy = p.y + arm.reach * (arm.dy + (y * dir - arm.dy) * mix);
         if (arm.start) {
