@@ -10,6 +10,7 @@ import {
   moveAnchor, moveHandle, movePoints, nearestOnStroke, newVectorStrokeId, PenPoint, pointsByStroke, pointsInBox, pointsLeft,
   samePoint, shownHandles, toggleCorner, type VectorBox, type VectorPoint,
 } from '../../../engine/vectorEditing';
+import { sampleShape, captureShape, compatibleShape, type VectorShapeKey as ShapeKey } from '@atelier/shared';
 import type { BezierMode } from '../ToolOptionsBar';
 import type { Point, ToolContext } from './toolContext';
 import { commitInOrder, tilesAsync } from './asyncTiles';
@@ -73,7 +74,12 @@ const symmetryTrajectories = (pts: StrokePoint[]): StrokePoint[][] => {
  * (vector_bezier) and node editing (vector_edit). Every change to a layer's stroke list goes out as
  * vectorRemovedIds / vectorAdded so sync, replay and undo agree on which strokes exist.
  */
-export function useVectorTools(ctx: ToolContext) {
+export function useVectorTools(ctx: ToolContext, shapes?: {
+  frame: () => number;
+  playing: () => boolean;
+  text: { first: string; mismatch: string };
+  commit: (id: string, keys: ShapeKey[]) => void;
+}) {
   const {
     brushProps, vectorEngineRef, activeLayerRef, layerManagerRef, tileEngineRef, viewportRef, scopedUndoRef, userRef,
     brushPropsRef, currentToolRef, commitOp, updateUndoRedoState, canEditPixels,
@@ -398,11 +404,42 @@ export function useVectorTools(ctx: ToolContext) {
   /* ---------- Node editing (vector_edit) ---------- */
 
   const hitTestVectorStrokeAt = (s: VectorStroke, p: { x: number; y: number }, r: number) => hitTestVectorStroke(s, p.x, p.y, r);
-  const strokeById = (layerId: string, id: string) => vectorEngineRef.current?.getStrokes(layerId).find((s) => s.id === id) ?? null;
+  const editStrokes = (layer: LayerModel, frame = shapes?.frame() ?? 0) => {
+    const original = vectorEngineRef.current?.getStrokes(layer.id) ?? [];
+    const keys = layer.meta?.vectorShapeKeys;
+    return keys?.length ? original.map(s => sampleShape(s, keys, frame)) : original;
+  };
+  const strokeById = (layerId: string, id: string) => {
+    const layer = activeLayerRef.current;
+    const strokes = layer?.id === layerId ? editStrokes(layer) : vectorEngineRef.current?.getStrokes(layerId);
+    return strokes?.find(s => s.id === id) ?? null;
+  };
+  const keyed = (layer: LayerModel, id: string) => !!layer.meta?.vectorShapeKeys?.some(k => k.strokeId === id);
+  // Intercept a pose edit before starting a tile transaction. Editing an in-between
+  // requires an explicit key, and incompatible node counts cannot mutate the base.
+  const savePose = (layer: LayerModel, ids: string[], next: VectorStroke[]) => {
+    if (!shapes || !ids.some(id => keyed(layer,id))) return false;
+    let keys = layer.meta?.vectorShapeKeys ?? [];
+    const frame = shapes.frame();
+    if (shapes.playing() || ids.length !== next.length || !next.every(s => ids.includes(s.id))) {
+      ctx.warn(shapes.text.mismatch);
+      return true;
+    }
+    for (const stroke of next) {
+      const here = keys.find(k => k.strokeId === stroke.id && k.frame === frame);
+      if (!here || !compatibleShape(stroke,here)) {
+        ctx.warn(here ? shapes.text.mismatch : shapes.text.first);
+        return true;
+      }
+      keys = captureShape(keys,stroke,frame);
+    }
+    shapes.commit(layer.id,keys);
+    return true;
+  };
 
   const replaceVectorStroke = (layer: LayerModel, oldId: string, next: VectorStroke | null, desc: string) => {
     const item = editableVectorTarget(layer);
-    if (!item) return;
+    if (!item || savePose(layer,[oldId],next ? [next] : [])) return;
     const res = vectorEngineRef.current!.replaceStrokes(vectorEngineRef.current!.targetForLayer(layerManagerRef.current!, layer.id), layer.id, [oldId], next ? [next] : []);
     commitVectorEditResult(layer.id, res, desc);
     finishVectorGesture();
@@ -460,6 +497,7 @@ export function useVectorTools(ctx: ToolContext) {
     if (!edit) {
       const original = strokeById(layer.id, vectorSel.strokeId);
       if (!original) return;
+      if (shapes && keyed(layer,original.id)) return ctx.warn(shapes.text.mismatch);
       edit = pointCountRef.current = { layerId: layer.id, original, next: original };
       selectPoint({ strokeId: original.id, index: -1 });
     }
@@ -623,7 +661,7 @@ export function useVectorTools(ctx: ToolContext) {
     const engine = vectorEngineRef.current;
     if (!engine || !editableVectorTarget(layer)) return;
     const zoom = viewportRef.current?.getState().zoom || 1;
-    const strokes = engine.getStrokes(layer.id);
+    const strokes = editStrokes(layer);
     const minHandle = MIN_HANDLE_PX / zoom;
     const slack = (pointerType === 'touch' ? 5 : 2) / zoom;
     setByHand(pointerType === 'touch' || pointerType === 'pen');
@@ -748,7 +786,7 @@ export function useVectorTools(ctx: ToolContext) {
     cancelAnimationFrame(liveFrameRef.current);
     liveFrameRef.current = requestAnimationFrame(() => {
       const cur = vectorDragRef.current;
-      if (cur?.next) showOnLayer(layer.id, cur.originals, cur.next);
+      if (cur?.next && !cur.originals.some(s => keyed(layer,s.id))) showOnLayer(layer.id, cur.originals, cur.next);
     });
   };
 
@@ -758,7 +796,7 @@ export function useVectorTools(ctx: ToolContext) {
     const viewport = viewportRef.current;
     box.set(null);
     if (!to || !layer || !viewport) return tap();
-    const strokes = vectorEngineRef.current?.getStrokes(layer.id) ?? [];
+    const strokes = editStrokes(layer);
     const inside = pointsInBox(strokes, { from, to }, (x, y) => viewport.canvasToScreen(x, y));
     const kept = add ? pointsLeft(strokes, pickedPoints).filter((p) => !inside.some((q) => samePoint(p, q))) : [];
     const points = [...kept, ...inside];
@@ -778,6 +816,7 @@ export function useVectorTools(ctx: ToolContext) {
       cancelNodeDrag();
       return drag?.tap?.();
     }
+    if (savePose(layer, drag.originals.map(s => s.id), drag.next)) return;
     showOnLayer(layer.id, drag.originals, drag.next);
     finishOnLayer('節點編輯');
   };
@@ -785,7 +824,7 @@ export function useVectorTools(ctx: ToolContext) {
   /** The picked points of the active layer, line by line */
   const pickedByLine = () => {
     const layer = activeLayerRef.current;
-    const strokes = layer ? vectorEngineRef.current?.getStrokes(layer.id) ?? [] : [];
+    const strokes = layer ? editStrokes(layer) : [];
     return pointsByStroke(strokes, pointsLeft(strokes, pickedPoints));
   };
 
@@ -794,6 +833,7 @@ export function useVectorTools(ctx: ToolContext) {
     const engine = vectorEngineRef.current;
     if (!layer || !engine || groups.length === 0 || !editableVectorTarget(layer)) return false;
     const next = groups.map((g) => change(g.stroke, g.indexes)).filter((s): s is VectorStroke => s !== null);
+    if (savePose(layer,groups.map(g => g.stroke.id),next)) return true;
     const res = engine.replaceStrokes(engine.targetForLayer(layerManagerRef.current!, layer.id), layer.id, groups.map((g) => g.stroke.id), next);
     commitVectorEditResult(layer.id, res, desc);
     finishVectorGesture();
@@ -1095,7 +1135,7 @@ export function useVectorTools(ctx: ToolContext) {
     vectorEraserMode, setVectorEraserMode,
     vectorIntersectOtherLayers, setVectorIntersectOtherLayers,
     vectorWidthMode, setVectorWidthMode,
-    vectorStrokesList, setVectorStrokesList,
+    editStrokes, vectorStrokesList, setVectorStrokesList,
     bezierMode, setBezierMode,
     penPoints,
     vectorSel,

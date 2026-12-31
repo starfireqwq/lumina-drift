@@ -232,7 +232,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -334,6 +334,8 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='playmesh') return await bake(page,first,true);
+    if(scenario==='shape') return await shapeKeys(page);
     if(scenario==='gallery'){
       await reloadGallery(page);
       await createCanvas(page,'LD107B');await reloadGallery(page);
@@ -409,7 +411,87 @@ async function main(scenario){
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
 
-async function bake(page,first){
+async function shapeKeys(page) {
+  await page.getByRole('button',{name:'New Vector Layer'}).first().click();
+  const id = await waitFor('new vector',async()=> (await readLayers(page)).find(m=>m.layerType==='vector')?.id);
+  const point = (x,y) => page.evaluate(([a,b])=>{
+    const {app,viewport}=window.__debugPixi, r=app.canvas.getBoundingClientRect(), p=viewport.canvasToScreen(a,b);
+    return [r.left+p.x,r.top+p.y];
+  },[x,y]);
+  const blur = () => page.evaluate(()=>document.activeElement?.blur());
+  await blur();
+  await page.keyboard.press('KeyV');
+  await page.getByTestId('vector-auto-connect').waitFor();
+  await page.mouse.move(...await point(75,110));
+  await page.mouse.down();
+  await page.mouse.move(...await point(170,110),{steps:24});
+  await page.mouse.up();
+  const line = () => page.evaluate(id=>window.__debugPixi.vectorEngine.getStrokes(id)[0],id);
+  const original = await waitFor('stroke',line);
+  await blur();
+  await page.keyboard.press('KeyA');
+  await openTimeline(page);
+  await delay(500);
+  const a=original.anchors[0];
+  await page.mouse.click(...await point(a.x,a.y));
+  const open = page.getByTestId('shape-keys'), add=page.getByTestId('shape-key-add');
+  const keys = async()=> (await readLayers(page)).find(m=>m.id===id)?.meta?.vectorShapeKeys ?? [];
+  const seek = async t => {
+    await page.evaluate(t=>window.__debugPixi.animationEngine.goTo(t),t);
+    await delay(280);
+  };
+  await open.click();
+  await add.click();
+  await waitFor('key one',async()=>(await keys()).length===1);
+  await page.getByTestId('shape-kf-easing-select').selectOption('easeIn');
+  await waitFor('easing',async()=>(await keys())[0]?.easing==='easeIn');
+  await seek(10);
+  await add.click();
+  await waitFor('key two',async()=>(await keys())[1]?.frame===10);
+  await page.keyboard.press('Escape');
+  await delay(450);
+  await page.mouse.move(...await point(a.x,a.y));
+  await page.mouse.down();
+  await page.mouse.move(...await point(a.x,a.y-40),{steps:12});
+  await page.mouse.up();
+  await waitFor('moved anchor',async()=>Math.abs((await keys())[1].anchors[0].y-a.y+40)<2);
+  assert.deepEqual((await line()).anchors,original.anchors);
+  const pose = async t => {
+    await seek(t);
+    return page.evaluate(id=>{
+      const item=window.__debugPixi.layerManager.getLayerItem(id);
+      const canvas=item.picture?.sprite.texture.source.resource;
+      if(!canvas)return null;
+      const data=canvas.getContext('2d').getImageData(0,0,256,256).data;
+      for(let i=3;i<data.length;i+=4)if(data[i]>80)return Math.floor(i/1024);
+    },id);
+  };
+  const start=await pose(0), mid=await pose(5), end=await pose(10);
+  assert.ok(Number.isFinite(start) && Math.abs(start-mid-5)<3 && Math.abs(start-end-40)<3,JSON.stringify({start,mid,end}));
+  await seek(0);
+  await open.click();
+  await page.getByTestId('shape-kf-preset-btn-decelerate').click();
+  await waitFor('curve preset',async()=>(await keys())[0].easing==='cubicBezier');
+  await page.keyboard.press('Escape');
+  const curved=await pose(5);
+  assert.ok(curved < mid-15,JSON.stringify({curved,mid}));
+  assert.equal((await keys())[1].easing,'linear');
+  if (!await add.isVisible()) await open.click();
+  await page.getByRole('button',{name:/Copy to current frame/}).click();
+  await waitFor('copied key',async()=>(await keys()).length===3);
+  await seek(7);
+  await page.getByRole('button',{name:/Move to current frame/}).click();
+  await waitFor('moved key',async()=>(await keys())[1].frame===7);
+  await page.getByTestId('shape-key-delete').click();
+  await waitFor('removed key',async()=>(await keys()).length===2);
+  await page.keyboard.press('Escape');
+  await blur();
+  await page.keyboard.press('Control+z');
+  await waitFor('restored key',async()=>(await keys())[1]?.frame===7);
+  console.log('PASS shape playback, copy, move, delete and undo', {start,mid,end,curved});
+}
+
+async function bake(page,first,play=false){
   const box=await page.locator('[data-canvas-presented="true"] canvas').first().boundingBox();
   const x=box.x+box.width/2,y=box.y+box.height/2;
   await page.keyboard.press('b');
@@ -422,6 +504,44 @@ async function bake(page,first){
   await page.getByTestId('deform-enable-btn').click();
   await page.getByTestId('deform-add-key-btn').waitFor();
   if(await page.getByTestId('deform-add-key-btn').isEnabled())await page.getByTestId('deform-add-key-btn').click();
+  if(play) {
+    await page.evaluate(()=>window.__debugPixi.animationEngine.goTo(10));
+    await delay(350);
+    const points=page.locator('[data-testid^=deform-grid-pt-]');
+    await points.first().waitFor();
+    const p=await points.nth(Math.floor((await points.count())/2)).boundingBox();
+    await page.mouse.move(p.x+p.width/2,p.y+p.height/2);
+    await page.mouse.down();
+    await page.mouse.move(p.x+p.width/2+25,p.y+p.height/2-24,{steps:12});
+    await page.mouse.up();
+    await delay(500);
+    const poses=await page.evaluate(async()=>{
+      const {animationEngine:engine,layerManager:lm}=window.__debugPixi;
+      const item=lm.getLayers().find(v=>v.model.meta?.deformAnim?.enabled);
+      const meta=item.model.meta.deformAnim;
+      const seen=[];
+      const wait=ms=>new Promise(r=>setTimeout(r,ms));
+      engine.setRamProxyEnabled(false);
+      engine.goTo(0);
+      await wait(200);
+      engine.setLoop(false);
+      engine.setPlaybackOptions({dropFrames:false});
+      const off=engine.onFrameChange(t=>{
+        if(!engine.getIsPlaying())return;
+        const mesh=item.deformMeshGeom;
+        seen.push([t,mesh?Array.from(mesh.getBuffer('aPosition').data):null]);
+      });
+      engine.play();
+      for(let n=0;n<80 && engine.getIsPlaying();n++)await wait(50);
+      engine.pause();
+      off();
+      return {frames:meta.keyframes.map(k=>k.frame),duration:engine.getLength(),
+        played:seen.length,poses:new Set(seen.filter(v=>v[1]).map(v=>JSON.stringify(v[1]))).size};
+    });
+    console.log('mesh playback',poses);
+    assert.ok(poses.poses>=4 && poses.duration>=11);
+    return;
+  }
   await page.getByTestId('deform-bake-btn').click();
   const check=async()=>page.evaluate(async(layers)=>{
     const lm=window.__debugPixi?.layerManager;

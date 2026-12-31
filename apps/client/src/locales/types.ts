@@ -7830,6 +7830,23 @@ export interface Translations {
     bigOpenTitle: string;
     bigOpen: string;
   };
+  vectorShape: {
+    title: string;
+    select: string;
+    add: string;
+    remove: string;
+    prev: string;
+    next: string;
+    copy: string;
+    move: string;
+    speed: string;
+    first: string;
+    mismatch: string;
+    unsupported: string;
+    close: string;
+    frame: string;
+    editing: string;
+  };
   deformAnim: {
     title: string;
     toolbarBtn: string;

@@ -235,6 +235,7 @@ type AnimLayer = {
     cel?: { unassigned?: boolean; hold?: number; ref?: string; mark?: CelMark; note?: string; gapBefore?: number; clipBreak?: boolean; end?: number; spacing?: CelSpacing };
     keyframes?: TransformKeyframe[];
     deformAnim?: DeformAnimMeta | null;
+    vectorShapeKeys?: import('@atelier/shared').VectorShapeKey[];
     rig?: SkeletonRigMeta | null;
     motionBlur?: MotionBlurMeta | null;
     depth?: { z?: number };
@@ -543,6 +544,7 @@ export function findAdjacentKeyframe(
 export function keyedDrawingEnd(layers: readonly AnimLayer[]): number {
   let end = 1;
   for (const { meta } of layers) {
+    for (const k of meta?.vectorShapeKeys ?? []) if (Number.isFinite(k.frame)) end = Math.max(end, k.frame + 1);
     if (meta?.deformAnim?.enabled) {
       for (const k of meta.deformAnim.keyframes ?? []) if (Number.isFinite(k.frame)) end = Math.max(end, k.frame + 1);
     }
@@ -1474,7 +1476,7 @@ export function animationDisplay<T extends AnimLayer>(
   view: AnimationView | null,
   canvasWidth = 0,
   canvasHeight = 0
-): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDepthZ?: number; renderDepthLowRes?: boolean; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[] }> {
+): Array<T & { onionTint?: number; onionMode?: 'shade'; guideOnly?: boolean; renderTransform?: Affine2D; renderOpacityApplied?: boolean; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDepthZ?: number; renderDepthLowRes?: boolean; renderShapeFrame?: number; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[] }> {
   if (view && layers.some(videoOf)) {
     const fps = view.fps ?? timelineFps(layers, view.activeFolderId);
     layers = layers.map((l) => videoAt(l, view.time, fps));
@@ -1484,6 +1486,7 @@ export function animationDisplay<T extends AnimLayer>(
   let hasAdjustmentKeys = false;
   let hasDepthLayers = false;
   let hasDeformLayers = false;
+  let hasShapes = false;
   let hasRigGroups = false;
   let hasMotionBlur = false;
   for (let i = 0; i < layers.length; i++) {
@@ -1492,6 +1495,7 @@ export function animationDisplay<T extends AnimLayer>(
       hasKeyframes = true;
       if (l.meta.keyframes.some((k) => typeof k.z === 'number' && k.z !== 0)) hasDepthLayers = true;
     }
+    if (l.meta?.vectorShapeKeys?.length) hasShapes = true;
     if (l.meta?.adjustmentKeys?.length) hasAdjustmentKeys = true;
     if (l.meta?.depth?.z) hasDepthLayers = true;
     if (l.meta?.deformAnim?.enabled && l.meta.deformAnim.meshHash) hasDeformLayers = true;
@@ -1503,7 +1507,7 @@ export function animationDisplay<T extends AnimLayer>(
   const multiplaneActive = Boolean(
     multiplaneMeta?.enabled || hasDepthLayers || multiplaneMeta?.dof?.enabled
   );
-  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys && !multiplaneActive && !hasDeformLayers && !hasRigGroups && !hasMotionBlur) return layers;
+  if (folders.length === 0 && !view?.only && !hasKeyframes && !hasAdjustmentKeys && !multiplaneActive && !hasShapes && !hasDeformLayers && !hasRigGroups && !hasMotionBlur) return layers;
   const time = view?.time ?? 0;
   // Keyed adjustment layers: their parameters at this frame (the string tells frames apart)
   const adjustedAt = (l: T): T & { renderAdjustmentKey?: string } => {
@@ -1918,10 +1922,11 @@ export function animationDisplay<T extends AnimLayer>(
           }
         : null;
     const withDeform = rd ? { renderDeform: rd } : null;
+    const shape = l.meta?.vectorShapeKeys?.length ? { renderShapeFrame: time } : null;
     const withBlur = rmb ? { renderMotionBlur: rmb } : null;
     const withGhosts = rgh ? { renderGhosts: rgh } : null;
-    const withKf = withTransform || withOpacity || withDepth || withDeform || withBlur || withGhosts
-      ? { ...withTransform, ...withOpacity, ...withDepth, ...withDeform, ...withBlur, ...withGhosts }
+    const withKf = shape || withTransform || withOpacity || withDepth || withDeform || withBlur || withGhosts
+      ? { ...shape, ...withTransform, ...withOpacity, ...withDepth, ...withDeform, ...withBlur, ...withGhosts }
       : null;
     if (allowed && !allowed.has(l.id) && l.layerType !== 'group') {
       return withKf ? { ...l, isVisible: false, ...withKf } : { ...l, isVisible: false };
@@ -1960,7 +1965,7 @@ export function animationDisplay<T extends AnimLayer>(
  * every group around it shown) with its opacity and keyframe transform. Same string = same picture.
  */
 export function frameSignature(
-  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[]; renderRigOrder?: number }>,
+  list: ReadonlyArray<AnimLayer & { renderTransform?: Affine2D; renderAdjustmentKey?: string; renderVideoTime?: number; renderDepthBlur?: number; renderShapeFrame?: number; renderDeform?: RenderDeformPayload; renderMotionBlur?: RenderMotionBlurPayload; renderGhosts?: RenderGhostCopy[]; renderRigOrder?: number }>,
   /** More per shown layer (RAM Proxy: its pixel version), so a repaint changes the string too */
   extra?: (layer: AnimLayer) => string
 ): string {
@@ -1985,6 +1990,7 @@ export function frameSignature(
     if (l.renderAdjustmentKey) s += `~${l.renderAdjustmentKey}`;
     if (l.renderVideoTime !== undefined) s += `>${l.renderVideoTime}`;
     if (l.renderDepthBlur !== undefined && l.renderDepthBlur > 0) s += `*b${l.renderDepthBlur.toFixed(2)}`;
+    if (l.renderShapeFrame !== undefined) s += '^v' + l.renderShapeFrame;
     if (l.renderDeform) s += `^d${l.renderDeform.hash}:${l.renderDeform.key}${l.renderDeform.positions ? "" : "?"}`;
     if (l.renderMotionBlur) s += `!m${l.renderMotionBlur.vx.toFixed(1)},${l.renderMotionBlur.vy.toFixed(1)}`;
     if (l.renderGhosts?.length) s += `!g${l.renderGhosts.length}`;
@@ -2011,7 +2017,7 @@ export function exportSegments<T extends AnimLayer>(
 ): Array<{ time: number; hold: number }> {
   const segments: Array<{ time: number; hold: number }> = [];
   let keyAt: (t: number) => string;
-  if (layers.some((l) => l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.deformAnim?.enabled || l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled || l.meta?.camera?.multiplane?.enabled || l.meta?.camera?.multiplane?.dof?.enabled || videoOf(l))) {
+  if (layers.some((l) => l.meta?.vectorShapeKeys?.length || l.meta?.keyframes?.length || l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.deformAnim?.enabled || l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled || l.meta?.camera?.multiplane?.enabled || l.meta?.camera?.multiplane?.dof?.enabled || videoOf(l))) {
     keyAt = (t) => frameSignature(animationDisplay(layers, { time: t, activeFolderId: null, onion: null, only, fps, exporting: true }, canvasWidth, canvasHeight));
   } else {
     // Nothing moves by keyframes: the picture changes only where a track's drawing does, so the

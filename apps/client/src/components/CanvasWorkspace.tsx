@@ -549,6 +549,7 @@ import {
   VectorStroke,
   VectorWidthMode,
 } from '@atelier/shared';
+import { vectorShapePictures } from '../engine/vectorShapePicture';
 import { VectorOverlay } from './VectorOverlay';
 import { VectorPointBar } from './workspace/VectorPointBar';
 import { VectorEngine } from '../engine/VectorEngine';
@@ -1675,7 +1676,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Ordinary paintings have no time-dependent display state. Keep animation, video,
   // camera and live transform previews on the frame-by-frame path.
   const staticDisplay = useMemo(() => {
-    if (layers.some(l => isAnimationFolder(l) || videoOf(l) || l.meta?.camera || l.meta?.keyframes?.length ||
+    if (layers.some(l => isAnimationFolder(l) || videoOf(l) || l.meta?.camera || l.meta?.vectorShapeKeys?.length || l.meta?.keyframes?.length ||
       l.meta?.adjustmentKeys?.length || l.meta?.depth?.z || l.meta?.deformAnim?.enabled ||
       l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled)) return null;
     const visible = Object.keys(localVisibility).length
@@ -2907,7 +2908,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   useEffect(() => registerColorDropController(colorDrop, () => colorDropDepsRef.current.fill.bucketTolerance), [colorDrop]);
   const { bucketReference, setBucketReference, bucketTolerance, setBucketTolerance, bucketExpand, setBucketExpand, bucketGap, setBucketGap, bucketMode, setBucketMode, smartFillReference, setSmartFillReference, gapClosingRadius, setGapClosingRadius, expandRadius, setExpandRadius } = fill;
   const { lassoFillErase, setLassoFillErase } = fill;
-  const vector = useVectorTools(toolCtx);
+  const vector = useVectorTools(toolCtx, {
+    frame: () => animEngineRef.current?.getTime() ?? 0,
+    playing: () => !!animEngineRef.current?.getIsPlaying(),
+    text: t.vectorShape,
+    commit: (id, keys) => { commitLayerMetaUndo(id, { vectorShapeKeys: keys }, t.vectorShape.title); },
+  });
   const {
     vectorEraserMode, setVectorEraserMode, vectorIntersectOtherLayers, setVectorIntersectOtherLayers, vectorWidthMode, setVectorWidthMode, vectorStrokesList, setVectorStrokesList,
     bezierMode, setBezierMode, penPoints, vectorSel, selectedStrokeIds, selectedStrokeIdsRef, setSelectedStrokeIds, selectedAnchorExists,
@@ -3981,6 +3987,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       const vectorEngine = new VectorEngine(tileEngine, canvas.width, canvas.height);
       vectorEngine.setInfiniteMode(isInfiniteCanvas);
       vectorEngineRef.current = vectorEngine;
+      layerManager.vectorPictureFor = vectorShapePictures(layerManager, vectorEngine);
       // Soft proofing (view only): recolours this screen, never the layers, exports or other painters
       softProof = new SoftProofController({ target: viewport.rootContainer, requestRender: scheduleRender });
       const root = viewport.rootContainer;
@@ -9565,7 +9572,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         layersRef.current.some(videoOf) ||
         layersRef.current.some(
           (l) =>
-            l.meta?.keyframes?.length ||
+            l.meta?.vectorShapeKeys?.length || l.meta?.keyframes?.length ||
             l.meta?.deformAnim?.enabled ||
             l.meta?.rig?.enabled ||
             l.meta?.motionBlur?.enabled ||
@@ -15278,11 +15285,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               subscribe={subscribeViewport}
               getSnapshot={getViewportSnapshot}
             >
-              {(viewportState) => (<>
+              {(viewportState) => (<WorkspaceAnimRuntimeConsumer>
+                {({ animFrame, animPlaying }) => animPlaying ? null : <>
                 <VectorOverlay
                   viewport={viewportRef.current}
                   viewportState={viewportState}
-                  strokes={activeLayer ? (vectorEngineRef.current?.getStrokes(activeLayer.id) || vectorStrokesList) : []}
+                  strokes={activeLayer ? vector.editStrokes(activeLayer, animFrame) : []}
                   currentTool={currentTool}
                   isVectorLayer={activeLayer?.layerType === 'vector' || currentTool.startsWith('vector')}
                   selectedStrokeId={vectorSel?.strokeId ?? null}
@@ -15298,7 +15306,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     t={t}
                     viewport={viewportRef.current}
                     viewportState={viewportState}
-                    strokes={vectorEngineRef.current?.getStrokes(activeLayer.id) ?? vectorStrokesList}
+                    strokes={vector.editStrokes(activeLayer, animFrame)}
                     points={vector.pickedPoints}
                     many={vector.pickMany}
                     onMany={vector.setPickMany}
@@ -15308,7 +15316,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     box={vector.box}
                   />
                 )}
-              </>)}
+                </>}
+              </WorkspaceAnimRuntimeConsumer>)}
             </ConditionalViewportConsumer>
             {webglRecoveryState !== 'idle' && (
               <div
@@ -15652,6 +15661,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 activeLayer={activeLayer}
                 canvasWidth={canvas.width}
                 canvasHeight={canvas.height}
+                shapeControls={activeLayer?.layerType === 'vector' ? {
+                  stroke: selectedStrokeIds.length > 1 ? undefined : vectorEngineRef.current?.getStrokes(activeLayer.id)
+                    .find(s => s.id === (vectorSel?.strokeId ?? selectedStrokeIds[0])),
+                  keys: activeLayer.meta?.vectorShapeKeys ?? [],
+                  supported: !!layerManagerRef.current?.allowFullCanvasTextures,
+                  update: canManageLayer(activeLayer) ? keys => {
+                    commitLayerMetaUndo(activeLayer.id, { vectorShapeKeys: keys }, t.vectorShape.title);
+                  } : undefined,
+                } : undefined}
                 onUpdateLayerKeyframes={activeLayer && canManageLayer(activeLayer) ? updateLayerKeyframes : undefined}
                 onUpdateAdjustmentKeys={activeLayer && canManageLayer(activeLayer) ? updateAdjustmentKeys : undefined}
                 liveKeyframeEval={liveKeyframePreview && activeLayer && liveKeyframePreview.layerId === activeLayer.id ? liveKeyframePreview.evaluated : null}

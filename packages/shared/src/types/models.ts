@@ -121,6 +121,7 @@ export interface TextPathMeta {
 
 /** Free-form per-layer data the server stores as JSON */
 import type { TransformKeyframe } from '../animation/keyframes';
+import type { VectorShapeKey } from '../animation/vector-shape';
 import type { DeformAnimMeta } from '../animation/deform-keyframes';
 import type { SkeletonRigMeta } from '../animation/skeleton';
 import type { MotionBlurMeta } from '../animation/motionBlur';
@@ -200,6 +201,7 @@ export interface LayerMeta {
   keyframes?: TransformKeyframe[];
   /** Non-destructive deform animation keyframes (puppet pins / mesh grid) */
   deformAnim?: DeformAnimMeta | null;
+  vectorShapeKeys?: VectorShapeKey[];
   /** On a group: 2D skeleton rig animation with FK/IK, bindings & pose keyframes */
   rig?: SkeletonRigMeta | null;
   /** Optional motion blur & trailing afterimage ghosting settings */

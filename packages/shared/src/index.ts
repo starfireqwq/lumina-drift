@@ -91,6 +91,7 @@ export * from './adjustment/lut-registry';
 export * from './filters/frequency-separation';
 export * from './animation/keyframes';
 export * from './animation/deform-keyframes';
+export * from './animation/vector-shape';
 export * from './animation/skeleton';
 export * from './animation/motionBlur';
 export * from './animation/camera';

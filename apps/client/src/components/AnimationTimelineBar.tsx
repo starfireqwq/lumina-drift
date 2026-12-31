@@ -52,6 +52,7 @@ import { frameStatusRuns } from '../engine/AnimationFrameCache';
 import { DISK_CACHE_OPTIONS_MB_DESKTOP } from '../engine/AnimationDiskFrameCache';
 import { AnimationExportModal, type CompositeExportRequest } from './AnimationExportModal';
 import { AudioWaveformCanvas } from './AudioWaveformCanvas';
+import { VectorShapeKeys, type ShapeControls } from './VectorShapeKeys';
 import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 import { OverlayPresence } from './OverlayPresence';
 import { subscribeWorkspaceApplied, useAutoSwitchAnimationWorkspace, workspaceActions, usePhoneLayout } from './workspace/dockStore';
@@ -305,6 +306,7 @@ interface AnimationTimelineBarProps {
   activeLayer?: LayerModel | null;
   canvasWidth?: number;
   canvasHeight?: number;
+  shapeControls?: ShapeControls;
   onUpdateLayerKeyframes?: (layerId: string, keyframes: TransformKeyframe[]) => void;
   /** Active adjustment layer's timeline keys (absent = read only) */
   onUpdateAdjustmentKeys?: (layerId: string, keys: AdjustmentKey[]) => void;
@@ -391,7 +393,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
   onSelectCell, onShiftPicked, onHoldPicked, onDeletePicked, rowOrder, onMoveRow, onDuplicateTrackBlank, onPlaceMouthShapes, onImportVideoFrames, videos = [], onChangeVideo, onLinkVideoSound, soundOfVideo, onSelectLayer, onAddVideo, onBake3DKeyframes, planExport, exportShots, planCelExport, confirmExport, onExportComposite, onPlaceEntries, onMoveTrackClip, onBatchMoveTrackClips, onTrimTrackClip, onSplitTrackClip, onMergeTrackClips, celPaletteColors, onCopyEntries, onPasteEntries, onSetEntryHold, onSetLastCelStaysOn, onSetEntriesHold, ripple, onToggleRipple, currentShotId, onSelectShot,
   timelineLength, lengthIsSet, onSetLength, lightTable, onUpdateLightTable,
   pegEdit = false, onPegEditChange, pegSide = 'prev', onPegSideChange,
-  activeLayer, canvasWidth = 1920, canvasHeight = 1080, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
+  activeLayer, canvasWidth = 1920, canvasHeight = 1080, shapeControls, onUpdateLayerKeyframes, onUpdateAdjustmentKeys,
   liveKeyframeEval, showKeyframeHandles, onToggleKeyframeHandles, showMotionPath, onToggleMotionPath,
   cameraLayer = null, cameraWindowOpen = false, onToggleCameraWindow, cameraPreviewActive = false, onToggleCameraPreview,
   lightWindowOpen = false, onToggleLightWindow, onOpenOnionWindow, playbackWindowOpen = false, onTogglePlaybackWindow,
@@ -1316,7 +1318,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
     audioLayers.length > 0 ||
     videos.length > 0 ||
     (scene3d.keyframes?.length ?? 0) > 0 ||
-    allLayers.some((l) => Boolean(l.meta?.keyframes?.length || l.meta?.deformAnim?.enabled || l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled));
+    allLayers.some((l) => Boolean(l.meta?.vectorShapeKeys?.length || l.meta?.keyframes?.length || l.meta?.deformAnim?.enabled || l.meta?.rig?.enabled || l.meta?.motionBlur?.enabled || l.meta?.motionBlur?.ghosting?.enabled));
   const lightCount = lightNow.size + lightExternalNow.length;
   const commitLength = () => {
     if (lengthDraft === null) return;
@@ -1559,6 +1561,7 @@ export const AnimationTimelineBar: React.FC<AnimationTimelineBarProps> = React.m
             <Wind className="h-3.5 w-3.5" />
           </button>
         )}
+        {shapeControls && <VectorShapeKeys key={activeLayer?.id} controls={shapeControls} playing={isPlaying} time={time} seek={f => engine.goTo(f)} />}
         {hasTimelineContent && isPhone && (
           <>
             <button type="button" onClick={() => engine.goToPrevFrame()} title={t.animation.prevCel} aria-label={t.animation.prevCel} className={`${iconBtn} h-8 min-w-8`}><ChevronLeft className="h-4 w-4" /></button>

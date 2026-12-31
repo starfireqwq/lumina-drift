@@ -1108,7 +1108,10 @@ export class LayerManager {
         item.display.skew.set(0, 0);
         item.hasAnimatedTransform = false;
       }
-      this.showPicture(item, model.meta?.live ? this.pictureFor?.(model) ?? null : null);
+      const frame = (model as LayerModel & { renderShapeFrame?: number }).renderShapeFrame;
+      const pose = frame !== undefined && effectiveVisible && model.layerType === 'vector'
+        ? this.vectorPictureFor?.(model, frame) : null;
+      this.showPicture(item, pose ?? (model.meta?.live ? this.pictureFor?.(model) ?? null : null));
       const rd = model.layerType === 'adjustment' || model.layerType === 'group' || model.layerType === 'mask'
         ? undefined
         : (model as LayerModel & { renderDeform?: RenderDeformPayload }).renderDeform;
@@ -4067,8 +4070,9 @@ export class LayerManager {
     }
     if (item.deformMesh) {
       item.sprite.visible = false;
-      item.deformMesh.texture = item.rt ?? Texture.EMPTY;
-      if (item.deformMesh.parent !== d) d.addChild(item.deformMesh);
+      item.deformMesh.texture = item.picture?.sprite.texture ?? item.rt ?? Texture.EMPTY;
+      const host = item.picture ? item.display : d;
+      if (item.deformMesh.parent !== host) host.addChild(item.deformMesh);
     } else {
       item.sprite.visible = true;
     }
@@ -5830,6 +5834,7 @@ export class LayerManager {
   private sparseMaskSamples = new Map<LayerItem, { sprite: Sprite; target: RenderTexture; version: number }>();
 
   /** Asked for every live layer on each sync: the picture a video object shows right now (null = its stored pixels) */
+  public vectorPictureFor: ((model: LayerModel, frame: number) => LayerPicture | null) | null = null;
   public pictureFor: ((model: LayerModel) => LayerPicture | null) | null = null;
 
   /** Shows `next` in place of the layer's pixels, which stay as they are for tools, files and rooms */
@@ -8533,6 +8538,7 @@ export class LayerManager {
     item.deformMeshKey = undefined;
     item.deformVertexCount = 0;
     item.deformIndexCount = 0;
+    if (item.picture) item.picture.sprite.visible = true;
     item.sprite.visible = true;
   }
 
@@ -8557,7 +8563,7 @@ export class LayerManager {
       return;
     }
     if (this.isContextLost() || !this.allowFullCanvasTextures) return;
-    const rt = item.renderTexture;
+    const rt = item.picture?.sprite.texture ?? item.renderTexture;
     const vCount = rd.positions.length / 2;
     const iCount = rd.indices.length;
     if (vCount < 3 || iCount < 3) {
@@ -8586,7 +8592,7 @@ export class LayerManager {
       item.deformVertexCount = vCount;
       item.deformIndexCount = iCount;
       item.deformMeshKey = rd.key;
-      item.pixels.addChild(mesh);
+      (item.picture ? item.display : item.pixels).addChild(mesh);
     } else if (item.deformMeshKey !== rd.key) {
       const posBuf = item.deformMeshGeom.getBuffer('aPosition');
       if (posBuf && posBuf.data.length === rd.positions.length) {
@@ -8598,6 +8604,7 @@ export class LayerManager {
       item.deformMeshKey = rd.key;
     }
     if (item.deformMesh.texture !== rt) item.deformMesh.texture = rt;
+    if (item.picture) item.picture.sprite.visible = false;
     item.deformMesh.visible = true;
     item.sprite.visible = false;
     item.stackRevision++;
