@@ -55,6 +55,7 @@ test('native side keys use spring shortcuts and protect pen contacts before the 
     const strokes: string[] = [];
     const tools = {
       brush: {
+        pendingPick: ref(null),
         pickColor: () => { picked++; },
         start: (_event: PointerEvent, _point: unknown, _layer: unknown, props?: { isEraser?: boolean }) => {
           strokes.push(props?.isEraser ? 'eraser' : 'brush');
