@@ -156,7 +156,7 @@ export function TouchFloatingBarsOverlay({
         aria-label={simpleModeActive ? t.simpleMode.exit : t.canvas.closeCanvas}><X size={21} /></button>
       <div className={glass + ' px-1 py-0.5'}>
         {control('undo')}{control('redo')}{control('layers')}
-        {!simpleModeActive && showMenus && <button type="button" className={button} aria-label={t.toolOptions.title}
+        {!simpleModeActive && <button type="button" className={button} aria-label={t.toolOptions.title}
           onClick={onOpenOptions}><SlidersHorizontal size={18} /></button>}
         {simpleModeActive ? <button type="button" className={button} aria-label={s.edit} onClick={() => edit('simple')}>
           <Settings size={19} /></button> : control('settings')}

@@ -504,7 +504,7 @@ export const FloatingStudioPanel: React.FC<FloatingStudioPanelProps> = ({
               </div>
             )}
 
-            {(currentTool === 'brush' || currentTool === 'pencil' || currentTool === 'eraser' || (currentTool === 'bucket' && bucketMode === 'lasso')) && (
+            {(currentTool === 'brush' || currentTool === 'pencil' || currentTool === 'eraser' || (!compact && currentTool === 'bucket' && bucketMode === 'lasso')) && (
               <div className="p-2 bg-neutral-900/60 rounded-lg border border-neutral-800 space-y-1">
                 <span className="text-neutral-400 font-medium">{t.studio.antiAlias}</span>
                 <AntiAliasSelector value={brushProps.antiAlias} onChange={(antiAlias) => onChangeBrushProps({ antiAlias })} />

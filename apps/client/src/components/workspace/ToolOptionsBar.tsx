@@ -790,6 +790,53 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
         </div>
       )}
 
+      {isLassoFill && (
+        <>
+          <Sep />
+          {p.onLassoFillErase && (
+            <Segmented label={tr.toolOptions.lassoFillAction} value={p.lassoFillErase ? 'erase' : 'paint'}
+              onChange={(action) => p.onLassoFillErase?.(action === 'erase')}
+              options={[
+                { id: 'paint', label: tr.toolOptions.lassoFillPaint },
+                { id: 'erase', label: tr.toolOptions.lassoFillTransparent },
+              ]} />
+          )}
+          <div data-testid="lasso-fill-aa" className={p.inPanel ? "w-full space-y-1" : "flex shrink-0 items-center gap-1.5"}>
+            <span className="text-[11px] text-neutral-400">{tr.studio.antiAlias}</span>
+            <AntiAliasSelector compact={!p.inPanel} value={p.brushProps.antiAlias} onChange={(antiAlias) => p.onBrushProps({ antiAlias })} />
+          </div>
+        </>
+      )}
+
+      {(t === 'brush' || t === 'pencil' || t === 'eraser' || (isLassoFill && !p.lassoFillErase)) && (
+        <>
+          <Sep />
+          <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300"
+            title={tr.toolOptions.outline}>
+            <input type="checkbox" data-testid="outline-brush-toggle" checked={p.outline.enabled} onChange={(e) => p.onOutline({ enabled: e.target.checked })} />
+            {tr.toolOptions.outline}
+          </label>
+          {p.outline.enabled && (
+            <>
+              <NumberBox label={tr.toolOptions.outlineWidth} value={p.outline.width} min={1} max={40} onCommit={(n) => p.onOutline({ width: n })} width="w-10" suffix="px" />
+              <ColorPopoverButton color={p.outline.color} onChange={(color) => p.onOutline({ color })} onPick={p.onPickOutlineColor} label={tr.toolOptions.outlineColor} />
+              <label
+                className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-300"
+                title={tr.toolOptions.outlinePreserveOnEraseHint}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="outline-preserve-on-erase"
+                  checked={p.outline.preserveOnErase !== false}
+                  onChange={(e) => p.onOutline({ preserveOnErase: e.target.checked })}
+                />
+                <span>{tr.toolOptions.outlinePreserveOnErase}</span>
+              </label>
+            </>
+          )}
+        </>
+      )}
+
       {t === 'text' && (
         <div className="flex shrink-0 items-center gap-2">
           <div role="group" aria-label={tr.textEditor.defaultDirection} className="flex items-center gap-1">
@@ -1274,24 +1321,6 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
         </>
       )}
 
-      {isLassoFill && (
-        <>
-          <Sep />
-          {p.onLassoFillErase && (
-            <Segmented label={tr.toolOptions.lassoFillAction} value={p.lassoFillErase ? 'erase' : 'paint'}
-              onChange={(action) => p.onLassoFillErase?.(action === 'erase')}
-              options={[
-                { id: 'paint', label: tr.toolOptions.lassoFillPaint },
-                { id: 'erase', label: tr.toolOptions.lassoFillTransparent },
-              ]} />
-          )}
-          <div className="flex max-w-full flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-neutral-400">{tr.studio.antiAlias}</span>
-            <AntiAliasSelector compact value={p.brushProps.antiAlias} onChange={(antiAlias) => p.onBrushProps({ antiAlias })} />
-          </div>
-        </>
-      )}
-
       {(t === 'smart_fill' || isPaintUnfilled) && (
         <>
           <Sep />
@@ -1302,35 +1331,6 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           {p.expandRadius !== undefined && p.onExpandRadius && (
             <SliderField label={isPaintUnfilled ? tr.toolOptions.areaScaling : tr.toolOptions.underlineExpansion}
               value={p.expandRadius} min={isPaintUnfilled ? -6 : 0} max={6} suffix="px" onChange={p.onExpandRadius} />
-          )}
-        </>
-      )}
-
-      {(t === 'brush' || t === 'pencil' || t === 'eraser' || (isLassoFill && !p.lassoFillErase)) && (
-        <>
-          <Sep />
-          <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-neutral-300"
-            title={tr.toolOptions.outline}>
-            <input type="checkbox" data-testid="outline-brush-toggle" checked={p.outline.enabled} onChange={(e) => p.onOutline({ enabled: e.target.checked })} />
-            {tr.toolOptions.outline}
-          </label>
-          {p.outline.enabled && (
-            <>
-              <NumberBox label={tr.toolOptions.outlineWidth} value={p.outline.width} min={1} max={40} onCommit={(n) => p.onOutline({ width: n })} width="w-10" suffix="px" />
-              <ColorPopoverButton color={p.outline.color} onChange={(color) => p.onOutline({ color })} onPick={p.onPickOutlineColor} label={tr.toolOptions.outlineColor} />
-              <label
-                className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-300"
-                title={tr.toolOptions.outlinePreserveOnEraseHint}
-              >
-                <input
-                  type="checkbox"
-                  data-testid="outline-preserve-on-erase"
-                  checked={p.outline.preserveOnErase !== false}
-                  onChange={(e) => p.onOutline({ preserveOnErase: e.target.checked })}
-                />
-                <span>{tr.toolOptions.outlinePreserveOnErase}</span>
-              </label>
-            </>
           )}
         </>
       )}

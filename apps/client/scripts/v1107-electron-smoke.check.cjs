@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -337,6 +337,82 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='outline'||scenario==='lasso'||scenario==='tablet'){
+      const point=(x,y)=>page.evaluate(([a,b])=>{
+        const {app,viewport}=window.__debugPixi,r=app.canvas.getBoundingClientRect(),p=viewport.canvasToScreen(a,b);
+        return [r.left+p.x,r.top+p.y];
+      },[x,y]);
+      const pixels=(y,h)=>page.evaluate(([y,h])=>{
+        const lm=window.__debugPixi.layerManager;
+        const id=lm.getLayers().find(v=>v.model.layerType==='raster').model.id;
+        const a=lm.layerToCanvas(id).getContext('2d').getImageData(40,y,176,h).data;
+        let ring=0,ink=0,partial=0;
+        for(let i=0;i<a.length;i+=4){
+          if(a[i+3]===0)continue;
+          ink++;
+          if(a[i+3]!==255)partial++;
+          if(a[i+3]>230&&a[i+2]>37&&a[i]<40&&a[i+2]>a[i]+8)ring++;
+        }
+        return {ink,ring,partial};
+      },[y,h]);
+      if(scenario!=='lasso'){
+        const cdp=await page.context().newCDPSession(page);
+        const options=page.getByRole('button',{name:'Tool Options',exact:true}).first();
+        if(scenario==='tablet'){
+          await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024,height:768,deviceScaleFactor:1.5,mobile:true});
+          await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
+          await delay(650);
+        }
+        await page.keyboard.press('b');
+        if(scenario==='tablet'){
+          const tour=page.getByRole('button',{name:'Never show again',exact:true});
+          if(await tour.isVisible())await tour.click();
+          assert.ok(await options.isVisible(),'tool options accessible with menus collapsed');
+          await options.click({timeout:4000});
+        }
+        await page.getByTestId('outline-brush-toggle').first().check({timeout:4000});await delay(160);
+        if(scenario==='tablet'){await page.mouse.click(512,165);await delay(450);}
+        for(const [kind,y] of [['touch',92],['pen',160]]){
+          for(let i=0;i<=16;i++){
+            const [x,sy]=await point(78+i*6,y);
+            if(kind==='touch'){
+              await cdp.send('Input.dispatchTouchEvent',{type:i===0?'touchStart':i===16?'touchEnd':'touchMove',touchPoints:i===16?[]:[{x,y:sy}]});
+            }else{
+              await cdp.send('Input.dispatchMouseEvent',{type:i===0?'mousePressed':i===16?'mouseReleased':'mouseMoved',x,y:sy,pointerType:'pen',button:'left',buttons:i===16?0:1,force:i===16?0:0.8,clickCount:1});
+            }
+          }
+          await delay(800);
+          const result=await pixels(y-25,50);
+          console.log(kind,result);assert.ok(result.ink>100&&result.ring>80);
+        }
+        await cdp.detach();console.log('PASS finger and pen outline');return;
+      }
+      await page.keyboard.press('g');await delay(200);
+      const item=page.locator('[data-subtool-id="fill_lasso"]:visible').first();
+      if(await item.count())await item.click();
+      else for(let i=0;i<5;i++){
+        if(await page.getByTestId('tool-title').first().textContent()==='Lasso Fill')break;
+        await page.keyboard.press('g');await delay(170);
+      }
+      const row=page.locator('[data-workspace-entry=options]:visible').first();
+      const tools=await row.innerText();
+      assert.ok(tools.includes('Anti-aliasing')&&tools.indexOf('Anti-aliasing')<tools.indexOf('Lasso stabilization'));
+      const partial=[];
+      for(const [i,name] of ['None','Weak','Medium','Strong'].entries()){
+        const radio=row.getByRole('radio',{name:'Anti-aliasing: '+name});
+        await radio.click({timeout:4000});await delay(100);
+        assert.equal(await radio.getAttribute('aria-checked'),'true');
+        const y=40+46*i;
+        await page.mouse.move(...await point(60,y));await page.mouse.down();
+        for(const [dx,dy] of [[130,24],[0,26],[0,0]])await page.mouse.move(...await point(60+dx,y+dy),{steps:16});
+        await page.mouse.up();await delay(400);
+        const result=await pixels(y-5,38);
+        console.log(name,result);assert.ok(result.ink>100);
+        partial.push(result.partial);
+      }
+      assert.equal(partial[0],0);assert.ok(partial[1]>0&&partial[2]>partial[1]&&partial[3]>0);
+      console.log('PASS lasso fill edge coverage');return;
+    }
     if(scenario==='pick'){
       await page.keyboard.press('b');await delay(250);
       const id=await page.evaluate(()=>{
