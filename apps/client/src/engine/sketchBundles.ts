@@ -1,5 +1,21 @@
 import type { Centerline } from './cleanLineCore';
 
+/** Match faint animation pencils without promoting a handful of stray pixels. */
+export function sketchInkScale(pixels: Uint8Array, boost: number) {
+  if (!boost) return 1;
+  const hist = new Uint32Array(256);
+  let n = 0;
+  for (let i=3;i<pixels.length;i+=4) {
+    const a=pixels[i];
+    if (a>=10) { hist[a]++; n++; }
+  }
+  if(n<96 || n>pixels.length/12) return 1;
+  let level=255, sum=0;
+  while(level>10 && (sum+=hist[level])<n*.25) level--;
+  const target = level>=130 ? 1 : Math.max(.16,(level/146)**2.2);
+  return 1-(1-target)*Math.min(1,boost/20);
+}
+
 // Close narrow ribbons only where ink continues along the local tangent.
 export function closeSketchRibbons(src:Uint8Array,w:number,h:number,radius:number){
   const out=src.slice(), reach=Math.min(10,Math.round(2*radius+2));
@@ -10,7 +26,8 @@ export function closeSketchRibbons(src:Uint8Array,w:number,h:number,radius:numbe
     for(const normal of [1,w]){
       const tangent=normal===1?w:1;
       if(ink(i+normal)||(!ink(i-tangent)&&!ink(i+tangent)))continue;
-      const end=Math.min(reach,normal===1?w-1-x:h-1-y);
+      // On low-pressure ink, a wide closure swallows narrow open wedges and eyelashes.
+      const end=Math.min(src[4*i+3]<150 ? Math.ceil(reach*.65) : reach,normal===1?w-1-x:h-1-y);
       for(let d=2;d<=end;d++){
         const j=i+d*normal;
         if(!ink(j))continue;

@@ -1,0 +1,111 @@
+import type { Centerline, CenterPoint } from './cleanLineCore';
+import { computeStrokeBounds, type VectorAnchor, type VectorStroke } from '@atelier/shared';
+
+const key = (p: { x: number; y: number }) => Math.round(p.x * 1000) + ',' + Math.round(p.y * 1000);
+
+/** Two paths between the very same junctions can enclose a thin sliver of paper.
+ * Keep round pupils, pointed loops and deliberately separated paths. */
+export function deduplicateSlivers(lines: Centerline[], radius: number) {
+  if (!radius) return lines;
+  const seen = new Map<string, Centerline>();
+  const keep = new Set(lines);
+  for (const line of lines) {
+    const pts = line.points,
+      a = pts[0],
+      b = pts[pts.length - 1];
+    if (line.closed || !a || !b || !a.joint || !b.joint || a.joint === b.joint) continue;
+    const span = Math.hypot(a.x - b.x, a.y - b.y);
+    if (span > 48 * radius) continue;
+    const id = [key(a), key(b)].sort().join('/');
+    const old = seen.get(id);
+    if (!old) {
+      seen.set(id, line);
+      continue;
+    }
+    const offset = (p: CenterPoint) => ((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)) / (span || 1);
+    const all = [...pts, ...old.points];
+    if (
+      all.some((p) => p.corner && p !== a && p !== b && p !== old.points[0] && p !== old.points[old.points.length - 1])
+    )
+      continue;
+    let lo = 0,
+      hi = 0;
+    for (const p of all) {
+      const s = offset(p);
+      lo = Math.min(lo, s);
+      hi = Math.max(hi, s);
+    }
+    if (hi - lo > Math.min(radius * 2.5, 0.15 * span + 0.7)) continue;
+    const score = (l: Centerline) => l.points.reduce((s, p) => s + Math.abs(offset(p)), 0) / l.points.length;
+    const survivor = score(line) < score(old) ? line : old;
+    keep.delete(survivor === line ? old : line);
+    seen.set(id, survivor);
+  }
+  return [...keep];
+}
+
+type Stroke = Omit<VectorStroke, 'id' | 'layerId' | 'createdAt'>;
+interface Arm {
+  anchor: VectorAnchor;
+  start: boolean;
+  dx: number;
+  dy: number;
+  reach: number;
+  stroke: Stroke;
+}
+
+/** Align only the continuation through an unambiguous junction.
+ * Leave the shared vertex and the transverse arm of a T exactly in place. */
+export function alignSketchJunctions(strokes: Stroke[]) {
+  const nodes = new Map<string, Arm[]>(),
+    changed = new Set<Stroke>();
+  for (const stroke of strokes) {
+    const ps = stroke.anchors;
+    if (stroke.closed || ps.length < 2) continue;
+    for (const start of [true, false]) {
+      const a = ps[start ? 0 : ps.length - 1],
+        b = ps[start ? 1 : ps.length - 2];
+      const x = (start ? a.cp2x : a.cp1x) ?? a.x,
+        y = (start ? a.cp2y : a.cp1y) ?? a.y;
+      const reach = Math.hypot(x - a.x, y - a.y);
+      if (reach < 0.5 || Math.hypot(a.x - b.x, a.y - b.y) < 5) continue;
+      const id = key(a);
+      if (!nodes.has(id)) nodes.set(id, []);
+      nodes.get(id)!.push({ anchor: a, start, dx: (x - a.x) / reach, dy: (y - a.y) / reach, reach, stroke });
+    }
+  }
+  for (const arms of nodes.values()) {
+    if (arms.length < 2 || arms.length > 4) continue;
+    const score = (a: Arm, b: Arm) => a.dx * b.dx + a.dy * b.dy;
+    const used = new Set<Arm>();
+    for (const a of arms) {
+      if (used.has(a)) continue;
+      const mates = arms.filter((b) => !used.has(b) && score(a, b) < -0.92);
+      if (mates.length !== 1) continue;
+      const b = mates[0];
+      if (arms.some((c) => c !== a && score(c, b) < -0.92)) continue;
+      const len = Math.hypot(a.dx - b.dx, a.dy - b.dy);
+      const x = (a.dx - b.dx) / len,
+        y = (a.dy - b.dy) / len;
+      for (const arm of [a, b]) {
+        const p = arm.anchor,
+          dir = arm === a ? 1 : -1;
+        // Bound handle travel, especially on very long straight segments.
+        const move = Math.hypot(x * dir - arm.dx, y * dir - arm.dy) * arm.reach;
+        const mix = Math.min(1, 2 / (move || 1));
+        const cx = p.x + arm.reach * (arm.dx + (x * dir - arm.dx) * mix);
+        const cy = p.y + arm.reach * (arm.dy + (y * dir - arm.dy) * mix);
+        if (arm.start) {
+          p.cp2x = cx;
+          p.cp2y = cy;
+        } else {
+          p.cp1x = cx;
+          p.cp1y = cy;
+        }
+        used.add(arm);
+        changed.add(arm.stroke);
+      }
+    }
+  }
+  for (const s of changed) s.bounds = computeStrokeBounds(s.anchors, s.baseWidth, s);
+}

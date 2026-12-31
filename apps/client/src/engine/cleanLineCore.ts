@@ -45,8 +45,10 @@ export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerl
     const curve = (a:number,b:number) => {
       const p={x:lines.x[id(a)],y:lines.y[id(a)]}, q={x:lines.x[id(b)],y:lines.y[id(b)]};
       const x=q.x-p.x,y=q.y-p.y,L=Math.hypot(x,y),span=along[b]-along[a]||1;
+      // A two-pixel deviation is a meaningful curve on a short eyelid.
+      const flatness=Math.min(tolerance,.56+.04*span);
       let straight=L>0 && span<L*1.15;
-      for(let k=a+1;straight && k<b;k++) straight=Math.abs((lines.x[id(k)]-p.x)*y-(lines.y[id(k)]-p.y)*x)<=tolerance*L;
+      for(let k=a+1;straight && k<b;k++) straight=Math.abs((lines.x[id(k)]-p.x)*y-(lines.y[id(k)]-p.y)*x)<=flatness*L;
       // At a smooth subdivision both segments must share the tangent.
       // Flatten only a full contour or a span bounded by hard corners.
       if(straight && (!strength || ((a===0 && !closed || sharp(a)) && (b===last && !closed || sharp(b)))))return {a:p,b:q,c:{x:p.x+x/3,y:p.y+y/3},d:{x:q.x-x/3,y:q.y-y/3}};
@@ -91,7 +93,7 @@ export function fitCornerPreservingStrokes(input: TracedLines | readonly Centerl
       const [a, b] = todo.pop()!;
       if (b - a < 2) continue;
       const { a: s, c, d, b: e } = curve(a, b), pts = sampleBezierSegment(s, c, d, e, Math.min(64, (b - a) * 2));
-      let far = tolerance, at = -1;
+      let far = Math.min(tolerance,.82+.055*(along[b]-along[a])), at = -1;
       for (let k = a + 1; k < b; k++) {
         const x = lines.x[id(k)], y = lines.y[id(k)], f = (along[k] - along[a]) / (along[b] - along[a] || 1);
         let near = Infinity;
