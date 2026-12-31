@@ -194,10 +194,15 @@ async function main() {
 
     // 4. Phase 4.1: Brush search filter bar (if BrushToolset visible)
     const searchInput = page.getByTestId('brush-search-input');
-    if (await searchInput.isVisible().catch(() => false)) {
+    const toggle = page.getByTestId('brush-search-toggle');
+    if (await toggle.isVisible().catch(() => false)) {
+      assert.equal(await searchInput.count(),0);
+      await toggle.click();
       await searchInput.fill('zzz_nonexistent_brush_xyz');
       await sleep(100);
       await page.getByTestId('brush-search-clear').click();
+      await searchInput.press('Escape');
+      await searchInput.waitFor({state:'detached'});
       console.log('✓ Phase 4.1 BrushToolset search filter verified');
     }
 

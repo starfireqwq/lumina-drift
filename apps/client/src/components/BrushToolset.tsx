@@ -189,6 +189,23 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
     return activeGroup;
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const savedOffset = useRef<number | null>(null);
+  const toggleSearch = () => {
+    if (!searchOpen) savedOffset.current = listRef.current?.scrollTop ?? 0;
+    else setSearchQuery('');
+    setSearchOpen(!searchOpen);
+  };
+  useLayoutEffect(() => {
+    if (searchOpen) searchField.current?.focus({ preventScroll: true });
+    else if (savedOffset.current !== null) {
+      if (listRef.current) listRef.current.scrollTop = savedOffset.current;
+      searchToggle.current?.focus({ preventScroll: true });
+      savedOffset.current = null;
+    }
+  }, [searchOpen]);
   const usage = useSyncExternalStore(subscribeBrushUsage, getBrushUsage);
   const brushExp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
   const [quickTag, setQuickTag] = useState<BrushQuickTag>('all');
@@ -496,15 +513,23 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
             </React.Fragment>
           ))}
         </div>
+        <button ref={searchToggle} type="button" data-testid="brush-search-toggle" onClick={toggleSearch}
+          aria-expanded={searchOpen} aria-label={labels.searchPlaceholder} title={labels.searchPlaceholder}
+          className="atelier-icon-btn h-8 w-8 shrink-0 aria-expanded:text-indigo-300">
+          <Search size={15} aria-hidden="true" />
+        </button>
         <button type="button" onClick={() => beginEdit({ kind: 'group' })} className="atelier-icon-btn mr-1 h-7 w-7 shrink-0"
           aria-label={labels.newGroup} title={labels.newGroup}><FolderPlus size={15} /></button>
       </div>
-      {/* Phase 4.1: Instant keyword search filter bar */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-neutral-800/80 bg-neutral-950/40 px-1.5 py-1">
-        <Search size={13} className="shrink-0 text-neutral-500" aria-hidden="true" />
+      {searchOpen && <div className="flex shrink-0 items-center gap-1 border-b border-neutral-800/80 bg-neutral-950/40 px-1.5 py-1">
         <input
           type="text"
+          ref={searchField}
           data-testid="brush-search-input"
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing) toggleSearch();
+          }}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={labels.searchPlaceholder}
@@ -515,13 +540,16 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
           <button
             type="button"
             data-testid="brush-search-clear"
-            onClick={() => setSearchQuery('')}
+            onClick={() => { setSearchQuery(''); searchField.current?.focus(); }}
             aria-label={t.common.close}
             className="rounded p-0.5 text-neutral-400 hover:bg-neutral-800 hover:text-white"
           >
             <X size={12} />
           </button>
         )}
+      </div>}
+      <div data-testid="brush-tag-bar"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-neutral-800/70 bg-neutral-950/25 px-1.5 py-1">
         {!showingRecent && (
           <label className="flex shrink-0 items-center gap-0.5 text-neutral-400" title={labels.sortBy}>
             <ArrowUpDown size={12} aria-hidden="true" />
@@ -546,12 +574,7 @@ export function BrushToolset({ currentBrushProps, selectedId, onApplyPreset }: B
         >
           <Shield size={12} />
         </button>
-      </div>
-      {/* M5.3 Quick tag filter pills */}
-      <div
-        data-testid="brush-tag-bar"
-        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-neutral-800/70 bg-neutral-950/25 px-1.5 py-1"
-      >
+        {/* Quick tags share the sort row. */}
         {([
           ['all', t.brushM5.tagAll],
           ['favorite', t.brushM5.tagFavorite],

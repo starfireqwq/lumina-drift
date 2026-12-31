@@ -232,7 +232,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -334,6 +334,31 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='search'){
+      await page.keyboard.press('b');
+      const toggle=page.getByTestId('brush-search-toggle').first();
+      await delay(500);
+      if(!await toggle.isVisible()){
+        await page.getByRole('button',{name:'Window',exact:true}).click();
+        await page.getByText('Sub Tools',{exact:true}).last().click();
+      }
+      await toggle.waitFor();
+      const input=page.getByTestId('brush-search-input').first();
+      assert.equal(await input.count(),0);
+      await toggle.click();
+      await input.fill('no_such_preset_107');
+      await page.getByTestId('brush-search-clear').first().click();
+      assert.equal(await input.inputValue(),'');
+      await input.fill('中文');
+      await input.press('Escape');
+      await input.waitFor({state:'detached'});
+      await toggle.click();
+      assert.equal(await input.inputValue(),'');
+      await toggle.click();
+      await input.waitFor({state:'detached'});
+      console.log('PASS brush search toggle and reset');
+      return;
+    }
     if(scenario==='playmesh') return await bake(page,first,true);
     if(scenario==='shape') return await shapeKeys(page);
     if(scenario==='gallery'){
