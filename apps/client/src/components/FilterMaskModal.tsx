@@ -15,6 +15,9 @@ import {
   filterMaskParam,
   normalizeLayerFilterMasks,
   renderFilterMasks,
+  filterMasksReach,
+  showFilterMaskCoverage,
+  FILTER_MASK_MAX_SIDE,
   scaleFilterMasks,
   type FilterMaskImage,
   type FilterMaskKind,
@@ -41,7 +44,9 @@ interface FilterMaskModalProps {
 
 /** Longest side of the picture in this window, and of a freshly painted mask */
 const PREVIEW_SIDE = 480;
-const MASK_SIDE = 1024;
+const MASK_SIDE = FILTER_MASK_MAX_SIDE;
+type PreviewMode = 'effect' | 'overlay' | 'gray' | 'original';
+const whole = { zoom: 1, x: 0.5, y: 0.5 };
 
 const newMask = (kind: FilterMaskKind): LayerFilterMask => ({
   id: `fmask_${crypto.randomUUID()}`, kind, enabled: true, opacity: 1, inverted: false, params: defaultFilterMaskParams(kind),
@@ -64,9 +69,31 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
   const m6 = t.toolsM6;
 
   const longSide = Math.max(1, width, height);
-  const scale = Math.min(1, PREVIEW_SIDE / longSide);
-  const pvW = Math.max(1, Math.round(width * scale));
-  const pvH = Math.max(1, Math.round(height * scale));
+  const [view,setView] = useState(whole);
+  const [pan,setPan] = useState(false);
+  const panFrom = useRef<{x:number; y:number; left:number; top:number} | null>(null);
+  const [mode,setMode] = useState<PreviewMode>('overlay');
+  const [hatch,setHatch] = useState(false);
+  const [tint,setTint] = useState(60);
+  const mv = m6.maskView;
+  const vw = Math.max(1,Math.round(width/view.zoom)), vh = Math.max(1,Math.round(height/view.zoom));
+  const left = Math.max(0,Math.min(width-vw,Math.round(view.x*width-vw/2)));
+  const top = Math.max(0,Math.min(height-vh,Math.round(view.y*height-vh/2)));
+  const scale = Math.min(1, PREVIEW_SIDE / Math.max(vw,vh));
+  const pvW = Math.max(1, Math.round(vw * scale));
+  const pvH = Math.max(1, Math.round(vh * scale));
+  const zoom = (factor:number) => setView({ zoom:Math.min(64,Math.max(1,view.zoom*factor)),
+    x:(left+vw/2)/width, y:(top+vh/2)/height });
+  const fitContent = () => {
+    let l=width,r=-1,t=height,b=-1;
+    for (let y=0,i=3;y<height;y++) for (let x=0;x<width;x++,i+=4) {
+      if (!sourceRgba[i]) continue;
+      l=Math.min(l,x); r=Math.max(r,x); t=Math.min(t,y); b=y;
+    }
+    setView(r<0 ? whole : {zoom:Math.max(1,Math.min(64,0.85*width/(r-l+1),0.85*height/(b-t+1))),
+      x:(l+r+1)/(2*width),y:(t+b+1)/(2*height)});
+    setPan(false);
+  };
 
   const [masks, setMasks] = useState<LayerFilterMask[]>(() => {
     const existing = normalizeLayerFilterMasks(initialMasks);
@@ -92,7 +119,33 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
 
   const selected = masks.find((m) => m.id === selectedId) ?? masks[0] ?? null;
 
-  const source = useMemo(() => shrinkPremultiplied(sourceRgba, width, height, pvW, pvH), [sourceRgba, width, height, pvW, pvH]);
+  // Include neighbouring pixels for blur/shift, but paint and display only the viewport.
+  const filters = useMemo(() => scaleFilterMasks(masks,scale),[masks,scale]);
+  const reach = Math.ceil(filterMasksReach(filters));
+  const sample = useMemo(() => {
+    const sx = pvW/vw, sy = pvH/vh;
+    const docW = width*sx, docH = height*sy;
+    const dx = Math.min(reach,Math.floor(left*sx)), dy = Math.min(reach,Math.floor(top*sy));
+    const w = dx+pvW+Math.min(reach,Math.floor((width-left-vw)*sx));
+    const h = dy+pvH+Math.min(reach,Math.floor((height-top-vh)*sy));
+    const region = { x:left*sx-dx, y:top*sy-dy, documentWidth:docW, documentHeight:docH };
+    if (vw === width && vh === height) return { source:shrinkPremultiplied(sourceRgba,width,height,pvW,pvH), w,h,dx,dy,region };
+    const source = new Uint8Array(w*h*4);
+    for(let y=0,p=0;y<h;y++) {
+      const y0=Math.max(0,Math.floor((region.y+y)/sy)), y1=Math.min(height,Math.max(y0+1,Math.floor((region.y+y+1)/sy)));
+      for(let x=0;x<w;x++,p+=4) {
+        const x0=Math.max(0,Math.floor((region.x+x)/sx)), x1=Math.min(width,Math.max(x0+1,Math.floor((region.x+x+1)/sx)));
+        let r=0,g=0,b=0,a=0;
+        for(let py=y0;py<y1;py++) for(let i=4*(py*width+x0);i<4*(py*width+x1);i+=4) {
+          r+=sourceRgba[i]; g+=sourceRgba[i+1]; b+=sourceRgba[i+2]; a+=sourceRgba[i+3];
+        }
+        const n=(x1-x0)*(y1-y0);
+        source[p]=Math.round(r/n); source[p+1]=Math.round(g/n);
+        source[p+2]=Math.round(b/n); source[p+3]=Math.round(a/n);
+      }
+    }
+    return {source,w,h,dx,dy,region};
+  },[sourceRgba,width,height,left,top,vw,vh,pvW,pvH,reach]);
 
   // Bring in what was painted before
   useEffect(() => {
@@ -133,18 +186,24 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
     const frame = requestAnimationFrame(() => {
       const ctx = previewRef.current?.getContext('2d');
       if (!ctx) return;
-      const shown = renderFilterMasks(source.slice(), pvW, pvH, scaleFilterMasks(masks, scale), { images: paintedRef.current });
-      ctx.putImageData(new ImageData(new Uint8ClampedArray(premultipliedToStraight(shown).buffer), pvW, pvH), 0, 0);
+      const {source,w,h,dx,dy,region}=sample;
+      const shown = mode === 'original' || mode === 'gray' ? source
+        : renderFilterMasks(source.slice(), w,h, filters, { images: paintedRef.current, region });
+      const preview = premultipliedToStraight(shown);
+      if ((mode === 'overlay' || mode === 'gray') && selected && !waitingForPaint) {
+        showFilterMaskCoverage(preview,w,h,paintedRef.current.get(selected.id),selected.inverted,mode,tint/100,hatch,region);
+      }
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(preview.buffer),w,h),-dx,-dy);
     });
     return () => cancelAnimationFrame(frame);
-  }, [masks, source, pvW, pvH, scale, revision]);
+  }, [filters, sample, revision, mode, selected, waitingForPaint, tint, hatch]);
 
   /** `x`, `y` run from 0 to 1 across the canvas */
   const paintMaskDab = (x: number, y: number) => {
     if (!selected || waitingForPaint || busy) return;
     const { width: w, height: h, data } = paintOf(selected.id);
     const rad = Math.max(1.5, brushSize * (w / width) / 2);
-    const cx = x * w, cy = y * h, target = paintWhite ? 255 : 0;
+    const cx = x * w, cy = y * h, target = paintWhite !== !!selected.inverted ? 255 : 0;
     for (let py = Math.max(0, Math.floor(cy - rad)); py <= Math.min(h - 1, Math.ceil(cy + rad)); py++) {
       for (let px = Math.max(0, Math.floor(cx - rad)); px <= Math.min(w - 1, Math.ceil(cx + rad)); px++) {
         const distance = Math.hypot(px - cx, py - cy);
@@ -234,8 +293,8 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
   const toLocal = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
-      x: (e.clientX - rect.left) / Math.max(1, rect.width),
-      y: (e.clientY - rect.top) / Math.max(1, rect.height),
+      x: (left + vw*(e.clientX - rect.left) / Math.max(1, rect.width))/width,
+      y: (top + vh*(e.clientY - rect.top) / Math.max(1, rect.height))/height,
     };
   };
 
@@ -304,7 +363,7 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
                 onClick={() => {
                   if (!selected) return;
                   if (waitingForPaint || busy) return;
-                  paintOf(selected.id).data.fill(255);
+                  paintOf(selected.id).data.fill(selected.inverted ? 0 : 255);
                   setRevision((r) => r + 1);
                 }}
                 className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[11px] text-neutral-300 hover:text-white"
@@ -317,6 +376,29 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
               <input type="range" min={8} max={Math.max(120, Math.round(longSide / 4))} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} className="w-20 accent-indigo-500" />
             </label>
           </div>
+          <div className="flex flex-wrap items-center gap-1 text-[11px] text-neutral-300">
+            {(['overlay','gray','effect','original'] as const).map(id =>
+              <button type="button" key={id} data-testid={`mask-view-${id}`} aria-pressed={mode===id}
+                onClick={()=>setMode(id)} className="rounded-md bg-neutral-800 px-2 py-1.5 aria-pressed:bg-indigo-700 aria-pressed:text-white">{mv[id]}</button>)}
+            {mode === 'overlay' && <>
+              <input type="range" min={5} max={100} value={tint} aria-label={mv.tint}
+                className="w-16 accent-rose-500" onChange={e=>setTint(Number(e.target.value))}/>
+              <label className="flex items-center gap-1"><input type="checkbox" checked={hatch} onChange={e=>setHatch(e.target.checked)}/>{mv.hatch}</label>
+            </>}
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px] text-neutral-300">
+            {mode === 'overlay' && <span className="text-rose-400">▧ {mv.red}</span>}
+            {mode === 'gray' && <span>{mv.legend}</span>}
+            {selected && <span>{filterKindLabel(selected.kind)} · {selected.enabled ? Math.round(selected.opacity*100)+'%' : mv.off}</span>}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-300 [&_button]:rounded-md [&_button]:bg-neutral-800 [&_button]:px-2 [&_button]:py-1.5">
+            <button type="button" data-testid="mask-fit-content" onClick={fitContent}>{mv.fit}</button>
+            <button type="button" onClick={()=>{setView(whole);setPan(false);}}>{mv.page}</button>
+            <button type="button" aria-label={mv.zoomOut} onClick={()=>zoom(0.5)}>−</button>
+            <span>{Math.round(view.zoom*100)}%</span>
+            <button type="button" aria-label={mv.zoomIn} onClick={()=>zoom(2)}>＋</button>
+            <button type="button" data-testid="mask-pan" aria-pressed={pan} className="aria-pressed:text-cyan-300" onClick={()=>setPan(!pan)}>{pan ? '✓ ' : ''}{mv.pan}</button>
+          </div>
           <div className="flex items-center justify-center overflow-hidden rounded-xl border border-neutral-800 bg-[repeating-conic-gradient(#27272a_0%_25%,#18181b_0%_50%)] bg-[length:14px_14px] p-2">
             <canvas
               ref={previewRef}
@@ -324,18 +406,32 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
               width={pvW}
               height={pvH}
               onPointerDown={(e) => {
+                if (!e.isPrimary || (mode==='original' && !pan)) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
+                if (pan) {
+                  panFrom.current={x:e.clientX,y:e.clientY,left,top};
+                  return;
+                }
                 drawingRef.current = true;
                 lastPtRef.current = null;
                 paintMaskLine(toLocal(e));
               }}
               onPointerMove={(e) => {
+                if (!e.isPrimary) return;
+                const start=panFrom.current;
+                if (start) {
+                  const rect=e.currentTarget.getBoundingClientRect();
+                  const u=Math.min(width-vw,Math.max(0,start.left-(e.clientX-start.x)*vw/rect.width));
+                  const v=Math.min(height-vh,Math.max(0,start.top-(e.clientY-start.y)*vh/rect.height));
+                  setView({zoom:view.zoom,x:(u+vw/2)/width,y:(v+vh/2)/height});
+                  return;
+                }
                 if (!drawingRef.current) return;
                 paintMaskLine(toLocal(e));
               }}
-              onPointerUp={() => { drawingRef.current = false; lastPtRef.current = null; }}
-              onPointerCancel={() => { drawingRef.current = false; lastPtRef.current = null; }}
-              className="max-h-[360px] max-w-full cursor-crosshair touch-none rounded shadow-lg"
+              onLostPointerCapture={() => { panFrom.current=null; drawingRef.current = false; lastPtRef.current = null; }}
+              style={{width: Math.min(PREVIEW_SIDE,360*pvW/pvH), cursor:pan?'grab':mode==='original'?'default':'crosshair'}}
+              className="h-auto max-h-[360px] max-w-full touch-none rounded shadow-lg"
             />
           </div>
           {(problem || bakeBlockedReason || waitingForPaint) && (

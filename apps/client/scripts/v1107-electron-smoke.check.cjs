@@ -232,7 +232,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -334,6 +334,38 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='mask'){
+      await page.keyboard.press('b');
+      const [x,y]=await page.evaluate(()=>{
+        const {viewport,app}=window.__debugPixi,r=app.canvas.getBoundingClientRect(),p=viewport.canvasToScreen(128,128);
+        return [r.left+p.x,r.top+p.y];
+      });
+      await page.mouse.move(x-5,y-5);await page.mouse.down();
+      await page.mouse.move(x+8,y+8,{steps:4});await page.mouse.up();
+      await delay(450);
+      await page.evaluate(()=>window.dispatchEvent(new CustomEvent('lumina:open-filter-mask')));
+      const box=page.getByTestId('filter-mask-canvas');
+      await box.waitFor();
+      const pixel=()=>box.evaluate(el=>Array.from(el.getContext('2d').getImageData(el.width/2,el.height/2,1,1).data));
+      const at=await box.boundingBox();
+      await page.mouse.click(at.x+at.width/2,at.y+at.height/2);
+      await waitFor('red protection',async()=>{const p=await pixel();return p[0]>p[1]+50});
+      await page.getByTestId('mask-view-gray').click();
+      await waitFor('protected',async()=>(await pixel())[0]<5);
+      await page.getByTestId('filter-mask-invert').check();
+      await waitFor('reverse',async()=>(await pixel())[0]>250);
+      await page.getByTestId('filter-mask-invert').uncheck();
+      await page.getByTestId('mask-fit-content').click();
+      await delay(250);
+      assert.ok((await pixel())[0]<70);
+      await page.getByTestId('filter-mask-save-btn').click();
+      await box.waitFor({state:'detached'});
+      await page.evaluate(()=>window.dispatchEvent(new CustomEvent('lumina:open-filter-mask')));
+      await page.getByTestId('mask-view-gray').click();
+      await waitFor('reopened protection',async()=>{const p=await pixel();return p[0]<5 && p[3]===255});
+      console.log('PASS mask protection, inversion, fit and reopen');
+      return;
+    }
     if(scenario==='search'){
       await page.keyboard.press('b');
       const toggle=page.getByTestId('brush-search-toggle').first();

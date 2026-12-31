@@ -7447,6 +7447,22 @@ export interface Translations {
     filterKind: string;
     invertMask: string;
     maskRevealBrush: string;
+    maskView: {
+      effect: string;
+      overlay: string;
+      gray: string;
+      original: string;
+      red: string;
+      legend: string;
+      hatch: string;
+      page: string;
+      fit: string;
+      pan: string;
+      tint: string;
+      zoomIn: string;
+      zoomOut: string;
+      off: string;
+    };
     maskHideBrush: string;
     maskFillAll: string;
     saveNonDestructive: string;

@@ -221,6 +221,31 @@ function strengthReader(image: FilterMaskImage | undefined, width: number, heigh
   };
 }
 
+/** Only touches the straight RGBA buffer owned by the editor preview. */
+export function showFilterMaskCoverage(
+  rgba: Uint8Array, width: number, height: number, image: FilterMaskImage | undefined,
+  inverted: boolean, mode: 'overlay' | 'gray', opacity: number, hatch: boolean, region?: FilterMaskRegion,
+) {
+  const read = strengthReader(image,width,height,region);
+  for (let y=0, i=0; y<height; y++) for (let x=0; x<width; x++,i+=4) {
+    const value = read ? read(x,y) : 1;
+    const apply = inverted ? 1-value : value;
+    if (mode === 'gray') {
+      rgba[i] = rgba[i+1] = rgba[i+2] = Math.round(255*apply);
+      rgba[i+3] = 255;
+      continue;
+    }
+    const cover = (1-apply)*clamp01(opacity);
+    if (!cover) continue;
+    const under = rgba[i+3]/255*(1-cover), a = cover+under;
+    const stripe = hatch && ((x+y)%9 < 2);
+    rgba[i] = Math.round((rgba[i]*under + cover*(stripe ? 72 : 255))/a);
+    rgba[i+1] = Math.round((rgba[i+1]*under + cover*(stripe ? 16 : 45))/a);
+    rgba[i+2] = Math.round((rgba[i+2]*under + cover*(stripe ? 46 : 76))/a);
+    rgba[i+3] = Math.round(255*a);
+  }
+}
+
 function renderOne(src: Uint8Array, width: number, height: number, mask: LayerFilterMask, options: FilterMaskRenderOptions): Uint8Array {
   const kind: FilterMaskKind = mask.kind;
   const strength = strengthReader(options.images?.get(mask.id), width, height, options.region);
