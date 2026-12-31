@@ -1,5 +1,6 @@
 // Build the desktop renderer and Electron main first. Run with no arguments for all
-// scenarios, or pass gallery, track, or bake (space-separated for a subset).
+// basic scenarios, or pass gallery, track, or bake (space-separated for a subset).
+// For a paired project use sample <file> <cel name> <draft track> <finished track> [expected strokes] [folder].
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -231,8 +232,8 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save'].includes(scenario));
-    if(scenario==='save'){
+    assert.ok(['gallery','track','bake','save','sample'].includes(scenario));
+    if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
       await page.waitForTimeout(2500);
@@ -243,11 +244,89 @@ async function main(scenario){
         else if(await accept.isVisible())await accept.click();
         await delay(400);
       }
+      let sampleResult;
+      if(scenario==='sample'){
+        // Fixture with two tracks containing the same cel name, draft then ink.
+        const tour=page.getByText('Never show again',{exact:true}).first();
+        if(await tour.isVisible())await tour.click();
+        const layers=await readLayers(page);
+        const local=await readLocalCanvases(page);
+        const models=local.find(c=>c.layers.some(l=>l.id===layers[0].id))?.layers??layers;
+        const drawings=models.filter(l=>l.name===process.argv[4] && l.meta?.cel?.ref===undefined);
+        const parent=l=>models.find(p=>p.id===l.parentId)?.name;
+        const draft=drawings.find(l=>parent(l)===process.argv[5]);
+        const finished=drawings.find(l=>parent(l)===process.argv[6]);
+        assert.ok(models.length);
+        assert.ok(draft && finished);
+        const track=models.find(l=>l.id===draft.parentId);
+        if(draft.layerType==='group'){
+          const canvas=local.find(c=>c.layers===models).canvas;
+          const same=await page.evaluate(async({draft,models,canvas})=>{
+            const lm=window.__debugPixi.layerManager;
+            const read=opacity=>lm.readCleanupCel(draft.id,
+              models.map(l=>l.id===draft.parentId?{...l,opacity}:l),
+              {x:0,y:0,w:canvas.width,h:canvas.height},()=>false);
+            const faded=await read(.45),solid=await read(1);
+            return solid.some(v=>v) && solid.every((v,i)=>v===faded[i]);
+          },{draft,models,canvas});
+          assert.ok(same,'track opacity must not attenuate drawing input');
+          console.log('PASS group ink identical at two display opacities');
+        }
+        await page.evaluate(layerId=>window.dispatchEvent(new CustomEvent('lumina:sketch-cleanup',{detail:{layerId}})),draft.id);
+        const panel=page.getByTestId('sketch-cleanup-window');
+        await panel.waitFor({state:'visible'});
+        const sample=page.getByTestId('sketch-cleanup-sample');
+        const width=page.getByTestId('sketch-cleanup-lineWidth');
+        const smoothing=page.getByTestId('sketch-cleanup-smoothStrength');
+        const before=await smoothing.inputValue();
+        assert.equal(await sample.locator('option').evaluateAll((opts,id)=>opts.some(o=>o.value===id),draft.id),false);
+        await sample.selectOption(finished.id);
+        await panel.getByText(/Sampled “/).waitFor({state:'visible'});
+        const after=await smoothing.inputValue();
+        assert.notEqual(before,after);
+        console.log('PASS reference width',await width.inputValue(),'smoothing',before,after);
+        await page.getByTestId('sketch-cleanup-apply-btn').waitFor();
+        await page.waitForFunction(()=>!document.querySelector('[data-testid="sketch-cleanup-apply-btn"]').disabled,null,{timeout:90000});
+        await panel.getByRole('button',{name:/Reset/i}).click();
+        assert.equal(await smoothing.inputValue(),before);
+        await panel.getByRole('button',{name:/Cancel/i}).click();
+        assert.equal((await readLayers(page)).length,layers.length);
+        console.log('PASS reset, cancel and layer count');
+        await page.evaluate(layerId=>window.dispatchEvent(new CustomEvent('lumina:sketch-cleanup',{detail:{layerId}})),draft.id);
+        await sample.selectOption(finished.id);
+        await panel.getByText(/Sampled “/).waitFor({state:'visible'});
+        assert.equal(await smoothing.inputValue(),after);
+        const wholeTrack=process.argv[8]==='folder';
+        if(wholeTrack)await page.getByTestId('sketch-cleanup-scope-folder').click();
+        await page.getByTestId('sketch-cleanup-apply-btn').click({timeout:90000});
+        await panel.waitFor({state:'hidden',timeout:wholeTrack?420000:90000});
+        const newInk=await waitFor('new cleanup drawing',async()=>(await readLayers(page)).find(l=>l.layerType==='vector' && l.name===draft.name && !models.some(m=>m.id===l.id)));
+        assert.ok(newInk.id);
+        const originals=models.filter(l=>l.parentId===track.id && l.meta?.cel && l.meta.cel.ref===undefined);
+        sampleResult={ink:newInk.id,track,expected:wholeTrack?originals.length:1};
+        console.log('PASS sample applied to new vector drawing');
+      }
       await app.evaluate(()=>globalThis.armV1107Export('.lumina'));
       await page.keyboard.press('Control+Shift+s');
       await waitFor('save',async()=>fs.existsSync(path.join(downloads,'gallery-export.lumina')));
       await delay(1000);
       const saved=path.join(downloads,'gallery-export.lumina');
+      if(sampleResult){
+        const zip=await requireClient('jszip').loadAsync(fs.readFileSync(saved),{checkCRC32:true});
+        const paths=JSON.parse(await zip.file('vectors.json').async('string'));
+        const vectors=paths[sampleResult.ink];
+        const hierarchy=JSON.parse(await zip.file('layers/hierarchy.json').async('string'));
+        assert.ok(vectors?.length);
+        const root=hierarchy.find(l=>l.id===sampleResult.ink).parentId;
+        const generated=hierarchy.filter(l=>l.parentId===root && l.layerType==='vector');
+
+        assert.equal(generated.length,sampleResult.expected);
+        assert.ok(generated.every(l=>paths[l.id]?.length));
+        console.log('PASS nonempty vector drawings',generated.length);
+        assert.equal(hierarchy.find(l=>l.id===sampleResult.track.id).opacity,sampleResult.track.opacity);
+        if(process.argv[7])assert.equal(vectors.length,Number(process.argv[7]));
+        console.log('PASS saved vectors',vectors.length,'and original opacity',sampleResult.track.opacity);
+      }
       const count=(await readLayers(page)).length;
       await reloadGallery(page);
       await page.locator('input[type=file][accept*="lumina"]').first().setInputFiles(saved);
@@ -271,6 +350,7 @@ async function main(scenario){
       const box=await card.boundingBox();
       await card.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:7,clientX:box.x+box.width/2,clientY:box.y+box.height/2,button:0,isPrimary:true});
       await menu.waitFor();
+
       await app.evaluate(()=>globalThis.armV1107Export('.lumina'));
       await menu.getByText('Export .lumina',{exact:true}).click();
       await waitFor('export',()=>fs.existsSync(path.join(downloads,'gallery-export.lumina')));
@@ -324,7 +404,7 @@ async function main(scenario){
   }finally{await app.evaluate(()=>globalThis.exitV1107()).catch(()=>{});}
 }
 (async()=>{
-  const scenarios=process.argv[2]==='save'?['save']:process.argv.length>2?process.argv.slice(2):['gallery','track','bake'];
+  const scenarios=['save','sample'].includes(process.argv[2])?[process.argv[2]]:process.argv.length>2?process.argv.slice(2):['gallery','track','bake'];
   for(const scenario of scenarios)await main(scenario);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 

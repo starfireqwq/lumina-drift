@@ -7015,7 +7015,9 @@ export class LayerManager {
       const ancestors=new Set([groupId]);
       for(const a of this.hierarchy.ancestors(original.get(groupId)!)) ancestors.add(a.id);
       const inside=new Set([...this.hierarchy.descendants(groupId)].map(l=>l.id));
-      const sampled=shown.map(l=>ancestors.has(l.id)?{...(original.get(l.id) ?? l),isVisible:true}:
+      // A faded draft track is a viewing aid. Trace the native cel ink,
+      // preserving relative child opacities and the displayed stack below.
+      const sampled=shown.map(l=>ancestors.has(l.id)?{...(original.get(l.id) ?? l),isVisible:true,opacity:1}:
         inside.has(l.id)?original.get(l.id) ?? l:l);
       let read:Promise<Uint8Array[]>;
       try {
