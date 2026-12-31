@@ -11,6 +11,9 @@ import {
   TilingSprite,
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
+import type { StrokeBlendMode } from '@atelier/shared';
+import { StrokeBlend } from './strokeBlend';
+import { strokeBlendMode } from './strokeBlendOptions';
 import type { BrushTarget, Rect } from './LayerManager';
 import { readFloatRegion16 } from './TileEngine';
 import {
@@ -84,6 +87,7 @@ export interface BrushProperties {
   opacity: number;
   flow: number;
   hardness: number; // 0.0 to 1.0
+  strokeBlendMode?: StrokeBlendMode;
   antiAlias?: AntiAliasLevel; // 消除鋸齒：無 / 弱 / 中 / 強
   spacing: number; // 0.02 to 1.5
   isEraser: boolean;
@@ -426,6 +430,7 @@ export class BrushRenderer {
    * Compositing each batch straight onto 8-bit pixels rounds again and again: faint dab edges stall
    * and leave the visible rings / steps CSP-style airbrushes do not have.
    */
+  private blendTiles?: StrokeBlend;
   private shadowKey: string | null = null;
   private shadowActiveKey: string | null = null;
   private shadowDisabled = false;
@@ -804,6 +809,7 @@ export class BrushRenderer {
   public resetStrokeState() {
     this.strokeState = createStrokeState();
     // A new stroke (or a QuickShape redraw after reverting the layer) must copy the layer afresh
+    this.blendTiles?.clear();
     this.releaseStrokeShadow(null);
   }
 
@@ -818,6 +824,7 @@ export class BrushRenderer {
 
   /** The stroke ended: hand its float tiles back (a few stay pooled for the next stroke). */
   public endStrokeShadow() {
+    this.blendTiles?.clear();
     this.releaseStrokeShadow(null);
   }
 
@@ -1412,7 +1419,8 @@ export class BrushRenderer {
     const bh = Math.max(1, box.h);
 
     const needsSelectionClip = Boolean(this.activeSelectionMask && !this.previewMode);
-    const useScratch = shaped || needsSelectionClip;
+    const blendMode = localPaint && this.shadowKey && !this.previewMode ? strokeBlendMode(props) : 'normal';
+    const useScratch = shaped || needsSelectionClip || blendMode !== 'normal';
     const marker = Boolean(props.markerMode) && !isEraser;
     // Colour stamp: the tip's own RGB shows through an untinted sprite
     const keepTipColor = Boolean(props.tipKeepColor && customTip) && engine && !isEraser && !marker;
@@ -2107,7 +2115,7 @@ export class BrushRenderer {
       if (useScratch || precise) {
         const renderRegion = ({ x, y, w, h }: Rect) =>
           this.renderShaped(targetRT, x, y, w, h, batchTextureDensity, dual, isEraser,
-            Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions);
+            Boolean(isAlphaLocked), needsSelectionClip, precise, wetEdges, regions, blendMode);
         if (!scratchFits) {
           // Opposite-edge copies can make the combined bounds cover the entire canvas.
           const size = this.scratchLimit;
@@ -2254,7 +2262,7 @@ export class BrushRenderer {
   private renderShaped(
     targetRT: BrushTarget, bx: number, by: number, bw: number, bh: number,
     textureDensity: number, dual: boolean, isEraser: boolean, isAlphaLocked: boolean,
-    clipWithSelectionMask = false, precise = false, wetEdges = false, regions?: readonly Rect[],
+    clipWithSelectionMask = false, precise = false, wetEdges = false, regions?: readonly Rect[], blendMode: StrokeBlendMode = 'normal',
   ) {
     const props = this.currentProperties;
     const scratch = precise
@@ -2366,6 +2374,19 @@ export class BrushRenderer {
       }
     }
     this.composite.mask = null;
+    if (blendMode !== 'normal') {
+      const tiles = this.blendTiles ??= new StrokeBlend(this.renderer, detectConstrainedDevice().isConstrained ? 48 : SHADOW_TILE_BUDGET);
+      const { minWorld, maxWorldX, maxWorldY } = brushWorldBounds(this.canvasWidth, this.canvasHeight, this.infiniteMode);
+      try {
+        tiles.draw(targetRT, stroke, {x:bx,y:by,w:bw,h:bh}, blendMode, isAlphaLocked,
+          {x:minWorld,y:minWorld,w:maxWorldX-minWorld,h:maxWorldY-minWorld}, this.colorDepth === 16 && this.supportsFloatColorBuffer,
+          (group, rect) => this.drawInto(targetRT, group, rect.x, rect.y, rect.w, rect.h, regions));
+      } finally {
+        stroke.texture.destroy(false);
+        stroke.destroy();
+      }
+      return;
+    }
     if (precise && this.compositeThroughShadow(targetRT, stroke, bx, by, bw, bh, regions)) {
       stroke.texture.destroy(false);
       stroke.destroy();

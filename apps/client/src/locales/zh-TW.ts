@@ -1893,6 +1893,8 @@ export const zhTW: Translations = {
     hardnessMid: '過渡半柔',
     hardnessHard: '硬筆銳利',
     antiAlias: '消除鋸齒',
+    strokeBlend: '筆畫混合模式',
+    strokeBlendDisabled: '適用於一般點陣筆刷與鉛筆',
     antiAliasNone: '無',
     antiAliasWeak: '弱',
     antiAliasMedium: '中',

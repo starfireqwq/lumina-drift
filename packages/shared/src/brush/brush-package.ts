@@ -37,6 +37,8 @@ import {
   parseKppBrush,
 } from './open-brush-formats';
 
+export type StrokeBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
+
 export interface AtelierBrushPreset {
   id: string;
   name: string;
@@ -61,6 +63,7 @@ export interface AtelierBrushPreset {
     strokeEndingStyle?: StrokeEndingStyle;
     engineV3?: BrushEngineV3Config;
     antiAlias?: 'none' | 'weak' | 'medium' | 'strong';
+    strokeBlendMode?: StrokeBlendMode;
     pixelPerfect?: boolean;
     scatter: number;
     colorMixing?: number; // 0.0 to 1.0 (混色度)

@@ -1893,6 +1893,8 @@ export const jaJP: Translations = {
     hardnessMid: '中間',
     hardnessHard: '硬い',
     antiAlias: 'アンチエイリアス',
+    strokeBlend: '描線の合成',
+    strokeBlendDisabled: 'ラスターの通常描画・鉛筆で使用可能',
     antiAliasNone: 'なし',
     antiAliasWeak: '弱',
     antiAliasMedium: '中',

@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -337,6 +337,60 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='blend'){
+      await page.keyboard.press('b');await delay(200);
+      const id=await page.evaluate(()=>{
+        const lm=window.__debugPixi.layerManager;
+        const id=lm.getLayers().find(v=>v.model.layerType==='raster').model.id;
+        const bg=new Uint8Array(256*256*4);
+        for(let i=0;i<bg.length;i+=4){
+          const x=(i/4)%256;
+          bg.set(x<44?[192,64,128,255]:x<150?[96,160,64,255]:x<180?[48,80,32,128]:[0,0,0,0],i);
+        }
+        lm.writeRegion(id,0,0,256,256,bg);return id;
+      });
+      const point=(x,y)=>page.evaluate(([a,b])=>{
+        const {app,viewport}=window.__debugPixi,r=app.canvas.getBoundingClientRect(),p=viewport.canvasToScreen(a,b);
+        return [r.left+p.x,r.top+p.y];
+      },[x,y]);
+      const pixel=(x,y)=>page.evaluate(([id,x,y])=>Array.from(window.__debugPixi.layerManager.layerToCanvas(id)
+        .getContext('2d').getImageData(x,y,1,1).data),[id,x,y]);
+      await page.keyboard.press('i');await delay(100);
+      await page.mouse.click(...await point(32,80));await delay(300);
+      const modes=page.getByTestId('brush-stroke-blend').first();
+      const stroke=async(y,again=false)=>{
+        await page.mouse.move(...await point(70,y));await page.mouse.down();
+        await page.mouse.move(...await point(211,y),{steps:18});
+        if(again)await page.mouse.move(...await point(74,y),{steps:12});
+        await page.mouse.up();await delay(350);
+      };
+      const near=(got,expected)=>assert.ok(expected.every((v,i)=>Math.abs(got[i]-v)<=5),got+' vs '+expected);
+      const results={};
+      let y=38;
+      for(const [mode,expected] of Object.entries({normal:[192,64,128],multiply:[72,40,32],screen:[216,184,160],overlay:[145,113,64],darken:[96,64,64],lighten:[192,160,128]})){
+        await modes.selectOption(mode);await delay(90);
+        await stroke(y,mode==='multiply');
+        const rgb=await pixel(120,y),half=await pixel(166,y),clear=await pixel(192,y);
+        console.log(mode,rgb,half,clear);
+        near(rgb,expected);
+        near(half,expected.map((v,i)=>(v+[192,64,128][i])/2));
+        near(clear,[192,64,128,255]);
+        results[mode]=rgb;
+        y+=30;
+      }
+      await modes.selectOption('multiply');await delay(100);
+      await stroke(68);
+      near(await pixel(120,68),[54,10,16]);
+      await page.keyboard.press('Control+z');await delay(550);
+      near(await pixel(120,68),results.multiply);
+      await page.keyboard.press('e');await delay(200);assert.ok(await modes.isDisabled());
+      await page.keyboard.press('b');await delay(200);assert.equal(await modes.inputValue(),'multiply');
+      const lock=page.getByRole('button',{name:'Lock Transparent Pixels',exact:true}).first();
+      await lock.click({timeout:3500});await delay(200);
+      await stroke(216);
+      near(await pixel(166,216),[72,40,32,128]);near(await pixel(192,216),[0,0,0,0]);
+      console.log('PASS stroke blend, overlapping dabs, second stroke, undo, tool switch and alpha lock');return;
+    }
     if(scenario==='outline'||scenario==='lasso'||scenario==='tablet'){
       const point=(x,y)=>page.evaluate(([a,b])=>{
         const {app,viewport}=window.__debugPixi,r=app.canvas.getBoundingClientRect(),p=viewport.canvasToScreen(a,b);

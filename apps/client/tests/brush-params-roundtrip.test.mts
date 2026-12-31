@@ -23,7 +23,7 @@ const GRAIN = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcS
 const tuned: Props = {
   ...(BRUSH_TOOL_DEFAULTS.brush as Props),
   size: 77, minSize: 11, color: '#123456', secondaryColor: '#abcdef', opacity: 0.61, flow: 0.42, hardness: 0.33,
-  antiAlias: 'strong', spacing: 0.09, isEraser: false, stabilizerLevel: 7, scatter: 0.21,
+  strokeBlendMode: 'overlay', antiAlias: 'strong', spacing: 0.09, isEraser: false, stabilizerLevel: 7, scatter: 0.21,
   customBrushUrl: TIP, brushType: 'airbrush',
   pressureCurve: { type: 'custom', points: [{ x: 0, y: 0 }, { x: 0.4, y: 0.7 }, { x: 1, y: 1 }] } as Props['pressureCurve'],
   colorMixing: 0.3, paintAmount: 0.55, snapToRuler: true,
@@ -100,7 +100,7 @@ test('picking a brush that stores less never keeps the previous brush settings',
   // A built-in brush without the newer settings must fall back to the defaults, not inherit them
   const plain = DEFAULT_COMMUNITY_PRESETS.find((brush) => brush.id === 'preset_rough_pastel')!;
   const props = brushPropsFromPreset(plain, painter);
-  for (const key of ['strokeTaper', 'postCorrection', 'dynamics', 'dualBrush', 'textureDensity', 'wetEdges', 'tipUrls'] as const) {
+  for (const key of ['strokeTaper', 'postCorrection', 'dynamics', 'dualBrush', 'textureDensity', 'wetEdges', 'tipUrls', 'strokeBlendMode'] as const) {
     assert.deepEqual(props[key], BRUSH_TOOL_DEFAULTS.brush[key], key);
   }
 });

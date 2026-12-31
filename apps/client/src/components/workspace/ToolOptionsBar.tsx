@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrushProperties } from '../../engine/BrushRenderer';
+import { canBlendStroke, strokeBlendMode, strokeBlendModes } from '../../engine/strokeBlendOptions';
 import {
   getBrushExperienceState,
   subscribeBrushExperience,
@@ -590,6 +591,7 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
   const shortcut = useShortcutLabel();
   const isClickFill = t === 'bucket' && p.bucketMode === 'click';
   const isLassoFill = t === 'bucket' && p.bucketMode === 'lasso';
+  const blendable = t !== 'eraser' && !p.drawsVectorLine && canBlendStroke(p.brushProps);
   const lassoStabilizer = useLassoStabilizer();
   const lassoStabCfg = useLassoStabilizerConfig();
   const eyedropper = useValuePickerSettings();
@@ -788,6 +790,19 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600/20 text-indigo-300"><Icon className="h-4 w-4" /></span>
           <span data-testid="tool-title" className="max-w-40 truncate font-semibold text-neutral-100" title={toolTitle}>{toolTitle}</span>
         </div>
+      )}
+
+      {(t === 'brush' || t === 'pencil' || t === 'eraser') && (
+        <label className="flex max-w-full flex-wrap items-center gap-1 text-[11px] text-neutral-300">
+          {tr.studio.strokeBlend}
+          <select data-testid="brush-stroke-blend" disabled={!blendable}
+            className="h-7 rounded border border-neutral-700 bg-neutral-900 px-1 disabled:opacity-60"
+            value={blendable ? strokeBlendMode(p.brushProps) : 'normal'}
+            onChange={e => p.onBrushProps({ strokeBlendMode: e.target.value as BrushProperties['strokeBlendMode'] })}>
+            {strokeBlendModes.map(mode => <option key={mode} value={mode}>{tr.blendModes[mode]}</option>)}
+          </select>
+          {!blendable && <span className="text-neutral-400">{tr.studio.strokeBlendDisabled}</span>}
+        </label>
       )}
 
       {isLassoFill && (

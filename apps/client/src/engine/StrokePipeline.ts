@@ -22,6 +22,7 @@ import {
 } from '@atelier/shared';
 import { getBrushExperienceState } from './brushExperiencePrefs';
 import { dabsPerStep } from './dabScatter';
+import { strokeBlendMode } from './strokeBlendOptions';
 import { LayerManager, type BrushTarget, type StrokeInk } from './LayerManager';
 import { FLOATS_PER_DAB, RawPoint, StrokeWorkerEngine, type WorkerBrushConfig } from '../workers/stroke.worker';
 import { penTwist } from './input/androidNativeBridge';
@@ -738,7 +739,7 @@ export class StrokePipeline {
     const baseProps = eraserProps ?? this.brushRenderer.getProperties();
     const expState = getBrushExperienceState();
     const transparentErase = !eraserProps && !baseProps.isEraser && expState.brushEraseMode;
-    this.captureInkForStroke = captureInk && !eraserProps && !transparentErase && !baseProps.colorMixing;
+    this.captureInkForStroke = captureInk && !eraserProps && !transparentErase && !baseProps.colorMixing && strokeBlendMode(baseProps) === 'normal';
     if (this.captureInkForStroke) this.strokeInk = new Map();
     const spray = !eraserProps && !baseProps.isEraser && !transparentErase && baseProps.brushType === 'airbrush'
       ? Math.max(0, Math.min(1, baseProps.airbrushBuildUp ?? 0)) : 0;
@@ -1501,6 +1502,7 @@ export class StrokePipeline {
   }
 
   public cancelStroke() {
+    this.brushRenderer.endStrokeShadow?.();
     this.predictedOverlay?.clear();
     this.emitPulledStringState(false);
     this.clearQuickShape(true);

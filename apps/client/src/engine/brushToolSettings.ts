@@ -12,6 +12,7 @@ const COMMON: Partial<BrushProperties> = {
   flow: 1,
   hardness: 0.8,
   antiAlias: 'medium',
+  strokeBlendMode: 'normal',
   spacing: MIN_BRUSH_SPACING,
   scatter: 0,
   airbrushBuildUp: undefined,
@@ -207,7 +208,7 @@ export const saveBrushTool = (tool: BrushToolId, props: Partial<BrushProperties>
 // The brush picked from the library for each tool, and the size / stabilizer / anti-aliasing last used with each brush.
 // Picking a brush again (or restarting) brings back those adjustments instead of the brush's stored defaults.
 const PRESET_KEY = 'atelier_brush_preset_state_v1';
-export const PRESET_ADJUSTMENT_KEYS = ['size', 'stabilizerLevel', 'antiAlias'] as const;
+export const PRESET_ADJUSTMENT_KEYS = ['size', 'stabilizerLevel', 'antiAlias', 'strokeBlendMode'] as const;
 type PresetAdjustments = Partial<Pick<BrushProperties, (typeof PRESET_ADJUSTMENT_KEYS)[number]>>;
 interface PresetState {
   selected: Partial<Record<BrushToolId, string>>;
@@ -240,6 +241,7 @@ const pickAdjustments = (props: Partial<BrushProperties>): PresetAdjustments => 
   if (typeof props.size === 'number' && Number.isFinite(props.size) && props.size > 0) out.size = props.size;
   if (typeof props.stabilizerLevel === 'number' && Number.isFinite(props.stabilizerLevel)) out.stabilizerLevel = props.stabilizerLevel;
   if (typeof props.antiAlias === 'string') out.antiAlias = props.antiAlias;
+  if (props.strokeBlendMode) out.strokeBlendMode = props.strokeBlendMode;
   return out;
 };
 

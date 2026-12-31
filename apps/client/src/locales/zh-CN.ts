@@ -1893,6 +1893,8 @@ export const zhCN: Translations = {
     hardnessMid: '过渡半柔',
     hardnessHard: '硬笔锐利',
     antiAlias: '消除锯齿',
+    strokeBlend: '笔画混合模式',
+    strokeBlendDisabled: '仅适用于普通像素画笔和铅笔',
     antiAliasNone: '无',
     antiAliasWeak: '弱',
     antiAliasMedium: '中',

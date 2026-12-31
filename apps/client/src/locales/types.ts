@@ -1794,6 +1794,8 @@ export interface Translations {
     flow: string;
     hardness: string;
     antiAlias: string;
+    strokeBlend: string;
+    strokeBlendDisabled: string;
     antiAliasNone: string;
     antiAliasWeak: string;
     antiAliasMedium: string;

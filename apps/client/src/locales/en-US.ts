@@ -1893,6 +1893,8 @@ export const enUS: Translations = {
     hardnessMid: 'Medium Soft',
     hardnessHard: 'Sharp Edge',
     antiAlias: 'Anti-aliasing',
+    strokeBlend: 'Stroke blend',
+    strokeBlendDisabled: 'Available for raster paint and pencil strokes',
     antiAliasNone: 'None',
     antiAliasWeak: 'Weak',
     antiAliasMedium: 'Medium',
