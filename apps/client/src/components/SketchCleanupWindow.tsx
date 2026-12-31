@@ -14,6 +14,7 @@ const initial = {x:-24,y:80,w:356,h:636};
 type Params = SketchCleanupParams;
 interface Props {
   batch?:CleanupBatchControls;
+  sampleSource?:import('../engine/sketchLineSample').LineSampleSource;
   startFolder:boolean;
   surface:HTMLElement|null;
   toCanvas:(x:number,y:number)=>{x:number;y:number}|undefined;
@@ -80,7 +81,23 @@ export function SketchCleanupWindow(props: Props) {
     set(prev => ({...prev,...patch}));
   };
   const params=plan?{...p,scope:'layer' as const}:p;
-  const blocked=busy || applying || problem==='failed' || (plan?!plan.originals.length:!!problem);
+  const [sampling,setSampling]=useState(false);
+  const [sampleLabel,setSampleLabel]=useState<string|null>(null);
+  const [sampleFailed,setSampleFailed]=useState(false);
+  const sampleLayer=async (id:string)=>{
+    if(!id || !props.sampleSource || sampling || applying)return;
+    setSampling(true);
+    try{
+      const sample=await props.sampleSource.read(id);
+      setSampleFailed(!sample);
+      if(sample){
+        change(sample);
+        setSampleLabel(props.sampleSource.choices.find(c=>c.id===id)?.name??null);
+      }
+    }catch{setSampleFailed(true);}
+    finally{setSampling(false);}
+  };
+  const blocked=sampling || busy || applying || problem==='failed' || (plan?!plan.originals.length:!!problem);
   useEffect(()=>{
     const el=props.surface;
     if(!brush || !el || applying) return;
@@ -262,8 +279,8 @@ export function SketchCleanupWindow(props: Props) {
           {done} / {plan.originals.length}
         </div>}
       </div>
-      <button type="button" className={button()} disabled={applying} onClick={() => {
-        set(defaults()); setBrush(null); setRadius(10); setGhost(false); setGaps(false); setDiff(false); filterSplit.set({enabled:false});
+      <button type="button" className={button()} disabled={applying || sampling} onClick={() => {
+        set(defaults()); setSampleLabel(null); setSampleFailed(false); setBrush(null); setRadius(10); setGhost(false); setGaps(false); setDiff(false); filterSplit.set({enabled:false});
       }}>{l.reset}</button>
       <button type="button" className={button()} data-testid={applying && plan?'sketch-cleanup-batch-cancel':undefined}
         disabled={saving} onClick={() => {
@@ -273,7 +290,7 @@ export function SketchCleanupWindow(props: Props) {
       <button type="button" data-testid="sketch-cleanup-apply-btn" disabled={blocked}
         className="atelier-btn atelier-btn--primary min-h-8 flex-1 disabled:opacity-40" onClick={submit}>{l.apply}</button>
     </>}>
-    <fieldset disabled={applying} className="min-w-0 space-y-3 text-neutral-200">
+    <fieldset disabled={applying || sampling} className="min-w-0 space-y-3 text-neutral-200">
       {props.batch && <div className="space-y-1">
         <div className="flex flex-wrap gap-1">
           {(['current','folder','selected'] as const).map(key=>key==='selected' && !props.batch?.selected?null:
@@ -315,6 +332,16 @@ export function SketchCleanupWindow(props: Props) {
           {toggle('follow',l.followOriginalWidth,p.followOriginalWidth,v => change({followOriginalWidth:v}))}</> : slider('widthDelta',12,-12,0.5)}
         {choices('edgeMode',['smooth','crisp','hard'])}
       </div>
+      {retrace && !!props.sampleSource?.choices.length && <div className="space-y-1 text-xs">
+        <select data-testid="sketch-cleanup-sample" aria-label={l.sampleLines} value=""
+          onChange={e=>void sampleLayer(e.target.value)}
+          className="min-h-8 w-full min-w-0 rounded border border-neutral-700 bg-neutral-800 px-2">
+          <option value="" disabled>{sampling?l.busy:l.sampleLines}</option>
+          {props.sampleSource.choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        {sampleLabel && <div role="status" className="break-words text-neutral-400">{l.sampleUsed.replace('{name}',sampleLabel)}</div>}
+        {sampleFailed && <div role="alert" className="text-amber-300">{l.sampleFailed}</div>}
+      </div>}
       {retrace && slider('smoothStrength')}
       {slider('denoiseLevel')}
       {retrace && <div>{slider('gapCloseRadius',16)}

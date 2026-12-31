@@ -2566,6 +2566,9 @@ export interface Translations {
     folder: string;
     selected: string;
     counts: string;
+    sampleLines: string;
+    sampleUsed: string;
+    sampleFailed: string;
     stabilize: string;
     guide: string;
     protect: string;

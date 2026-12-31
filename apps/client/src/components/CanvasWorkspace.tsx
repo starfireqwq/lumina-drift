@@ -4,6 +4,7 @@ import { cleanScannedLineArt } from '../engine/scanCleaner';
 import { computeCleanupPreviewScale, type CleanupSource, type CleanupResult, type SketchCleanupParams } from '../engine/sketchCleanup';
 import { cleanupBatchAdapter } from './workspace/cleanupBatchAdapter';
 import type { CleanupBatchControls } from '../engine/sketchCleanupBatch';
+import { sampleFinishedLines, type LineSampleSource } from '../engine/sketchLineSample';
 import { renderSquiggleFillLayer, type SquiggleLayerMeta } from '../engine/squiggleFill';
 import { loadAutoBreakInstance, saveAutoBreakInstance, planAutoBreakInstance, planRecomputeExposure } from '../engine/celInstanceOps';
 import { useAutoSwitchAnimationWorkspace, workspaceActions } from './workspace/dockStore';
@@ -1964,7 +1965,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [cleanup, setCleanup] = useState<{
     id: string; canvasId: string; name: string; hasSelection: boolean;
-    batch?: CleanupBatchControls; startFolder:boolean;
+    batch?: CleanupBatchControls; startFolder:boolean; sampleSource:LineSampleSource;
     read: (full: boolean, params: SketchCleanupParams) => Promise<CleanupSource>;
     preview: (source: CleanupSource, pixels: Uint8Array) => void;
     apply: (result: CleanupResult, params: SketchCleanupParams) => Promise<void>;
@@ -12400,7 +12401,32 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       discard:ids=>{scopedUndoRef.current.discardCreations(ids); updateUndoRedoState();},
     },folder,layer.id,!picked.off && picked.picked?.folderId===folder.id?picked.picked.ids:undefined):undefined;
     if(groupCel && !batch?.current) return warn(t.sketchCleanup.invalid);
-    setCleanup({id:crypto.randomUUID(),canvasId:canvas.id,name:layer.name,hasSelection:!!selection && !groupCel,
+    // Only inspect a separate layer or original drawing the artist can access.
+    // Read at native size so that preview downsampling cannot thicken hairlines.
+    const canSample=(l:LayerModel)=>l.id!==layer.id && l.id!==cel?.celId && l.parentId!==layer.id &&
+      l.meta?.cel?.ref===undefined && !isDrivenLiveLayer(l) && canManageLayerRef.current(l) &&
+      (l.layerType==='raster' || l.layerType==='vector' || (l.layerType==='group' && !!l.meta?.cel));
+    const names=new Map(layersRef.current.map(l=>[l.id,l.name]));
+    const sampleSource:LineSampleSource={
+      choices:layersRef.current.filter(canSample).map(l=>({id:l.id,name:[l.parentId && names.get(l.parentId),l.name].filter(Boolean).join(' / ')})),
+      read:async id=>{
+        const other=entryLayer(id);
+        if(!other || !canSample(other) || stale())return null;
+        const rev=lm.getLayerVersion(id);
+        const expired=()=>{
+          const live=entryLayer(id);
+          return stale() || !live || !canSample(live) || rev!==lm.getLayerVersion(id);
+        };
+        // For large canvases, bound the extra native-resolution read.
+        const side=lm.deviceProfile.isConstrained?2048:4096;
+        const w=Math.min(width,side),h=Math.min(height,side);
+        const bounds={x:Math.floor((width-w)/2),y:Math.floor((height-h)/2),w,h};
+        const pixels=other.layerType==='group'?await lm.readCleanupCel(id,layersRef.current,bounds,expired):
+          await readLayerArea(lm,id,bounds,expired);
+        return pixels && !expired()?sampleFinishedLines(pixels,w,h):null;
+      },
+    };
+    setCleanup({id:crypto.randomUUID(),canvasId:canvas.id,name:layer.name,hasSelection:!!selection && !groupCel,sampleSource,
       read,preview,clear,apply,batch,startFolder});
   };
   const cleanupOpener = useRef(openCleanup);
