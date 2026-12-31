@@ -16,6 +16,7 @@ export type FilterMaskKind =
   | 'glow'
   | 'chromatic'
   | 'oilPaint'
+  | 'heightToNormal'
   | 'grayscale'
   | 'invert'
   | 'propagateColors';
@@ -28,6 +29,7 @@ export const VALID_FILTER_MASK_KINDS: readonly FilterMaskKind[] = [
   'glow',
   'chromatic',
   'oilPaint',
+  'heightToNormal',
   'grayscale',
   'invert',
   'propagateColors',
@@ -101,6 +103,7 @@ export const FILTER_MASK_PARAMS: Record<FilterMaskKind, readonly FilterMaskParam
   oilPaint: [{ key: 'radius', min: 1, max: 8 }, { key: 'levels', min: 4, max: 32 }],
   grayscale: [],
   invert: [],
+  heightToNormal: [{ key: 'strength', min: 5, max: 200 }, { key: 'normalSmoothing', min: 0, max: 2 }],
   propagateColors: [{ key: 'radius', min: 1, max: 32 }, { key: 'alphaThreshold', min: 1, max: 254 }],
 };
 
@@ -126,6 +129,8 @@ export function defaultFilterMaskParams(kind: FilterMaskKind): FilterValues {
       return { threshold: 180, radius: 10, intensity: 65 };
     case 'chromatic':
       return { shiftX: 5, shiftY: 0, angle: 0 };
+    case 'heightToNormal':
+      return { strength: 60, normalSmoothing: 0, fromAlpha: false, reverseHeight: false, invertY: false };
     case 'oilPaint':
       return { radius: 3, levels: 14 };
     case 'propagateColors':

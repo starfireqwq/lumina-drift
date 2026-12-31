@@ -254,15 +254,34 @@ export function heightToNormalEffect(
   height: number,
   strength: number,
   invertY: boolean,
+  options: { fromAlpha?: boolean; reverseHeight?: boolean; smoothing?: number; premultiplied?: boolean } = {},
 ): Uint8Array {
   const out = new Uint8Array(pixels.length);
   const heights = new Float32Array(width * height);
   for (let i = 0, p = 0; p < heights.length; i += 4, p++) {
     const a = pixels[i + 3];
-    heights[p] = a ? (luma(pixels[i], pixels[i + 1], pixels[i + 2]) / 255) * (a / 255) : 0;
+    // The historical height is luminance weighted by coverage. Mask buffers already
+    // include coverage, so multiplying those channels by alpha again would darken edges.
+    const luminance = luma(pixels[i], pixels[i + 1], pixels[i + 2]) / 255;
+    heights[p] = !a ? 0 : options.fromAlpha ? a / 255 : options.premultiplied ? luminance : luminance * (a / 255);
+  }
+  const radius = Math.min(2, Math.max(0, Math.round(options.smoothing ?? 0)));
+  if (radius) {
+    const pass = new Float32Array(heights.length);
+    const span = radius * 2 + 1;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      let sum = 0;
+      for (let d = -radius; d <= radius; d++) sum += heights[y * width + Math.min(width - 1, Math.max(0, x + d))];
+      pass[y * width + x] = sum / span;
+    }
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      let sum = 0;
+      for (let d = -radius; d <= radius; d++) sum += pass[Math.min(height - 1, Math.max(0, y + d)) * width + x];
+      heights[y * width + x] = sum / span;
+    }
   }
 
-  const k = Math.max(0.1, strength) * 0.06;
+  const k = Math.max(0.1, strength) * 0.06 * (options.reverseHeight ? -1 : 1);
   const ySign = invertY ? 1 : -1;
   const at = (x: number, y: number) =>
     heights[Math.min(height - 1, Math.max(0, y)) * width + Math.min(width - 1, Math.max(0, x))];
@@ -292,9 +311,10 @@ export function heightToNormalEffect(
       ny /= len;
       nz /= len;
 
-      out[idx] = clampByte((nx * 0.5 + 0.5) * 255);
-      out[idx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
-      out[idx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
+      const scale = options.premultiplied ? a : 255;
+      out[idx] = clampByte((nx * 0.5 + 0.5) * scale);
+      out[idx + 1] = clampByte((ny * 0.5 + 0.5) * scale);
+      out[idx + 2] = clampByte((nz * 0.5 + 0.5) * scale);
       out[idx + 3] = a;
     }
   }

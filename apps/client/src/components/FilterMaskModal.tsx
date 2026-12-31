@@ -551,6 +551,13 @@ export const FilterMaskModal: React.FC<FilterMaskModalProps> = ({
                 );
               })}
 
+              {selected.kind === 'heightToNormal' && (['fromAlpha','reverseHeight','invertY'] as const).map(key => (
+                <label key={key} className="flex items-center justify-between text-[11px] text-neutral-300">
+                  {filterMaskParamLabel(t, key)}
+                  <input type="checkbox" checked={selected.params[key] === true} data-testid={'filter-mask-param-'+key}
+                    onChange={e => patchSelectedParam(key, e.target.checked)} />
+                </label>
+              ))}
               {selected.kind === 'propagateColors' && (
                 <label className="flex items-center justify-between text-[11px] text-neutral-300 cursor-pointer">
                   <span>{t.filters.params.preserveAlpha}</span>

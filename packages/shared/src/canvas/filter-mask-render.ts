@@ -6,7 +6,7 @@
  * Pixels are premultiplied RGBA. Lengths (radius, shift) are canvas pixels.
  */
 import { applyGaussianBlur } from '../filters/pixel-filters';
-import { oilPaintEffect } from '../filters/advanced-effects';
+import { heightToNormalEffect, oilPaintEffect } from '../filters/advanced-effects';
 import { defaultFilterMaskParams, filterMaskParam, type FilterMaskKind, type LayerFilterMask } from './filter-mask';
 
 /** A painted strength mask, stretched over the whole canvas (255 = full effect) */
@@ -63,6 +63,7 @@ export function filterMaskShift(mask: Pick<LayerFilterMask, 'kind' | 'params'>):
 /** How far, in canvas pixels, a mask can carry colour (for padding and for cut-out regions) */
 export function filterMaskReach(mask: Pick<LayerFilterMask, 'kind' | 'params'>): number {
   if (mask.kind === 'chromatic') return Math.max(...filterMaskShift(mask).map(Math.abs));
+  if (mask.kind === 'heightToNormal') return 1 + Math.min(2, Math.max(0, Math.round(filterMaskParam(mask, 'normalSmoothing'))));
   if (mask.kind === 'oilPaint') return wholeRadius(filterMaskParam(mask, 'radius'), 8);
   if (mask.kind === 'propagateColors') return wholeRadius(filterMaskParam(mask, 'radius'), 32);
   return filterMaskBlurRadius(mask);
@@ -256,6 +257,12 @@ function renderOne(src: Uint8Array, width: number, height: number, mask: LayerFi
     ? options.blur?.(src, width, height, radius) ?? applyGaussianBlur({ pixels: src, width, height }, radius)
     : null;
   let whole: Uint8Array | null = kind === 'gaussian' ? blurred : kind === 'oilPaint' ? oilPaint(src, width, height, mask) : null;
+  if (kind === 'heightToNormal') {
+    whole = heightToNormalEffect(src, width, height, filterMaskParam(mask,'strength'), mask.params.invertY === true, {
+      premultiplied: true, fromAlpha: mask.params.fromAlpha === true,
+      reverseHeight: mask.params.reverseHeight === true, smoothing: filterMaskParam(mask,'normalSmoothing'),
+    });
+  }
   const spreadAlpha = kind !== 'propagateColors' || mask.params?.preserveAlpha !== true;
   if (kind === 'propagateColors') {
     const threshold = Math.max(1, Math.min(254, Math.round(filterMaskParam(mask, 'alphaThreshold'))));

@@ -371,6 +371,7 @@ export const PIXEL_FILTER_RUNNERS: Readonly<Record<string, PixelFilterRunner>> =
       pixels, width, height,
       filterNumber(v, 'strength', 60),
       v.invertY === true,
+      { fromAlpha: v.fromAlpha === true, reverseHeight: v.reverseHeight === true, smoothing: filterNumber(v, 'normalSmoothing', 0) },
     ),
   },
   paletteQuantize: {

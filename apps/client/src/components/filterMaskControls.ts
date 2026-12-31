@@ -3,7 +3,7 @@ import type { Translations } from '../locales';
 
 /** Every filter a mask can carry, in menu order */
 export const FILTER_MASK_KINDS: readonly FilterMaskKind[] = [
-  'gaussian', 'colorAdjust', 'levels', 'bloom', 'glow', 'chromatic', 'oilPaint', 'grayscale', 'invert', 'propagateColors',
+  'gaussian', 'colorAdjust', 'levels', 'bloom', 'glow', 'chromatic', 'oilPaint', 'heightToNormal', 'grayscale', 'invert', 'propagateColors',
 ];
 
 export const filterMaskKindLabel = (t: Translations, kind: FilterMaskKind): string =>
@@ -21,6 +21,8 @@ export function filterMaskParamLabel(t: Translations, key: string): string {
     outBlack: m6.paramOutBlack,
     outWhite: m6.paramOutWhite,
     intensity: params.amount,
+    strength: params.amount,
+    invertY: params.normalInvertY,
     warmth: params.bloomWarmth,
     shiftX: params.offsetX,
     shiftY: params.offsetY,

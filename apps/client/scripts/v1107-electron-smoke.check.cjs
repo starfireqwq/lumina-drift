@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush','normal'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -596,6 +596,48 @@ async function main(scenario){
       assert.equal(await color(),'#ff0000');
       await cdp.detach();
       console.log('PASS touch loupe release position and cancel');return;
+    }
+    if(scenario==='normal'){
+      const id=await page.evaluate(()=>{
+        const lm=window.__debugPixi.layerManager;
+        const id=lm.getLayers().find(v=>v.model.layerType==='raster').model.id;
+        const pixels=new Uint8Array(256*256*4);
+        for(let i=0;i<pixels.length;i+=4){
+          const v=i/4%256>=128?220:30;
+          pixels.set([v,v,v,255],i);
+        }
+        lm.writeRegion(id,0,0,256,256,pixels);return id;
+      });
+      const open=async()=>{
+        await page.evaluate(()=>window.dispatchEvent(new CustomEvent('lumina:open-filter-mask')));
+        await page.getByTestId('filter-mask-canvas').waitFor();
+        await page.getByTestId('mask-view-effect').click();
+      };
+      const preview=()=>page.getByTestId('filter-mask-canvas').evaluate(el=>
+        Array.from(el.getContext('2d').getImageData(el.width/2,el.height/2,1,1).data));
+      const kind=page.getByTestId('filter-mask-kind-select');
+      await open();
+      await kind.selectOption('heightToNormal');await delay(350);
+      const edge=await preview();console.log('height slope',edge);
+      assert.ok(edge[0]<30&&Math.abs(edge[1]-128)<3);
+      await page.getByTestId('filter-mask-param-reverseHeight').check();await delay(300);
+      assert.ok((await preview())[0]>225);
+      await page.getByTestId('filter-mask-param-fromAlpha').check();await delay(300);
+      const flat=await preview();console.log('flat alpha',flat);
+      assert.ok(Math.abs(flat[0]-128)<2&&Math.abs(flat[1]-128)<2&&flat[2]===255);
+      await page.getByTestId('filter-mask-param-fromAlpha').uncheck();
+      await page.getByTestId('filter-mask-save-btn').click();
+      await kind.waitFor({state:'detached'});await delay(500);
+      const shown=await page.evaluate(async id=>{
+        const lm=window.__debugPixi.layerManager, layer=lm.getLayerItem(id);
+        const c=await lm.readCompositeSampleAsync({x:128,y:128,w:1,h:1},true,{});
+        return [layer.model.meta.filterMasks[0].kind,Array.from(c),layer.filterMaskFilters?.length];
+      },id);
+      console.log('live normal',shown);
+      assert.equal(shown[0],'heightToNormal');assert.ok(shown[1][0]>225&&Math.abs(shown[1][1]-128)<4);
+      await open();assert.equal(await kind.inputValue(),'heightToNormal');
+      assert.ok(await page.getByTestId('filter-mask-param-reverseHeight').isChecked());
+      console.log('PASS height and alpha to normals in preview, live composite and reopened filter');return;
     }
     if(scenario==='mask'){
       await page.keyboard.press('b');

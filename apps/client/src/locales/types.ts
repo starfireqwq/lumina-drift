@@ -2344,6 +2344,9 @@ export interface Translations {
       bumpElevation: string;
       bumpShininess: string;
       bumpAmbient: string;
+      normalSmoothing: string;
+      fromAlpha: string;
+      reverseHeight: string;
       normalInvertY: string;
       paletteMode: string;
       paletteAdaptive: string;

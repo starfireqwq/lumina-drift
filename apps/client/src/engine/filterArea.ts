@@ -16,7 +16,7 @@ const REACH: Record<string, (values: FilterValues) => number> = {
   posterize: () => 0, invert: () => 0, colorAdjust: () => 0, levels: () => 0, grayscale: () => 0, monoTint: () => 0,
   threshold: () => 0, extractLines: () => 0, lineColor: () => 0, resetTransparent: () => 0,
   curves: () => 0, gradient: () => 0, colorTransfer: () => 0,
-  soften: () => 2, sharpen: () => 4, smoothJaggies: () => 4, bumpLighting: () => 2, heightToNormal: () => 2,
+  soften: () => 2, sharpen: () => 4, smoothJaggies: () => 4, bumpLighting: () => 2, heightToNormal: (v) => 2 + size(v, 'normalSmoothing', 0),
   box: (v) => size(v, 'radius', 4) + 1,
   gaussian: (v) => size(v, 'radius', 8) + 1,
   motionBlur: (v) => size(v, 'distance', 20) / 2 + 2,

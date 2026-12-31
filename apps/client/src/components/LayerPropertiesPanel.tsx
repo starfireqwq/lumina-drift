@@ -418,6 +418,13 @@ export const LayerPropertiesPanel: React.FC<LayerPropertiesPanelProps> = ({
                             suffix="%"
                             onChange={(pct) => patchFilterMask(mask.id, { opacity: pct / 100 })}
                           />
+                          {mask.kind === 'heightToNormal' && (['fromAlpha','reverseHeight','invertY'] as const).map(key => (
+                            <label key={key} className="flex items-center justify-between gap-1 text-[11px]">
+                              {filterMaskParamLabel(t, key)}
+                              <input type="checkbox" checked={mask.params[key] === true}
+                                onChange={e => patchFilterMask(mask.id, { params: { ...mask.params, [key]: e.target.checked } })} />
+                            </label>
+                          ))}
                           {FILTER_MASK_PARAMS[mask.kind].map(({ key, min, max, step }) => (
                             <MiniSlider
                               key={key}

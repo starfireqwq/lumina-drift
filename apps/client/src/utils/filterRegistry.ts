@@ -230,6 +230,9 @@ export const BUILTIN_FILTERS: readonly FilterDef[] = [
   ] },
   { id: 'heightToNormal', group: 'effect', label: 'heightToNormal', source: 'builtin', params: [
     range('strength', 'amount', 60, 5, 200),
+    range('normalSmoothing', 'normalSmoothing', 0, 0, 2),
+    toggle('fromAlpha', 'fromAlpha', false),
+    toggle('reverseHeight', 'reverseHeight', false),
     toggle('invertY', 'normalInvertY', false),
   ] },
   { id: 'paletteQuantize', group: 'color', label: 'paletteQuantize', source: 'builtin', params: [

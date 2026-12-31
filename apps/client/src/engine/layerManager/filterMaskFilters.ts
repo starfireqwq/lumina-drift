@@ -168,6 +168,32 @@ vec3 straightBytes(vec4 c) {
   return a < 0.5 ? vec3(0.0) : min(vec3(255.0), floor(floor(c.rgb * 255.0 + 0.5) * 255.0 / a + 0.501));
 }
 
+// Height is either alpha or alpha-weighted luminance. The texture is premultiplied.
+float heightSample(vec2 d) {
+  vec4 p = near(d);
+  return uParamA.z > 0.5 ? p.a : dot(p.rgb, vec3(0.299,0.587,0.114));
+}
+float heightAt(vec2 d) {
+  int radius = int(clamp(floor(uParamA.y + 0.5), 0., 2.));
+  if (radius == 0) return heightSample(d);
+  vec2 offset = clamp(vCanvas + d, vec2(0.5), max(uCanvasResolution - 0.5, vec2(0.5))) - vCanvas;
+  float total = 0.;
+  for (int y=-2; y<=2; ++y) for (int x=-2; x<=2; ++x) {
+    if (abs(x)<=radius && abs(y)<=radius) total += heightSample(offset + vec2(float(x), float(y)));
+  }
+  float side = float(2*radius+1);
+  return total / (side*side);
+}
+vec3 normalFromHeight() {
+  float tl=heightAt(vec2(-1.,-1.)), tc=heightAt(vec2(0.,-1.)), tr=heightAt(vec2(1.,-1.));
+  float ml=heightAt(vec2(-1.,0.)), mr=heightAt(vec2(1.,0.));
+  float bl=heightAt(vec2(-1.,1.)), bc=heightAt(vec2(0.,1.)), br=heightAt(vec2(1.,1.));
+  float k = max(0.1,uParamA.x)*0.06*(uParamA.w>0.5 ? -1. : 1.);
+  float dx = tr+2.*mr+br-tl-2.*ml-bl;
+  float dy = bl+2.*bc+br-tl-2.*tc-tr;
+  return normalize(vec3(-dx*k,dy*k*(uParamB.x>0.5 ? 1. : -1.),1.))*0.5+0.5;
+}
+
 /** The mean colour of the most common brightness nearby (oilPaintEffect) */
 vec4 oilPaint(vec4 src, float radius, float levels) {
   if (src.a < 0.002) return vec4(0.0);
@@ -248,6 +274,8 @@ void main(void) {
     filtered = vec4(vec3(dot(straight, vec3(0.299, 0.587, 0.114))) * src.a, src.a);
   } else if (kind == 8) {
     filtered = vec4((1.0 - straight) * src.a, src.a);
+  } else if (kind == 10) {
+    filtered = vec4(normalFromHeight()*src.a,src.a);
   } else if (kind == 9) {
     // propagateColors: uParamA.y = keep the layer's own alpha
     filtered = uParamA.y > 0.5 && pass.a > 0.0001 ? vec4(pass.rgb * (src.a / pass.a), src.a) : pass;
@@ -268,6 +296,7 @@ const KIND_INDEX: Record<FilterMaskKind, number> = {
   grayscale: 7,
   invert: 8,
   propagateColors: 9,
+  heightToNormal: 10,
 };
 
 /** The settings each kind reads from uParamA then uParamB */
@@ -281,7 +310,11 @@ const KIND_PARAMS: Partial<Record<FilterMaskKind, readonly string[]>> = {
 
 function packMaskParams(mask: LayerFilterMask): [Float32Array, Float32Array] {
   const values = new Float32Array(8);
-  if (mask.kind === 'chromatic') values.set(filterMaskShift(mask));
+  if (mask.kind === 'heightToNormal') values.set([
+    filterMaskParam(mask, 'strength'), filterMaskParam(mask, 'normalSmoothing'),
+    Number(mask.params.fromAlpha === true), Number(mask.params.reverseHeight === true), Number(mask.params.invertY === true),
+  ]);
+  else if (mask.kind === 'chromatic') values.set(filterMaskShift(mask));
   else if (mask.kind === 'propagateColors') values[1] = mask.params?.preserveAlpha ? 1 : 0;
   else values.set((KIND_PARAMS[mask.kind] ?? []).map((key) => filterMaskParam(mask, key)));
   return [values.slice(0, 4), values.slice(4)];
