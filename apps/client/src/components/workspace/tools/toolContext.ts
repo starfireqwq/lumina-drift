@@ -51,6 +51,7 @@ export interface ToolContext {
 
   activeLayerRef: MutableRefObject<LayerModel | null>;
   brushPropsRef: MutableRefObject<BrushProperties | null>;
+  pickDrawingColor: (hex: string) => string;
   userRef: MutableRefObject<UserPayload | null>;
   currentToolRef: MutableRefObject<ToolType>;
   scopedUndoRef: MutableRefObject<ScopedUndoManager>;

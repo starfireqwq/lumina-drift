@@ -1,6 +1,4 @@
 import { useRef, useState } from 'react';
-import { slotColor } from '../../color/activeColorSlot';
-import { pickedColor } from '../../color/grayLock';
 import { averageSampleBlock, getValuePickerSettings, sampleRect } from '../../valuePicker/valuePickerSettings';
 import { compositeOver, loadReferenceLayerIds } from '../../../engine/color/eyedropperSample';
 import { Sprite, Texture } from 'pixi.js';
@@ -618,12 +616,19 @@ export function useBrushTool(ctx: ToolContext) {
   };
 
   /** Eyedropper pick on the canvas (or on `layer` alone when 取樣範圍 is 目前圖層). */
-  const pickColor = (local: Point, layer: LayerModel) => {
-    void readSample(local, layer).then((hex) => {
-      if (hex) applyPick(hex); // transparent: keep the current colour
-    }).catch(() => {
-      // unreadable texture (context lost): keep the colour
+  const pendingPick = useRef<Promise<void> | null>(null);
+  const pickColor = (local: Point, layer: LayerModel | null, commit = applyPick) => {
+    const manager = ctx.layerManagerRef.current;
+    const previous = ctx.brushPropsRef.current?.color;
+    const outline = outlinePickRef.current;
+    const request: Promise<void> = readSample(local, layer).catch(() => null).then((hex) => {
+      if (pendingPick.current !== request) return;
+      pendingPick.current = null;
+      if (!hex || manager !== ctx.layerManagerRef.current || previous !== ctx.brushPropsRef.current?.color) return;
+      if (commit === applyPick && outline !== outlinePickRef.current) return;
+      commit(hex);
     });
+    pendingPick.current = request;
   };
   const applyPick = (hex: string) => {
     const pick = outlinePickRef.current;
@@ -633,9 +638,7 @@ export function useBrushTool(ctx: ToolContext) {
       pick.select(pick.back);
       return;
     }
-    const color = pickedColor(hex, slotColor(ctx.brushPropsRef.current ?? ctx.brushProps, 'fg'));
-    ctx.setBrushProps((prev) => ({ ...prev, color, isEraser: false }));
-    recordUsedColor(color);
+    ctx.pickDrawingColor(hex);
   };
 
   return {
@@ -659,6 +662,7 @@ export function useBrushTool(ctx: ToolContext) {
     /** A stroke is waiting for the previous stroke's outline */
     isHolding: () => heldRef.current !== null || historyHoldRef.current !== null,
     pickColor,
+    pendingPick,
     sampleColorAt,
     /** Canvas switch / engine rebuild */
     reset: () => {

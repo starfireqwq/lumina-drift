@@ -228,11 +228,14 @@ async function main(scenario){
         obj[k]=function(...args){try{return orig.apply(this,args)}catch(e){console.error('clone failure',k,e.stack);throw e}};
       }
     });
+    if(scenario==='pick')await page.addInitScript(()=>{
+      if(location.protocol==='file:')localStorage.setItem('atelier_touch_gestures_v1',JSON.stringify({longPressAction:'eyedropper',longPressDelayMs:300}));
+    });
     await app.evaluate(()=>globalThis.startV1107Renderer());
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -334,6 +337,76 @@ async function main(scenario){
       console.log('SAVED AND REOPENED',count,downloads);return;
     }
     const first=await createCanvas(page,'LD107A');
+    if(scenario==='pick'){
+      await page.keyboard.press('b');await delay(250);
+      const id=await page.evaluate(()=>{
+        const {layerManager:lm,viewport}=window.__debugPixi;
+        const id=lm.getLayers().find(v=>v.model.layerType==='raster').model.id;
+        for(const [x,rgba] of [[80,[255,0,0,255]],[144,[0,0,255,255]]]){
+          const px=new Uint8Array(32*32*4);
+          for(let i=0;i<px.length;i+=4)px.set(rgba,i);
+          lm.writeRegion(id,x,80,32,32,px);
+        }
+        const read=lm.readCompositeSampleAsync.bind(lm);
+        window.__picked=[];
+        lm.readCompositeSampleAsync=async(...args)=>{
+          const pixels=await read(...args);
+          window.__picked.push([args[0],Array.from(pixels.slice(0,4))]);
+          const ms=window.__sampleDelays?.shift();
+          if(ms)await new Promise(resolve=>setTimeout(resolve,ms));
+          return pixels;
+        };
+        viewport.setRotation(0.26);
+        return id;
+      });
+      const point=(x,y)=>page.evaluate(([a,b])=>{
+        const {app,viewport}=window.__debugPixi,r=app.canvas.getBoundingClientRect(),p=viewport.canvasToScreen(a,b);
+        return [r.left+p.x,r.top+p.y];
+      },[x,y]);
+      const color=()=>page.evaluate(()=>window.__debugPixi.brushRenderer.getProperties().color.toLowerCase());
+      await page.keyboard.press('i');await delay(160);
+      await page.mouse.click(...await point(96,96));await delay(250);
+      const picked=await color();
+      console.log('sample',JSON.stringify(await page.evaluate(()=>window.__picked)));
+      await page.mouse.move(...await point(104,165));await page.mouse.down();
+      await page.mouse.move(...await point(150,165),{steps:10});await page.mouse.up();await delay(350);
+      const ink=await page.evaluate(id=>{
+        const data=window.__debugPixi.layerManager.layerToCanvas(id).getContext('2d').getImageData(118,156,20,18).data;
+        let i=0;for(let j=4;j<data.length;j+=4)if(data[j+3]>data[i+3])i=j;
+        return Array.from(data.slice(i,i+4));
+      },id);
+      console.log('renderer and ink',picked,ink);
+      assert.equal(picked,'#ff0000');
+      assert.ok(ink[0]>220&&ink[1]<30&&ink[2]<30&&ink[3]>0);
+      assert.deepEqual(await page.evaluate(()=>window.__picked[0][1]),[255,0,0,255]);
+      const red=await point(96,96),blue=await point(160,96);
+      const sample=async pos=>{
+        await page.keyboard.press('i');await delay(100);await page.mouse.click(...pos);
+      };
+      await page.evaluate(()=>{window.__sampleDelays=[550]});
+      await sample(blue);
+      await page.mouse.move(...await point(104,195));await page.mouse.down();
+      await page.mouse.move(...await point(150,195),{steps:4});await page.mouse.up();
+      await delay(850);
+      const after=await page.evaluate(id=>Array.from(window.__debugPixi.layerManager.layerToCanvas(id)
+        .getContext('2d').getImageData(126,195,1,1).data),id);
+      assert.ok(after[2]>220&&after[0]<30&&after[1]<30&&after[3]>0,JSON.stringify(after));
+      await page.evaluate(()=>{window.__sampleDelays=[680,10]});
+      await sample(red);await sample(blue);await delay(800);
+      assert.equal(await color(),'#0000ff');
+      console.log('PASS rotated pick, immediate stroke and out-of-order samples',after);
+      const cdp=await page.context().newCDPSession(page);
+      const touch=(type,pos)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:pos?[{x:pos[0],y:pos[1]}]:[]});
+      await page.evaluate(()=>{window.__sampleDelays=[500,10]});
+      await touch('touchStart',blue);await delay(420);
+      await touch('touchMove',red);await touch('touchEnd');await delay(650);
+      assert.equal(await color(),'#ff0000');
+      await touch('touchStart',blue);await delay(480);
+      await touch('touchCancel');await delay(150);
+      assert.equal(await color(),'#ff0000');
+      await cdp.detach();
+      console.log('PASS touch loupe release position and cancel');return;
+    }
     if(scenario==='mask'){
       await page.keyboard.press('b');
       const [x,y]=await page.evaluate(()=>{

@@ -210,7 +210,7 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     pointerId: number;
     previousColor: string;
     pickedColor: string;
-    hasSampled: boolean;
+    sampledAt?: Point;
     sampling: boolean;
     queued: Point | null;
   } | null>(null);
@@ -283,13 +283,14 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     const local = viewportRef.current?.screenToCanvas(clientX, clientY);
     if (!local) return;
     ed.sampling = true;
+    ed.sampledAt = undefined;
     void brush.sampleColorAt(local).then((hex) => {
       const cur = eyedropperTouchRef.current;
       if (!cur || cur !== ed) return;
       cur.sampling = false;
       if (hex) {
         cur.pickedColor = hex;
-        cur.hasSampled = true;
+        cur.sampledAt = local;
         onTouchEyedropperChange?.({
           active: true,
           clientX: cur.queued?.x ?? clientX,
@@ -724,11 +725,11 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
           try { navigator.vibrate?.(22); } catch {}
           onPickLayer(down.clientX, down.clientY);
         } else if (gestures.longPressAction === 'eyedropper') {
+          brush.pendingPick.current = null;
           eyedropperTouchRef.current = {
             pointerId: down.pointerId,
             previousColor: brushProps.color,
             pickedColor: brushProps.color,
-            hasSampled: false,
             sampling: false,
             queued: null,
           };
@@ -1004,7 +1005,12 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
     // Brush, pencil, eraser
     if (local) {
       if (eraserTail && eraserProps) tailRef.current = { id: e.pointerId, props: eraserProps };
-      const preparing = deps.prepareAnimationStroke?.(targetLayer);
+      const animation = deps.prepareAnimationStroke?.(targetLayer);
+      // Buffer the first stroke (including its release) if the pick is still reading pixels.
+      const pendingColor = brush.pendingPick.current;
+      const preparing = pendingColor
+        ? Promise.all([animation ?? targetLayer, pendingColor]).then(([layer]) => layer)
+        : animation;
       if (!preparing) {
         brush.start(e, local, targetLayer, eraserProps);
         return;
@@ -1362,8 +1368,15 @@ export function useCanvasPointer(ctx: ToolContext, tools: CanvasTools, deps: Poi
       activePointersRef.current.delete(e.pointerId);
       touchSessionRef.current = null;
       onTouchEyedropperChange?.(null);
-      if (!cancelled && activeEyedropper.hasSampled) {
-        onTouchEyedropperCommit?.(activeEyedropper.pickedColor);
+      if (!cancelled && onTouchEyedropperCommit) {
+        const at = viewportRef.current?.screenToCanvas(e.clientX, e.clientY);
+        const sampled = activeEyedropper.sampledAt;
+        // A move may still be queued behind the loupe's GPU read. Only commit the release point.
+        if (at && sampled && sampled.x === at.x && sampled.y === at.y) {
+          onTouchEyedropperCommit(activeEyedropper.pickedColor);
+        } else if (at) {
+          brush.pickColor(at, ctx.activeLayerRef.current, onTouchEyedropperCommit);
+        }
       }
       return;
     }

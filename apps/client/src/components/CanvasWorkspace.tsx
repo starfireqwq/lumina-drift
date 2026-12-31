@@ -2810,6 +2810,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     shapeGraphicRef,
     activeLayerRef,
     brushPropsRef,
+    pickDrawingColor: hex => pickDrawingColor(hex),
     userRef,
     currentToolRef,
     scopedUndoRef,
@@ -4708,8 +4709,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       startTransformMode('transform');
     } else if (isBrushTool(tool) && tool !== previousTool) {
       // The tool's own remembered settings (CSP sub-tools); preserve Transparent Color state across brush/pencil unless coming from eraser
-      const keepTransparent = tool !== 'eraser' && previousTool !== 'eraser' && Boolean(brushProps.isEraser);
-      applyBrushProps({ ...brushProps, ...loadBrushTool(tool), color: brushProps.color, ...(keepTransparent ? { isEraser: true } : {}) } as BrushProperties);
+      const keepTransparent = tool !== 'eraser' && previousTool !== 'eraser' && Boolean(currentBrushProps.isEraser);
+      applyBrushProps({ ...currentBrushProps, ...loadBrushTool(tool), color: currentBrushProps.color, ...(keepTransparent ? { isEraser: true } : {}) } as BrushProperties);
     } else if (tool === 'animation') {
       setIsAnimationTimelineOpen(true);
     }
