@@ -133,6 +133,17 @@ function cardFor(page, title) {
     .filter({ has: page.getByText(title, { exact: true }) });
 }
 
+// Scrolling deliberately dismisses the menu and cancels touch holds. Finish
+// the test driver's own scroll before either gesture, including after a reorder.
+async function settleGalleryCard(card) {
+  await card.waitFor({state:'visible'});
+  await card.evaluate(async node=>{
+    node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+    for(let i=0;i<3;i++)await new Promise(resolve=>requestAnimationFrame(resolve));
+  });
+  await card.click({trial:true});
+}
+
 async function openGallery(page) {
   await page.getByTestId('gallery-stacks-section').waitFor({ state: 'visible' });
 }
@@ -248,6 +259,7 @@ async function main(scenario){
       await reloadGallery(page);
       await createCanvas(page,'LD107B');await reloadGallery(page);
       const card=cardFor(page,'LD107A');
+      await settleGalleryCard(card);
       await card.click({button:'right'});
       const menu=page.getByRole('menu');
       await menu.waitFor();
@@ -255,13 +267,14 @@ async function main(scenario){
       await menu.getByText('Duplicate',{exact:true}).click();
       await waitFor('third card',async()=>(await readLocalCanvases(page)).length===3);
       await waitFor('rendered third card',async()=>await page.getByTestId('gallery-stacks-section').locator('button.atelier-gallery-item').count()===3);
-      await card.click({trial:true});
+      await settleGalleryCard(card);
       const box=await card.boundingBox();
       await card.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:7,clientX:box.x+box.width/2,clientY:box.y+box.height/2,button:0,isPrimary:true});
       await menu.waitFor();
       await app.evaluate(()=>globalThis.armV1107Export('.lumina'));
       await menu.getByText('Export .lumina',{exact:true}).click();
       await waitFor('export',()=>fs.existsSync(path.join(downloads,'gallery-export.lumina')));
+      await settleGalleryCard(card);
       await card.click({button:'right'});
       await menu.getByText('Select',{exact:true}).click();
       await cardFor(page,'LD107B').click();
