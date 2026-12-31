@@ -36,8 +36,15 @@ async function savePng(name: string, data: Image | Uint8Array) {
 function scoreCleanup(pipe: SketchCleanupPipeline, result: CleanupResult, image: Image, fixture?: CleanupFixture) {
   const { strokes } = result;
   const paths = strokes.map(samplesOf);
+  const uses = new Map<string, number>();
+  const location = (p:{x:number;y:number}) => Math.round(p.x*1000)+','+Math.round(p.y*1000);
+  for(const line of pipe.contours) for(const p of line.points){
+    const id=location(p);
+    uses.set(id,(uses.get(id)??0)+1);
+  }
+  const shared=(p:{x:number;y:number})=>(uses.get(location(p))??0)>1;
   const spurs = pipe.contours.filter(({ points, closed }) => {
-    if (closed || points.length < 2 || Boolean(points[0].joint) === Boolean(points.at(-1)?.joint)) return false;
+    if (closed || points.length < 2 || shared(points[0]) === shared(points.at(-1)!)) return false;
     return points.slice(1).reduce((n, point, i) => n + distance(point, points[i]), 0) <= 12;
   }).length;
   const inputCount = fixture?.inputStrokes;
@@ -168,6 +175,15 @@ test('capture a supplied sketch PNG', { skip: !sketchPng }, async () => {
   const sketch = await loadPng(sketchPng!);
   const metrics = await runCleanup('real-sketch', sketch.image, undefined, sketch.png);
   await writeFile(join(output, 'real-sketch-metrics.json'), JSON.stringify(metrics, null, 2) + '\n');
+  const prior = process.env.LD107_COMPARE_SKETCH_DIR;
+  if (prior) {
+    assert.deepEqual(await readFile(join(prior,'real-sketch-before.png')),sketch.png,'baseline must use the same input');
+    const previous = JSON.parse(await readFile(join(prior,'real-sketch-metrics.json'),'utf8')).defaults;
+    const next = metrics.defaults;
+    assert.ok(next.gapMarkers < previous.gapMarkers,'fewer open contour markers');
+    assert.ok(next.terminalSpursAtMost12Px <= previous.terminalSpursAtMost12Px,'no extra short branches');
+    assert.ok(next.anchorCount > 0 && next.segmentCount >= previous.segmentCount*.6,'keep the main contours');
+  }
 });
 
 test('capture supplied coloured reference and target line PNGs', { skip: !referencePng && !targetPng }, async () => {
