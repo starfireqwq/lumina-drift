@@ -19,6 +19,7 @@ import {
   type TangentNormalProfileV3,
 } from '@atelier/shared';
 import type { BrushProperties } from '../engine/BrushRenderer';
+import { useScene3D, useSelected3DObjectId } from './reference3d/scene3dHooks';
 import { dispatchBindNormalLayerTo3D, normalPreviewStore } from '../engine/normalPreviewStore';
 import { LightSphereControl } from './reference3d/LightSphereControl';
 import {
@@ -111,6 +112,8 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
   const bv3 = t.brushV3;
   const bm5 = t.brushM5;
   const bm9 = t.brushM9;
+  const targetId = useSelected3DObjectId();
+  const normalTarget = useScene3D().objects.find(o => o.id === targetId);
   const normalPreview = useSyncExternalStore(normalPreviewStore.subscribe, normalPreviewStore.get, normalPreviewStore.get);
   const brushExp = useSyncExternalStore(subscribeBrushExperience, getBrushExperienceState, getBrushExperienceState);
   const [deviceTab, setDeviceTab] = useState<'mouse' | 'touch'>('mouse');
@@ -785,11 +788,11 @@ export const BrushEngineV3Controls: React.FC<BrushEngineV3ControlsProps> = React
                     />
                     <button
                       type="button"
-                      data-testid="normal-bind-3d-btn"
+                      data-testid="normal-bind-3d-btn" disabled={!normalTarget}
                       onClick={() => dispatchBindNormalLayerTo3D()}
                       className="w-full rounded bg-indigo-600/90 px-2 py-1 text-[10px] font-medium text-white hover:bg-indigo-500"
                     >
-                      {bm9.bindTo3DNormalBtn}
+                      {normalTarget ? bm9.bindTo3DNormalBtn + ' · ' + normalTarget.name : t.materialBrush.pickObjectFirst}
                     </button>
                   </div>
                 </div>

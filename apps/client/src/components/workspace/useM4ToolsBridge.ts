@@ -235,15 +235,17 @@ export function useM4ToolsBridge(deps: UseM4ToolsBridgeDeps) {
     const onBindNormalTo3D = (e: Event) => {
       const detail = (e as CustomEvent<{ layerId?: string }>).detail;
       const sourceId = detail?.layerId ?? deps.activeLayerRef.current?.id ?? null;
-      if (!sourceId) return;
+      const targetId = scene3dStore.getSelectedObjectId();
+      if (!sourceId || !targetId) return;
+      const manager = deps.layerManagerRef.current;
       void (async () => {
         const rgba = await readLayerRgba(sourceId);
         if (!rgba) return;
         const mod = await import('../../engine/reference3d/surfacePaint3d');
         const scene = scene3dStore.get();
         const selId = scene3dStore.getSelectedObjectId();
-        const targetObj = scene.objects.find((o) => o.id === selId) ?? scene.objects[0];
-        if (!targetObj) return;
+        const targetObj = scene.objects.find((o) => o.id === targetId);
+        if (!targetObj || selId !== targetId || deps.layerManagerRef.current !== manager) return;
         mod.surfacePaint3d.setNormalMapFromRgba(
           targetObj.id,
           targetObj.color || '#cbd5e1',

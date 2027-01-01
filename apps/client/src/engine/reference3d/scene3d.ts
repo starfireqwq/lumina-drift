@@ -281,6 +281,9 @@ export interface Obj3D {
   wallRole?: WallRole;
   /** Paint on the object: SHA-256 of its file in the model store */
   paintTextureId?: string;
+  normalDisabled?: boolean;
+  normalStrength?: number;
+  normalFlipY?: boolean;
 }
 
 export type ModelFormat = 'glb' | 'gltf' | 'obj';
@@ -306,6 +309,7 @@ export interface Scene3DLight {
   shadows: boolean;
   receiveLight: boolean;
   shading: ShadingStyle;
+  grayModel?: boolean;
   /** 0 = soft gradient, 1 = crisp hard cel edge */
   sharpness: number;
   /** 0..1 shadow terminator threshold for cel shading */
@@ -605,6 +609,9 @@ export function normalizeObject(raw: unknown): Obj3D | null {
   if (o.wallRole === 'north' || o.wallRole === 'south' || o.wallRole === 'east' || o.wallRole === 'west' || o.wallRole === 'ceiling') {
     obj.wallRole = o.wallRole;
   }
+  if (o.normalDisabled === true) obj.normalDisabled = true;
+  if (o.normalFlipY === true) obj.normalFlipY = true;
+  if (typeof o.normalStrength === 'number') obj.normalStrength = clamp(finite(o.normalStrength,1),0,3);
   if (typeof o.paintTextureId === 'string' && /^[\w-]{1,64}$/.test(o.paintTextureId)) {
     obj.paintTextureId = o.paintTextureId;
   }
@@ -758,6 +765,7 @@ export function normalizeScene3D(raw: unknown, canvasWidth = 2048, canvasHeight 
       color: color(light.color, '#ffffff'),
       shadows: light.shadows !== false,
       receiveLight: light.receiveLight !== false,
+      ...(light.grayModel === true ? { grayModel: true } : {}),
       shading: light.shading === 'cel2' || light.shading === 'cel3' ? light.shading : 'smooth',
       sharpness: clamp(finite(light.sharpness, 0.85), 0, 1),
       celThreshold: clamp(finite(light.celThreshold, 0.48), 0.05, 0.95),

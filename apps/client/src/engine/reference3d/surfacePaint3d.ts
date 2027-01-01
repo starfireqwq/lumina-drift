@@ -20,6 +20,7 @@ import { allSame, compact, expand, fitPatch, texelsOf, type Patch, type PatchTil
 import { paintRoom } from './paintRoom';
 import { colourArea } from './colourArea';
 import { mayEditLayer3D, room3d, tellLayer3DDenied } from './room3d';
+import { normalizeNormalTexture } from './normalTexture';
 import { emitSurfacePaintChange, findPaintTarget, onSurfacePaintChange, registerSurfacePaintProvider } from './surfacePaintBus';
 import { RELIEF_DEPTH, type PaintPixels } from './surfaceExport';
 import { canvasHistory, type PaintStep } from './canvasHistory';
@@ -915,7 +916,7 @@ export const surfacePaint3d = {
         s.stroke!.set(id, newTile(s, id, ['normal']));
         s.dirty.add(id);
       }
-      addChannel(s, 'normal').set(next);
+      addChannel(s, 'normal').set(normalizeNormalTexture(next));
     });
   },
 };

@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush','normal'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush','normal','model'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -596,6 +596,44 @@ async function main(scenario){
       assert.equal(await color(),'#ff0000');
       await cdp.detach();
       console.log('PASS touch loupe release position and cancel');return;
+    }
+    if(scenario==='model'){
+      const errors=[];
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.getByTestId('layer-add-3d').click();
+      const editor=page.getByTestId('reference3d-editor');
+      await editor.waitFor({timeout:16000});
+      await page.getByTestId('r3d-add-prop').selectOption('sphere');
+      await delay(1100);
+      const view=editor.locator('canvas').first();
+      const snapshots=[];
+      for(const style of ['unlit','gray','toon']){
+        const button=page.getByTestId('r3d-style-'+style);
+        await button.click();await delay(490);
+        assert.equal(await button.getAttribute('aria-pressed'),'true');
+        snapshots.push(await view.screenshot({timeout:4500}));
+      }
+      assert.ok(!snapshots[0].equals(snapshots[1])&&!snapshots[1].equals(snapshots[2]));
+      await page.getByTestId('r3d-shading-smooth').click();
+      await page.getByTestId('r3d-normal-panel').click();
+      const data=await page.evaluate(()=>{
+        const c=document.createElement('canvas');c.width=c.height=64;
+        const ctx=c.getContext('2d');
+        ctx.fillStyle='rgb(205,185,208)';ctx.fillRect(0,0,64,64);
+        return c.toDataURL().split(',')[1];
+      });
+      await page.getByTestId('r3d-normal-file').setInputFiles({name:'normal.png',mimeType:'image/png',buffer:Buffer.from(data,'base64')});
+      const toggle=page.getByTestId('r3d-normal-enabled');
+      await toggle.waitFor({timeout:12000});await delay(650);
+      const lit=await view.screenshot({timeout:4500});
+      await page.getByTestId('r3d-normal-y').check();await delay(500);
+      const flipped=await view.screenshot({timeout:4500});
+      await toggle.uncheck();await delay(500);
+      const flat=await view.screenshot({timeout:4500});
+      assert.ok(!lit.equals(flipped)&&!flipped.equals(flat),'normal must change the visible sphere');
+      await toggle.check();await delay(500);
+      assert.deepEqual(errors,[]);
+      console.log('PASS 3D style preview, normal map import, Y flip, disable and restore');return;
     }
     if(scenario==='normal'){
       const id=await page.evaluate(()=>{

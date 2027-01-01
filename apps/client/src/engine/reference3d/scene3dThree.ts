@@ -20,6 +20,7 @@ import { computeBoxFaceRect, computeGridTile, type UVRect } from './scene3dUvAtl
 import { createParametricPropController, isBookAtlasLoading, waitForBookAtlas, type ParametricPropController } from './parametricProps3d';
 import { hitNormal, layOutModel, modelSeeds, paintUv, worldGeometry, worldPerPixel } from './surfaceTarget';
 import type { PaintTarget } from './surfacePaint3d';
+import { normalXY } from './normalTexture';
 import { lightFoil, showFoil, type FoilLook } from './foilMaterial3d';
 import { GLASS_VEIL, GlassPass, glassShadow, mixGlassShadow, showGlass, type GlassShadow, type GlassUniforms } from './glassMaterial3d';
 import { SurroundingReflectionPass, buildSurroundSceneSignature, resolveSurroundStrength, type ReflectiveObjectTarget } from './envReflection3d';
@@ -791,6 +792,7 @@ export class Scene3DGraph {
   }
 
   disposeResources() {
+    this.grayModel.dispose();
     this.fineLineartMat.dispose();
     this.forgetPaintTargets();
     this.surroundPass?.dispose();
@@ -1053,6 +1055,14 @@ export class Scene3DGraph {
         this.bindPaintTextures(e, paint, o.color);
         if ((o.kind === 'model' || e.parametric) && hadPaint !== nowHasPaint) restyle = true;
       }
+      const normal = o.normalDisabled ? null : paint?.normalMap ?? null;
+      for (const material of [e.material, e.toonMaterial]) {
+        if (material.normalMap !== normal) {
+          material.normalMap = normal;
+          material.needsUpdate = true;
+        }
+        material.normalScale.set(...normalXY(o));
+      }
       if (restyle) this.applyStyleTo(e.root, e);
       if (!paint) {
         const tint = e.figure?.texture && !isClay(o) ? '#ffffff' : o.color;
@@ -1207,7 +1217,7 @@ export class Scene3DGraph {
     const materials = [e.material, e.toonMaterial, e.unlitMaterial];
     if (paint) {
       e.unpainted ??= materials.map(({ side, alphaTest }) => ({ side, alphaTest, flatShading: e.material.flatShading, roughness: e.material.roughness, metalness: e.material.metalness }));
-      const foil = paint.foil ?? (paint.normalMap ? { envPreset: 'studio_window' as const, bands: 1.6 } : null);
+      const foil = paint.foil;
       if (foil) {
         showFoil(e.material, foil);
         showFoil(e.toonMaterial, foil, { leaf: paint.bumpMap, surf: paint.mrMap });
@@ -1714,6 +1724,7 @@ export class Scene3DGraph {
   }
 
   private depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  private grayModel = new THREE.MeshStandardMaterial({ color: 0xbcbec4, roughness: 0.84, side: THREE.DoubleSide });
   private flat = new THREE.MeshBasicMaterial({ color: 0x1f2937 });
   private lineMaterial = new THREE.LineBasicMaterial({ color: 0x1f2937 });
 
@@ -1783,6 +1794,8 @@ export class Scene3DGraph {
       } else if (this.style === 'silhouette') {
         figure?.flat.color.copy(this.lineColor);
         mesh.material = figure?.flat ?? this.flat;
+      } else if (light?.grayModel && light.receiveLight) {
+        mesh.material = this.grayModel;
       } else if (entry && (!mesh.userData.keepMaterial || hasPaint || entry.clayMode)) {
         mesh.material = useUnlit ? entry.unlitMaterial : useCel ? entry.toonMaterial : entry.material;
       } else if (mesh.userData.keepMaterial && useCel) {

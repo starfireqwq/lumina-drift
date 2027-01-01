@@ -5,7 +5,8 @@
 import { pickable } from '../../utils/webApp';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, Box, Camera, Copy, Download, Eraser, Eye, EyeOff, Layers, Lock, Magnet, ImagePlus, LassoSelect, LayoutGrid, ScanSearch, Maximize2, Minimize2, Move3d, Paintbrush, PersonStanding, Redo2, Rotate3d, RotateCw, Scaling, Trash2, Undo2, Unlock, Upload, WandSparkles } from 'lucide-react';
-import { CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
+import { normalizeNormalTexture, normalXY } from '../../engine/reference3d/normalTexture';
+import { heightToNormalEffect, CAMERA_FOV_MIN, CAMERA_PITCH_LIMIT, cameraFovMax, lensScale, type LensProjection } from '@atelier/shared';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
@@ -170,6 +171,7 @@ export default function Reference3DEditor({
   const [picture, setPicture] = useState<HTMLCanvasElement | null>(null);
   const [wide, setWide] = useState(false);
   const pictureFileRef = useRef<HTMLInputElement>(null);
+  const normalFileRef = useRef<HTMLInputElement>(null);
   const lassoRef = useRef<SVGPolylineElement>(null);
   const brushRingRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -996,7 +998,9 @@ export default function Reference3DEditor({
     const all = new Map<string, PaintPixels>();
     for (const o of objects) {
       const px = await surfacePaint3d.read(o.id, o.paintTextureId);
-      if (px) all.set(o.id, px);
+      if (px) all.set(o.id, !px.normal ? px : {
+        ...px, normal: o.normalDisabled ? undefined : normalizeNormalTexture(px.normal.slice(), ...normalXY(o)),
+      });
     }
     return all;
   };
@@ -1135,6 +1139,32 @@ export default function Reference3DEditor({
     run(target);
     setPaintTick((n) => n + 1);
   };
+  const applyNormal = async (file?: File, fromHeight = false) => {
+    if (!selected) { setNotice(t.materialBrush.pickObjectFirst); return; }
+    const target = findPaintTarget(selected.id);
+    if (!target?.geometry.uv.length) { setNotice(r3.normalNoUv); return; }
+    let bitmap: ImageBitmap | undefined;
+    try {
+      const source = file ? (bitmap = await createImageBitmap(file, { colorSpaceConversion: 'none' })) : readActiveLayer?.();
+      if (!source) { setNotice(t.materialBrush.pasteLayerNone); return; }
+      const image = document.createElement('canvas');
+      const k = Math.min(1,4096/Math.max(source.width,source.height));
+      image.width = Math.max(1,Math.round(source.width*k));
+      image.height = Math.max(1,Math.round(source.height*k));
+      const context = image.getContext('2d',{willReadFrequently:true})!;
+      context.drawImage(source,0,0,image.width,image.height);
+      const rgba = context.getImageData(0,0,image.width,image.height).data;
+      await surfacePaint3d.load(selected.id, selected.paintTextureId);
+      if (live.current.selectedId !== selected.id || !scene3dStore.get().objects.some(o => o.id === selected.id)) return;
+      const data = fromHeight ? heightToNormalEffect(rgba,image.width,image.height,60,false) : rgba;
+      surfacePaint3d.setNormalMapFromRgba(selected.id,selected.color,data,image.width,image.height);
+      update(o => { delete o.normalDisabled; });
+      setPaintTick(n=>n+1);
+      setNotice(null);
+    } catch {
+      setNotice(r3.importFailed);
+    } finally { bitmap?.close(); }
+  };
   const pickPicture = () => onSelected(() => pictureFileRef.current?.click());
   const pasteLayer = () => onSelected((target) => {
     const layer = readActiveLayer?.();
@@ -1165,6 +1195,28 @@ export default function Reference3DEditor({
   );
   const materialSection = (
         <Section title={t.materialBrush.sectionTitle}>
+          <details className="rounded border border-neutral-700 p-1.5 text-[11px]">
+            <summary data-testid="r3d-normal-panel" className="cursor-pointer">{r3.normalMap} · {selected?.name ?? t.materialBrush.pickObjectFirst}</summary>
+            {selected && <div className="mt-2 space-y-2">
+              <div className="flex flex-wrap gap-1">
+                <input type="file" accept="image/*" hidden ref={normalFileRef} data-testid="r3d-normal-file"
+                  onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void applyNormal(file);}}/>
+                <button type="button" className="atelier-btn" onClick={()=>normalFileRef.current?.click()}>{r3.normalFile}</button>
+                {readActiveLayer && <>
+                  <button type="button" className="atelier-btn" onClick={()=>void applyNormal()}>{r3.normalLayer}</button>
+                  <button type="button" className="atelier-btn" onClick={()=>void applyNormal(undefined,true)}>{r3.normalHeight}</button>
+                </>}
+              </div>
+              {surfacePaint3d.about(selected.id)?.parts.includes('normal') && <>
+                <label className="flex gap-1"><input data-testid="r3d-normal-enabled" type="checkbox" checked={!selected.normalDisabled}
+                  onChange={e=>update(o=>{o.normalDisabled=!e.target.checked;})}/>{r3.normalMap}</label>
+                <Slider label={t.brushM9.normalStrength} value={selected.normalStrength ?? 1} min={0} max={3} step={0.05}
+                  format={v=>v.toFixed(2)} onChange={v=>update(o=>{o.normalStrength=v;},false)}/>
+                <label className="flex gap-1"><input data-testid="r3d-normal-y" type="checkbox" checked={!!selected.normalFlipY}
+                  onChange={e=>update(o=>{o.normalFlipY=e.target.checked;})}/>{t.filters.params.normalInvertY}</label>
+              </>}
+            </div>}
+          </details>
           <MaterialBrushControls color={brushColor}
             paint3DActive={paint3DActive}
             onTogglePaint3D={(active) => {
@@ -1945,11 +1997,26 @@ export default function Reference3DEditor({
                   key={id}
                   type="button"
                   data-testid={`r3d-shading-${id}`}
-                  onClick={() => scene3dStore.update((d) => { d.light.shading = id; })}
-                  className={`${modeBtn(scene.light.shading === id)} justify-center !px-1.5 !py-1 text-[10px]`}
+                  onClick={() => scene3dStore.update((d) => { d.light.shading = id; d.light.receiveLight = true; delete d.light.grayModel; })}
+                  className={`${modeBtn(!scene.light.grayModel && scene.light.receiveLight && scene.light.shading === id)} justify-center !px-1.5 !py-1 text-[10px]`}
                 >
                   {label}
                 </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {([['unlit',r3.unlitStyle],['gray',r3.grayStyle],['toon',r3.toonStyle]] as const).map(([id,label])=>(
+                <button type="button" data-testid={'r3d-style-'+id} key={id}
+                  aria-pressed={id==='unlit' ? !scene.light.receiveLight : id==='gray' ? !!scene.light.grayModel && scene.light.receiveLight :
+                    scene.light.receiveLight && !scene.light.grayModel && scene.light.shading==='cel3' && scene.light.outlineEnabled}
+                  className="rounded bg-neutral-800 px-1 py-1 text-[10px] aria-pressed:bg-indigo-600"
+                  onClick={()=>scene3dStore.update(d=>{
+                    d.light.receiveLight=id!=='unlit';
+                    d.light.grayModel=id==='gray';
+                    d.light.shading=id==='toon'?'cel3':'smooth';
+                    d.light.outlineEnabled=id==='toon';
+                    if(id==='toon' && !d.light.outlineWidth) d.light.outlineWidth=8;
+                  })}>{label}</button>
               ))}
             </div>
             {scene.light.shading !== 'smooth' && (

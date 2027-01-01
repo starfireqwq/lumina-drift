@@ -6828,6 +6828,14 @@ export interface Translations {
     shadingStyle: string;
     shadingSmooth: string;
     shadingCel2: string;
+    unlitStyle: string;
+    grayStyle: string;
+    toonStyle: string;
+    normalMap: string;
+    normalNoUv: string;
+    normalFile: string;
+    normalLayer: string;
+    normalHeight: string;
     shadingCel3: string;
     lightSharpness: string;
     celThreshold: string;
