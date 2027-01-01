@@ -517,7 +517,6 @@ import {
   BlendMode,
   type CameraFrameMeta,
   ColorCurvesOptions,
-  computeBoundsSignatureFromAlpha,
   computeCameraCanvasToOutputMatrix,
   computeCameraPreviewViewport,
   computeDepthCompensationScale,
@@ -549,6 +548,7 @@ import {
   VectorStroke,
   VectorWidthMode,
 } from '@atelier/shared';
+import { probeDeformShape } from '../engine/deformShapeProbe';
 import { vectorShapePictures } from '../engine/vectorShapePicture';
 import { VectorOverlay } from './VectorOverlay';
 import { VectorPointBar } from './workspace/VectorPointBar';
@@ -10492,24 +10492,35 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   // Detect drastic silhouette changes on deformed layers after layer edits
   useEffect(() => {
     const deformedLayers = layers.filter((l) => l.meta?.deformAnim?.enabled && l.meta.deformAnim.contentSig);
-    if (deformedLayers.length === 0 || !canvas) return;
+    if (!canvas) return;
+    if (!deformedLayers.length) {
+      setDeformShapeChangedIds(prev => prev.size ? new Set() : prev);
+      return;
+    }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
+      const lm = layerManagerRef.current;
+      if (!lm) return;
+      const current = () => !cancelled && layerManagerRef.current === lm;
       void (async () => {
         const nextChanged = new Set<string>();
         for (const l of deformedLayers) {
-          const rgba = await readLayerFullRgba(l.id);
-          if (!rgba) continue;
-          const sig = computeBoundsSignatureFromAlpha(rgba, canvas.width, canvas.height);
-          if (detectDeformShapeChange(l.meta!.deformAnim!.contentSig, sig).changed) {
+          const sig = await probeDeformShape(lm, l.id, canvas.width, canvas.height, current);
+          if (!current()) return;
+          if (!sig) {
+            if (deformShapeChangedIds.has(l.id)) nextChanged.add(l.id);
+          } else if (detectDeformShapeChange(l.meta!.deformAnim!.contentSig, sig).changed) {
             nextChanged.add(l.id);
           }
         }
         setDeformShapeChangedIds(nextChanged);
-      })();
+      })().catch(error => {
+        if (current()) console.warn('[deform] Could not inspect layer bounds', error);
+      });
     }, 1200);
-    return () => window.clearTimeout(timer);
+    return () => { cancelled = true; window.clearTimeout(timer); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layers.length, activeLayer?.id, historyCanUndo, activeLayer?.updatedAt]);
+  }, [canvas?.id, canvas?.width, canvas?.height, layers.length, activeLayer?.id, historyCanUndo, activeLayer?.updatedAt]);
 
   // A3.2 Skeleton Rig handlers
   const activeRigGroupLayer = useMemo(() => {
