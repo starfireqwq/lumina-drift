@@ -12,6 +12,8 @@ import {
 } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { StrokeBlendMode } from '@atelier/shared';
+import { SampledTipCoverage } from './sampledTipCoverage';
+import { PaperGrain } from './paperGrain';
 import { StrokeBlend } from './strokeBlend';
 import { strokeBlendMode } from './strokeBlendOptions';
 import type { BrushTarget, Rect } from './LayerManager';
@@ -438,6 +440,8 @@ export class BrushRenderer {
   private readonly shadowPool: RenderTexture[] = [];
   private readonly supportsFloatColorBuffer: boolean;
   private readonly scratchLimit: number;
+  private paperPass?: PaperGrain;
+  private paperRT: RenderTexture | null = null;
   private dualRT: RenderTexture | null = null;
   private dualBatch = new Container();
   private dualSpritePool: Sprite[] = [];
@@ -450,6 +454,7 @@ export class BrushRenderer {
   private composite = new Container();
   private previewMode = false;
   /** Brush Engine v3 procedural parametric tip cache & reusable vector overlay graphics */
+  private readonly sampledTips = new SampledTipCoverage();
   private parametricTipCache = new Map<string, Texture>();
   private tangentNormalTipCache = new Map<string, Texture>();
   private gradientMapTipCache = new Map<string, Texture>();
@@ -541,6 +546,10 @@ export class BrushRenderer {
     this.strokeState.mixerTileCache.clear();
     this.endStrokeShadow();
     for (const rt of this.shadowPool.splice(0)) rt.destroy(true);
+    this.paperPass?.destroy();
+    this.paperPass = undefined;
+    this.paperRT?.destroy(true);
+    this.paperRT = null;
     for (const rt of [this.scratchRT, this.airbrushRT, this.dualRT, this.wetRimRT]) rt?.destroy(true);
     this.scratchRT = this.airbrushRT = this.dualRT = this.wetRimRT = null;
   }
@@ -1391,6 +1400,7 @@ export class BrushRenderer {
       v3MinY = Math.min(v3MinY, py - pad);
       v3MaxY = Math.max(v3MaxY, py + pad);
     };
+    this.sampledTips.beginBatch();
     const parametricTipTex = v3?.parametricTip.enabled ? this.getOrCreateParametricTipTexture(v3.parametricTip) : null;
 
     // The batch's box on the canvas: scratch buffers and mixer sampling cover only this
@@ -1782,7 +1792,10 @@ export class BrushRenderer {
         spacingRatio = Math.max(minStep, nominalSize * configuredSpacing) / size;
       }
       const dabEntry = selectedTip
-        ? { texture: selectedTip, scaleRatio: 1 }
+        ? engine && !airbrush && !isPencil && hardness >= 0.85 && v3Mode === 'standard'
+          && props.size <= 256 && !dual && !v3?.gradientMapTip.enabled
+          ? this.sampledTips.get(selectedTip, antiAlias, pickTipBucket(size))
+          : { texture: selectedTip, scaleRatio: 1 }
         : isPencil
           ? this.getOrCreatePencilTipEntry(hardness, antiAlias, size, spacingRatio)
           : this.getOrCreateProceduralTipEntry(hardness, antiAlias, size, airbrush, spacingRatio);
@@ -2265,7 +2278,7 @@ export class BrushRenderer {
     clipWithSelectionMask = false, precise = false, wetEdges = false, regions?: readonly Rect[], blendMode: StrokeBlendMode = 'normal',
   ) {
     const props = this.currentProperties;
-    const scratch = precise
+    let scratch = precise
       ? (this.airbrushRT = this.ensureRT(this.airbrushRT, bw, bh, 'rgba16float'))
       : (this.scratchRT = this.ensureRT(this.scratchRT, bw, bh));
     this.stampBatch.mask = null;
@@ -2297,26 +2310,34 @@ export class BrushRenderer {
     }
 
     if (textureDensity > 0) {
-      const holder = new Container();
       // 橡皮擦自動反轉: the eraser takes the grain away where painting with it would have put paint
       const paperTex = this.getPaperTexture(Boolean(props.textureInvert) !== (isEraser && Boolean(props.textureEraserInvert)));
-      const paper = new TilingSprite({ texture: paperTex, width: bw, height: bh });
       const scale = Math.max(0.25, props.textureScale ?? 1);
-      paper.tileScale.set(scale);
-      // Fixed to the canvas, like paper, unless the brush drags its grain along
-      paper.tilePosition.set((this.grainRun?.x ?? 0) - bx, (this.grainRun?.y ?? 0) - by);
-      paper.alpha = Math.min(1, textureDensity);
-      const texMode = props.textureBlendMode ?? 'subtract';
-      if (texMode === 'multiply') {
-        paper.blendMode = 'multiply';
-      } else if (texMode === 'overlay') {
-        paper.blendMode = 'overlay';
+      const x = bx - (this.grainRun?.x ?? 0), y = by - (this.grainRun?.y ?? 0);
+      const texMode = props.textureBlendMode;
+      if (texMode === 'multiply' || texMode === 'overlay') {
+        if (this.paperPass?.ink !== scratch || this.paperPass.paper !== paperTex) {
+          this.paperPass?.destroy();
+          this.paperPass = new PaperGrain(scratch, paperTex);
+        }
+        if (this.paperRT && this.paperRT.source.format !== scratch.source.format) {
+          this.paperRT.destroy(true);
+          this.paperRT = null;
+        }
+        this.paperRT = this.ensureRT(this.paperRT, bw, bh, precise ? 'rgba16float' : undefined);
+        this.paperPass.render(this.renderer, this.paperRT, x, y, bw, bh, scale, textureDensity, texMode === 'overlay');
+        scratch = this.paperRT;
       } else {
+        const holder = new Container();
+        const paper = new TilingSprite({ texture: paperTex, width: bw, height: bh });
+        paper.tileScale.set(scale);
+        paper.tilePosition.set(-x, -y);
+        paper.alpha = Math.min(1, textureDensity);
         paper.blendMode = 'erase';
+        holder.addChild(paper);
+        this.renderer.render({ container: holder, target: scratch, clear: false });
+        holder.destroy({ children: true });
       }
-      holder.addChild(paper);
-      this.renderer.render({ container: holder, target: scratch, clear: false });
-      holder.destroy({ children: true });
     }
 
     if (clipWithSelectionMask && this.activeSelectionMask) {

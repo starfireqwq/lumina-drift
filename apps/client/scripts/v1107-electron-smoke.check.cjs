@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush','normal','model'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush','normal','model','grain','edge'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -596,6 +596,73 @@ async function main(scenario){
       assert.equal(await color(),'#ff0000');
       await cdp.detach();
       console.log('PASS touch loupe release position and cancel');return;
+    }
+    if(scenario==='grain'||scenario==='edge'){
+      await page.keyboard.press('b');await delay(200);
+      const rows=await page.evaluate(async scenario=>{
+        const {brushRenderer:br,layerManager:lm}=window.__debugPixi;
+        const id=lm.getLayers().find(v=>v.model.layerType==='raster').model.id;
+        const props=br.getProperties(),rows=[];
+        const draw=(cfg,dabs)=>{
+          lm.clearLayer(id);
+          br.setProperties({...props,brushType:'pen',color:'#804020',opacity:1,flow:1,hardness:1,spacing:0.05,
+            roundness:1,textureDensity:0,antiAlias:'medium',engineV3:undefined,...cfg});
+          br.stampDabs(lm.drawTarget(id),new Float32Array(dabs),dabs.length/7);
+          return lm.layerToCanvas(id).getContext('2d').getImageData(0,0,256,256).data;
+        };
+        if(scenario==='grain'){
+          const dabs=[64,64,60,1,1,0,0,176,176,60,1,1,0,0];
+          const ref=draw({},dabs);
+          for(const mode of ['subtract','multiply','overlay']){
+            const data=draw({textureDensity:0.85,textureBlendMode:mode},dabs);
+            let outside=0,raised=0,changed=0;
+            for(let i=3;i<data.length;i+=4){
+              if(!ref[i]&&data[i])outside++;
+              if(data[i]>ref[i]+1)raised++;
+              if(ref[i]&&Math.abs(data[i-3]-ref[i-3])+Math.abs(data[i]-ref[i])>3)changed++;
+            }
+            rows.push({mode,outside,raised,changed});
+          }
+        }else{
+          for(const kind of ['round','parametric','image'])for(const size of [14,73]){
+            if(kind==='image'){
+              const tip=document.createElement('canvas');tip.width=tip.height=128;
+              const ctx=tip.getContext('2d');ctx.fillStyle='white';ctx.beginPath();ctx.ellipse(64,64,61,39,0,0,2*Math.PI);ctx.fill();
+              await br.setCustomBrushImage(tip.toDataURL());
+            }
+            const engineV3=kind!=='parametric'?undefined:{parametricTip:{enabled:true,shape:'circle',fade:0.02,ratio:1}};
+            const dabs=[];
+            for(let x=42;x<=214;){
+              const d=size*Math.min(1,(215-x)/120);
+              dabs.push(x,62+x*0.47,d,d/size,1,0,0);
+              x+=Math.max(Math.min(0.8,Math.max(0.25,d*0.2)),d*0.05)/Math.hypot(1,0.47);
+            }
+            const counts=[];
+            for(const antiAlias of ['none','weak','medium','strong']){
+              const data=draw({size,antiAlias,engineV3},dabs);
+              let partial=0;
+              for(let x=56;x<210;x++)for(let y=0;y<256;y++){
+                const a=data[4*(256*y+x)+3];
+                if(a>=16&&a<=239)partial++;
+              }
+              counts.push(partial);
+            }
+            rows.push({kind,size,counts});
+            if(kind==='image')br.clearCustomBrush();
+          }
+        }
+        br.setProperties(props);return rows;
+      },scenario);
+      console.log(JSON.stringify(rows));
+      for(const row of rows){
+        if(scenario==='grain'){
+          assert.equal(row.outside,0);assert.equal(row.raised,0);assert.ok(row.changed>100);
+        }else{
+          const [off,weak,medium,strong]=row.counts;
+          assert.ok(off<weak&&weak<medium&&medium<strong&&medium>200);
+        }
+      }
+      console.log('PASS',scenario);return;
     }
     if(scenario==='model'){
       const errors=[];
