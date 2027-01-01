@@ -235,7 +235,7 @@ async function main(scenario){
     await page.waitForURL(rendererUrl+'*',{timeout:60000});
     await page.waitForTimeout(1800);
     if(await page.getByRole('button',{name:/Solo Offline Drawing/}).isVisible())await page.getByRole('button',{name:/Solo Offline Drawing/}).click();
-    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','nativebrush','normal','model','grain','edge'].includes(scenario));
+    assert.ok(['gallery','track','bake','save','sample','shape','playmesh','search','mask','pick','outline','tablet','lasso','blend','blendall','nativebrush','normal','model','grain','edge'].includes(scenario));
     if(scenario==='save' || scenario==='sample'){
       await page.locator('input[type=file][accept*="clip"]').first().setInputFiles(path.resolve(process.argv[3]));
       await page.waitForFunction(()=>window.__debugPixi?.layerManager?.getLayers().length>5,null,{timeout:90000});
@@ -397,7 +397,7 @@ async function main(scenario){
       assert.deepEqual(after,before);
       console.log('PASS native preset and live export, reimport and edge equality');return;
     }
-    if(scenario==='blend'){
+    if(scenario==='blend'||scenario==='blendall'){
       await page.keyboard.press('b');await delay(200);
       const id=await page.evaluate(()=>{
         const lm=window.__debugPixi.layerManager;
@@ -425,6 +425,24 @@ async function main(scenario){
         await page.mouse.up();await delay(350);
       };
       const near=(got,expected)=>assert.ok(expected.every((v,i)=>Math.abs(got[i]-v)<=5),got+' vs '+expected);
+      if(scenario==='blendall'){
+        const {ADJUSTMENT_BLEND_MODE_IDS,blendAdjustmentRgb}=requireClient('@atelier/shared');
+        const names=await modes.locator('option').evaluateAll(opts=>opts.map(o=>o.value));
+        assert.equal(await modes.locator('optgroup').count(),6);
+        assert.deepEqual([...names].sort(),Object.keys(ADJUSTMENT_BLEND_MODE_IDS).filter(key=>key!=='linear_dodge').sort());
+        for(const [index,mode] of names.entries()){
+          const y=22+26*(index%9),x=62+32*Math.floor(index/9);
+          await modes.selectOption(mode);await delay(85);
+          await page.mouse.move(...await point(x-10,y));await page.mouse.down();
+          await page.mouse.move(...await point(x+10,y),{steps:8});await page.mouse.up();await delay(180);
+          const expected=blendAdjustmentRgb([192/255,64/255,128/255],[96/255,160/255,64/255],mode)
+            .map(channel=>Math.round(channel*255));
+          const got=await pixel(x,y);
+          console.log(mode,got,expected);
+          near(got,[...expected,255]);
+        }
+        console.log('PASS all',names.length,'stroke blend modes');return;
+      }
       const results={};
       let y=38;
       for(const [mode,expected] of Object.entries({normal:[192,64,128],multiply:[72,40,32],screen:[216,184,160],overlay:[145,113,64],darken:[96,64,64],lighten:[192,160,128]})){

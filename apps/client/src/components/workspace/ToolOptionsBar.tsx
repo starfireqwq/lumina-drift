@@ -38,7 +38,8 @@ import {
   X,
 } from 'lucide-react';
 import { BrushProperties } from '../../engine/BrushRenderer';
-import { canBlendStroke, strokeBlendMode, strokeBlendModes } from '../../engine/strokeBlendOptions';
+import { getLocalizedBlendModeGroups } from '../LayerPanel';
+import { canBlendStroke, strokeBlendMode } from '../../engine/strokeBlendOptions';
 import {
   getBrushExperienceState,
   subscribeBrushExperience,
@@ -799,7 +800,11 @@ export const ToolOptionsBar: React.FC<ToolOptionsBarProps> = (p) => {
             className="h-7 rounded border border-neutral-700 bg-neutral-900 px-1 disabled:opacity-60"
             value={blendable ? strokeBlendMode(p.brushProps) : 'normal'}
             onChange={e => p.onBrushProps({ strokeBlendMode: e.target.value as BrushProperties['strokeBlendMode'] })}>
-            {strokeBlendModes.map(mode => <option key={mode} value={mode}>{tr.blendModes[mode]}</option>)}
+            {getLocalizedBlendModeGroups(tr).map(group => (
+              <optgroup key={group.category} label={group.category}>
+                {group.items.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </optgroup>
+            ))}
           </select>
           {!blendable && <span className="text-neutral-400">{tr.studio.strokeBlendDisabled}</span>}
         </label>

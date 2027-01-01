@@ -471,7 +471,7 @@ export function applyCompiledAdjustmentRgb(compiled: CompiledAdjustment, r: numb
   return [byteIndex(clamp01(result[0])), byteIndex(clamp01(result[1])), byteIndex(clamp01(result[2]))];
 }
 
-export const ADJUSTMENT_BLEND_MODE_IDS: Record<string, number> = {
+export const ADJUSTMENT_BLEND_MODE_IDS = {
   normal: 0, multiply: 1, screen: 2, overlay: 3, add: 4, linear_dodge: 4,
   color_dodge: 5, color_burn: 6, linear_burn: 7, darken: 8, lighten: 9, glow: 10,
   vivid_light: 11, linear_light: 12, pin_light: 13, hard_mix: 14, divide: 15, hard_light: 16,
@@ -479,9 +479,11 @@ export const ADJUSTMENT_BLEND_MODE_IDS: Record<string, number> = {
   color: 23, luminosity: 24, darker_color: 25, lighter_color: 26,
 };
 
-function normalizeBlendMode(mode: string): string {
+type AdjustmentBlendMode = keyof typeof ADJUSTMENT_BLEND_MODE_IDS;
+
+function normalizeBlendMode(mode: string): AdjustmentBlendMode {
   const normalized = mode.toLowerCase().replace(/-/g, '_');
-  return Object.hasOwn(ADJUSTMENT_BLEND_MODE_IDS, normalized) ? normalized : 'normal';
+  return Object.hasOwn(ADJUSTMENT_BLEND_MODE_IDS, normalized) ? normalized as AdjustmentBlendMode : 'normal';
 }
 
 export function adjustmentBlendModeId(mode: string): number {

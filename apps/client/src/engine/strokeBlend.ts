@@ -1,5 +1,5 @@
 import { Container, Mesh, MeshGeometry, Rectangle, RenderTexture, Shader, Sprite, Texture, type Renderer } from 'pixi.js';
-import type { StrokeBlendMode } from '@atelier/shared';
+import { ADJUSTMENT_GLSL, adjustmentBlendModeId, type StrokeBlendMode } from '@atelier/shared';
 import type { BrushTarget, Rect } from './LayerManager';
 
 type Mode = Exclude<StrokeBlendMode, 'normal'>;
@@ -15,10 +15,6 @@ const vertex = `
     vUV = aUV;
     gl_Position = vec4((uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix * vec3(aPosition,1.)).xy,0.,1.);
   }`;
-const blend = {
-  multiply: 'b*s', screen: 'b+s-b*s', darken: 'min(b,s)', lighten: 'max(b,s)',
-  overlay: 'mix(2.*b*s,1.-2.*(1.-b)*(1.-s),step(vec3(.5),b))',
-};
 
 function fragment(mode: Mode, locked: boolean) {
   return `
@@ -26,12 +22,13 @@ function fragment(mode: Mode, locked: boolean) {
     uniform sampler2D uBase;
     uniform sampler2D uInk;
     out vec4 finalColor;
+    ${ADJUSTMENT_GLSL}
     void main(){
       vec4 d = texture(uBase, vUV);
       vec4 p = texture(uInk, vUV);
       vec3 b = d.rgb / max(d.a, 0.000001);
       vec3 s = p.rgb / max(p.a, 0.000001);
-      vec3 rgb = d.rgb * (1.-p.a) + d.a*p.a*(${blend[mode]});
+      vec3 rgb = d.rgb * (1.-p.a) + d.a*p.a*lumAdjBlend(s,b,${adjustmentBlendModeId(mode)});
       finalColor = ${locked ? 'vec4(rgb,d.a)' : 'vec4(rgb + p.rgb*(1.-d.a), d.a+p.a*(1.-d.a))'};
     }`;
 }

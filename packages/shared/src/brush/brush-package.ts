@@ -37,7 +37,7 @@ import {
   parseKppBrush,
 } from './open-brush-formats';
 
-export type StrokeBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
+export type StrokeBlendMode = Exclude<keyof typeof import('../adjustment/adjustment-layer').ADJUSTMENT_BLEND_MODE_IDS, 'linear_dodge'>;
 
 export interface AtelierBrushPreset {
   id: string;
