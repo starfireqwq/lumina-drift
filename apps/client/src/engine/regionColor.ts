@@ -678,6 +678,7 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
   // A moving strand may cut a previously continuous patch in two. A colour
   // can survive that split if both the overlap and a matched neighbour agree.
   // With several references keep their temporal vote instead of overriding it.
+  const tiny = smallArea(to.width, to.height);
   const prior=refs[0];
   if(prior && refs.length===1 && prior.map.smallW===to.smallW && prior.map.smallH===to.smallH){
     const votes=out.map(()=>new Map<string|number,number>()),total=new Uint32Array(out.length);
@@ -692,7 +693,9 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
     }
     const locked=out.map(g=>g.sure>=.8?g.color:null);
     for(const [i,r] of to.regions.entries()){
-      if(total[i]<12||exterior(r)||open.has(i)||braked.has(i))continue;
+      // A newly enclosed sliver needs its coloured-line neighbour, not
+      // the overlap of the larger region it used to belong to.
+      if (r.area < tiny || total[i] < 12 || exterior(r) || open.has(i) || braked.has(i)) continue;
       for(const [color,n] of votes[i]){
         if(n<.84*total[i]||out[i].color && out[i].color!==color)continue;
         const shared=r.near.reduce((sum,[id,len])=>sum+(locked[id-1]===color?len:0),0);
@@ -701,7 +704,6 @@ export function guessColors(refs: readonly ColoredFrame[], to: RegionMap): Color
     }
   }
   // The rest of the picture says nothing about those: small ones, never asked about, get no far-fetched colour
-  const tiny = smallArea(to.width, to.height);
   for (const i of open) if (out[i].sure < FAR_FETCHED && to.regions[i].area < tiny) out[i] = { color: null, sure: 0 };
   // Something with another colour has run into this area: ask, the line art probably has a gap there
   for (const [i, color] of leaks) if (out[i].color !== color) out[i] = { ...out[i], sure: Math.min(out[i].sure, SURE_ENOUGH - 0.01) };
