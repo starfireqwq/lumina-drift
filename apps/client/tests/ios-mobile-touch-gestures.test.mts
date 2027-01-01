@@ -53,6 +53,7 @@ test('mounted pointer hook, camera frame, native gesture guards, pinch and inter
     };
     const tools = {
       brush: {
+        pendingPick: ref(null),
         start: () => { drawing = true; actions.push('start'); },
         finish: () => { drawing = false; actions.push('finish'); },
         interrupt: () => { drawing = false; }, isHolding: () => held,
